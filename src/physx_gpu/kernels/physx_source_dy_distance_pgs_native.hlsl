@@ -100,6 +100,13 @@ uint sourceDyJointSource(uint index,uint table) {
 uint sourceDyInertiaAddress(uint ordinal) {
     return arena.Load(p.integrationBias+40u)+ordinal*36u;
 }
+bool sourceDyMassOnlyBodies() {
+    return (p.bodyBias&1u)!=0u;
+}
+uint sourceDyBodyMassAddress(uint ordinal) {
+    return sourceDyMassOnlyBodies()
+        ?(p.bodyBias&~1u)+ordinal*4u:p.bodyBias+ordinal*52u+48u;
+}
 static const uint sourceDyPcmExtentValid = 1u<<30u;
 static const uint sourceDyPcmExtentShift = 16u;
 static const uint sourceDyPcmCompacted = 1u<<28u;
@@ -202,7 +209,7 @@ void sourceDyLoadEndpoint(uint ordinal,uint2 retained,SourceDySolverPair prior,
     } else if(ordinal==retained.x) {
         linearDelta=prior.va;
         angular=prior.aa;
-    } else {
+    } else if(!sourceDyMassOnlyBodies()) {
         const uint address=p.bodyBias+ordinal*52u;
         linearDelta=asfloat(arena.Load3(address));
         angular=asfloat(arena.Load3(address+12u));
@@ -223,8 +230,6 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
         return false;
     }
     if(!response)return true;
-    const uint ao=p.bodyBias+desc.y*52u;
-    const uint bo=p.bodyBias+desc.z*52u;
     sourceDyLoadEndpoint(desc.y,retained,prior,state.va,state.aa);
     sourceDyLoadEndpoint(desc.z,retained,prior,state.vb,state.ab);
     if(joint) {
@@ -248,8 +253,8 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
             state.mb=loadScalar(first+40u);
         }
     } else {
-        if(desc.y!=invalidBody)state.ma=loadScalar(ao+48u);
-        if(desc.z!=invalidBody)state.mb=loadScalar(bo+48u);
+        if(desc.y!=invalidBody)state.ma=loadScalar(sourceDyBodyMassAddress(desc.y));
+        if(desc.z!=invalidBody)state.mb=loadScalar(sourceDyBodyMassAddress(desc.z));
     }
     return true;
 }
@@ -2418,11 +2423,13 @@ bool sourceDyPrepareWorldInertia(uint ordinal) {
 }
 
 void initializeSolverBody(uint ordinal,uint source) {
-    const uint target=p.bodyBias+ordinal*52u;
-    const uint4 zero=uint4(0u,0u,0u,0u);
-    arena.Store4(target,zero);
-    arena.Store4(target+16u,zero);
-    arena.Store4(target+32u,zero);
+    if(!sourceDyMassOnlyBodies()) {
+        const uint target=p.bodyBias+ordinal*52u;
+        const uint4 zero=uint4(0u,0u,0u,0u);
+        arena.Store4(target,zero);
+        arena.Store4(target+16u,zero);
+        arena.Store4(target+32u,zero);
+    }
     uint massBits=0u;
     if(source==invalidBody) {
         const uint input=p.integrationBias+44u+ordinal*40u;
@@ -2431,7 +2438,7 @@ void initializeSolverBody(uint ordinal,uint source) {
             massBits=scActorLocals.Load(local+28u);
     }else
         massBits=arena.Load(source+ordinal*4u);
-    arena.Store(target+48u,massBits);
+    arena.Store(sourceDyBodyMassAddress(ordinal),massBits);
 }
 
 void publishResidentTaskError(uint task,uint error) {
@@ -2594,7 +2601,7 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
 // consume the two retained solver phases without an arena round trip.
 void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
                                SourceDySolverPair state,SourceDySolverPair biasedState) {
-    SourceDyBodyDeltas deltas;
+    SourceDyBodyDeltas deltas=(SourceDyBodyDeltas)0;
     if(ordinal==desc.z && state.mb>0.0f) {
         deltas.velocityLinear=state.vb;
         deltas.angular=state.ab;
@@ -2605,7 +2612,7 @@ void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
         deltas.angular=state.aa;
         deltas.motionLinear=biasedState.va;
         deltas.motionAngular=biasedState.aa;
-    }else {
+    }else if(!sourceDyMassOnlyBodies()) {
         // An untouched ordinal has identical biased and final deltas.
         const uint from=p.bodyBias+ordinal*52u;
         deltas.velocityLinear=asfloat(arena.Load3(from));
@@ -2702,7 +2709,14 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     uint4 remaining=desc;
     if(any(ordinals==desc.y))remaining.y=invalidBody;
     if(any(ordinals==desc.z))remaining.z=invalidBody;
-    sourceDyStoreSolverPair(remaining,state,false);
+    if(sourceDyMassOnlyBodies()) {
+        if((remaining.y!=invalidBody && state.ma>0.0f) ||
+           (remaining.z!=invalidBody && state.mb>0.0f)) {
+            sourceDyTaskErrorOr(errorAddress,1048576u);
+            publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
+            return;
+        }
+    }else sourceDyStoreSolverPair(remaining,state,false);
     sourceDyIntegrateOwnedBody(ordinals.x,desc,state,biasedState);
     if(ordinals.y!=invalidBody)
         sourceDyIntegrateOwnedBody(ordinals.y,desc,state,biasedState);

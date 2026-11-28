@@ -8426,8 +8426,9 @@ void verify_gpu_distance_solver(
         const auto& admission=producer->dy_launch_stats();
         require(admission.host_lane_packed_tasks==3u &&
                 admission.local_joint_rows==3u &&
-                admission.joint_numerical_bytes==0u,
-            "Exclusive distance joints reserved unused numerical rows");
+                admission.joint_numerical_bytes==0u &&
+                admission.solver_body_numerical_bytes==5u*sizeof(float),
+            "Exclusive distance joints reserved unused numerical state");
         require(admission.device_island_indirect_dispatches==0u &&
                 admission.device_admitted_tasks==0u,
             "Joint-only Scene duplicated CPU-authorized task admission");

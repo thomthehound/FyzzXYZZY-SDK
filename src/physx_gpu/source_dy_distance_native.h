@@ -131,6 +131,7 @@ struct SourceDyLaunchStats {
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
+    std::size_t solver_body_numerical_bytes=0u;
     std::size_t numerical_arena_padding_bytes=0u;
     std::size_t friction_history_bytes=0u,friction_history_capacity=0u;
     std::size_t friction_history_copy_bytes=0u;
@@ -1727,8 +1728,11 @@ public:
         constexpr std::size_t count=18u;
         // The integration prefix describes Sc/SAP views and the launch
         // table. Solver-body ordinals precede the free-body suffix.
+        const auto solver_body_bytes=packed_only
+            ?bodies.size()*sizeof(float):bodies.size_bytes();
+        last_schedule_.solver_body_numerical_bytes=solver_body_bytes;
         const std::array<std::size_t,count> bytes{
-            bodies.size_bytes(),joint_numerical_bytes,
+            solver_body_bytes,joint_numerical_bytes,
             (packed_only?0u:descriptor_capacity)*sizeof(native::GpuDyDistanceDescriptor),
             (packed_only?0u:partition_count)*sizeof(std::uint32_t),
             device_admission?0u:ordinal_bytes,
@@ -2562,6 +2566,12 @@ public:
         for(std::size_t i=0;i<11u;++i)
             params[i<6u?i:i+6u]=narrow(
                 static_cast<std::size_t>(params[28])+offsets[i]);
+        if(packed_only) {
+            // Bit zero selects mass-only solver-body storage.
+            if(params[0]&1u)
+                throw std::logic_error("Source Dy body arena is not word aligned");
+            params[0]|=1u;
+        }
         if(!local_joint_rows_.empty()) {
             // Bit zero selects the compact physical-row map.
             if(params[1]&1u)
@@ -2741,7 +2751,7 @@ public:
             }
 
             // Fused and packed launches combine these numerical phases.
-            if(solves || snapshots)table(0u,A::ReadWrite);
+            if((solves || snapshots) && !packed_only)table(0u,A::ReadWrite);
             else if(initializes)table(0u,A::Write);
             else if(prepares || (integrates && !free))table(0u,A::Read);
             if(prepares || solves)table(1u,A::ReadWrite);

@@ -172,6 +172,11 @@ quality rather than individual dispatch or barrier counts.
 
 These are implementation milestones, not hardware-performance acceptance.
 
+- [x] Store only inverse masses in host-admitted packed-only solver-body
+  storage. Retain initial, biased and final deltas within the owning lane;
+  reject responding endpoints outside its integration span. Mixed and
+  device-admitted schedules retain shared body storage.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
