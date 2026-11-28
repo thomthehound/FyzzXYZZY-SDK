@@ -5,8 +5,7 @@
 #include "fyzzxyzzy/convex.h"
 #include <algorithm>
 #include <array>
-#include <fstream>
-#include <iterator>
+#include "fyzzxyzzy/native_gpu_world.h"
 
 inline void verify_convex_finite_gpu_solver(
     fyzz::compute::Backend backend,const char* sap,
@@ -45,23 +44,12 @@ inline void verify_convex_finite_gpu_solver(
         vertex.z*=0.001f;
     }
     const auto smallCube=cook_convex_mesh(smallCubeVertices,cubeFaces);
-    const auto load=[backend](const char* path) {
-        std::ifstream input(path,std::ios::binary);
-        if(!input)throw std::runtime_error("Finite convex Dy shader missing");
-        compute::ShaderBinary shader{};
-        shader.format=backend==compute::Backend::Vulkan
-            ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-        const std::vector<char> binary{
-            std::istreambuf_iterator<char>{input},
-            std::istreambuf_iterator<char>{}};
-        shader.bytes.assign(binary.begin(),binary.end());
-        return shader;
-    };
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
         std::nullopt,load_native_gpu_pcm_shaders(backend,pcm),
-        load(dy_shader),load(convex_dy_shader));
+        load_native_gpu_dy_shaders(backend,dy_shader),
+        load_native_gpu_dy_shaders(backend,convex_dy_shader));
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
     const auto assemble=[&](native::Scene& scene) {
@@ -407,22 +395,8 @@ inline void verify_convex_plane_gpu_solver(
         {0,2,1},{0,3,2},{0,4,3},
         {0,1,5},{1,2,5},{2,3,5},{3,4,5},{4,0,5}}};
     const auto pyramid=cook_convex_mesh(pyramidVertices,pyramidFaces);
-    std::ifstream stream(dy_shader,std::ios::binary);
-    check(bool(stream),"Convex GPU Dy shader bundle missing");
-    std::vector<char> bytes(std::istreambuf_iterator<char>{stream},
-                            std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
-    std::ifstream convex_stream(convex_dy_shader,std::ios::binary);
-    check(bool(convex_stream),"Convex-integrating GPU Dy shader bundle missing");
-    std::vector<char> convex_bytes(
-        std::istreambuf_iterator<char>{convex_stream},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary convex_shader{};
-    convex_shader.format=shader.format;
-    convex_shader.bytes.assign(convex_bytes.begin(),convex_bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
+    auto convex_shader=load_native_gpu_dy_shaders(backend,convex_dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,

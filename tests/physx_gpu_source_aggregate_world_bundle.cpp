@@ -522,7 +522,9 @@ void run(fyzz::compute::Backend backend,
     // The combined configuration validates solver dependencies and
     // backend format before creating the compute Context.
     auto missing_dy=fyzz::NativeGpuPipelineShaders{.sap=sap};
-    missing_dy.convex_dy=sap.front();
+    fyzz::NativeGpuDyShaders dy_bundle;
+    dy_bundle.fill(sap.front());
+    missing_dy.convex_dy=dy_bundle;
     rejected=false;
     try {
         (void)fyzz::create_native_gpu_world(
@@ -532,8 +534,8 @@ void run(fyzz::compute::Backend backend,
     }
     require(rejected,
         "Native GPU pipeline accepted convex Dy without numerical Dy");
-    auto wrong_dy=sap.front();
-    wrong_dy.format=backend==fyzz::compute::Backend::Vulkan
+    auto wrong_dy=dy_bundle;
+    wrong_dy.back().format=backend==fyzz::compute::Backend::Vulkan
         ?fyzz::compute::ShaderFormat::Dxil:
          fyzz::compute::ShaderFormat::Spirv;
     auto incompatible=fyzz::NativeGpuPipelineShaders{.sap=sap};
@@ -547,6 +549,18 @@ void run(fyzz::compute::Backend backend,
     }
     require(rejected,
         "Native GPU pipeline accepted Dy from the wrong compute backend");
+
+    auto incomplete_dy=fyzz::NativeGpuPipelineShaders{.sap=sap,.dy=dy_bundle};
+    incomplete_dy.dy->back().bytes.clear();
+    rejected=false;
+    try {
+        (void)fyzz::create_native_gpu_world(
+            backend,std::move(incomplete_dy));
+    }catch(const std::invalid_argument&) {
+        rejected=true;
+    }
+    require(rejected,
+        "Native GPU pipeline accepted an incomplete Dy execution bundle");
 
     // This constructs all twelve real backend pipelines in the same
     // Context as the thirty-four source SAP kernels. The ordinary
