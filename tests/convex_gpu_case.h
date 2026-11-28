@@ -329,6 +329,49 @@ inline void verify_convex_face_dispatch_window(
     cpu.set_position(cpu_hull,{4.f,0.f,0.f});
     gpu.set_position(gpu_hull,{4.f,0.f,0.f});
     check(3u,1u);
+
+    // A sphere core inside a many-sided convex cap requires penetration
+    // support searches. Coplanar cap vertices exercise feature ties.
+    constexpr std::uint32_t sides=32u;
+    std::array<Vec3,2u*sides> prism_vertices{};
+    std::vector<ConvexTriangle> prism_triangles;
+    for(std::uint32_t i=0u;i<sides;++i) {
+        const float angle=6.283185307179586f*float(i)/float(sides);
+        const float x=std::cos(angle),y=std::sin(angle);
+        prism_vertices[i]={x,y,-1.f};
+        prism_vertices[i+sides]={x,y,1.f};
+        const auto next=(i+1u)%sides;
+        prism_triangles.push_back({i,next,next+sides});
+        prism_triangles.push_back({i,next+sides,i+sides});
+    }
+    for(std::uint32_t i=1u;i+1u<sides;++i) {
+        prism_triangles.push_back({0u,i+1u,i});
+        prism_triangles.push_back({sides,sides+i,sides+i+1u});
+    }
+    const auto prism=cook_convex_mesh(prism_vertices,prism_triangles);
+    const auto add_prism_contact=[&](native::Scene& scene) {
+        const auto fixed=scene.create_body({{16.f,0.f,0.f},{}},false);
+        scene.attach_convex(fixed,prism,{});
+        const auto sphere=scene.add_dynamic_sphere(
+            0.2f,{16.13f,0.19f,0.92f},1.f);
+        scene.advance_collision(true);
+        for(const auto& manager:scene.contacts())
+            if((manager.pair.a==fixed && manager.pair.b==sphere) ||
+               (manager.pair.a==sphere && manager.pair.b==fixed)) {
+                if(manager.count!=1u)
+                    throw std::runtime_error("Convex cap sphere lost its contact");
+                return manager.points[0];
+            }
+        throw std::runtime_error("Convex cap sphere lost penetration admission");
+    };
+    const auto cpu_cap=add_prism_contact(cpu);
+    const auto gpu_cap=add_prism_contact(gpu);
+    if(std::abs(cpu_cap.separation+0.28f)>0.015f ||
+       std::abs(gpu_cap.separation-cpu_cap.separation)>0.015f ||
+       std::abs(gpu_cap.normal.x-cpu_cap.normal.x)>0.02f ||
+       std::abs(gpu_cap.normal.y-cpu_cap.normal.y)>0.02f ||
+       std::abs(gpu_cap.normal.z-cpu_cap.normal.z)>0.02f)
+        throw std::runtime_error("Cooperative convex support changed penetration");
 }
 
 inline void verify_convex_plane_gpu_solver(
