@@ -8835,7 +8835,9 @@ void verify_exclusive_resident_normals(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    for(const std::size_t count:{1u,2u}) {
+    for(const auto [count,device_admission]:std::array{
+            std::pair{std::size_t{1u},true},std::pair{std::size_t{2u},true},
+            std::pair{std::size_t{2u},false}}) {
         std::ifstream input(dy_shader,std::ios::binary);
         require(bool(input),"Resident normal shader unavailable");
         compute::ShaderBinary shader{};
@@ -8849,12 +8851,12 @@ void verify_exclusive_resident_normals(
             std::nullopt,load_native_gpu_pcm_shaders(backend,pcm),std::move(shader));
         auto* producer=owner.get();
         gpu.set_gpu_broadphase(std::move(owner));
-        gpu.set_gpu_dy_device_admission_enabled(true);
+        gpu.set_gpu_dy_device_admission_enabled(device_admission);
         std::array<BodyId,2> reference{},actual{};
         const auto add=[](native::Scene& scene,std::size_t i) {
             const float x=8.f*static_cast<float>(i);
             scene.add_static_sphere(0.5f,{x,4.f,0.f});
-            const auto id=scene.add_dynamic_sphere(0.5f,{x,4.9f,0.f},1.f);
+            const auto id=scene.add_dynamic_sphere(0.5f,{x,4.9f,0.f},1.f+float(i));
             RigidBodyDynamics dynamics{};
             dynamics.gravity_enabled=false;
             scene.set_dynamics(id,dynamics);
@@ -8868,10 +8870,18 @@ void verify_exclusive_resident_normals(
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto schedule=producer->dy_launch_stats();
-        require(schedule.device_island_indirect_dispatches==1u &&
-                schedule.device_admitted_tasks==count &&
-                schedule.device_admitted_descriptors==count &&
-                schedule.local_normal_rows==count &&
+        if(device_admission)
+            require(schedule.device_island_indirect_dispatches==1u &&
+                    schedule.device_admitted_tasks==count &&
+                    schedule.device_admitted_descriptors==count,
+                "Exclusive resident normal solve lost device admission");
+        else
+            require(schedule.device_island_indirect_dispatches==0u &&
+                    schedule.host_lane_packed_tasks==count &&
+                    schedule.solver_body_numerical_bytes==0u &&
+                    schedule.device_initialization_dispatches==0u,
+                "Exclusive host-admitted contacts retained global body preparation");
+        require(schedule.local_normal_rows==count &&
                 schedule.normal_numerical_bytes==0u &&
                 schedule.local_friction_rows==count*2u &&
                 schedule.friction_numerical_bytes==0u &&
