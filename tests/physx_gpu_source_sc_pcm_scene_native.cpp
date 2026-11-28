@@ -8444,6 +8444,17 @@ void verify_gpu_distance_solver(
                 std::fabs(fixed_expected.velocity.x-
                           fixed_actual.velocity.x)<0.001f,
                 "Static-world Dy GPU 1D constraint changed source dynamics");
+        if(frame==0) {
+            // The initial distance error moves the actor in the biased
+            // phase without preserving that correction as final velocity.
+            const float expected_correction=
+                fixed_expected.position.x-44.f-fixed_expected.velocity.x*dt;
+            const float actual_correction=
+                fixed_actual.position.x-44.f-fixed_actual.velocity.x*dt;
+            require(std::fabs(expected_correction)>0.01f &&
+                    std::fabs(expected_correction-actual_correction)<0.002f,
+                "Packed Dy integration conflated biased motion and final velocity");
+        }
         for(std::size_t i=0;i<ids_cpu.size();++i) {
             const auto expected=cpu.body_state(ids_cpu[i]);
             const auto actual=gpu.body_state(ids_gpu[i]);

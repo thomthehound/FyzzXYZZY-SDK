@@ -2089,24 +2089,34 @@ void saveMotion(uint index,uint endError) {
     arena.Store3(base+36u,arena.Load3(base+12u));
 }
 
-void integrateBody(uint ordinal,bool freeSource) {
-    float3 linearDelta=0.0f;
-    float3 angularState=0.0f;
+struct SourceDyBodyDeltas {
+    float3 linear,angular,motionLinear,motionAngular;
+};
+
+SourceDyBodyDeltas sourceDyLoadBodyDeltas(uint ordinal) {
+    const uint from=p.bodyBias+ordinal*52u;
+    SourceDyBodyDeltas deltas;
+    deltas.linear=asfloat(arena.Load3(from));
+    deltas.angular=asfloat(arena.Load3(from+12u));
+    deltas.motionLinear=asfloat(arena.Load3(from+24u));
+    deltas.motionAngular=asfloat(arena.Load3(from+36u));
+    return deltas;
+}
+
+// Both lane-owned and shared solver state use the same integration operation.
+void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas) {
+    float3 linearDelta=deltas.motionLinear;
+    float3 angularState=deltas.motionAngular;
     const uint input=p.integrationBias+44u+ordinal*40u;
     const uint inputFlags=arena.Load(input+8u);
     [branch]
-    if(ordinal<p.bodyCount && !freeSource) {
-        const uint from=p.bodyBias+ordinal*52u;
+    if(ordinal<p.bodyCount && !freeSource && (inputFlags&8u)==0u) {
         const uint to=p.writebackBias+p.resultBodyOffset+
             ordinal*((inputFlags&64u)!=0u?52u:48u);
-        linearDelta=asfloat(arena.Load3(from+24u));
-        angularState=asfloat(arena.Load3(from+36u));
-        if((inputFlags&8u)==0u) {
-            // Standalone Dy returns the caller's original four deltas.
-            arena.Store4(to,arena.Load4(from));
-            arena.Store4(to+16u,arena.Load4(from+16u));
-            arena.Store4(to+32u,arena.Load4(from+32u));
-        }
+        // Standalone Dy returns the caller's original four deltas.
+        arena.Store4(to,asuint(float4(deltas.linear,deltas.angular.x)));
+        arena.Store4(to+16u,asuint(float4(deltas.angular.yz,deltas.motionLinear.xy)));
+        arena.Store4(to+32u,asuint(float4(deltas.motionLinear.z,deltas.motionAngular)));
     }
     // Position integration consumes the saved position-iteration state.
     if((inputFlags&1u)==0u)return;
@@ -2155,14 +2165,13 @@ void integrateBody(uint ordinal,bool freeSource) {
     float3 finalLinear=motionLinear;
     float3 finalAngular=baseAngular;
     if(ordinal<p.bodyCount && (inputFlags&8u)!=0u && !freeSource) {
-        const uint from=p.bodyBias+ordinal*52u;
         const uint to=p.writebackBias+p.resultBodyOffset+
             ordinal*((inputFlags&64u)!=0u?52u:48u);
-        finalLinear=baseLinear+asfloat(arena.Load3(from));
+        finalLinear=baseLinear+deltas.linear;
         if(locks&1u)finalLinear.x=0.0f;
         if(locks&2u)finalLinear.y=0.0f;
         if(locks&4u)finalLinear.z=0.0f;
-        float3 finalState=asfloat(arena.Load3(from+12u));
+        float3 finalState=deltas.angular;
         if(locks&8u)finalState.x=0.0f;
         if(locks&16u)finalState.y=0.0f;
         if(locks&32u)finalState.z=0.0f;
@@ -2318,6 +2327,13 @@ void integrateBody(uint ordinal,bool freeSource) {
     }
 }
 
+void integrateBody(uint ordinal,bool freeSource) {
+    SourceDyBodyDeltas deltas=(SourceDyBodyDeltas)0;
+    if(ordinal<p.bodyCount && !freeSource)
+        deltas=sourceDyLoadBodyDeltas(ordinal);
+    integrateBodyState(ordinal,freeSource,deltas);
+}
+
 static const uint fusedTask=0u, prepareTile=1u;
 static const uint partitionTile=3u, motionTile=4u, integrationTile=5u;
 static const uint publishErrors=6u, freeBodyTile=7u, colorTile=8u;
@@ -2435,12 +2451,14 @@ void publishTaskError(uint task,uint error) {
 // Each lane owns one independent constraint and up to two integrated bodies.
 // The descriptor owns its responding endpoints for this iteration range.
 void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
-                            uint2 bodies,uint errorAddress,
+                            bool integrateOwned,uint errorAddress,
                             SourceDyPreparedJoint prepared,
                             SourceDyPreparedNormal preparedNormal,
-                            SourceDyPreparedFriction preparedFriction,bool ownedMotion) {
+                            SourceDyPreparedFriction preparedFriction,bool ownedMotion,
+                            out SourceDySolverPair state,out SourceDySolverPair biasedState) {
     SourceDyContactSpan span=(SourceDyContactSpan)0;
-    SourceDySolverPair state;
+    state=(SourceDySolverPair)0;
+    biasedState=(SourceDySolverPair)0;
     const bool joint=desc.w!=0u;
     if((!joint && !sourceDyLoadContactSpan(desc,errorAddress,span)) ||
        !sourceDyLoadSolverPair(desc,errorAddress,joint || span.manager.y!=0u,
@@ -2543,25 +2561,8 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
         if(iteration+1u==iters.x) {
             // Position integration consumes the biased-phase snapshot,
             // without publishing the live velocity deltas.
-            if(ownedMotion)sourceDyStoreMotionPair(desc,state);
-            for(uint body=bodies.x;body<bodies.y;++body) {
-                const uint ordinal=sourceDyBodyOrdinal(body);
-                if(ordinal>=p.bodyCount) {
-                    sourceDyTaskErrorOr(errorAddress,8u);
-                    continue;
-                }
-                const uint base=p.bodyBias+ordinal*52u;
-                if(ordinal==desc.z && state.mb>0.0f) {
-                    arena.Store3(base+24u,asuint(state.vb));
-                    arena.Store3(base+36u,asuint(state.ab));
-                } else if(ordinal==desc.y && state.ma>0.0f) {
-                    arena.Store3(base+24u,asuint(state.va));
-                    arena.Store3(base+36u,asuint(state.aa));
-                } else {
-                    arena.Store3(base+24u,arena.Load3(base));
-                    arena.Store3(base+36u,arena.Load3(base+12u));
-                }
-            }
+            if(integrateOwned)biasedState=state;
+            else if(ownedMotion)sourceDyStoreMotionPair(desc,state);
         }
         if(desc.y==desc.z && desc.y!=invalidBody) {
             if(state.mb>0.0f) {
@@ -2586,7 +2587,33 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
             arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normal.impulse));
         sourceDyFlushImpulses(impulseBase,impulseStride,localCount,impulses);
     }
-    sourceDyStoreSolverPair(desc,state,false);
+    if(!integrateOwned)sourceDyStoreSolverPair(desc,state,false);
+}
+
+// The packed task owns its integration ordinals. Responding endpoints
+// consume the two retained solver phases without an arena round trip.
+void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
+                               SourceDySolverPair state,SourceDySolverPair biasedState) {
+    SourceDyBodyDeltas deltas;
+    if(ordinal==desc.z && state.mb>0.0f) {
+        deltas.linear=state.vb;
+        deltas.angular=state.ab;
+        deltas.motionLinear=biasedState.vb;
+        deltas.motionAngular=biasedState.ab;
+    }else if(ordinal==desc.y && state.ma>0.0f) {
+        deltas.linear=state.va;
+        deltas.angular=state.aa;
+        deltas.motionLinear=biasedState.va;
+        deltas.motionAngular=biasedState.aa;
+    }else {
+        // An untouched ordinal has identical biased and final deltas.
+        const uint from=p.bodyBias+ordinal*52u;
+        deltas.linear=asfloat(arena.Load3(from));
+        deltas.angular=asfloat(arena.Load3(from+12u));
+        deltas.motionLinear=deltas.linear;
+        deltas.motionAngular=deltas.angular;
+    }
+    integrateBodyState(ordinal,false,deltas);
 }
 
 bool sourceDyPackedTaskShape(uint4 ranges,uint2 bodies) {
@@ -2610,14 +2637,14 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         return;
     }
     const uint scratch=schedule.w;
-    if(arena.Load(scratch)==64u && arena.Load(scratch+48u)!=0u) {
-        for(uint body=bodies.x;body<bodies.y;++body)
-            if(sourceDyBodyOrdinal(body)>=p.bodyCount)
-                sourceDyTaskErrorOr(errorAddress,8u);
-        if(sourceDyTaskLoad(errorAddress)!=0u) {
-            publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
-            return;
-        }
+    uint2 ordinals=uint2(sourceDyBodyOrdinal(bodies.x),invalidBody);
+    if(bodies.y-bodies.x==2u)
+        ordinals.y=sourceDyBodyOrdinal(bodies.x+1u);
+    if(ordinals.x>=p.bodyCount ||
+       (bodies.y-bodies.x==2u && ordinals.y>=p.bodyCount)) {
+        sourceDyTaskErrorOr(errorAddress,8u);
+        publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
+        return;
     }
     uint4 desc;
     if(precolored) {
@@ -2663,19 +2690,22 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     }
 
     const uint total=iters.x+max(iters.y,1u);
-    sourceDySolveExclusive(desc,iters,uint2(0u,total),bodies,errorAddress,
-                           prepared,normal,friction,false);
+    SourceDySolverPair state,biasedState;
+    sourceDySolveExclusive(desc,iters,uint2(0u,total),true,errorAddress,
+                           prepared,normal,friction,false,state,biasedState);
     if(sourceDyTaskLoad(errorAddress)!=0u) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
     }
-    for(uint body=bodies.x;body<bodies.y;++body) {
-        const uint ordinal=sourceDyBodyOrdinal(body);
-        if(ordinal>=p.bodyCount)
-            sourceDyTaskErrorOr(errorAddress,8u);
-        else
-            integrateBody(ordinal,false);
-    }
+    // Only responding endpoints outside the integration list require
+    // shared delta publication.
+    uint4 remaining=desc;
+    if(any(ordinals==desc.y))remaining.y=invalidBody;
+    if(any(ordinals==desc.z))remaining.z=invalidBody;
+    sourceDyStoreSolverPair(remaining,state,false);
+    sourceDyIntegrateOwnedBody(ordinals.x,desc,state,biasedState);
+    if(ordinals.y!=invalidBody)
+        sourceDyIntegrateOwnedBody(ordinals.y,desc,state,biasedState);
     publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
 }
 
@@ -3420,9 +3450,10 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                             prepareConstraint(desc,0u,1u,endError,true,
                                               prepared,normal,friction);
                         if(sourceDyTaskLoad(endError)!=0u)break;
+                        SourceDySolverPair unusedState,unusedBiasedState;
                         sourceDySolveExclusive(desc,iters,iterations,
-                            uint2(0u,0u),endError,prepared,normal,friction,
-                            initializedMotion);
+                            false,endError,prepared,normal,friction,
+                            initializedMotion,unusedState,unusedBiasedState);
                     }
                 }
                 if(!initializedMotion && pass==0u) {
