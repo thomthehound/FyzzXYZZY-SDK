@@ -178,6 +178,8 @@ public:
             update_transient(island_work_,island_working_set_,0u);
             update_island_inputs(0u,0u);
         }
+        if(!restore_pending_ && !gu_touch_count_)
+            update_gu_touch_storage(0u);
         if(!pcm_transaction_pending_) {
             island_work_ready_=false;
             island_body_remap_={};
@@ -234,12 +236,14 @@ public:
             largest_edge+1u,minimum_edge_capacity);
         const auto bytes=source_allocation_bytes(
             pair_count,sizeof(SourcePcmGpuContactStreamNative));
-        dense_contacts_.allocate(bytes,PX_FL);
+        update_transient(pairs_,pair_working_set_,0u);
+        update_transient(dense_contacts_,dense_working_set_,bytes);
         const auto requested_edge_bytes=source_allocation_bytes(
             edge_capacity,240u);
         last_edge_history_copy_bytes_=0u;
         grow_edge_history(requested_edge_bytes);
-        journal_.allocate(source_allocation_bytes(pair_count,8u),PX_FL);
+        update_transient(journal_,journal_working_set_,
+            source_allocation_bytes(pair_count,8u));
 
         // The host Gu stream already contains every EdgeIndex and touch
         // transition. Use it for the same device history transaction
@@ -329,6 +333,9 @@ public:
         FYZZ_PROFILE_COUNTER("pcm.gjk_staged",staged_gjk_?1u:0u);
         if(requests.empty()) {
             update_pcm_scratch(0u,0u,0u);
+            update_transient(pairs_,pair_working_set_,0u);
+            update_transient(dense_contacts_,dense_working_set_,0u);
+            update_transient(journal_,journal_working_set_,0u);
             rebuild_required_=false;
             if(minimum_edge_capacity) {
                 // CPU Gu can own the current contact epoch without a PCM
@@ -447,14 +454,9 @@ public:
         }
         const auto edge_capacity=std::max(
             largest_edge+1u,minimum_edge_capacity);
-        if(pair_count) {
-            const auto requested_pair_bytes=source_allocation_bytes(pair_count,20u);
-            const auto previous_pair_capacity=pairs_.getSize();
-            const auto previous_pair_address=pairs_.getDevicePtr();
-            pairs_.allocate(requested_pair_bytes,PX_FL);
-            full_upload |= requested_pair_bytes>previous_pair_capacity ||
-                           pairs_.getDevicePtr()!=previous_pair_address;
-        }
+        // Replaced pair storage has no valid resident descriptor prefix.
+        full_upload |= update_transient(pairs_,pair_working_set_,
+            source_allocation_bytes(pair_count,20u));
         // Plane-only PCM frames need no candidate storage; retain the
         // source stages' nonzero view contract without 16 unused slots
         // per plane pair.
@@ -472,14 +474,12 @@ public:
         const auto requested_edge_bytes=source_allocation_bytes(
             edge_capacity,240u);
         grow_edge_history(requested_edge_bytes);
-        if(pair_count) {
-            journal_.allocate(source_allocation_bytes(pair_count,240u),PX_FL);
-        }
-        if(pair_count) {
-            dense_contacts_.allocate(source_allocation_bytes(
+        update_transient(journal_,journal_working_set_,
+            source_allocation_bytes(pair_count,240u));
+        update_transient(dense_contacts_,dense_working_set_,
+            source_allocation_bytes(
                 pair_count,sizeof(SourcePcmGpuContactStreamNative)+
-                    (defer_points?8u:0u)),PX_FL);
-        }
+                    (defer_points?8u:0u)));
         // Sc's reset intent travels with the source pair. The GPU
         // candidate owner initializes its own EdgeIndex record before
         // refreshing it, without a separate upload per new manager.
@@ -756,8 +756,7 @@ public:
         }
         const auto count=static_cast<std::uint32_t>(touches.size());
         const auto bytes=touches.size_bytes();
-        gu_touch_records_.allocate(bytes,PX_FL);
-        gu_touch_journal_.allocate(bytes,PX_FL);
+        update_gu_touch_storage(bytes);
         auto& uploads=stream_.upload_scratch();
         uploads.push_back({
             gu_touch_records_.getDevicePtr(),touches.data(),bytes});
@@ -1155,6 +1154,12 @@ public:
     std::size_t pcm_scratch_capacity() const noexcept {
         return results_.getSize()+candidates_.getSize()+work_.getSize();
     }
+    std::size_t pcm_transaction_storage_capacity() const noexcept {
+        return pairs_.getSize()+dense_contacts_.getSize()+journal_.getSize();
+    }
+    std::size_t gu_touch_storage_capacity() const noexcept {
+        return gu_touch_records_.getSize()+gu_touch_journal_.getSize();
+    }
     std::size_t island_storage_capacity() const noexcept {
         return island_work_.getSize()+island_edges_.getSize()+
             island_nodes_.getSize()+island_frame_input_.capacity();
@@ -1172,6 +1177,11 @@ private:
         const bool replaced=buffer.getSize()!=capacity;
         if(replaced)working_set.reset();
         return replaced;
+    }
+
+    void update_gu_touch_storage(std::size_t bytes) {
+        update_transient(gu_touch_records_,gu_records_working_set_,bytes);
+        update_transient(gu_touch_journal_,gu_journal_working_set_,bytes);
     }
 
     void update_pcm_scratch(std::size_t result_bytes,
@@ -1299,7 +1309,9 @@ private:
                          work_,dense_contacts_,journal_;
     FrameWorkingSet result_working_set_,candidate_working_set_,
                     continuation_working_set_;
+    FrameWorkingSet pair_working_set_,dense_working_set_,journal_working_set_;
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
+    FrameWorkingSet gu_records_working_set_,gu_journal_working_set_;
     physx::PxgCudaBuffer island_edges_,island_nodes_,island_work_;
     SourceFrameInputArenaNative island_frame_input_;
     FrameWorkingSet island_working_set_,island_edges_working_set_,

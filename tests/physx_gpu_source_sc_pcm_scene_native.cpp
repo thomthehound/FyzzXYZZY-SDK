@@ -33,6 +33,14 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_candidate_dispatches() : 0u;
     }
+    static std::size_t pcm_transaction_storage_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->pcm_transaction_storage_capacity() : 0u;
+    }
+    static std::size_t gu_touch_storage_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->gu_touch_storage_capacity() : 0u;
+    }
     static std::size_t island_storage_capacity(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->island_storage_capacity() : 0u;
@@ -1951,6 +1959,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     const auto scratch_capacity=physx_gpu::SourceScDeviceIslandFixture::
         pcm_scratch_capacity(*producer);
     require(scratch_capacity>0u,"GPU PCM did not allocate working storage");
+    const auto transaction_capacity=physx_gpu::SourceScDeviceIslandFixture::
+        pcm_transaction_storage_capacity(*producer);
+    require(transaction_capacity>0u,"GPU PCM did not allocate transaction storage");
     const auto island_capacity=physx_gpu::SourceScDeviceIslandFixture::
         island_storage_capacity(*producer);
     require(island_capacity>0u,"Device island did not allocate working storage");
@@ -1969,6 +1980,11 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
                     ?0u:scratch_capacity),
             "Idle PCM scratch did not follow sustained-demand retirement");
+        require(physx_gpu::SourceScDeviceIslandFixture::
+                    pcm_transaction_storage_capacity(*producer)==
+                (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
+                    ?0u:transaction_capacity),
+            "Idle PCM transaction storage did not retire");
         require(physx_gpu::SourceScDeviceIslandFixture::
                     island_storage_capacity(*producer)==
                 (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
@@ -1992,6 +2008,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->commit_gpu_step();
     require(physx_gpu::SourceScDeviceIslandFixture::
                 pcm_scratch_capacity(*producer)>0u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_transaction_storage_capacity(*producer)>0u &&
+            producer->pcm_pair_upload_bytes()==
+                sizeof(physx_gpu::SourcePcmBoxPairNative) &&
             repeated[0].edge==edge && repeated[0].count()>0u &&
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
         "PCM scratch retirement lost the resident contact on reuse");
@@ -2224,6 +2244,46 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     require(physx_gpu::SourceScDeviceIslandFixture::touch(*producer,gu_edge)[0]
                 ==gu_only_extent,
         "Unsubmitted Gu rollback replayed a stale device journal");
+    producer->enqueue_cpu_gu_touch_history(staged_loss);
+    producer->commit_gpu_step();
+    const auto gu_storage=physx_gpu::SourceScDeviceIslandFixture::
+        gu_touch_storage_capacity(*producer);
+    require(gu_storage>0u,"CPU Gu did not allocate touch transaction storage");
+    for(unsigned frame=1u;frame<physx_gpu::FrameWorkingSet::contraction_frames;
+        ++frame) {
+        producer->enqueue_gpu_pcm_box_contacts(
+            no_pcm_pairs,no_pcm_results,gu_edge+1u);
+        producer->commit_gpu_step();
+        require(physx_gpu::SourceScDeviceIslandFixture::
+                    gu_touch_storage_capacity(*producer)==gu_storage,
+            "CPU Gu touch storage retired before sustained inactivity");
+    }
+    producer->enqueue_gpu_pcm_box_contacts(
+        no_pcm_pairs,no_pcm_results,gu_edge+1u);
+    producer->enqueue_cpu_gu_touch_history(gu_only_touch);
+    require(physx_gpu::SourceScDeviceIslandFixture::touch(*producer,gu_edge)[0]
+                ==gu_only_extent,
+            "CPU Gu touch was not submitted before rejection");
+    producer->invalidate_after_rollback();
+    for(unsigned frame=0u;frame<physx_gpu::FrameWorkingSet::contraction_frames;
+        ++frame) {
+        producer->enqueue_gpu_pcm_box_contacts(
+            no_pcm_pairs,no_pcm_results,gu_edge+1u);
+        producer->commit_gpu_step();
+    }
+    require(physx_gpu::SourceScDeviceIslandFixture::
+                gu_touch_storage_capacity(*producer)==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::touch(*producer,gu_edge)[0]==0u,
+        "CPU Gu journal retirement changed committed touch history");
+    producer->enqueue_gpu_pcm_box_contacts(
+        no_pcm_pairs,no_pcm_results,gu_edge+1u);
+    producer->enqueue_cpu_gu_touch_history(gu_only_touch);
+    producer->commit_gpu_step();
+    require(physx_gpu::SourceScDeviceIslandFixture::touch(*producer,gu_edge)[0]
+                ==gu_only_extent,
+            "CPU Gu touch journal failed after reallocation");
+    producer->enqueue_gpu_pcm_box_contacts(
+        no_pcm_pairs,no_pcm_results,gu_edge+1u);
     producer->enqueue_cpu_gu_touch_history(staged_loss);
     producer->commit_gpu_step();
     check(true,true);
