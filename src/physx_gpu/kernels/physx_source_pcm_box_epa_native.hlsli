@@ -128,22 +128,41 @@ groupshared GjkSupportPoint epa_next_support;
 groupshared GjkWitness epa_finished_witness;
 
 bool epaBoxContinuation(GjkBoxPair pair,
-                        GjkSupportPoint simplex[4],uint simplexCount,
-                        uint lane,out GjkWitness witness) {
+                        uint simplexAddress,uint simplexCount,
+                        bool admitted,uint lane,out GjkWitness witness) {
     witness=(GjkWitness)0;
     if(lane==0u) {
         uint vertices=simplexCount,facets=0u;
-        for(uint i=0u;i<simplexCount;++i)epa_vertices[i]=simplex[i];
-        const bool ready=epaInitialize(pair,vertices,facets);
+        const uint countA=pair.kindA==2u?pair.countA:(pair.kindA==1u?1u:8u);
+        const uint countB=pair.kindB==2u?pair.countB:(pair.kindB==1u?1u:8u);
+        bool valid=admitted && simplexCount>0u && simplexCount<=4u;
+        for(uint i=0u;valid && i<simplexCount;++i) {
+            const uint2 features=edgeCaches.Load2(simplexAddress+i*8u);
+            if(features.x>=countA || features.y>=countB) {
+                valid=false;
+                break;
+            }
+            GjkCompactPoint compact;
+            compact.q=float3(0.f,0.f,0.f);
+            compact.ai=features.x;
+            compact.bi=features.y;
+            GjkSupportPoint support=gjkRestoreSupport(pair,compact);
+            support.q=support.a-support.b;
+            epa_vertices[i]=support;
+        }
+        bool ready=false;
+        if(valid)ready=epaInitialize(pair,vertices,facets);
         epa_vertex_count=vertices;
         epa_facet_count=facets;
         epa_finished=ready?0u:1u;
         epa_succeeded=0u;
     }
     GroupMemoryBarrierWithGroupSync();
-    const float epsilon=0.005f*min(
-        min(pair.halfA.x,min(pair.halfA.y,pair.halfA.z)),
-        min(pair.halfB.x,min(pair.halfB.y,pair.halfB.z)));
+    float epsilon=0.f;
+    if(lane==0u)
+        epsilon=0.005f*min(
+            min(pair.halfA.x,min(pair.halfA.y,pair.halfA.z)),
+            min(pair.halfB.x,min(pair.halfB.y,pair.halfB.z)));
     float upperBound=3.402823466e+38f;
     [loop]
     for(uint iteration=0u;iteration<60u && epa_finished==0u;++iteration) {

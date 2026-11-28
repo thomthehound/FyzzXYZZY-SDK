@@ -131,8 +131,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     float distance=asfloat(geometry.Load(ga+12u))+
                    asfloat(geometry.Load(gb+12u));
     GjkWitness contact=(GjkWitness)0;
-    GjkSupportPoint simplex[4];
-    uint simplexCount=0u;
+    GjkSimplex simplex;
 #ifdef FYZZXYZZY_GJK_STAGED_ADVANCE
     const uint cacheBase=p.edgeCacheBias+edge*240u;
     GjkGpuState state;
@@ -198,39 +197,30 @@ void main(uint3 thread : SV_DispatchThreadID) {
                 gjkContact(boxPair,nearest,state.simplex,contact) &&
                 contact.separation<=distance?1u:0u;
     }
-    simplexCount=state.simplex.count;
-    [unroll]
-    for(uint j=0u;j<4u;++j)simplex[j]=(GjkSupportPoint)0;
-    if(outcome==3u) {
-        if(simplexCount>0u)simplex[0]=gjkRestoreSupport(boxPair,state.simplex.point0);
-        if(simplexCount>1u)simplex[1]=gjkRestoreSupport(boxPair,state.simplex.point1);
-        if(simplexCount>2u)simplex[2]=gjkRestoreSupport(boxPair,state.simplex.point2);
-        if(simplexCount>3u)simplex[3]=gjkRestoreSupport(boxPair,state.simplex.point3);
-    }
+    simplex=state.simplex;
 #else
-    const uint outcome=gjkBoxContinuation(
-        boxPair,distance,contact,simplex,simplexCount);
+    const uint outcome=gjkBoxContinuationState(
+        boxPair,distance,contact,simplex);
 #endif
     if(outcome==3u) {
         const uint pending=p.edgeCacheBias+edge*240u;
-        if(simplexCount==0u || simplexCount>4u) {
+        if(simplex.count==0u || simplex.count>4u) {
             results.Store(result+8u,5u);
             publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                 p.transformBias,p.geometryBias,p.edgeCacheBias,
                 p.shapeCapacity,p.edgeCapacity);
             return;
         }
-        // The Sc manager has no live contacts while EPA is pending.
-        // Reuse its four 40-byte witness slots for the four simplex
-        // supports, retaining both local points and exact feature IDs.
-        for(uint j=0u;j<simplexCount;++j) {
-            const uint slot=pending+80u+j*40u;
-            edgeCaches.Store3(slot,asuint(simplex[j].a));
-            edgeCaches.Store3(slot+12u,asuint(simplex[j].b));
-            edgeCaches.Store(slot+24u,simplex[j].ai);
-            edgeCaches.Store(slot+28u,simplex[j].bi);
-        }
-        results.Store(result+24u,simplexCount);
+        // EPA reconstructs the simplex from immutable shape feature IDs.
+        // The inactive contact slots hold only the admitted feature pairs.
+        edgeCaches.Store2(pending+80u,uint2(simplex.point0.ai,simplex.point0.bi));
+        if(simplex.count>1u)
+            edgeCaches.Store2(pending+88u,uint2(simplex.point1.ai,simplex.point1.bi));
+        if(simplex.count>2u)
+            edgeCaches.Store2(pending+96u,uint2(simplex.point2.ai,simplex.point2.bi));
+        if(simplex.count>3u)
+            edgeCaches.Store2(pending+104u,uint2(simplex.point3.ai,simplex.point3.bi));
+        results.Store(result+24u,simplex.count);
         results.Store(result+8u,4u);
         return;
     }
