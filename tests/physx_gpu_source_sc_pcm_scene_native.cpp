@@ -33,6 +33,10 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_candidate_dispatches() : 0u;
     }
+    static std::size_t island_storage_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->island_storage_capacity() : 0u;
+    }
     static std::size_t pcm_scratch_capacity(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->pcm_scratch_capacity() : 0u;
@@ -1932,6 +1936,11 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     // the GPU still runs PCM, but no pair-list HtoD submission is needed.
     std::array<native::GpuPcmBoxResult,1> repeated{};
     producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+    const auto reused_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(reused_graph.errors==0u && reused_graph.connectivity_reused==1u,
+        "Stable device island did not reuse committed connectivity");
     producer->finish_gpu_pcm_box_contacts();
     producer->commit_gpu_step();
     require(producer->pcm_pair_upload_bytes()==0u &&
@@ -1942,6 +1951,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     const auto scratch_capacity=physx_gpu::SourceScDeviceIslandFixture::
         pcm_scratch_capacity(*producer);
     require(scratch_capacity>0u,"GPU PCM did not allocate working storage");
+    const auto island_capacity=physx_gpu::SourceScDeviceIslandFixture::
+        island_storage_capacity(*producer);
+    require(island_capacity>0u,"Device island did not allocate working storage");
     const auto history_address=producer->device_pcm_touch_history();
     const auto history_capacity=producer->device_pcm_touch_capacity();
     const auto touch_before=physx_gpu::SourceScDeviceIslandFixture::
@@ -1957,6 +1969,11 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
                     ?0u:scratch_capacity),
             "Idle PCM scratch did not follow sustained-demand retirement");
+        require(physx_gpu::SourceScDeviceIslandFixture::
+                    island_storage_capacity(*producer)==
+                (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
+                    ?0u:island_capacity),
+            "Idle device island storage did not follow sustained-demand retirement");
     }
     require(producer->device_pcm_touch_history()==history_address &&
             producer->device_pcm_touch_capacity()==history_capacity &&
@@ -1964,6 +1981,13 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 touch_before,
         "PCM scratch retirement changed persistent EdgeIndex history");
     producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+    const auto rebuilt_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(rebuilt_graph.errors==0u && rebuilt_graph.connectivity_reused==0u &&
+            rebuilt_graph.runnable_components==1u &&
+            rebuilt_graph.responding_nodes==1u && rebuilt_graph.admitted_edges==1u,
+        "Retired device island storage failed to rebuild source topology");
     producer->finish_gpu_pcm_box_contacts();
     producer->commit_gpu_step();
     require(physx_gpu::SourceScDeviceIslandFixture::

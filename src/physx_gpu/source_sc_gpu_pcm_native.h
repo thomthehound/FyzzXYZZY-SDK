@@ -174,6 +174,10 @@ public:
             throw std::logic_error(
                 "Source Sc island admission committed before numerical submission");
         island_roots_committed_=island_work_ready_;
+        if(!island_work_ready_) {
+            update_transient(island_work_,island_working_set_,0u);
+            update_island_inputs(0u,0u);
+        }
         if(!pcm_transaction_pending_) {
             island_work_ready_=false;
             island_body_remap_={};
@@ -836,7 +840,7 @@ public:
         for(const auto group:node_flags.subspan(node_count))
             if(group!=invalid && group>=node_count)
                 throw std::invalid_argument("Device Sc wake group ordinal invalid");
-        const bool retain_roots=island_roots_committed_ &&
+        bool retain_roots=island_roots_committed_ &&
             node_count==island_node_count_ && edge_count==island_edge_count_ &&
             sources.contact_managers==island_contact_count_;
         island_roots_committed_=false;
@@ -850,7 +854,10 @@ public:
         island_response_capacity_=response_capacity;
         island_contact_count_=sources.contact_managers;
         island_joint_count_=early?sources.joint_rows:0u;
-        island_work_.allocate(island_layout_.bytes,PX_FL);
+        // Replacement starts a fresh graph; stable layouts retain their
+        // connectivity until sustained lower demand warrants contraction.
+        if(update_transient(island_work_,island_working_set_,island_layout_.bytes))
+            retain_roots=false;
         CudaDeviceAddressMap::Address source_edges=0u,source_nodes=0u;
         last_island_source_direct_bytes_=0u;
         last_island_source_upload_bytes_=0u;
@@ -869,17 +876,9 @@ public:
             if(node_count)source_nodes=source+node_offset;
             last_island_source_direct_bytes_=edge_bytes+node_bytes;
         }else {
-            if(edge_count) {
-                island_edges_.allocate(source_allocation_bytes(
-                    edge_count,sizeof(SourceScDeviceIslandEdge)),PX_FL);
-                source_edges=island_edges_.getDevicePtr();
-            }
-            if(node_count) {
-                island_nodes_.allocate(source_allocation_bytes(
-                    node_count,
-                    node_stride*sizeof(std::uint32_t)),PX_FL);
-                source_nodes=island_nodes_.getDevicePtr();
-            }
+            update_island_inputs(edges.size_bytes(),node_flags.size_bytes());
+            if(edge_count)source_edges=island_edges_.getDevicePtr();
+            if(node_count)source_nodes=island_nodes_.getDevicePtr();
             auto& uploads=stream_.upload_scratch();
             if(edge_count)
                 uploads.push_back({
@@ -1156,24 +1155,40 @@ public:
     std::size_t pcm_scratch_capacity() const noexcept {
         return results_.getSize()+candidates_.getSize()+work_.getSize();
     }
+    std::size_t island_storage_capacity() const noexcept {
+        return island_work_.getSize()+island_edges_.getSize()+
+            island_nodes_.getSize()+island_frame_input_.capacity();
+    }
 private:
+    bool update_transient(physx::PxgCudaBuffer& buffer,
+                          FrameWorkingSet& working_set,std::size_t bytes) {
+        const auto capacity=buffer.getSize();
+        if(!bytes && !capacity)return false;
+        if(working_set.should_contract(bytes,capacity)) {
+            if(bytes)buffer.resizeCopyPrefixAsync(bytes,0u,stream_,PX_FL);
+            else buffer.deallocateDeferred();
+        }else if(bytes>capacity)
+            buffer.allocateCopyPrefixAsync(bytes,0u,stream_,PX_FL);
+        const bool replaced=buffer.getSize()!=capacity;
+        if(replaced)working_set.reset();
+        return replaced;
+    }
+
     void update_pcm_scratch(std::size_t result_bytes,
                             std::size_t candidate_bytes,
                             std::size_t work_bytes) {
-        const auto update=[&](physx::PxgCudaBuffer& buffer,
-                              FrameWorkingSet& working_set,std::size_t bytes) {
-            const auto capacity=buffer.getSize();
-            if(!bytes && !capacity)return;
-            if(working_set.should_contract(bytes,capacity)) {
-                if(bytes)buffer.resizeCopyPrefixAsync(bytes,0u,stream_,PX_FL);
-                else buffer.deallocateDeferred();
-            }else if(bytes>capacity)
-                buffer.allocateCopyPrefixAsync(bytes,0u,stream_,PX_FL);
-            if(buffer.getSize()!=capacity)working_set.reset();
-        };
-        update(results_,result_working_set_,result_bytes);
-        update(candidates_,candidate_working_set_,candidate_bytes);
-        update(work_,continuation_working_set_,work_bytes);
+        update_transient(results_,result_working_set_,result_bytes);
+        update_transient(candidates_,candidate_working_set_,candidate_bytes);
+        update_transient(work_,continuation_working_set_,work_bytes);
+    }
+
+    void update_island_inputs(std::size_t edge_bytes,std::size_t node_bytes) {
+        if(island_frame_input_.direct()) {
+            if(!edge_bytes && !node_bytes)island_frame_input_.observe_idle();
+            return;
+        }
+        update_transient(island_edges_,island_edges_working_set_,edge_bytes);
+        update_transient(island_nodes_,island_nodes_working_set_,node_bytes);
     }
 
     static void validate_host_contact(
@@ -1287,6 +1302,8 @@ private:
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
     physx::PxgCudaBuffer island_edges_,island_nodes_,island_work_;
     SourceFrameInputArenaNative island_frame_input_;
+    FrameWorkingSet island_working_set_,island_edges_working_set_,
+                    island_nodes_working_set_;
     SourceScDeviceIslandLayout island_layout_{};
     std::uint32_t island_node_count_=0u,island_edge_count_=0u,
                   island_contact_count_=0u,island_response_capacity_=0u;
