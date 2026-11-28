@@ -6293,6 +6293,32 @@ void verify_resident_wide_device_response(
     require(cpu.contacts().size()==count+2u+extra_singletons &&
             gpu.contacts().size()==cpu.contacts().size(),
         "Resident wide execution changed contact publication");
+    const auto check_impulses=[&] {
+        const auto reference=cpu.solved_normal_impulses();
+        const auto actual=gpu.solved_normal_impulses();
+        require(reference.size()==actual.size() &&
+                cpu.contacts().size()==gpu.contacts().size(),
+            "Resident wide numerical owners lost normal impulse output");
+        for(std::size_t i=0u;i<cpu.contacts().size();++i) {
+            const auto& c=cpu.contacts()[i];
+            const auto& g=gpu.contacts()[i];
+            require(c.pair==g.pair && c.count==g.count &&
+                    std::size_t(c.contact_offset)+c.count<=reference.size() &&
+                    std::size_t(g.contact_offset)+g.count<=actual.size(),
+                "Resident wide normal impulses lost manager identity");
+            double expected_sum=0.0,actual_sum=0.0;
+            for(std::size_t j=0u;j<c.count;++j) {
+                expected_sum+=reference[c.contact_offset+j];
+                const auto impulse=actual[g.contact_offset+j];
+                require(std::isfinite(impulse) && impulse>=0.0,
+                    "Resident wide numerical owner published an invalid impulse");
+                actual_sum+=impulse;
+            }
+            require(std::abs(expected_sum-actual_sum)<0.06*c.count+1.e-6,
+                "Resident wide numerical owner changed manifold normal impulse");
+        }
+    };
+    check_impulses();
     for(std::size_t i=0u;i<b.size();++i)
         test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
             0.03f,"Resident wide device schedule changed body motion");
@@ -6336,6 +6362,7 @@ void verify_resident_wide_device_response(
             require(next.resident_schedule_reused,
                     "Stable resident endpoints rebuilt their retained schedule");
         reused|=next.resident_schedule_reused;
+        check_impulses();
         for(std::size_t i=0u;i<b.size();++i)
             test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
                 0.03f,"Retained wide schedule changed body motion");

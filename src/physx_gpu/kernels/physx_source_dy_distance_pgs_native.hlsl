@@ -1976,13 +1976,22 @@ bool sourceDySolveDescriptor(uint4 desc,uint errorAddress,bool biased,
 }
 
 void solvePartition(uint begin,uint end,uint lane,uint2 iters,
-                    uint iter,uint endError,bool captureMotion) {
+                    uint iter,uint endError,bool captureMotion,
+                    bool prepareOwner=false) {
     const uint total=iters.x+max(iters.y,1u);
     const bool biased=iter<iters.x;
     const bool finalPass=iter+1u==total;
     const bool friction=!biased || iters.x-iter<=3u;
     for(uint i=begin+lane;i<end;i+=128u) {
         const uint4 desc=sourceDyNumericalDescriptor(i);
+        if(prepareOwner) {
+            SourceDyPreparedJoint unusedJoint;
+            SourceDyPreparedNormal unusedNormal;
+            SourceDyPreparedFriction unusedFriction;
+            prepareConstraint(desc,0u,1u,endError,false,
+                              unusedJoint,unusedNormal,unusedFriction);
+            if(sourceDyTaskLoad(endError)!=0u)return;
+        }
         SourceDySolverPair state;
         if(sourceDySolveDescriptor(desc,endError,biased,friction,finalPass,
                 uint2(invalidBody,invalidBody),(SourceDySolverPair)0,state))
@@ -3289,6 +3298,20 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         // Resident tiles prepare their own rows on the first visit.
         // Preparation reads base motion, not accumulated solver deltas.
         const bool residentPrepare=residentWide && phase==partitionTile && iter==0u;
+        const bool initializedMotion=arena.Load(p.integrationBias+36u)!=0u;
+        const bool independent=fused && devicePartitions &&
+            partitions.y-partitions.x==1u && descriptors.y>descriptors.x;
+        // Conflict-free colors have no cross-lane preparation consumer.
+        const bool exclusivePrepare=independent && initializedMotion;
+        const bool wideOwnerPrepare=residentPrepare && !localRun;
+        if(independent &&
+           arena.Load(p.partitionBias+partitions.x*4u)!=descriptors.y) {
+            if(lane.x==0u) {
+                sourceDyTaskErrorOr(endError,4u);
+                publishTaskError(taskId,4u);
+            }
+            return;
+        }
         if(!fused) {
             if(phase==prepareTile || residentPrepare) {
                 if(preparationError(endError,lane.x)!=0u)return;
@@ -3310,12 +3333,20 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     return;
                 }
             }
-            prepareConstraints(descriptors.x,descriptors.y,lane.x,endError);
-            if(!fused && !residentPrepare)return;
-            AllMemoryBarrierWithGroupSync();
+            if(!exclusivePrepare && !wideOwnerPrepare) {
+                prepareConstraints(descriptors.x,descriptors.y,lane.x,endError);
+                if(!fused && !residentPrepare)return;
+                AllMemoryBarrierWithGroupSync();
+            }
         }
+        if(wideOwnerPrepare) {
+            const bool snapshot=initializedMotion && iter+1u==iters.x;
+            solvePartition(descriptors.x,descriptors.y,lane.x,iters,
+                           iter,endError,snapshot,true);
+            return;
+        }
+        // Cooperative preparation must finish before any lane solves.
         // Other workgroups may report a concurrent task error.
-        // A preparing workgroup must agree before entering the solve.
         uint numericalError=0u;
         if(residentPrepare)
             numericalError=preparationError(endError,lane.x);
@@ -3326,7 +3357,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             return;
         }
 
-        const bool initializedMotion=arena.Load(p.integrationBias+36u)!=0u;
         const bool singleLaneTask=fused &&
             descriptors.y-descriptors.x==1u &&
             partitions.y-partitions.x==1u &&
@@ -3352,22 +3382,12 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             AllMemoryBarrierWithGroupSync();
             serialPartitions=dySingletonPartitions!=0u;
         }
-        const bool independent=fused && devicePartitions &&
-            partitions.y-partitions.x==1u && descriptors.y>descriptors.x;
         const uint ownedTaskLength=fused && devicePartitions &&
             !independent && !serialPartitions && descriptors.y>descriptors.x
             ?arena.Load(p.descriptorBias+descriptors.x*16u+12u)>>18u:0u;
         const bool ownedTask=ownedTaskLength>1u &&
             ownedTaskLength==partitions.y-partitions.x;
         if(independent || ownedTask || (fused && serialPartitions)) {
-            if(independent &&
-               arena.Load(p.partitionBias+partitions.x*4u)!=descriptors.y) {
-                if(lane.x==0u) {
-                    sourceDyTaskErrorOr(endError,4u);
-                    publishTaskError(taskId,4u);
-                }
-                return;
-            }
             // A fixed owner can retain both phases when untouched
             // endpoints already have a zero motion snapshot.
             const uint total=iters.x+max(iters.y,1u);
@@ -3384,12 +3404,19 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                         solveOwnedRun(descriptors.x,ownedTaskLength,1u<<lane.x,
                                       iters,iterations,endError,initializedMotion);
                 } else {
-                    for(uint i=descriptors.x+lane.x;i<descriptors.y;i+=128u)
-                        sourceDySolveExclusive(
-                            sourceDyNumericalDescriptor(i),iters,iterations,
-                            uint2(0u,0u),endError,(SourceDyPreparedJoint)0,
-                            (SourceDyPreparedNormal)0,(SourceDyPreparedFriction)0,
+                    for(uint i=descriptors.x+lane.x;i<descriptors.y;i+=128u) {
+                        const uint4 desc=sourceDyNumericalDescriptor(i);
+                        SourceDyPreparedJoint prepared=(SourceDyPreparedJoint)0;
+                        SourceDyPreparedNormal normal=(SourceDyPreparedNormal)0;
+                        SourceDyPreparedFriction friction=(SourceDyPreparedFriction)0;
+                        if(exclusivePrepare)
+                            prepareConstraint(desc,0u,1u,endError,true,
+                                              prepared,normal,friction);
+                        if(sourceDyTaskLoad(endError)!=0u)break;
+                        sourceDySolveExclusive(desc,iters,iterations,
+                            uint2(0u,0u),endError,prepared,normal,friction,
                             initializedMotion);
+                    }
                 }
                 if(!initializedMotion && pass==0u) {
                     AllMemoryBarrierWithGroupSync();
