@@ -2090,13 +2090,13 @@ void saveMotion(uint index,uint endError) {
 }
 
 struct SourceDyBodyDeltas {
-    float3 linear,angular,motionLinear,motionAngular;
+    float3 velocityLinear,angular,motionLinear,motionAngular;
 };
 
 SourceDyBodyDeltas sourceDyLoadBodyDeltas(uint ordinal) {
     const uint from=p.bodyBias+ordinal*52u;
     SourceDyBodyDeltas deltas;
-    deltas.linear=asfloat(arena.Load3(from));
+    deltas.velocityLinear=asfloat(arena.Load3(from));
     deltas.angular=asfloat(arena.Load3(from+12u));
     deltas.motionLinear=asfloat(arena.Load3(from+24u));
     deltas.motionAngular=asfloat(arena.Load3(from+36u));
@@ -2114,7 +2114,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas) 
         const uint to=p.writebackBias+p.resultBodyOffset+
             ordinal*((inputFlags&64u)!=0u?52u:48u);
         // Standalone Dy returns the caller's original four deltas.
-        arena.Store4(to,asuint(float4(deltas.linear,deltas.angular.x)));
+        arena.Store4(to,asuint(float4(deltas.velocityLinear,deltas.angular.x)));
         arena.Store4(to+16u,asuint(float4(deltas.angular.yz,deltas.motionLinear.xy)));
         arena.Store4(to+32u,asuint(float4(deltas.motionLinear.z,deltas.motionAngular)));
     }
@@ -2167,7 +2167,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas) 
     if(ordinal<p.bodyCount && (inputFlags&8u)!=0u && !freeSource) {
         const uint to=p.writebackBias+p.resultBodyOffset+
             ordinal*((inputFlags&64u)!=0u?52u:48u);
-        finalLinear=baseLinear+deltas.linear;
+        finalLinear=baseLinear+deltas.velocityLinear;
         if(locks&1u)finalLinear.x=0.0f;
         if(locks&2u)finalLinear.y=0.0f;
         if(locks&4u)finalLinear.z=0.0f;
@@ -2596,21 +2596,21 @@ void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
                                SourceDySolverPair state,SourceDySolverPair biasedState) {
     SourceDyBodyDeltas deltas;
     if(ordinal==desc.z && state.mb>0.0f) {
-        deltas.linear=state.vb;
+        deltas.velocityLinear=state.vb;
         deltas.angular=state.ab;
         deltas.motionLinear=biasedState.vb;
         deltas.motionAngular=biasedState.ab;
     }else if(ordinal==desc.y && state.ma>0.0f) {
-        deltas.linear=state.va;
+        deltas.velocityLinear=state.va;
         deltas.angular=state.aa;
         deltas.motionLinear=biasedState.va;
         deltas.motionAngular=biasedState.aa;
     }else {
         // An untouched ordinal has identical biased and final deltas.
         const uint from=p.bodyBias+ordinal*52u;
-        deltas.linear=asfloat(arena.Load3(from));
+        deltas.velocityLinear=asfloat(arena.Load3(from));
         deltas.angular=asfloat(arena.Load3(from+12u));
-        deltas.motionLinear=deltas.linear;
+        deltas.motionLinear=deltas.velocityLinear;
         deltas.motionAngular=deltas.angular;
     }
     integrateBodyState(ordinal,false,deltas);
