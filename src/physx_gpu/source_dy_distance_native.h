@@ -132,6 +132,8 @@ struct SourceDyLaunchStats {
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t numerical_arena_padding_bytes=0u;
+    std::size_t friction_history_bytes=0u,friction_history_capacity=0u;
+    std::size_t friction_history_copy_bytes=0u;
     std::size_t host_result_capacity=0u;
     std::size_t device_partition_indirect_dispatches=0u;
     std::size_t resident_fused_workgroups=0u;
@@ -209,6 +211,7 @@ public:
         std::optional<compute::ShaderBinary> contact_endpoints_shader=std::nullopt)
         : context_(context),addresses_(addresses),stream_(stream),
           arena_(allocator,physx::PxsHeapStats::eSOLVER),
+          friction_history_(allocator,physx::PxsHeapStats::eSOLVER),
           actor_locals_(allocator,physx::PxsHeapStats::eSOLVER),
           joint_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_sources_(allocator,physx::PxsHeapStats::eSOLVER),
@@ -224,9 +227,9 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc pipeline{};
         pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=9u;
+        pipeline.storage_buffer_binding_count=10u;
         pipeline.storage_buffer_views.assign(
-            9u,compute::StorageBufferViewKind::RawReadWrite);
+            10u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
 #if defined(FYZZXYZZY_PROFILE_GPU)
@@ -235,9 +238,9 @@ public:
         if(convex_shader) {
             try {
                 pipeline.shader=std::move(*convex_shader);
-                pipeline.storage_buffer_binding_count=10u;
+                pipeline.storage_buffer_binding_count=11u;
                 pipeline.storage_buffer_views.assign(
-                    10u,compute::StorageBufferViewKind::RawReadWrite);
+                    11u,compute::StorageBufferViewKind::RawReadWrite);
                 convex_pipeline_=context_.create_compute_pipeline(pipeline);
 #if defined(FYZZXYZZY_PROFILE_GPU)
                 context_.set_pipeline_profile_label(convex_pipeline_,"dy.convex");
@@ -281,6 +284,7 @@ public:
             context_.retire_buffer(partition_dispatch_buffer_);
         if(input_upload_buffer_)context_.retire_buffer(input_upload_buffer_);
         arena_.deallocate();
+        friction_history_.deallocate();
         actor_locals_.deallocate();
         joint_sources_.deallocate();
         retained_sources_.deallocate();
@@ -1885,23 +1889,22 @@ public:
                 (device_admission
                     ?ordinal_bytes+task_bytes:0u):0u;
         std::array<std::size_t,count> offsets{};
-        // The original Dy heap retains an EdgeIndex-keyed Sc anchor
-        // prefix. Solver output follows it and remains the sole readback;
-        // transient input and output locations may grow independently.
+        // Solver output precedes transient inputs and device working rows.
+        // EdgeIndex-keyed anchor history occupies its own resident allocation.
         // Internal raw-buffer tables need only 16-byte alignment.
         constexpr std::size_t table_alignment=16u;
         const auto align_table=[](std::size_t bytes) {
             return (bytes+table_alignment-1u)&~(table_alignment-1u);
         };
-        const std::size_t upload_begin=history_bytes+align_table(output_bytes);
-        std::size_t padding_bytes=upload_begin-history_bytes-output_bytes;
+        const std::size_t upload_begin=align_table(output_bytes);
+        std::size_t padding_bytes=upload_begin-output_bytes;
         std::size_t total=upload_begin;
         std::size_t color_alias_offset=0u;
         for(const auto i:order) {
             if((i==14u || i==15u || i==17u) && !bytes[i])continue;
             if(packed_only && (i==2u || i==3u))continue;
             if(i==1u && compact_joint_rows && !bytes[i])continue;
-            const auto prefix=i==12u?2u*sizeof(std::uint32_t):0u;
+            const auto prefix=i==12u?3u*sizeof(std::uint32_t):0u;
             const auto view_bytes=std::max<std::size_t>(bytes[i],4u)+prefix;
             if(total>std::numeric_limits<std::uint32_t>::max()-table_alignment ||
                view_bytes>std::numeric_limits<std::uint32_t>::max()-total)
@@ -2206,18 +2209,27 @@ public:
             for(std::size_t i=0;i<bodies.size();++i)
                 write_input(offsets[12]+mass_offset+i*4u,
                             &bodies[i].inverse_mass,sizeof(float));
-        // Preserve the EdgeIndex history prefix when replacing the
-        // transient numerical working set.
-        const auto live_history=friction_history_live_slots_*64u;
+        // Transient replacement retires the previous block without copying.
         if(arena_working_set_.should_contract(total,arena_.getSize())) {
-            arena_.resizeCopyPrefixAsync(total,live_history,stream_,PX_FL);
+            arena_.resizeCopyPrefixAsync(total,0u,stream_,PX_FL);
             arena_working_set_.reset();
         }else {
             const auto previous_capacity=arena_.getSize();
-            arena_.allocateCopyPrefixAsync(total,live_history,stream_,PX_FL);
+            arena_.allocateCopyPrefixAsync(total,0u,stream_,PX_FL);
             if(arena_.getSize()!=previous_capacity)arena_working_set_.reset();
         }
         last_schedule_.numerical_arena_capacity=arena_.getSize();
+        last_schedule_.friction_history_bytes=next_history_capacity_*64u;
+        if(history_bytes>max_view_)
+            throw std::overflow_error("Dy friction history exceeds device view");
+        const auto old_history_capacity=friction_history_.getSize();
+        if(history_bytes)
+            friction_history_.allocateCopyPrefixAsync(history_bytes+127u,
+                friction_history_live_slots_*64u,stream_,PX_FL);
+        last_schedule_.friction_history_capacity=friction_history_.getSize();
+        last_schedule_.friction_history_copy_bytes=
+            old_history_capacity!=friction_history_.getSize()
+                ?friction_history_live_slots_*64u:0u;
         friction_history_capacity_=next_history_capacity_;
         if(next_joint_capacity>joint_source_capacity_) {
             joint_sources_.allocateCopyPrefixAsync(
@@ -2272,7 +2284,7 @@ public:
             params[i<6u?6u+i:17u+i-6u]=narrow(elements[i]);
         params[30]=narrow(elements[11]);
         for(std::size_t i=0;i<5u;++i)
-            params[22u+i]=narrow(history_bytes+result_offsets[i]);
+            params[22u+i]=narrow(result_offsets[i]);
         if(convex_vertex_count && !convex_pipeline_)
             throw std::logic_error(
                 "Cooked convex Dy integration requires the hull-capable solver shader");
@@ -2422,6 +2434,12 @@ public:
                 convex_vertex_count?9u:8u,compute::BufferAccess::Read,
                 dummy_bias,max_view_));
         }
+        std::uint32_t history_bias=0u;
+        const std::uint32_t history_slot=convex_vertex_count?10u:9u;
+        dispatch.buffers.push_back(source_native_view(
+            addresses_,history_bytes?friction_history_.getDevicePtr():address,
+            history_bytes?history_bytes:total,alignment_,history_slot,
+            compute::BufferAccess::ReadWrite,history_bias,max_view_));
         for(auto& record:packed_integration_) {
             if(record.actor_local_offset!=invalid) {
                 const auto offset=std::size_t(actor_local_bias)+
@@ -2456,10 +2474,10 @@ public:
         const auto joint_table=offsets[12]+joint_table_begin;
         const auto joint_table_bias=compact_joint_rows
             ?narrow(std::size_t(params[28])+joint_table):0u;
-        const std::array<std::uint32_t,2> joint_header{
-            joint_source_bias,joint_table_bias};
-        write_input(offsets[12]-sizeof(joint_header),
-                    joint_header.data(),sizeof(joint_header));
+        const std::array<std::uint32_t,3> source_header{
+            history_bias,joint_source_bias,joint_table_bias};
+        write_input(offsets[12]-sizeof(source_header),
+                    source_header.data(),sizeof(source_header));
         if(compact_joint_rows)
             std::memset(input_map.data+joint_table-upload_begin,0xff,
                         logical_joint_rows*sizeof(std::uint32_t));
@@ -2696,8 +2714,8 @@ public:
             const bool reads_ordinals=snapshots || (integrates && !free);
             const bool task_access=!free && phase!=Launch::InitializeBodies;
             const bool task_writes=task_access && phase!=Launch::PublishErrors;
-            arena_region(offsets[12]-2u*sizeof(std::uint32_t),
-                2u*sizeof(std::uint32_t)+(initializes || prepares || integrates
+            arena_region(offsets[12]-3u*sizeof(std::uint32_t),
+                3u*sizeof(std::uint32_t)+(initializes || prepares || integrates
                     ?bytes[12]:integration_header_bytes),A::Read);
             if(colors && compact_joint_rows && !prepares)
                 arena_region(offsets[12]+joint_table_begin,
@@ -2776,8 +2794,8 @@ public:
             }
             if(prepares) {
                 table(13u,A::Read);
-                if(pcm_pair_count)
-                    arena_region(0u,next_history_capacity_*64u,A::ReadWrite);
+                if(pcm_pair_count && history_bytes)
+                    region(history_slot,0u,next_history_capacity_*64u,A::ReadWrite);
             }
             if(initializes)table(16u,
                 prepares || integrates?A::ReadWrite:A::Write);
@@ -2790,28 +2808,28 @@ public:
             // Solver impulse and integration results occupy disjoint
             // streams. Free flight never accesses numerical solver rows.
             if(solves)
-                arena_region(history_bytes+result_offsets[2],
+                arena_region(result_offsets[2],
                     result_offsets[5]-result_offsets[2],A::ReadWrite);
             else {
                 if(admits_extents)
-                    arena_region(history_bytes+result_offsets[2],
+                    arena_region(result_offsets[2],
                         result_offsets[3]-result_offsets[2],A::Write);
                 if(admits_extents || (prepares && pcm_pair_count))
-                    arena_region(history_bytes+result_offsets[4],
+                    arena_region(result_offsets[4],
                         result_offsets[5]-result_offsets[4],A::ReadWrite);
             }
             if(integrates) {
                 if(!free || source_indexed_integration)
-                    arena_region(history_bytes+result_offsets[0],
+                    arena_region(result_offsets[0],
                         result_offsets[1]-result_offsets[0],A::Write);
-                arena_region(history_bytes+result_offsets[5],
+                arena_region(result_offsets[5],
                     elements[12]*output_strides[5],A::Write);
                 if(free)
-                    arena_region(history_bytes+free_velocity_offset,
+                    arena_region(free_velocity_offset,
                         free_velocity_bytes+free_sleep_bytes,A::Write);
             }
             if(publishes && !device_admission)
-                arena_region(history_bytes+result_offsets[1],
+                arena_region(result_offsets[1],
                     task_capacity*sizeof(std::uint32_t),A::Write);
 
             if((admits_extents || prepares || solves) && pcm_pair_count)
@@ -3004,7 +3022,7 @@ public:
                 const auto stage_bytes=static_cast<std::size_t>(
                     resident_stage_words*sizeof(std::uint32_t));
                 build_region(0u,offsets[17]+bytes[17]-stage_bytes,stage_bytes,A::Read);
-                build_region(0u,history_bytes+output_bytes-8u,8u,A::Write);
+                build_region(0u,output_bytes-8u,8u,A::Write);
             }else
                 build_region(0u,offsets[5],bytes[5],A::ReadWrite);
             auto arguments=params;
@@ -3020,7 +3038,7 @@ public:
                 arguments[18]=wide_bounds.stages;
                 arguments[19]=narrow(task_capacity);
                 arguments[21]=narrow(descriptor_capacity);
-                arguments[24]=narrow(history_bytes+output_bytes-8u);
+                arguments[24]=narrow(output_bytes-8u);
             }
             build.share_resources();
             for(std::size_t first=0u;first<reservations;first+=max_groups) {
@@ -3077,7 +3095,7 @@ public:
             ?integration.size():free_bodies;
         launch(Launch::FreeBodies,{0u,(free_scan_count+127u)/128u},
                narrow(integration.size()));
-        const auto mapped=addresses_.resolve(address+history_bytes,output_bytes);
+        const auto mapped=addresses_.resolve(address,output_bytes);
         compute::BufferId device_meta_buffer=0u,device_task_buffer=0u,
                           device_ordinal_buffer=0u;
         std::size_t device_meta_offset=0u,device_task_source=0u,
@@ -4302,7 +4320,7 @@ private:
     compute::Context& context_;
     CudaDeviceAddressMap& addresses_;
     SourceSapDmaNative& stream_;
-    physx::PxgCudaBuffer arena_;
+    physx::PxgCudaBuffer arena_,friction_history_;
     physx::PxgCudaBuffer actor_locals_;
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;

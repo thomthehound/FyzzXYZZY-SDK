@@ -201,7 +201,9 @@ These are implementation milestones, not hardware-performance acceptance.
     retain conservative capacity without a host observation. Exclusive
     single-anchor tangents retain their Jacobians, coefficients and impulses
     locally; source anchor slots map to independently sized physical rows.
-    Multi-anchor and coupled patches retain physical backing.
+    Multi-anchor and coupled patches retain physical backing. Persistent
+    EdgeIndex anchor history grows independently of transient numerical
+    storage; transient growth and contraction preserve no history bytes.
 - [ ] Audit shader work and binding granularity. Keep pair- or group-local
   intermediates in registers/shared memory where practical; reduce
   redundant dispatch, compaction, scan and publication work.

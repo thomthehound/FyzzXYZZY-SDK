@@ -47,6 +47,10 @@ RWByteAddressBuffer jointSources : register(u8,space0);
 [[vk::binding(9,0)]]
 #endif
 RWByteAddressBuffer retainedSources : register(u9,space0);
+#ifdef __spirv__
+[[vk::binding(10,0)]]
+#endif
+RWByteAddressBuffer frictionHistory : register(u10,space0);
 #else
 #ifdef __spirv__
 [[vk::binding(6,0)]]
@@ -60,6 +64,10 @@ RWByteAddressBuffer jointSources : register(u7,space0);
 [[vk::binding(8,0)]]
 #endif
 RWByteAddressBuffer retainedSources : register(u8,space0);
+#ifdef __spirv__
+[[vk::binding(9,0)]]
+#endif
+RWByteAddressBuffer frictionHistory : register(u9,space0);
 #endif
 
 struct Parameters {
@@ -80,6 +88,9 @@ struct Parameters {
 ConstantBuffer<Parameters> p : register(b0,space0);
 #endif
 static const uint invalidBody = 0xffffffffu;
+uint sourceDyHistoryAddress(uint edge) {
+    return arena.Load(p.integrationBias-12u)+edge*64u;
+}
 uint sourceDyJointTable() {
     return arena.Load(p.integrationBias-4u);
 }

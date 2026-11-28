@@ -8710,6 +8710,44 @@ void verify_exclusive_resident_normals(
             require(expected>0.001f && std::fabs(expected-force)<0.05f,
                 "Exclusive resident normal lost source force publication");
         }
+        // Free bodies expand transient integration without creating
+        // new EdgeIndex anchor history.
+        if(count==1u) {
+            for(std::size_t i=0u;i<64u;++i) {
+                const Vec3 position{32.f+4.f*float(i),20.f,0.f};
+                const auto ca=cpu.add_dynamic_sphere(0.25f,position,1.f);
+                const auto ga=gpu.add_dynamic_sphere(0.25f,position,1.f);
+                RigidBodyDynamics dynamics{};
+                dynamics.gravity_enabled=false;
+                cpu.set_dynamics(ca,dynamics);
+                gpu.set_dynamics(ga,dynamics);
+            }
+            cpu.step(1.f/120.f);
+            gpu.step(1.f/120.f);
+            const auto grown=producer->dy_launch_stats();
+            require(schedule.friction_history_bytes!=0u &&
+                    grown.numerical_arena_capacity>schedule.numerical_arena_capacity &&
+                    grown.friction_history_bytes==schedule.friction_history_bytes &&
+                    grown.friction_history_capacity==schedule.friction_history_capacity &&
+                    grown.friction_history_copy_bytes==0u &&
+                    cpu.contacts().size()==1u && gpu.contacts().size()==1u,
+                "Transient Dy growth replaced resident anchor history");
+            test::compound_compare_state(gpu.body_state(actual[0]),
+                cpu.body_state(reference[0]),0.03f,
+                "Transient Dy growth changed resident contact motion");
+            const auto c=cpu.solved_friction_patches();
+            const auto g=gpu.solved_friction_patches();
+            require(c.size()==1u && g.size()==1u &&
+                    c[0].anchor_count==g[0].anchor_count &&
+                    c[0].broken==g[0].broken,
+                "Transient Dy growth changed resident friction publication");
+            for(std::size_t i=0u;i<c[0].anchor_count;++i) {
+                const auto x=c[0].anchor_impulses[i],y=g[0].anchor_impulses[i];
+                require(std::fabs(x.x-y.x)<0.05f && std::fabs(x.y-y.y)<0.05f &&
+                        std::fabs(x.z-y.z)<0.05f,
+                    "Transient Dy growth lost retained tangent impulse");
+            }
+        }
     }
 }
 
