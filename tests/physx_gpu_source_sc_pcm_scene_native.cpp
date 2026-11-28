@@ -8883,6 +8883,32 @@ void verify_scene_normal_only_multi_patch(
                 had_compatible_friction_history(gpu) &&
             std::isfinite(gpu.contacts()[0].points[0].separation),
         "Incompatible retained PCM material forced an early normal transfer");
+
+    require(producer->dy_launch_stats().retained_friction_source_capacity>0u,
+        "Retained friction candidates did not allocate source storage");
+    gpu.set_position(b[1],{0.f,20.f,0.f});
+    gpu.set_velocity(b[1],{0.f,0.f,0.f});
+    gpu.step(seconds);
+    require(gpu.contacts().empty(),
+        "Separated PCM fixture retained a physical contact");
+    for(unsigned frame=0u;
+        frame<physx_gpu::FrameWorkingSet::contraction_frames;++frame)
+        gpu.step(seconds);
+    require(gpu.contacts().empty() &&
+            producer->dy_launch_stats().retained_friction_source_capacity==0u,
+        "Empty Dy frames retained transient friction candidate storage");
+
+    gpu.set_position(b[1],{0.f,0.48f,0.f});
+    gpu.set_velocity(b[1],{0.f,0.f,0.f});
+    gpu.step(seconds);
+    require(gpu.contacts().size()==1u,
+        "Dy failed to restore the separated PCM contact");
+    native::GpuPcmFrictionAnchorFixture::seed_multiple_friction_patches(
+        gpu,{b[0],b[1]});
+    gpu.step(seconds);
+    require(gpu.contacts().size()==1u &&
+            producer->dy_launch_stats().retained_friction_source_capacity>0u,
+        "Dy failed to reuse friction candidates after idle retirement");
 }
 
 void verify_zero_touch_gpu_pcm_transfer(

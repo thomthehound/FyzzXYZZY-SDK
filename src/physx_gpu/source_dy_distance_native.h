@@ -134,6 +134,7 @@ struct SourceDyLaunchStats {
     std::size_t numerical_arena_padding_bytes=0u;
     std::size_t friction_history_bytes=0u,friction_history_capacity=0u;
     std::size_t friction_history_copy_bytes=0u;
+    std::size_t retained_friction_source_capacity=0u;
     std::size_t host_result_capacity=0u;
     std::size_t device_partition_indirect_dispatches=0u;
     std::size_t resident_fused_workgroups=0u;
@@ -328,22 +329,7 @@ public:
             throw std::logic_error(
                 "Dy retained friction source overlaps a numerical epoch");
         if(candidates.empty())return;
-        const auto bytes=source_allocation_bytes(
-            candidates.size(),sizeof(native::GpuDyRetainedFrictionCandidate));
-        if(bytes>max_view_ ||
-           bytes>std::numeric_limits<std::uint32_t>::max())
-            throw std::out_of_range("Retained friction source exceeds device view");
-        if(retained_frame_input_.direct())
-            retained_source_address_=retained_frame_input_.write(
-                candidates.data(),bytes);
-        else {
-            retained_sources_.allocate(bytes,PX_FL);
-            retained_source_address_=retained_sources_.getDevicePtr();
-            auto& uploads=stream_.upload_scratch();
-            uploads.push_back({
-                retained_source_address_,candidates.data(),bytes});
-            stream_.queue_uploads(uploads);
-        }
+        upload_retained_friction_sources(candidates);
         prewitness_retained_source_data_=candidates.data();
         prewitness_retained_source_count_=candidates.size();
     }
@@ -857,8 +843,7 @@ public:
            (std::numeric_limits<std::uint32_t>::max()-127u)/64u)
             throw std::overflow_error(
                 "Source GPU friction history exceeds address space");
-        const std::size_t history_bytes=(
-            next_history_capacity_*64u+127u)&~std::size_t(127u);
+        const std::size_t history_bytes=next_history_capacity_*64u;
         std::size_t next_joint_capacity=joint_source_capacity_;
         for(const auto& joint:joint_inputs) {
             if(joint.source_slot==0xffffffffu)
@@ -1219,24 +1204,11 @@ public:
         const std::size_t retained_bytes=selected_retained*stride;
         const std::size_t retained_source_count=early_retained
             ?prewitness_retained_source_count_:packed_retained_candidates_.size();
-        if(retained_source_count && !early_retained) {
-            const auto bytes=source_allocation_bytes(retained_source_count,stride);
-            if(bytes>max_view_ || bytes>std::numeric_limits<std::uint32_t>::max())
-                throw std::out_of_range("Retained friction source exceeds device view");
-            if(retained_frame_input_.direct())
-                retained_source_address_=retained_frame_input_.write(
-                    packed_retained_candidates_.data(),bytes);
-            else {
-                retained_sources_.allocate(bytes,PX_FL);
-                retained_source_address_=retained_sources_.getDevicePtr();
-                auto& uploads=stream_.upload_scratch();
-                uploads.push_back({
-                    retained_source_address_,
-                    packed_retained_candidates_.data(),bytes});
-                stream_.queue_uploads(uploads);
-            }
-        }
+        if(!early_retained)
+            upload_retained_friction_sources(packed_retained_candidates_);
         const bool direct=retained_frame_input_.direct();
+        last_schedule_.retained_friction_source_capacity=direct
+            ?retained_frame_input_.capacity():retained_sources_.getSize();
         last_schedule_.retained_friction_source_bytes=retained_bytes;
         last_schedule_.prewitness_retained_friction_upload_bytes=
             early_retained && !direct?prewitness_retained_source_count_*stride:0u;
@@ -4317,6 +4289,43 @@ private:
         last_schedule_.tile_bytes=tiles_.size()*sizeof(WorkTile);
     }
 
+    void upload_retained_friction_sources(
+            std::span<const native::GpuDyRetainedFrictionCandidate> candidates) {
+        if(candidates.empty()) {
+            if(retained_frame_input_.direct())
+                retained_frame_input_.observe_idle();
+            else if(retained_sources_.getSize() &&
+                    retained_sources_working_set_.should_contract(
+                        0u,retained_sources_.getSize())) {
+                retained_sources_.deallocateDeferred();
+                retained_sources_working_set_.reset();
+            }
+            return;
+        }
+        const auto bytes=source_allocation_bytes(
+            candidates.size(),sizeof(native::GpuDyRetainedFrictionCandidate));
+        if(bytes>max_view_ ||
+           bytes>std::numeric_limits<std::uint32_t>::max()-127u)
+            throw std::out_of_range("Retained friction source exceeds device view");
+        if(retained_frame_input_.direct()) {
+            retained_source_address_=retained_frame_input_.write(
+                candidates.data(),bytes);
+            return;
+        }
+        const auto required=bytes+127u;
+        const auto previous_capacity=retained_sources_.getSize();
+        if(retained_sources_working_set_.should_contract(required,previous_capacity))
+            retained_sources_.resizeCopyPrefixAsync(required,0u,stream_,PX_FL);
+        else
+            retained_sources_.allocateCopyPrefixAsync(required,0u,stream_,PX_FL);
+        if(retained_sources_.getSize()!=previous_capacity)
+            retained_sources_working_set_.reset();
+        retained_source_address_=retained_sources_.getDevicePtr();
+        auto& uploads=stream_.upload_scratch();
+        uploads.push_back({retained_source_address_,candidates.data(),bytes});
+        stream_.queue_uploads(uploads);
+    }
+
     compute::Context& context_;
     CudaDeviceAddressMap& addresses_;
     SourceSapDmaNative& stream_;
@@ -4333,6 +4342,7 @@ private:
     compute::BufferId input_upload_buffer_=0u;
     std::size_t input_upload_capacity_=0u,input_upload_initialized_=0u;
     FrameWorkingSet input_working_set_,arena_working_set_,result_working_set_;
+    FrameWorkingSet retained_sources_working_set_;
     std::unique_ptr<std::uint8_t[]> host_;
     std::size_t host_result_capacity_=0u;
     std::vector<std::uint32_t> admitted_body_ordinals_;

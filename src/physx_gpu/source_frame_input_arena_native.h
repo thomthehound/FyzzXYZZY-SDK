@@ -95,6 +95,10 @@ public:
         return address_;
     }
 
+    void observe_idle() {
+        if(capacity_ && working_set_.should_contract(0u,capacity_))close();
+    }
+
     void close() {
         if(!buffer_)return;
         stream_.retire_root(buffer_);
