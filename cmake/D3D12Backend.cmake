@@ -622,6 +622,84 @@ if(FYZZXYZZY_BUILD_D3D12)
       set(FYZZXYZZY_SOURCE_DY_${_dy_kind_upper}_DXIL "${_dy_manifest_path}")
       add_custom_target(fyzzxyzzy_source_dy_${_dy_kind}_shader_d3d12 DEPENDS ${_dy_outputs})
     endforeach()
+    add_test(NAME fyzzxyzzy_source_pcm_box_candidates_d3d12_release
+      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_box_candidates_d3d12>
+        "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_DXIL_COMPACT}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_DXIL}" "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_DXIL}")
+    set_tests_properties(fyzzxyzzy_source_pcm_box_candidates_d3d12_release
+      PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=0" TIMEOUT 120)
+
+    # Verify the second GPU worklist tracks only post-GJK EPA admissions.
+    add_test(NAME fyzzxyzzy_source_pcm_epa_worklist_d3d12
+      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_box_candidates_d3d12>
+        "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_DXIL_COMPACT}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_DXIL}")
+    set_tests_properties(fyzzxyzzy_source_pcm_epa_worklist_d3d12
+      PROPERTIES
+      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=0;FYZZXYZZY_PCM_EPA_WORKLIST_ONLY=1"
+      TIMEOUT 60)
+
+    # Compare the full PCM fixture with the debug layer enabled but
+    # without instruction-level GPU instrumentation. The GPU-validated
+    # fixture below remains unchanged.
+    add_test(NAME fyzzxyzzy_source_pcm_box_candidates_d3d12_debug_layer
+      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_box_candidates_d3d12>
+        "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_DXIL_COMPACT}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_EPA_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_DXIL}" "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_DXIL}")
+    set_tests_properties(fyzzxyzzy_source_pcm_box_candidates_d3d12_debug_layer
+      PROPERTIES
+      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=0"
+      TIMEOUT 120)
+    # Validate production GJK stages independently of contact admission.
+    add_executable(fyzzxyzzy_source_pcm_gjk_stage_d3d12
+      tests/physx_gpu_source_pcm_gjk_stage_native.cpp)
+    target_include_directories(fyzzxyzzy_source_pcm_gjk_stage_d3d12 PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(fyzzxyzzy_source_pcm_gjk_stage_d3d12 PRIVATE cxx_std_23)
+    target_link_libraries(fyzzxyzzy_source_pcm_gjk_stage_d3d12 PRIVATE
+      FyzzXYZZY::ComputeD3D12 fyzzxyzzy_source_gpu_primitives_d3d12)
+    add_dependencies(fyzzxyzzy_source_pcm_gjk_stage_d3d12
+      fyzzxyzzy_source_pcm_gjk_shader_d3d12
+      fyzzxyzzy_source_pcm_gjk_primitive_shader_d3d12)
+    add_test(NAME fyzzxyzzy_source_pcm_gjk_reduction_baseline_d3d12
+      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_gjk_stage_d3d12>
+        "${FYZZXYZZY_SOURCE_PCM_GJK_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" reduction)
+    set_tests_properties(fyzzxyzzy_source_pcm_gjk_reduction_baseline_d3d12
+      PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=0"
+      TIMEOUT 45)
+    add_test(NAME fyzzxyzzy_source_pcm_gjk_primitive_gpu_validation_d3d12
+      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_gjk_stage_d3d12>
+        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" reduction)
+    set_tests_properties(fyzzxyzzy_source_pcm_gjk_primitive_gpu_validation_d3d12
+      PROPERTIES
+      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=1"
+      TIMEOUT 150)
+    foreach(_stage IN ITEMS advance reduction)
+      add_test(NAME fyzzxyzzy_source_pcm_gjk_${_stage}_gpu_validation_d3d12
+        COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_gjk_stage_d3d12>
+          "${FYZZXYZZY_SOURCE_PCM_GJK_DXIL}"
+          "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" ${_stage})
+      set_tests_properties(fyzzxyzzy_source_pcm_gjk_${_stage}_gpu_validation_d3d12
+        PROPERTIES
+        ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=1"
+        TIMEOUT 150)
+    endforeach()
     set(FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL
       "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_contact_history_native.dxil")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL}"
