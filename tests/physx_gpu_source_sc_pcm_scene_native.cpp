@@ -33,6 +33,10 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_candidate_dispatches() : 0u;
     }
+    static std::size_t pcm_scratch_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->pcm_scratch_capacity() : 0u;
+    }
     static std::size_t pcm_pair_upload_spans(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_pair_upload_spans() : 0u;
@@ -1935,6 +1939,39 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             repeated[0].count()>0u &&
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
             "Stable Sc PCM manager unexpectedly re-uploaded source pair input");
+    const auto scratch_capacity=physx_gpu::SourceScDeviceIslandFixture::
+        pcm_scratch_capacity(*producer);
+    require(scratch_capacity>0u,"GPU PCM did not allocate working storage");
+    const auto history_address=producer->device_pcm_touch_history();
+    const auto history_capacity=producer->device_pcm_touch_capacity();
+    const auto touch_before=physx_gpu::SourceScDeviceIslandFixture::
+        touch(*producer,edge);
+    for(unsigned frame=0u;frame<physx_gpu::FrameWorkingSet::contraction_frames;
+        ++frame) {
+        producer->enqueue_gpu_pcm_box_contacts(
+            std::span<const native::GpuPcmBoxPair>{},
+            std::span<native::GpuPcmBoxResult>{});
+        producer->commit_gpu_step();
+        require(physx_gpu::SourceScDeviceIslandFixture::
+                    pcm_scratch_capacity(*producer)==
+                (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
+                    ?0u:scratch_capacity),
+            "Idle PCM scratch did not follow sustained-demand retirement");
+    }
+    require(producer->device_pcm_touch_history()==history_address &&
+            producer->device_pcm_touch_capacity()==history_capacity &&
+            physx_gpu::SourceScDeviceIslandFixture::touch(*producer,edge)==
+                touch_before,
+        "PCM scratch retirement changed persistent EdgeIndex history");
+    producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
+    require(physx_gpu::SourceScDeviceIslandFixture::
+                pcm_scratch_capacity(*producer)>0u &&
+            repeated[0].edge==edge && repeated[0].count()>0u &&
+            repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
+        "PCM scratch retirement lost the resident contact on reuse");
+
     // A corrupted resident transform must invalidate the actual GPU PCM
     // producer, even if the pair's cached contact would otherwise vanish.
     const float original_x=physx_gpu::SourceScDeviceIslandFixture::

@@ -11,6 +11,7 @@
 #include "physx_gpu/source_sc_contact_history_native.h"
 #include "physx_gpu/source_sc_device_islands_native.h"
 #include "physx_gpu/source_frame_input_arena_native.h"
+#include "physx_gpu/frame_working_set.h"
 #include "physx_port/gpucommon/PxgCudaBuffer.h"
 
 #include <algorithm>
@@ -224,6 +225,7 @@ public:
             largest_edge=std::max(largest_edge,requests[i].edge);
         }
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
+        update_pcm_scratch(0u,0u,0u);
         const auto edge_capacity=std::max(
             largest_edge+1u,minimum_edge_capacity);
         const auto bytes=source_allocation_bytes(
@@ -322,6 +324,7 @@ public:
         last_remap_dispatches_=0u;
         FYZZ_PROFILE_COUNTER("pcm.gjk_staged",staged_gjk_?1u:0u);
         if(requests.empty()) {
+            update_pcm_scratch(0u,0u,0u);
             rebuild_required_=false;
             if(minimum_edge_capacity) {
                 // CPU Gu can own the current contact epoch without a PCM
@@ -447,15 +450,16 @@ public:
             pairs_.allocate(requested_pair_bytes,PX_FL);
             full_upload |= requested_pair_bytes>previous_pair_capacity ||
                            pairs_.getDevicePtr()!=previous_pair_address;
-            if(has_device_witnesses)
-                results_.allocate(source_allocation_bytes(pair_count,32u),PX_FL);
         }
         // Plane-only PCM frames need no candidate storage; retain the
         // source stages' nonzero view contract without 16 unused slots
         // per plane pair.
         const auto candidate_capacity=std::max(candidate_count,1u);
-        if(has_device_witnesses)
-            candidates_.allocate(source_allocation_bytes(candidate_capacity,40u),PX_FL);
+        update_pcm_scratch(
+            has_device_witnesses?source_allocation_bytes(pair_count,32u):0u,
+            has_device_witnesses?source_allocation_bytes(candidate_capacity,40u):0u,
+            needs_continuation?source_allocation_bytes(
+                std::size_t(pair_count)+1u,4u):0u);
         // Only previously published EdgeIndex records belong to the
         // persistent Gu manifold. Capacity slack and the alignment pad
         // are not historical source contacts. Preserve the high-watermark
@@ -467,9 +471,6 @@ public:
         if(pair_count) {
             journal_.allocate(source_allocation_bytes(pair_count,240u),PX_FL);
         }
-        if(needs_continuation)
-            work_.allocate(source_allocation_bytes(
-                std::size_t(pair_count)+1u,4u),PX_FL);
         if(pair_count) {
             dense_contacts_.allocate(source_allocation_bytes(
                 pair_count,sizeof(SourcePcmGpuContactStreamNative)+
@@ -1152,7 +1153,29 @@ public:
     std::size_t last_remap_dispatches() const noexcept {
         return last_remap_dispatches_;
     }
+    std::size_t pcm_scratch_capacity() const noexcept {
+        return results_.getSize()+candidates_.getSize()+work_.getSize();
+    }
 private:
+    void update_pcm_scratch(std::size_t result_bytes,
+                            std::size_t candidate_bytes,
+                            std::size_t work_bytes) {
+        const auto update=[&](physx::PxgCudaBuffer& buffer,
+                              FrameWorkingSet& working_set,std::size_t bytes) {
+            const auto capacity=buffer.getSize();
+            if(!bytes && !capacity)return;
+            if(working_set.should_contract(bytes,capacity)) {
+                if(bytes)buffer.resizeCopyPrefixAsync(bytes,0u,stream_,PX_FL);
+                else buffer.deallocateDeferred();
+            }else if(bytes>capacity)
+                buffer.allocateCopyPrefixAsync(bytes,0u,stream_,PX_FL);
+            if(buffer.getSize()!=capacity)working_set.reset();
+        };
+        update(results_,result_working_set_,result_bytes);
+        update(candidates_,candidate_working_set_,candidate_bytes);
+        update(work_,continuation_working_set_,work_bytes);
+    }
+
     static void validate_host_contact(
             const native::GpuPcmBoxPair& request,
             const native::GpuPcmBoxResult& result) {
@@ -1259,6 +1282,8 @@ private:
     SourceScDeviceIslandsNativeStage island_stage_;
     physx::PxgCudaBuffer pairs_,results_,candidates_,edges_,previous_edges_,
                          work_,dense_contacts_,journal_;
+    FrameWorkingSet result_working_set_,candidate_working_set_,
+                    continuation_working_set_;
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
     physx::PxgCudaBuffer island_edges_,island_nodes_,island_work_;
     SourceFrameInputArenaNative island_frame_input_;
