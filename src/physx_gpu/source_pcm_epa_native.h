@@ -29,7 +29,8 @@ public:
         : context_(context),face_geometry_(face_geometry),
           direct_gjk_(direct_gjk),
           compact_staged_gjk_(compact_staged_gjk),
-          step_parameters_(staged_push_constants || compact_staged_gjk_) {
+          step_parameters_(staged_push_constants || compact_staged_gjk_),
+          producer_admission_(direct_gjk_ && !step_parameters_) {
         if(compact_staged_gjk_ && (!direct_gjk_ || !step_parameters_))
             throw std::invalid_argument(
                 "Compacted staged GJK requires the explicit source pass");
@@ -42,12 +43,12 @@ public:
         max_view_=device.max_storage_buffer_range;
         compute::ComputePipelineDesc desc{};
         desc.shader=std::move(shader);
-        desc.storage_buffer_binding_count=face_geometry_?9u:8u;
+        desc.storage_buffer_binding_count=(face_geometry_ || producer_admission_)?9u:8u;
         desc.storage_buffer_views.assign(
             desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=face_geometry_?72u:
-            (step_parameters_?60u:56u);
+            ((step_parameters_ || producer_admission_)?60u:56u);
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,face_geometry_?"pcm.face_contacts":
@@ -98,7 +99,9 @@ public:
             :direct_gjk_?(std::uint64_t(pair_count)+31u)/32u
                         :std::uint64_t(pair_count);
         if(!shape_capacity || !candidate_capacity || !edge_capacity ||
-           group_count>context_.device_info().max_workgroup_count[0])
+           group_count>context_.device_info().max_workgroup_count[0] ||
+           (producer_admission_ &&
+            pair_count>context_.device_info().max_workgroup_count[0]))
             throw std::out_of_range(
                 "Source GPU PCM dispatch exceeds device capacity");
         std::array<std::uint32_t,18> params{
@@ -114,7 +117,7 @@ public:
                 alignment_,slot,access,
                 slot==6u?params[10]:
                     (slot==7u?params[11]:
-                     (slot==8u?params[13]:params[slot+1u])),
+                     (slot==8u?params[producer_admission_?14u:13u]:params[slot+1u])),
                 max_view_);
         };
         compute::DispatchCommand dispatch{};
@@ -133,7 +136,8 @@ public:
                  4u,compute::BufferAccess::ReadWrite),
             view(work,source_allocation_bytes(
                      std::size_t(pair_count)+compact_staged_gjk_,4u),
-                 5u,compute::BufferAccess::Read),
+                 5u,producer_admission_?compute::BufferAccess::Write:
+                                        compute::BufferAccess::Read),
             view(output,source_allocation_bytes(1u,
                      compact_header_pair_count
                          ? (std::size_t(compact_header_pair_count)-first_pair)*84u+
@@ -152,6 +156,15 @@ public:
                         ?convex_surface_bytes
                         :source_allocation_bytes(shape_capacity,32u),
                      8u,compute::BufferAccess::Read));
+        if(producer_admission_) {
+            const auto arguments=view(dispatch_args,12u,8u,
+                                      compute::BufferAccess::ReadWrite);
+            for(const auto& binding:dispatch.buffers)
+                if(binding.buffer==arguments.buffer)
+                    throw std::invalid_argument(
+                        "Source PCM indirect arguments alias Sc data");
+            dispatch.buffers.push_back(arguments);
+        }
         if(face_geometry_ || (direct_gjk_ && !compact_staged_gjk_)) {
             // Non-staged GuGJK and convex face contacts use the dense
             // source pair extent; the other stages consume GPU worklists.
@@ -180,7 +193,7 @@ public:
             params[header_index]=static_cast<std::uint32_t>(offset);
         }else params[header_index]=0xffffffffu;
         const auto params_bytes=face_geometry_?18u*sizeof(std::uint32_t):
-            (step_parameters_?15u:14u)*sizeof(std::uint32_t);
+            ((step_parameters_ || producer_admission_)?15u:14u)*sizeof(std::uint32_t);
         dispatch.push_constants.resize(params_bytes);
         std::memcpy(dispatch.push_constants.data(),params.data(),params_bytes);
         commands.emplace_back(std::move(dispatch));
@@ -221,6 +234,7 @@ private:
     bool direct_gjk_=false;
     bool compact_staged_gjk_=false;
     bool step_parameters_=false;
+    bool producer_admission_=false;
     compute::PipelineId pipeline_=0;
     std::size_t alignment_=0;
     std::uint64_t max_view_=0;

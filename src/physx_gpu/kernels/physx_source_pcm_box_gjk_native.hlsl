@@ -35,6 +35,12 @@ RWByteAddressBuffer streamContacts : register(u6,space0);
 [[vk::binding(7,0)]]
 #endif
 RWByteAddressBuffer hullVertices : register(u7,space0);
+#ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
+#ifdef __spirv__
+[[vk::binding(8,0)]]
+#endif
+RWByteAddressBuffer dispatchArgs : register(u8,space0);
+#endif
 struct Parameters {
     uint pairCount;
     uint transformBias;
@@ -53,6 +59,9 @@ struct Parameters {
     uint gjkPass;
 #endif
     uint headerBias;
+#ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
+    uint argsBias;
+#endif
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -222,6 +231,11 @@ void main(uint3 thread : SV_DispatchThreadID) {
             edgeCaches.Store2(pending+104u,uint2(simplex.point3.ai,simplex.point3.bi));
         results.Store(result+24u,simplex.count);
         results.Store(result+8u,4u);
+#ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
+        uint destination;
+        dispatchArgs.InterlockedAdd(p.argsBias,1u,destination);
+        work.Store(p.workBias+destination*4u,i);
+#endif
         return;
     }
     const bool admitted=outcome==1u;

@@ -547,8 +547,7 @@ public:
                     defer_points?pair_count:0u);
             };
             if(staged_gjk_) {
-                // Direct Vulkan GJK scans source pair status in one pass;
-                // only D3D12's staged continuation consumes this list.
+                // Staged GJK consumes a compact, immutable input list.
                 sparse_stage_.append(stream_,addresses_,
                     results_.getDevicePtr(),work_.getDevicePtr(),
                     indirect_address_,pair_count);
@@ -562,10 +561,10 @@ public:
                 }
                 append_gjk(advance,32u);
                 append_gjk(*gjk_publish_stage_,32u);
+                epa_pending_stage_.append(stream_,addresses_,
+                    results_.getDevicePtr(),work_.getDevicePtr(),
+                    indirect_address_,pair_count);
             }else append_gjk(gjk_stage_,0u);
-            epa_pending_stage_.append(stream_,addresses_,
-                results_.getDevicePtr(),work_.getDevicePtr(),
-                indirect_address_,pair_count);
             epa_stage_.append(stream_,addresses_,
                 transforms_.getDevicePtr(),geometry_.getDevicePtr(),
                 pairs_.getDevicePtr(),results_.getDevicePtr(),

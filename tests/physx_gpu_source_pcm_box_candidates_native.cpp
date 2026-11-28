@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -258,10 +259,11 @@ void verify(Context& context,const char* transform_shader,
 #endif
     SourcePcmEpaNativeStage gjk(
         context,shader(gjk_shader),false,true,false,staged_gjk);
-    SourcePcmEpaNativeStage gjk_reduce(
-        context,shader(gjk_reduce_shader),false,true,false,staged_gjk);
-    SourcePcmEpaNativeStage gjk_publish(
-        context,shader(gjk_publish_shader),false,true,true,staged_gjk);
+    std::optional<SourcePcmEpaNativeStage> gjk_reduce,gjk_publish;
+    if(staged_gjk) {
+        gjk_reduce.emplace(context,shader(gjk_reduce_shader),false,true,false,true);
+        gjk_publish.emplace(context,shader(gjk_publish_shader),false,true,true,true);
+    }
     SourcePcmEpaNativeStage epa(context,shader(epa_shader));
     const auto append_gjk_stage=[&](SourceSapDmaNative& stream,
                                     const SourcePcmEpaNativeStage& stage,
@@ -277,10 +279,10 @@ void verify(Context& context,const char* transform_shader,
         if(staged_gjk) {
             for(std::uint32_t pass=0u;pass<32u;++pass) {
                 append_gjk_stage(stream,gjk,pass);
-                append_gjk_stage(stream,gjk_reduce,pass);
+                append_gjk_stage(stream,*gjk_reduce,pass);
             }
             append_gjk_stage(stream,gjk,32u);
-            append_gjk_stage(stream,gjk_publish,32u);
+            append_gjk_stage(stream,*gjk_publish,32u);
         }else append_gjk_stage(stream,gjk,0u);
     };
     std::clog<<"PCM fixture: pipelines initialized\n"<<std::flush;
@@ -440,6 +442,7 @@ void verify(Context& context,const char* transform_shader,
              <<work[0]<<"\n"<<std::flush;
 
     {
+        if(!staged_gjk)seed_compaction();
         SourceSapDmaNative stream(context,addresses);
         append_gjk(stream);
         stream.wait_at_fetch();
@@ -460,7 +463,7 @@ void verify(Context& context,const char* transform_shader,
              <<"\n"<<std::flush;
     const auto expected_epa_count=std::count_if(results.begin(),results.end(),
         [](const auto& entry){return entry.status==4u;});
-    {
+    if(staged_gjk) {
         SourceSapDmaNative stream(context,addresses);
         epa_pending.append(stream,addresses,result_data,work_data,
                            args_data,static_cast<std::uint32_t>(pairs.size()));
@@ -470,6 +473,14 @@ void verify(Context& context,const char* transform_shader,
     require(indirect[0]==expected_epa_count &&
             indirect[1]==1u && indirect[2]==1u,
             "Post-GJK GPU EPA worklist retained stale admissions");
+    context.download(root,work_offset,work.data(),work.size()*4u);
+    std::vector<bool> epa_seen(pairs.size());
+    for(std::size_t k=0u;k<indirect[0];++k) {
+        const auto i=work[k];
+        require(i<pairs.size() && results[i].status==4u && !epa_seen[i],
+                "GPU EPA worklist lost unique penetration admission");
+        epa_seen[i]=true;
+    }
     std::clog<<"PCM fixture: post-GJK EPA worklist count="
              <<indirect[0]<<"\n"<<std::flush;
     if(std::getenv("FYZZXYZZY_PCM_EPA_WORKLIST_ONLY")) {
@@ -853,11 +864,13 @@ void verify(Context& context,const char* transform_shader,
     {
         seed_compaction();
         SourceSapDmaNative stream(context,addresses);
-        sparse.append(stream,addresses,result_data,work_data,args_data,
-                      static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            sparse.append(stream,addresses,result_data,work_data,args_data,
+                          static_cast<std::uint32_t>(pairs.size()));
         append_gjk(stream);
-        epa_pending.append(stream,addresses,result_data,work_data,
-                           args_data,static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            epa_pending.append(stream,addresses,result_data,work_data,
+                               args_data,static_cast<std::uint32_t>(pairs.size()));
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
@@ -977,11 +990,13 @@ void verify(Context& context,const char* transform_shader,
     {
         seed_compaction();
         SourceSapDmaNative stream(context,addresses);
-        sparse.append(stream,addresses,result_data,work_data,args_data,
-                      static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            sparse.append(stream,addresses,result_data,work_data,args_data,
+                          static_cast<std::uint32_t>(pairs.size()));
         append_gjk(stream);
-        epa_pending.append(stream,addresses,result_data,work_data,
-                           args_data,static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            epa_pending.append(stream,addresses,result_data,work_data,
+                               args_data,static_cast<std::uint32_t>(pairs.size()));
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
