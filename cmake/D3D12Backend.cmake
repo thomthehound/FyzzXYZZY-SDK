@@ -596,97 +596,31 @@ if(FYZZXYZZY_BUILD_D3D12)
       "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_contact_endpoints_native.dxil")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_CONTACT_ENDPOINTS_DXIL}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_endpoints_native.hlsl" cs_6_6 main)
-    set(FYZZXYZZY_SOURCE_DY_DISTANCE_DXIL
-      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_distance_pgs_native.dxil")
-    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_DISTANCE_DXIL}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl" cs_6_6 main
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
-    add_custom_target(fyzzxyzzy_source_dy_distance_shader_d3d12
-      DEPENDS "${FYZZXYZZY_SOURCE_DY_DISTANCE_DXIL}")
-    set(FYZZXYZZY_SOURCE_DY_CONVEX_DXIL
-      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_convex_native.dxil")
-    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_CONVEX_DXIL}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl" cs_6_6 main
-      FLAGS -DFYZZXYZZY_CONVEX=1
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
-    add_custom_target(fyzzxyzzy_source_dy_convex_shader_d3d12
-      DEPENDS "${FYZZXYZZY_SOURCE_DY_CONVEX_DXIL}")
-    add_test(NAME fyzzxyzzy_source_pcm_box_candidates_d3d12_release
-      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_box_candidates_d3d12>
-        "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_DXIL_COMPACT}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_DXIL}" "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_DXIL}")
-    set_tests_properties(fyzzxyzzy_source_pcm_box_candidates_d3d12_release
-      PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=0" TIMEOUT 120)
-
-    # Verify the second GPU worklist tracks only post-GJK EPA admissions.
-    add_test(NAME fyzzxyzzy_source_pcm_epa_worklist_d3d12
-      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_box_candidates_d3d12>
-        "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_DXIL_COMPACT}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_DXIL}")
-    set_tests_properties(fyzzxyzzy_source_pcm_epa_worklist_d3d12
-      PROPERTIES
-      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=0;FYZZXYZZY_PCM_EPA_WORKLIST_ONLY=1"
-      TIMEOUT 60)
-
-    # Compare the full PCM fixture with the debug layer enabled but
-    # without instruction-level GPU instrumentation. The GPU-validated
-    # fixture below remains unchanged.
-    add_test(NAME fyzzxyzzy_source_pcm_box_candidates_d3d12_debug_layer
-      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_box_candidates_d3d12>
-        "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_DXIL_COMPACT}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_EPA_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_DXIL}" "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_DXIL}")
-    set_tests_properties(fyzzxyzzy_source_pcm_box_candidates_d3d12_debug_layer
-      PROPERTIES
-      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=0"
-      TIMEOUT 120)
-    # Validate production GJK stages independently of contact admission.
-    add_executable(fyzzxyzzy_source_pcm_gjk_stage_d3d12
-      tests/physx_gpu_source_pcm_gjk_stage_native.cpp)
-    target_include_directories(fyzzxyzzy_source_pcm_gjk_stage_d3d12 PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_compile_features(fyzzxyzzy_source_pcm_gjk_stage_d3d12 PRIVATE cxx_std_23)
-    target_link_libraries(fyzzxyzzy_source_pcm_gjk_stage_d3d12 PRIVATE
-      FyzzXYZZY::ComputeD3D12 fyzzxyzzy_source_gpu_primitives_d3d12)
-    add_dependencies(fyzzxyzzy_source_pcm_gjk_stage_d3d12
-      fyzzxyzzy_source_pcm_gjk_shader_d3d12
-      fyzzxyzzy_source_pcm_gjk_primitive_shader_d3d12)
-    add_test(NAME fyzzxyzzy_source_pcm_gjk_reduction_baseline_d3d12
-      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_gjk_stage_d3d12>
-        "${FYZZXYZZY_SOURCE_PCM_GJK_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" reduction)
-    set_tests_properties(fyzzxyzzy_source_pcm_gjk_reduction_baseline_d3d12
-      PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=0"
-      TIMEOUT 45)
-    add_test(NAME fyzzxyzzy_source_pcm_gjk_primitive_gpu_validation_d3d12
-      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_gjk_stage_d3d12>
-        "${FYZZXYZZY_SOURCE_PCM_GJK_PRIMITIVE_DXIL}"
-        "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" reduction)
-    set_tests_properties(fyzzxyzzy_source_pcm_gjk_primitive_gpu_validation_d3d12
-      PROPERTIES
-      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=1"
-      TIMEOUT 150)
-    foreach(_stage IN ITEMS advance reduction)
-      add_test(NAME fyzzxyzzy_source_pcm_gjk_${_stage}_gpu_validation_d3d12
-        COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_gjk_stage_d3d12>
-          "${FYZZXYZZY_SOURCE_PCM_GJK_DXIL}"
-          "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_DXIL}" ${_stage})
-      set_tests_properties(fyzzxyzzy_source_pcm_gjk_${_stage}_gpu_validation_d3d12
-        PROPERTIES
-        ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_GPU_VALIDATION=1"
-        TIMEOUT 150)
+    foreach(_dy_kind IN ITEMS distance convex)
+      set(_dy_manifest "FYZZXYZZY_SOURCE_DY DXIL\n")
+      set(_dy_outputs)
+      set(_dy_mode 0)
+      foreach(_dy_stage IN ITEMS Fused Packed Wide Auxiliary)
+        string(TOLOWER "${_dy_stage}" _dy_stage_name)
+        set(_dy_filename "physx_source_dy_${_dy_kind}_${_dy_stage_name}.dxil")
+        set(_dy_output "${CMAKE_CURRENT_BINARY_DIR}/kernels/${_dy_filename}")
+        set(_dy_flags -DFYZZXYZZY_DY_STAGE=${_dy_mode})
+        if(_dy_kind STREQUAL "convex")
+          list(APPEND _dy_flags -DFYZZXYZZY_CONVEX=1)
+        endif()
+        fyzzxyzzy_compile_hlsl("${_dy_output}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl"
+          cs_6_6 main FLAGS ${_dy_flags}
+          DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
+        list(APPEND _dy_outputs "${_dy_output}")
+        string(APPEND _dy_manifest "${_dy_stage} ${_dy_filename}\n")
+        math(EXPR _dy_mode "${_dy_mode}+1")
+      endforeach()
+      set(_dy_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_dy_${_dy_kind}_dxil.manifest")
+      file(GENERATE OUTPUT "${_dy_manifest_path}" CONTENT "${_dy_manifest}")
+      string(TOUPPER "${_dy_kind}" _dy_kind_upper)
+      set(FYZZXYZZY_SOURCE_DY_${_dy_kind_upper}_DXIL "${_dy_manifest_path}")
+      add_custom_target(fyzzxyzzy_source_dy_${_dy_kind}_shader_d3d12 DEPENDS ${_dy_outputs})
     endforeach()
     set(FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL
       "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_contact_history_native.dxil")

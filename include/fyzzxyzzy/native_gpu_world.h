@@ -102,13 +102,22 @@ NativeGpuPcmShaders load_native_gpu_pcm_shaders(
 NativeGpuSapShaders load_native_gpu_sap_shaders(
     compute::Backend backend,const std::filesystem::path& manifest);
 
+// Dy execution modes share numerical code and compile only their reachable work.
+enum class NativeGpuDyStage : std::size_t {
+    Fused,Packed,Wide,Auxiliary,Count
+};
+using NativeGpuDyShaders = std::array<
+    compute::ShaderBinary,static_cast<std::size_t>(NativeGpuDyStage::Count)>;
+NativeGpuDyShaders load_native_gpu_dy_shaders(
+    compute::Backend backend,const std::filesystem::path& manifest);
+
 // Compiled pipeline stages share one GPU Context, source heap and queue.
 struct NativeGpuPipelineShaders {
     NativeGpuSapShaders sap{};
     std::optional<NativeGpuAggregateShaders> aggregates;
     std::optional<NativeGpuPcmShaders> pcm;
-    std::optional<compute::ShaderBinary> dy;
-    std::optional<compute::ShaderBinary> convex_dy;
+    std::optional<NativeGpuDyShaders> dy;
+    std::optional<NativeGpuDyShaders> convex_dy;
 };
 
 World create_native_gpu_world(
@@ -137,22 +146,22 @@ World create_native_gpu_world(
 // friction PGS on the GPU. Native Scene remains the integration owner.
 World create_native_gpu_world(
     compute::Backend backend,NativeGpuSapShaders sap,
-    compute::ShaderBinary dy_distance,
+    NativeGpuDyShaders dy_distance,
     WorldOptions options={ExecutionMode::NativePortableGpu});
 
 // Explicit coupled source SAP, GPU PCM and GPU Dy. The GPU narrowphase
 // and solver share one Context, stream and original Sc contact managers.
 World create_native_gpu_world(
     compute::Backend backend,NativeGpuSapShaders sap,
-    NativeGpuPcmShaders pcm,compute::ShaderBinary dy_distance,
+    NativeGpuPcmShaders pcm,NativeGpuDyShaders dy_distance,
     WorldOptions options={ExecutionMode::NativePortableGpu});
 
 // Convex shapes use a dedicated GPU Dy integration kernel; primitive-only
 // scenes continue executing the original five-buffer solver.
 World create_native_gpu_world(
     compute::Backend backend,NativeGpuSapShaders sap,
-    NativeGpuPcmShaders pcm,compute::ShaderBinary dy_distance,
-    compute::ShaderBinary convex_dy_distance,
+    NativeGpuPcmShaders pcm,NativeGpuDyShaders dy_distance,
+    NativeGpuDyShaders convex_dy_distance,
     WorldOptions options={ExecutionMode::NativePortableGpu});
 
 // Explicit source aggregate shader contract: all original aggregate

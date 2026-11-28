@@ -3044,11 +3044,24 @@ uint preparationError(uint errorAddress,uint lane) {
     return dyPreparationError;
 }
 
+#ifndef FYZZXYZZY_DY_STAGE
+#error Dy execution stage must be selected at compilation
+#endif
+
+static const bool dyFused=FYZZXYZZY_DY_STAGE==0;
+static const bool dyWide=FYZZXYZZY_DY_STAGE==2;
+static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
+
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
-    uint phase=p.launchControl&15u;
+#if FYZZXYZZY_DY_STAGE == 1
+    const uint within=group.x*128u+lane.x;
+    const uint count=(p.launchControl&0x0ffffff0u)>>4u;
+    if(within<count)sourceDySolvePackedTask(p.launchBegin+within,false);
+#else
+    uint phase=dyFused?fusedTask:p.launchControl&15u;
     uint index=p.launchBegin+group.x;
-    const bool terminal=phase==publishAndFreeBodies;
+    const bool terminal=dyAuxiliary && phase==publishAndFreeBodies;
     if(terminal) {
         const uint tasks=arena.Load(p.integrationBias+24u);
         const uint errorGroups=tasks/128u+uint((tasks&127u)!=0u);
@@ -3060,7 +3073,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     }
     const bool residentWide=phase!=freeBodyTile &&
         (p.launchControl&0x0c000000u)==0x0c000000u;
-    if(phase==buildPartitionTiles) {
+    if(dyAuxiliary && phase==buildPartitionTiles) {
         if(residentWide)
             sourceDyBuildResidentTiles(p.launchBegin+group.x,lane.x);
         else
@@ -3110,11 +3123,11 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 scIslandWork.Load(sourceHeader+20u);
         }
     }
-    if(phase==fusedTask && admittedTasks!=0xffffffffu)
+    if(dyFused && admittedTasks!=0xffffffffu)
         index+=group.y*admittedDispatchX;
     // All lane-owned task launches enter the same numerical routine.
     uint4 residentFusedTile=uint4(0u,0u,0u,0u);
-    if(phase==fusedTask && devicePartitions) {
+    if(dyFused && devicePartitions) {
         bool packed=false,eligible=false;
         uint task=0u;
         if(residentWide) {
@@ -3124,12 +3137,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 task=residentFusedTile.y+lane.x;
                 eligible=task<residentFusedTile.z && sourceDyResidentPackedTask(task);
             }
-        }else if(!precolored && (p.launchControl&0x10000000u)!=0u) {
-            packed=true;
-            const uint within=group.x*128u+lane.x;
-            const uint count=(p.launchControl&0x0ffffff0u)>>4u;
-            task=p.launchBegin+within;
-            eligible=within<count;
         }else if(!precolored && admittedTasks!=0xffffffffu &&
                  admittedTasks>1u && admittedDispatch<admittedTasks) {
             packed=true;
@@ -3142,7 +3149,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             return;
         }
     }
-    if(phase==initializeBodiesTile) {
+    if(dyAuxiliary && phase==initializeBodiesTile) {
         // Device Sc has already selected the responding body ordinals.
         // Joint graphs retain their nonresponding kinematic row inputs.
         const uint item=index*128u+lane.x;
@@ -3160,8 +3167,8 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         }
         return;
     }
-    const bool freeBody=phase==freeBodyTile;
-    const bool fused=phase==fusedTask;
+    const bool freeBody=dyAuxiliary && phase==freeBodyTile;
+    const bool fused=dyFused;
     uint taskId=0u,endError=0u;
     uint2 bodies;
     [branch]
@@ -3173,7 +3180,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         // Color groups consume [0, taskCount). Additional groups in that
         // SAME dispatch initialize distinct body blocks in parallel.
         // No solver reads body state until the next ordered dispatch.
-        if(phase==colorTile && index>=schedule.z) {
+        if(dyAuxiliary && phase==colorTile && index>=schedule.z) {
             const uint ordinal=(index-schedule.z)*128u+lane.x;
             const uint source=arena.Load(p.integrationBias+36u);
             if(source!=0u && ordinal<p.bodyCount) {
@@ -3198,7 +3205,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 AllMemoryBarrierWithGroupSync();
             }
         }
-        if(phase==publishErrors) {
+        if(dyAuxiliary && phase==publishErrors) {
             const uint task=index*128u+lane.x;
             if(task<schedule.z) {
                 const uint address=p.taskBias+task*36u+32u;
@@ -3233,7 +3240,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         const uint t=p.taskBias+tile.x*36u;
         taskId=tile.x;
         endError=t+32u;
-        if(devicePartitions && (phase==colorTile ||
+        if(devicePartitions && ((dyAuxiliary && phase==colorTile) ||
                                 (fused && !precolored))) {
             sourceDyPartitionTask(taskId,schedule.w,endError,lane.x);
             AllMemoryBarrierWithGroupSync();
@@ -3247,7 +3254,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 }
                 return;
             }
-            if(phase==colorTile) {
+            if(dyAuxiliary && phase==colorTile) {
                 // A retained task already owns its exact partition ends,
                 // compact stage list and execution mode, even if another
                 // task requires the global tile pool to be rebuilt.
@@ -3345,6 +3352,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 return;
             }
         }
+#if FYZZXYZZY_DY_STAGE != 3
         if(fused && devicePartitions && (p.launchControl&0x08000000u)!=0u &&
            sourceDyPackedTaskShape(sourceDyTaskLoad4(t),bodies)) {
             const uint4 desc=sourceDyNumericalDescriptor(descriptors.x);
@@ -3356,7 +3364,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         }
         // Resident tiles prepare their own rows on the first visit.
         // Preparation reads base motion, not accumulated solver deltas.
-        const bool residentPrepare=residentWide && phase==partitionTile && iter==0u;
+        const bool residentPrepare=dyWide && residentWide && phase==partitionTile && iter==0u;
         const bool initializedMotion=arena.Load(p.integrationBias+36u)!=0u;
         const bool independent=fused && devicePartitions &&
             partitions.y-partitions.x==1u && descriptors.y>descriptors.x;
@@ -3579,6 +3587,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             }
             if(!fused)return;
         }
+#endif
     }
     if(fused) {
         AllMemoryBarrierWithGroupSync();
@@ -3588,7 +3597,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             return;
         }
     }
-    if(fused || phase==integrationTile || freeBody) {
+    if(fused || (dyAuxiliary && (phase==integrationTile || freeBody))) {
         for(uint i=bodies.x+lane.x;i<bodies.y;i+=128u) {
             uint ordinal=i;
             [branch]
@@ -3625,4 +3634,5 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         AllMemoryBarrierWithGroupSync();
         if(lane.x==0u)publishTaskError(taskId,sourceDyTaskLoad(endError));
     }
+#endif
 }

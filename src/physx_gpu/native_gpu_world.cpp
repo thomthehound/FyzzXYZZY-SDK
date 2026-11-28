@@ -69,6 +69,11 @@ constexpr std::array<std::string_view,
     "PairRetireMark","PairRetirePublish","CopyReports"
 }};
 
+constexpr std::array<std::string_view,
+    static_cast<std::size_t>(NativeGpuDyStage::Count)> dy_stage_names{{
+    "Fused","Packed","Wide","Auxiliary"
+}};
+
 template<std::size_t Count>
 std::array<compute::ShaderBinary,Count> load_source_shader_bundle(
     compute::Backend backend,const std::filesystem::path& manifest_path,
@@ -138,6 +143,12 @@ NativeGpuPcmShaders load_native_gpu_pcm_shaders(
         pcm_stage_names)};
 }
 
+NativeGpuDyShaders load_native_gpu_dy_shaders(
+    compute::Backend backend,const std::filesystem::path& manifest) {
+    return load_source_shader_bundle(
+        backend,manifest,"Dy","FYZZXYZZY_SOURCE_DY",dy_stage_names);
+}
+
 World create_native_gpu_world(
     compute::Backend backend,const std::filesystem::path& manifest,
     WorldOptions options) {
@@ -166,14 +177,12 @@ World create_native_gpu_world(
     check_bundle(stages.sap,"SAP");
     if(stages.aggregates)check_bundle(*stages.aggregates,"aggregate");
     if(stages.pcm)check_bundle(*stages.pcm,"PCM");
-    if(stages.dy &&
-       (stages.dy->format!=format || stages.dy->bytes.empty()))
-        throw std::invalid_argument("Incompatible native GPU Dy shader");
-    if(stages.convex_dy &&
-       (!stages.dy || stages.convex_dy->format!=format ||
-        stages.convex_dy->bytes.empty()))
-        throw std::invalid_argument(
-            "Native GPU convex Dy requires compatible numerical Dy");
+    if(stages.dy)check_bundle(*stages.dy,"Dy");
+    if(stages.convex_dy) {
+        if(!stages.dy)
+            throw std::invalid_argument("Native GPU convex Dy requires numerical Dy");
+        check_bundle(*stages.convex_dy,"convex Dy");
+    }
     const bool numerical_admission=options.gpu_device_island_admission &&
         stages.pcm.has_value() && stages.dy.has_value();
     return World(create_native_gpu_broadphase_backend(
@@ -203,7 +212,7 @@ World create_native_gpu_world(
 
 World create_native_gpu_world(
     compute::Backend backend,NativeGpuSapShaders sap,
-    compute::ShaderBinary dy_distance,WorldOptions options) {
+    NativeGpuDyShaders dy_distance,WorldOptions options) {
     return create_native_gpu_world(
         backend,NativeGpuPipelineShaders{
             .sap=std::move(sap),.dy=std::move(dy_distance)},options);
@@ -211,7 +220,7 @@ World create_native_gpu_world(
 
 World create_native_gpu_world(
     compute::Backend backend,NativeGpuSapShaders sap,
-    NativeGpuPcmShaders pcm,compute::ShaderBinary dy_distance,
+    NativeGpuPcmShaders pcm,NativeGpuDyShaders dy_distance,
     WorldOptions options) {
     return create_native_gpu_world(
         backend,NativeGpuPipelineShaders{
@@ -221,8 +230,8 @@ World create_native_gpu_world(
 
 World create_native_gpu_world(
     compute::Backend backend,NativeGpuSapShaders sap,
-    NativeGpuPcmShaders pcm,compute::ShaderBinary dy_distance,
-    compute::ShaderBinary convex_dy_distance,WorldOptions options) {
+    NativeGpuPcmShaders pcm,NativeGpuDyShaders dy_distance,
+    NativeGpuDyShaders convex_dy_distance,WorldOptions options) {
     return create_native_gpu_world(
         backend,NativeGpuPipelineShaders{
             .sap=std::move(sap),.pcm=std::move(pcm),

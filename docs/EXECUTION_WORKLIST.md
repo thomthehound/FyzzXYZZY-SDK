@@ -212,6 +212,9 @@ These are implementation milestones, not hardware-performance acceptance.
     Multi-anchor and coupled patches retain physical backing. Persistent
     EdgeIndex anchor history grows independently of transient numerical
     storage; transient growth and contraction preserve no history bytes.
+- [x] Compile fused, host-packed, wide numerical and auxiliary Dy execution
+  modes separately. Instantiate only used pipelines; record shader size
+  and construction time during software Vulkan qualification.
 - [ ] Audit shader work and binding granularity. Keep pair- or group-local
   intermediates in registers/shared memory where practical; reduce
   redundant dispatch, compaction, scan and publication work.

@@ -548,20 +548,32 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_contact_endpoints_native.spv")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_CONTACT_ENDPOINTS_SPV}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_endpoints_native.hlsl" cs_6_6 main)
-    set(FYZZXYZZY_SOURCE_DY_DISTANCE_SPV
-      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_distance_pgs_native.spv")
-    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl" cs_6_6 main
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
-    add_custom_target(fyzzxyzzy_source_dy_distance_shader
-      DEPENDS "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}")
-    set(FYZZXYZZY_SOURCE_DY_CONVEX_SPV
-      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_convex_native.spv")
-    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl" cs_6_6 main
-      FLAGS -DFYZZXYZZY_CONVEX=1
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
-    add_custom_target(fyzzxyzzy_source_dy_convex_shader
-      DEPENDS "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}")
+    foreach(_dy_kind IN ITEMS distance convex)
+      set(_dy_manifest "FYZZXYZZY_SOURCE_DY SPIRV\n")
+      set(_dy_outputs)
+      set(_dy_mode 0)
+      foreach(_dy_stage IN ITEMS Fused Packed Wide Auxiliary)
+        string(TOLOWER "${_dy_stage}" _dy_stage_name)
+        set(_dy_filename "physx_source_dy_${_dy_kind}_${_dy_stage_name}.spv")
+        set(_dy_output "${CMAKE_CURRENT_BINARY_DIR}/kernels/${_dy_filename}")
+        set(_dy_flags -DFYZZXYZZY_DY_STAGE=${_dy_mode})
+        if(_dy_kind STREQUAL "convex")
+          list(APPEND _dy_flags -DFYZZXYZZY_CONVEX=1)
+        endif()
+        fyzzxyzzy_compile_hlsl("${_dy_output}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl"
+          cs_6_6 main FLAGS ${_dy_flags}
+          DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
+        list(APPEND _dy_outputs "${_dy_output}")
+        string(APPEND _dy_manifest "${_dy_stage} ${_dy_filename}\n")
+        math(EXPR _dy_mode "${_dy_mode}+1")
+      endforeach()
+      set(_dy_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_dy_${_dy_kind}_spv.manifest")
+      file(GENERATE OUTPUT "${_dy_manifest_path}" CONTENT "${_dy_manifest}")
+      string(TOUPPER "${_dy_kind}" _dy_kind_upper)
+      set(FYZZXYZZY_SOURCE_DY_${_dy_kind_upper}_SPV "${_dy_manifest_path}")
+      add_custom_target(fyzzxyzzy_source_dy_${_dy_kind}_shader DEPENDS ${_dy_outputs})
+    endforeach()
     set(FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV
       "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_contact_history_native.spv")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}"

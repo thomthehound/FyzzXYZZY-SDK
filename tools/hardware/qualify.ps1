@@ -126,8 +126,8 @@ function Get-BackendConfig([string]$Api, [string]$Build) {
     $shaderArguments = @(
         (Join-Path $kernels "fyzzxyzzy_native_sap_$manifestType.manifest"),
         (Join-Path $kernels "fyzzxyzzy_native_pcm_$suffix.manifest"),
-        (Join-Path $kernels "physx_source_dy_distance_pgs_native.$suffix"),
-        (Join-Path $kernels "physx_source_dy_convex_native.$suffix")
+        (Join-Path $kernels "fyzzxyzzy_native_dy_distance_$suffix.manifest"),
+        (Join-Path $kernels "fyzzxyzzy_native_dy_convex_$suffix.manifest")
     )
     $aggregate = Join-Path $kernels "fyzzxyzzy_native_aggregate_$manifestType.manifest"
     foreach ($file in @($shaderArguments) + @($aggregate)) {

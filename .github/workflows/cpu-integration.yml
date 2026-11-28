@@ -420,7 +420,8 @@ jobs:
         env:
           # Software Vulkan qualifies numerical behavior, not JIT optimization.
           GALLIVM_PERF: nopt
-        run: ctest --test-dir build-native --parallel 2 --output-on-failure --no-tests=error --output-junit ctest-results.xml
+          FYZZXYZZY_PIPELINE_METRICS: '1'
+        run: ctest --test-dir build-native --parallel 2 --verbose --output-on-failure --no-tests=error --output-junit ctest-results.xml
       - name: Validate independent SDK outputs and summarize metrics
         if: matrix.suite == 'source'
         shell: bash

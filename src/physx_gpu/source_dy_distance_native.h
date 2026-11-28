@@ -3,6 +3,7 @@
 #pragma once
 
 #include "native/scene.h"
+#include "fyzzxyzzy/native_gpu_world.h"
 #include "physx_gpu/source_native_view.h"
 #include "physx_gpu/source_frame_input_arena_native.h"
 #include "physx_gpu/frame_working_set.h"
@@ -14,6 +15,9 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -208,8 +212,8 @@ class SourceDyDistanceNativeStage final {
 public:
     SourceDyDistanceNativeStage(compute::Context& context,
         CudaDeviceAddressMap& addresses,SourceSapDmaNative& stream,
-        physx::PxgHeapMemoryAllocator& allocator,compute::ShaderBinary shader,
-        std::optional<compute::ShaderBinary> convex_shader=std::nullopt,
+        physx::PxgHeapMemoryAllocator& allocator,NativeGpuDyShaders shaders,
+        std::optional<NativeGpuDyShaders> convex_shaders=std::nullopt,
         std::optional<compute::ShaderBinary> contact_endpoints_shader=std::nullopt)
         : context_(context),addresses_(addresses),stream_(stream),
           arena_(allocator,physx::PxsHeapStats::eSOLVER),
@@ -227,52 +231,28 @@ public:
         alignment_=static_cast<std::size_t>(
             std::max<std::uint64_t>(4u,info.storage_buffer_offset_alignment));
         max_view_=info.max_storage_buffer_range;
-        compute::ComputePipelineDesc pipeline{};
-        pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=10u;
-        pipeline.storage_buffer_views.assign(
-            10u,compute::StorageBufferViewKind::RawReadWrite);
-        pipeline.push_constant_bytes=128u;
-        pipeline_=context_.create_compute_pipeline(pipeline);
-#if defined(FYZZXYZZY_PROFILE_GPU)
-        context_.set_pipeline_profile_label(pipeline_,"dy.distance_pgs");
-#endif
-        if(convex_shader) {
-            try {
-                pipeline.shader=std::move(*convex_shader);
-                pipeline.storage_buffer_binding_count=11u;
-                pipeline.storage_buffer_views.assign(
-                    11u,compute::StorageBufferViewKind::RawReadWrite);
-                convex_pipeline_=context_.create_compute_pipeline(pipeline);
-#if defined(FYZZXYZZY_PROFILE_GPU)
-                context_.set_pipeline_profile_label(convex_pipeline_,"dy.convex");
-#endif
-            }catch(...) {
-                context_.destroy_compute_pipeline(pipeline_);
-                pipeline_=0u;
-                throw;
-            }
-        }
+        shaders_=std::move(shaders);
+        convex_shaders_=std::move(convex_shaders);
+        const auto format=shaders_.front().format;
+        const auto validate=[format](const NativeGpuDyShaders& bundle) {
+            for(const auto& shader:bundle)
+                if(shader.bytes.empty() || shader.format!=format)
+                    throw std::invalid_argument("Incomplete or incompatible Dy execution shader bundle");
+        };
+        validate(shaders_);
+        if(convex_shaders_)validate(*convex_shaders_);
         if(contact_endpoints_shader) {
-            try {
-                compute::ComputePipelineDesc refs{};
-                refs.shader=std::move(*contact_endpoints_shader);
-                refs.storage_buffer_binding_count=2u;
-                refs.storage_buffer_views.assign(
-                    2u,compute::StorageBufferViewKind::RawReadWrite);
-                refs.push_constant_bytes=40u;
-                contact_endpoints_pipeline_=context_.create_compute_pipeline(refs);
+            compute::ComputePipelineDesc refs{};
+            refs.shader=std::move(*contact_endpoints_shader);
+            refs.storage_buffer_binding_count=2u;
+            refs.storage_buffer_views.assign(
+                2u,compute::StorageBufferViewKind::RawReadWrite);
+            refs.push_constant_bytes=40u;
+            contact_endpoints_pipeline_=context_.create_compute_pipeline(refs);
 #if defined(FYZZXYZZY_PROFILE_GPU)
-                context_.set_pipeline_profile_label(
-                    contact_endpoints_pipeline_,"dy.contact_endpoints");
+            context_.set_pipeline_profile_label(
+                contact_endpoints_pipeline_,"dy.contact_endpoints");
 #endif
-            }catch(...) {
-                if(convex_pipeline_)context_.destroy_compute_pipeline(convex_pipeline_);
-                if(pipeline_)context_.destroy_compute_pipeline(pipeline_);
-                convex_pipeline_=0u;
-                pipeline_=0u;
-                throw;
-            }
         }
     }
     SourceDyDistanceNativeStage(const SourceDyDistanceNativeStage&)=delete;
@@ -280,8 +260,10 @@ public:
     ~SourceDyDistanceNativeStage() {
         if(contact_endpoints_pipeline_)
             context_.destroy_compute_pipeline(contact_endpoints_pipeline_);
-        if(convex_pipeline_)context_.destroy_compute_pipeline(convex_pipeline_);
-        if(pipeline_)context_.destroy_compute_pipeline(pipeline_);
+        for(const auto pipeline:pipelines_)
+            if(pipeline)context_.destroy_compute_pipeline(pipeline);
+        for(const auto pipeline:convex_pipelines_)
+            if(pipeline)context_.destroy_compute_pipeline(pipeline);
         if(partition_dispatch_buffer_)
             context_.retire_buffer(partition_dispatch_buffer_);
         if(input_upload_buffer_)context_.retire_buffer(input_upload_buffer_);
@@ -2270,11 +2252,11 @@ public:
         params[30]=narrow(elements[11]);
         for(std::size_t i=0;i<5u;++i)
             params[22u+i]=narrow(result_offsets[i]);
-        if(convex_vertex_count && !convex_pipeline_)
+        if(convex_vertex_count && !convex_shaders_)
             throw std::logic_error(
-                "Cooked convex Dy integration requires the hull-capable solver shader");
+                "Cooked convex Dy integration requires the hull-capable solver shaders");
+        const bool convex=convex_vertex_count!=0u;
         compute::DispatchCommand dispatch{};
-        dispatch.pipeline=convex_vertex_count?convex_pipeline_:pipeline_;
         // All source spans are subranges of this one source heap block.
         // Bind its original allocation once; shader offsets are relative
         // to the native view base, including the required RAW alignment.
@@ -2869,9 +2851,12 @@ public:
             return entry;
         };
         compute::DispatchCommand launch_command{};
-        launch_command.pipeline=dispatch.pipeline;
         const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u) {
             if(!range.count)return;
+            const auto mode=phase==Launch::Fused?NativeGpuDyStage::Fused:
+                (phase==Launch::Prepare || phase==Launch::Partition || phase==Launch::Motion)
+                    ?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
+            launch_command.pipeline=execution_pipeline(mode,convex);
             if(resident_wide)params[23]=resident_mode_bias;
             launch_command.resources=phase_resources(phase,false,
                 resident_wide && phase==Launch::Partition && iteration==0u);
@@ -2945,6 +2930,7 @@ public:
             }
         };
         const auto launch_packed=[&](std::size_t first,std::size_t count) {
+            launch_command.pipeline=execution_pipeline(NativeGpuDyStage::Packed,convex);
             launch_command.resources=phase_resources(Launch::Fused,true);
             launch_command.indirect.reset();
             const auto maximum=std::min<std::size_t>(
@@ -2984,6 +2970,7 @@ public:
         if(partition_dispatch_count_) {
             // Color ends now own the exact cross-workgroup tile ranges.
             auto build=dispatch;
+            build.pipeline=execution_pipeline(NativeGpuDyStage::Auxiliary,convex);
             build.accesses.clear();
             const auto slot=convex_vertex_count?9u:8u;
             build.buffers[slot]={slot,partition_dispatch_buffer_,0u,
@@ -4364,9 +4351,53 @@ private:
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
     SourceFrameInputArenaNative retained_frame_input_;
-    compute::PipelineId pipeline_=0;
+    NativeGpuDyShaders shaders_{};
+    std::optional<NativeGpuDyShaders> convex_shaders_;
+    std::array<compute::PipelineId,static_cast<std::size_t>(NativeGpuDyStage::Count)>
+        pipelines_{},convex_pipelines_{};
     compute::PipelineId contact_endpoints_pipeline_=0;
-    compute::PipelineId convex_pipeline_=0;
+
+    compute::PipelineId execution_pipeline(NativeGpuDyStage mode,bool convex) {
+        const auto index=static_cast<std::size_t>(mode);
+        auto& id=(convex?convex_pipelines_:pipelines_)[index];
+        if(id)return id;
+        auto& shader=(convex?*convex_shaders_:shaders_)[index];
+        constexpr std::array<const char*,4> names{
+            "dy.fused","dy.packed","dy.wide","dy.auxiliary"};
+        constexpr std::array<const char*,4> convex_names{
+            "dy.convex.fused","dy.convex.packed","dy.convex.wide","dy.convex.auxiliary"};
+        const char* label=(convex?convex_names:names)[index];
+        compute::ComputePipelineDesc desc{};
+        desc.storage_buffer_binding_count=convex?11u:10u;
+        desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
+            compute::StorageBufferViewKind::RawReadWrite);
+        desc.push_constant_bytes=128u;
+        desc.shader=std::move(shader);
+        const bool metrics=std::getenv("FYZZXYZZY_PIPELINE_METRICS")!=nullptr;
+        if(metrics) {
+            std::fprintf(stderr,"FYZZXYZZY_METRIC suite=dy pipeline=%s phase=compile_begin shader_bytes=%zu\n",
+                         label,desc.shader.bytes.size());
+            std::fflush(stderr);
+        }
+        const auto begin=std::chrono::steady_clock::now();
+        try {
+            id=context_.create_compute_pipeline(desc);
+        }catch(...) {
+            shader=std::move(desc.shader);
+            throw;
+        }
+        if(metrics) {
+            const auto ms=std::chrono::duration<double,std::milli>(
+                std::chrono::steady_clock::now()-begin).count();
+            std::fprintf(stderr,"FYZZXYZZY_METRIC suite=dy pipeline=%s phase=compile_end wall_ms=%.3f\n",
+                         label,ms);
+            std::fflush(stderr);
+        }
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        context_.set_pipeline_profile_label(id,label);
+#endif
+        return id;
+    }
     std::size_t alignment_=0u;
     std::uint64_t max_view_=0u;
     compute::BufferId input_upload_buffer_=0u;

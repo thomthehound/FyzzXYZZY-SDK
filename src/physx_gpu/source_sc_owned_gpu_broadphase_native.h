@@ -70,8 +70,8 @@ public:
         std::uint32_t max_aggregate_pairs=32768u,
         std::optional<NativeGpuAggregateShaders> aggregate_shaders=std::nullopt,
         std::optional<NativeGpuPcmShaders> pcm_shaders=std::nullopt,
-        std::optional<compute::ShaderBinary> dy_shader=std::nullopt,
-        std::optional<compute::ShaderBinary> convex_dy_shader=std::nullopt)
+        std::optional<NativeGpuDyShaders> dy_shader=std::nullopt,
+        std::optional<NativeGpuDyShaders> convex_dy_shader=std::nullopt)
         : foundation_(physx_runtime::acquire_foundation()),
           context_(backend),
           stream_(context_,addresses_),

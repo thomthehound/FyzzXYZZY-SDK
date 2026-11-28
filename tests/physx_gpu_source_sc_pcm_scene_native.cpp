@@ -1584,13 +1584,9 @@ void report_pcm_friction_progress(const char* stage,std::size_t frame) {
 }
 // Inspect compiled requirements: software adapters can execute FP64 and
 // would otherwise conceal an accidental increase of the hardware floor.
-void verify_rigid_shader_requirements(
-    fyzz::compute::Backend backend,const char* path) {
-    std::ifstream stream(path,std::ios::binary);
-    require(bool(stream),"Source Dy shader bundle missing");
-    const std::vector<char> bytes(
-        std::istreambuf_iterator<char>{stream},
-        std::istreambuf_iterator<char>{});
+void verify_rigid_shader_binary(
+    fyzz::compute::Backend backend,const fyzz::compute::ShaderBinary& shader) {
+    const auto& bytes=shader.bytes;
     const auto word=[&](std::size_t offset) {
         require(offset<=bytes.size() && bytes.size()-offset>=4u,
                 "Truncated rigid shader metadata");
@@ -1630,6 +1626,11 @@ void verify_rigid_shader_requirements(
         }
         require(feature_info,"Rigid DXIL shader has no feature metadata");
     }
+}
+void verify_rigid_shader_requirements(
+    fyzz::compute::Backend backend,const char* path) {
+    for(const auto& shader:fyzz::load_native_gpu_dy_shaders(backend,path))
+        verify_rigid_shader_binary(backend,shader);
 }
 // Independent GPU broadphase volumes share one Sc rigid actor identity.
 // Same-actor shape overlap is filtered; each cross-actor shape pair is kept.
@@ -2538,13 +2539,7 @@ void verify_device_sc_dy_indirect_api(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"Source indirect Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{file},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene scene;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
@@ -2728,13 +2723,7 @@ void verify_device_sc_dy_task_admission(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"Device Sc/Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{file},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene scene;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
@@ -3489,13 +3478,7 @@ void verify_mixed_pre_witness_numerical(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"Mixed Sc/Dy numerical shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{file},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene scene;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -3659,13 +3642,7 @@ void verify_device_sc_dy_compact_contact_ranges(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader,bool reverse_source=false) {
     using namespace fyzz;
-    std::ifstream binary_file(dy_shader,std::ios::binary);
-    require(bool(binary_file),"Device Sc/Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{binary_file},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene scene;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
@@ -3824,13 +3801,7 @@ void verify_device_sc_dy_sparse_task_windows(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader,bool pack_singletons=false) {
     using namespace fyzz;
-    std::ifstream binary_file(dy_shader,std::ios::binary);
-    require(bool(binary_file),"Sparse Sc/Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{binary_file},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene scene;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
@@ -3991,13 +3962,7 @@ void verify_device_sc_dy_sparse_task_windows(
 void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
                           const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Source queued Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene scene;
     native::GpuPcmFrictionAnchorFixture::verify_early_normal_contract(scene);
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -4874,13 +4839,7 @@ void verify_world_device_island_admission(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled GPU World Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     WorldOptions options{ExecutionMode::NativePortableGpu};
     require(options.gpu_device_island_admission,
         "Portable GPU worlds must enable source device admission");
@@ -4918,15 +4877,7 @@ void verify_gpu_single_island_hybrid_solver(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader,bool resident_admission=false) {
     using namespace fyzz;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"Source Dy shader bundle missing");
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>{file},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),
@@ -5037,13 +4988,7 @@ void verify_connected_pre_witness_island_admission(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -5143,13 +5088,7 @@ void verify_single_body_pre_witness_contact(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -5293,13 +5232,7 @@ void verify_single_pcm_joint_island_admission(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -5406,13 +5339,7 @@ void verify_sleeping_new_touch_device_admission(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Sleeping-contact Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -5916,13 +5843,7 @@ void verify_early_pcm_island_pipeline(
     bool with_sphere=false,bool with_joints=false,
     bool enhanced_determinism=false,bool identity_order=false) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Source Dy shader bundle unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto producer=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -6091,13 +6012,7 @@ void verify_sparse_large_device_response_graph(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Sparse device-response shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto producer=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -6175,13 +6090,7 @@ void verify_resident_wide_device_response(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Resident wide Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     // Compare component-local iteration budgets rather than CPU batch maxima.
     cpu.set_enhanced_determinism(true);
@@ -6386,15 +6295,7 @@ void verify_gpu_coupled_solver(
     const char* pcm,const char* dy_shader,
     std::uint32_t spring_mode) {
     using namespace fyzz;
-    std::ifstream stream(dy_shader,std::ios::binary);
-    require(bool(stream),"Source Dy shader bundle missing");
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>{stream},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     cpu.set_enhanced_determinism(true);
     gpu.set_enhanced_determinism(true);
@@ -6831,15 +6732,7 @@ void verify_cpu_gu_gpu_dy_solver(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    std::vector<char> binary(
-        std::istreambuf_iterator<char>{input},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(binary.begin(),binary.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     cpu.set_pcm_box_box(false);
     gpu.set_pcm_box_box(false);
@@ -7014,16 +6907,7 @@ void verify_integrated_aggregate_gpu_pipeline(
     const char* dy_path,const char* convex_path,const char* aggregate) {
     using namespace fyzz;
     const auto compiled=[backend](const char* path) {
-        std::ifstream file(path,std::ios::binary);
-        require(bool(file),"Integrated GPU scene shader is missing");
-        std::vector<char> bytes(std::istreambuf_iterator<char>{file},
-                                std::istreambuf_iterator<char>{});
-        require(!bytes.empty(),"Integrated GPU scene shader is empty");
-        compute::ShaderBinary binary{};
-        binary.format=backend==compute::Backend::Vulkan
-            ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-        binary.bytes.assign(bytes.begin(),bytes.end());
-        return binary;
+        return load_native_gpu_dy_shaders(backend,path);
     };
     World gpu=create_native_gpu_world(
         backend,NativeGpuPipelineShaders{
@@ -7099,14 +6983,7 @@ void verify_plane_pcm_without_finite_pcm(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"Plane-only PCM Dy shader missing");
-    const std::vector<char> bytes{
-        std::istreambuf_iterator<char>{file},std::istreambuf_iterator<char>{}};
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     cpu.set_pcm_box_box(false);
     gpu.set_pcm_box_box(false);
@@ -7223,13 +7100,7 @@ void verify_pcm_friction_normal_revalidation(
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
     std::size_t friction_step=0u;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"PCM friction Dy shader missing");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{file},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),
@@ -7394,15 +7265,7 @@ void verify_dy_execution_switch(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream file(dy_shader,std::ios::binary);
-    require(bool(file),"Compiled switchable Dy shader missing");
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>{file},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     cpu.set_enhanced_determinism(true);
     gpu.set_enhanced_determinism(true);
@@ -7521,16 +7384,9 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
     const char* pcm,const char* dy_shader,
     bool device_admission=false,bool with_joint=false) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled mixed Gu/PCM Dy shader missing");
-    std::vector<char> binary(
-        std::istreambuf_iterator<char>{input},
-        std::istreambuf_iterator<char>{});
+    const auto shaders=load_native_gpu_dy_shaders(backend,dy_shader);
     for(const bool plane_first:{true,false}) {
-        compute::ShaderBinary shader{};
-        shader.format=backend==compute::Backend::Vulkan
-            ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-        shader.bytes.assign(binary.begin(),binary.end());
+        auto shader=shaders;
         native::Scene cpu,gpu;
         cpu.set_enhanced_determinism(!device_admission);
         gpu.set_enhanced_determinism(!device_admission);
@@ -8063,13 +7919,7 @@ void verify_joint_only_device_admission(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream stream(dy_shader,std::ios::binary);
-    require(bool(stream),"Compiled device joint shader is unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{stream},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -8258,15 +8108,7 @@ void verify_gpu_distance_solver(
     const char* pcm,const char* dy_shader,
     bool device_admission=false) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    std::vector<char> binary(
-        std::istreambuf_iterator<char>{input},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv : compute::ShaderFormat::Dxil;
-    shader.bytes.assign(binary.begin(),binary.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
 
     native::Scene cpu,gpu;
     cpu.set_enhanced_determinism(true);
@@ -8606,15 +8448,7 @@ void verify_sphere_gpu_solver(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream stream(dy_shader,std::ios::binary);
-    require(bool(stream),"Sphere GPU Dy shader bundle missing");
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>{stream},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -8838,13 +8672,7 @@ void verify_exclusive_resident_normals(
     for(const auto [count,device_admission]:std::array{
             std::pair{std::size_t{1u},true},std::pair{std::size_t{2u},true},
             std::pair{std::size_t{2u},false}}) {
-        std::ifstream input(dy_shader,std::ios::binary);
-        require(bool(input),"Resident normal shader unavailable");
-        compute::ShaderBinary shader{};
-        shader.format=backend==compute::Backend::Vulkan
-            ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-        shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                            std::istreambuf_iterator<char>{});
+        auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
         native::Scene cpu,gpu;
         auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
             backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
@@ -8956,13 +8784,7 @@ void verify_scene_normal_only_multi_patch(
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
     std::size_t friction_step=0u;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Multi-patch GPU Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -9115,13 +8937,7 @@ void verify_zero_touch_gpu_pcm_transfer(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Zero-touch source Dy shader unavailable");
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(std::istreambuf_iterator<char>{input},
-                        std::istreambuf_iterator<char>{});
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -9158,14 +8974,7 @@ void verify_host_primitive_pcm_solver(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream source(dy_shader,std::ios::binary);
-    require(bool(source),"Primitive GPU Dy shader bundle unavailable");
-    const std::vector<char> data(
-        std::istreambuf_iterator<char>{source},std::istreambuf_iterator<char>{});
-    compute::ShaderBinary dy{};
-    dy.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    dy.bytes.assign(data.begin(),data.end());
+    auto dy=load_native_gpu_dy_shaders(backend,dy_shader);
 
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
@@ -9323,12 +9132,7 @@ void verify_host_primitive_pcm_solver(
 void verify_compound_actor_gpu_solver(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream stream(dy_shader,std::ios::binary);
-    require(bool(stream),"Compound GPU Dy shader bundle missing");
-    std::vector<char> bytes(std::istreambuf_iterator<char>{stream},std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     auto gpu=create_native_gpu_world(backend,load_native_gpu_sap_shaders(backend,sap),
         load_native_gpu_pcm_shaders(backend,pcm),std::move(shader),
         {.execution=ExecutionMode::NativePortableGpu,.contact_notifications=true});
@@ -9374,14 +9178,7 @@ void verify_gpu_free_integration(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    const std::vector<char> binary{
-        std::istreambuf_iterator<char>{input},std::istreambuf_iterator<char>{}};
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv : compute::ShaderFormat::Dxil;
-    shader.bytes.assign(binary.begin(),binary.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
 
     native::Scene cpu,gpu;
     cpu.set_enhanced_determinism(true);
@@ -9693,15 +9490,8 @@ void verify_gpu_wide_island_solver(
     const char* dy_shader,unsigned connected_bodies,bool diagnose=false,
     bool disable_friction=false,bool disable_strong_friction=false) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled source Dy shader unavailable");
-    const std::vector<char> binary{
-        std::istreambuf_iterator<char>{input},std::istreambuf_iterator<char>{}};
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv : compute::ShaderFormat::Dxil;
-    shader.bytes.assign(binary.begin(),binary.end());
-    std::optional<compute::ShaderBinary> diagnostic_shader;
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
+    std::optional<NativeGpuDyShaders> diagnostic_shader;
     if(diagnose)diagnostic_shader=shader;
 
     native::Scene cpu,gpu;
@@ -10035,15 +9825,7 @@ void verify_gpu_zero_response_wide_island(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
     const char* dy_shader) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"Compiled wide Dy shader unavailable");
-    const std::vector<char> binary{
-        std::istreambuf_iterator<char>{input},
-        std::istreambuf_iterator<char>{}};
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(binary.begin(),binary.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     cpu.set_enhanced_determinism(true);
     gpu.set_enhanced_determinism(true);
@@ -10289,15 +10071,7 @@ void verify_gpu_high_degree_coloring(
     const char* dy_shader,unsigned leaves=36u,
     bool dual_hub=false,unsigned frames_override=0u,bool pure_hub=false) {
     using namespace fyzz;
-    std::ifstream input(dy_shader,std::ios::binary);
-    require(bool(input),"High-degree GPU Dy shader unavailable");
-    const std::vector<char> binary{
-        std::istreambuf_iterator<char>{input},
-        std::istreambuf_iterator<char>{}};
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ? compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(binary.begin(),binary.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     cpu.set_enhanced_determinism(true);
     gpu.set_enhanced_determinism(true);
@@ -10436,16 +10210,7 @@ void qualify_hardware_scene(
     const char* dy_path,std::uint32_t body_count,bool gpu_first) {
     using namespace fyzz;
     const auto compiled=[backend](const char* path) {
-        std::ifstream file(path,std::ios::binary);
-        require(bool(file),"Hardware scene GPU Dy shader is missing");
-        std::vector<char> bytes(std::istreambuf_iterator<char>{file},
-                                std::istreambuf_iterator<char>{});
-        require(!bytes.empty(),"Hardware scene GPU Dy shader is empty");
-        compute::ShaderBinary binary{};
-        binary.format=backend==compute::Backend::Vulkan
-            ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-        binary.bytes.assign(bytes.begin(),bytes.end());
-        return binary;
+        return load_native_gpu_dy_shaders(backend,path);
     };
     const auto create=[&](bool device_admission) {
         return create_native_gpu_world(
@@ -10593,15 +10358,7 @@ void verify_host_lane_packed_islands(
     const char* pcm,const char* dy_shader,
     bool device_admission=false) {
     using namespace fyzz;
-    std::ifstream stream(dy_shader,std::ios::binary);
-    require(bool(stream),"GPU Dy shader bundle missing");
-    std::vector<char> bytes(
-        std::istreambuf_iterator<char>{stream},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
     // Match the packed solver's per-island iteration budgets.
     cpu.set_enhanced_determinism(true);
