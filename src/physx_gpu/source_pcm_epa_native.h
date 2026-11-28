@@ -16,8 +16,8 @@
 
 namespace fyzz::physx_gpu {
 
-// A GuEPA continuation into existing Sc EdgeIndex and GuPCM candidate
-// storage. The preceding GPU worklist supplies the indirect group count.
+// GuEPA continues into Sc EdgeIndex storage. The GPU worklist supplies
+// the indirect group count.
 class SourcePcmEpaNativeStage final {
 public:
     SourcePcmEpaNativeStage(compute::Context& context,
@@ -42,12 +42,12 @@ public:
         max_view_=device.max_storage_buffer_range;
         compute::ComputePipelineDesc desc{};
         desc.shader=std::move(shader);
-        desc.storage_buffer_binding_count=face_geometry_?10u:9u;
+        desc.storage_buffer_binding_count=face_geometry_?9u:8u;
         desc.storage_buffer_views.assign(
             desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=face_geometry_?76u:
-            (step_parameters_?64u:60u);
+        desc.push_constant_bytes=face_geometry_?72u:
+            (step_parameters_?60u:56u);
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,face_geometry_?"pcm.face_contacts":
@@ -71,7 +71,6 @@ public:
                 CudaDeviceAddressMap::Address geometry,
                 CudaDeviceAddressMap::Address pairs,
                 CudaDeviceAddressMap::Address results,
-                CudaDeviceAddressMap::Address candidates,
                 CudaDeviceAddressMap::Address edge_cache,
                 CudaDeviceAddressMap::Address work,
                 CudaDeviceAddressMap::Address dispatch_args,
@@ -102,20 +101,20 @@ public:
            group_count>context_.device_info().max_workgroup_count[0])
             throw std::out_of_range(
                 "Source GPU PCM dispatch exceeds device capacity");
-        std::array<std::uint32_t,19> params{
-            pair_count,0u,0u,0u,0u,0u,0u,0u,
+        std::array<std::uint32_t,18> params{
+            pair_count,0u,0u,0u,0u,0u,0u,
             shape_capacity,candidate_capacity,edge_capacity,0u,
             0u,convex_vertex_count,0u,convex_faces_base,
             convex_indices_base,convex_surface_bytes,0xffffffffu};
-        if(step_parameters_)params[14]=gjk_pass;
+        if(step_parameters_)params[13]=gjk_pass;
         const auto view=[&](CudaDeviceAddressMap::Address address,
                             std::size_t bytes,std::uint32_t slot,
                             compute::BufferAccess access) {
             return source_native_view(addresses,address,bytes,
                 alignment_,slot,access,
-                slot==7u?params[11]:
-                    (slot==8u?params[12]:
-                     (slot==9u?params[14]:params[slot+1u])),
+                slot==6u?params[10]:
+                    (slot==7u?params[11]:
+                     (slot==8u?params[13]:params[slot+1u])),
                 max_view_);
         };
         compute::DispatchCommand dispatch{};
@@ -130,31 +129,29 @@ public:
                  2u,compute::BufferAccess::Read),
             view(results,source_allocation_bytes(pair_count,32u),
                  3u,compute::BufferAccess::ReadWrite),
-            view(candidates,source_allocation_bytes(candidate_capacity,40u),
-                 4u,compute::BufferAccess::Write),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
-                 5u,compute::BufferAccess::ReadWrite),
+                 4u,compute::BufferAccess::ReadWrite),
             view(work,source_allocation_bytes(
                      std::size_t(pair_count)+compact_staged_gjk_,4u),
-                 6u,compute::BufferAccess::Read),
+                 5u,compute::BufferAccess::Read),
             view(output,source_allocation_bytes(1u,
                      compact_header_pair_count
                          ? (std::size_t(compact_header_pair_count)-first_pair)*84u+
                            std::size_t(compact_header_pair_count)*8u
                          : std::size_t(pair_count)*84u),
-                 7u,compute::BufferAccess::Write),
+                 6u,compute::BufferAccess::Write),
             view(convex_vertex_count?convex_vertices:transforms,
                  convex_vertex_count
                      ?source_allocation_bytes(convex_vertex_count,12u)
                      :source_allocation_bytes(shape_capacity,32u),
-                 8u,compute::BufferAccess::Read)};
+                 7u,compute::BufferAccess::Read)};
         if(face_geometry_)
             dispatch.buffers.push_back(
                 view(convex_surface_bytes?convex_surface:transforms,
                      convex_surface_bytes
                         ?convex_surface_bytes
                         :source_allocation_bytes(shape_capacity,32u),
-                     9u,compute::BufferAccess::Read));
+                     8u,compute::BufferAccess::Read));
         if(face_geometry_ || (direct_gjk_ && !compact_staged_gjk_)) {
             // Non-staged GuGJK and convex face contacts use the dense
             // source pair extent; the other stages consume GPU worklists.
@@ -171,10 +168,10 @@ public:
             dispatch.indirect=compute::DispatchIndirectArgs{
                 arguments.buffer,arguments.offset};
         }
-        const auto header_index=face_geometry_?18u:
-            (step_parameters_?15u:14u);
+        const auto header_index=face_geometry_?17u:
+            (step_parameters_?14u:13u);
         if(compact_header_pair_count) {
-            const auto offset=std::uint64_t(params[11])+
+            const auto offset=std::uint64_t(params[10])+
                 (std::uint64_t(compact_header_pair_count)-first_pair)*84u+
                 std::uint64_t(first_pair)*8u;
             if(offset>std::numeric_limits<std::uint32_t>::max())
@@ -182,8 +179,8 @@ public:
                     "Source PCM compact header offset overflow");
             params[header_index]=static_cast<std::uint32_t>(offset);
         }else params[header_index]=0xffffffffu;
-        const auto params_bytes=face_geometry_?19u*sizeof(std::uint32_t):
-            (step_parameters_?16u:15u)*sizeof(std::uint32_t);
+        const auto params_bytes=face_geometry_?18u*sizeof(std::uint32_t):
+            (step_parameters_?15u:14u)*sizeof(std::uint32_t);
         dispatch.push_constants.resize(params_bytes);
         std::memcpy(dispatch.push_constants.data(),params.data(),params_bytes);
         commands.emplace_back(std::move(dispatch));
@@ -194,7 +191,6 @@ public:
                 CudaDeviceAddressMap::Address geometry,
                 CudaDeviceAddressMap::Address pairs,
                 CudaDeviceAddressMap::Address results,
-                CudaDeviceAddressMap::Address candidates,
                 CudaDeviceAddressMap::Address edge_cache,
                 CudaDeviceAddressMap::Address work,
                 CudaDeviceAddressMap::Address dispatch_args,
@@ -212,7 +208,7 @@ public:
                 std::uint32_t compact_header_pair_count=0u,
                 std::uint32_t first_pair=0u) const {
         append(stream.commands(),addresses,transforms,geometry,pairs,
-               results,candidates,edge_cache,work,dispatch_args,output,
+               results,edge_cache,work,dispatch_args,output,
                convex_vertices,convex_vertex_count,
                pair_count,shape_capacity,candidate_capacity,edge_capacity,
                convex_surface,convex_surface_bytes,

@@ -87,8 +87,8 @@ public:
                                       compute::ShaderBinary shader)
         : context_(context) {
         const auto& device=context.device_info();
-        if(device.max_workgroup_invocations<128u ||
-           device.max_workgroup_size[0]<128u ||
+        if(device.max_workgroup_invocations<64u ||
+           device.max_workgroup_size[0]<64u ||
            !device.max_workgroup_count[0] ||
            !device.max_storage_buffer_range)
             throw std::runtime_error("Source PCM box GPU workgroup unavailable");
@@ -97,10 +97,10 @@ public:
         max_view_=device.max_storage_buffer_range;
         compute::ComputePipelineDesc desc{};
         desc.shader=std::move(shader);
-        desc.storage_buffer_binding_count=9u;
+        desc.storage_buffer_binding_count=8u;
         desc.storage_buffer_views.assign(
-            9u,compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=60u;
+            8u,compute::StorageBufferViewKind::RawReadWrite);
+        desc.push_constant_bytes=56u;
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"pcm.candidates");
@@ -119,7 +119,6 @@ public:
                 CudaDeviceAddressMap::Address geometry,
                 CudaDeviceAddressMap::Address pairs,
                 CudaDeviceAddressMap::Address results,
-                CudaDeviceAddressMap::Address candidates,
                 CudaDeviceAddressMap::Address edge_cache,
                 CudaDeviceAddressMap::Address dispatch_args,
                 CudaDeviceAddressMap::Address output,
@@ -133,11 +132,11 @@ public:
         if(!pair_count)return;
         if(!shape_capacity || !candidate_capacity || !edge_capacity)
             throw std::invalid_argument("Source PCM GPU requires shapes and candidate capacity");
-        const auto groups=(std::uint64_t(pair_count)+127u)/128u;
+        const auto groups=(std::uint64_t(pair_count)+63u)/64u;
         if(groups>context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM GPU dispatch exceeds device limit");
-        std::array<std::uint32_t,15> params{
-            pair_count,0u,0u,0u,0u,0u,0u,
+        std::array<std::uint32_t,14> params{
+            pair_count,0u,0u,0u,0u,0u,
             shape_capacity,candidate_capacity,edge_capacity,0u,0u,0u,
             vertex_count,0xffffffffu};
         const auto view=[&](CudaDeviceAddressMap::Address address,
@@ -145,8 +144,8 @@ public:
                             compute::BufferAccess access) {
             return source_native_view(addresses,address,bytes,
                 alignment_,slot,access,
-                slot==6u?params[10]:(slot==7u?params[11]:
-                                      (slot==8u?params[12]:params[slot+1u])),
+                slot==5u?params[9]:(slot==6u?params[10]:
+                                      (slot==7u?params[11]:params[slot+1u])),
                 max_view_);
         };
         compute::DispatchCommand dispatch{};
@@ -161,27 +160,25 @@ public:
                  2u,compute::BufferAccess::Read),
             view(results,source_allocation_bytes(pair_count,32u),
                  3u,compute::BufferAccess::ReadWrite),
-            view(candidates,source_allocation_bytes(candidate_capacity,40u),
-                 4u,compute::BufferAccess::ReadWrite),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
-                 5u,compute::BufferAccess::ReadWrite),
-            view(dispatch_args,12u,6u,compute::BufferAccess::ReadWrite),
+                 4u,compute::BufferAccess::ReadWrite),
+            view(dispatch_args,12u,5u,compute::BufferAccess::ReadWrite),
             view(output,source_allocation_bytes(
                      pair_count,compact_header?92u:84u),
-                 7u,compute::BufferAccess::Write),
+                 6u,compute::BufferAccess::Write),
             view(vertex_count?convex_vertices:transforms,
                  vertex_count?source_allocation_bytes(vertex_count,12u):
                               source_allocation_bytes(shape_capacity,32u),
-                 8u,compute::BufferAccess::Read)};
-        for(std::size_t i=0u;i<9u;++i)
-            if(i!=6u && dispatch.buffers[i].buffer==dispatch.buffers[6].buffer)
+                 7u,compute::BufferAccess::Read)};
+        for(std::size_t i=0u;i<8u;++i)
+            if(i!=5u && dispatch.buffers[i].buffer==dispatch.buffers[5].buffer)
                 throw std::invalid_argument(
                     "Source PCM indirect arguments alias Sc data");
         if(compact_header) {
-            const auto offset=std::uint64_t(params[11])+pair_count*84ull;
+            const auto offset=std::uint64_t(params[10])+pair_count*84ull;
             if(offset>std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error("Source PCM compact header offset overflow");
-            params[14]=static_cast<std::uint32_t>(offset);
+            params[13]=static_cast<std::uint32_t>(offset);
         }
         dispatch.push_constants.resize(sizeof(params));
         std::memcpy(dispatch.push_constants.data(),params.data(),sizeof(params));
@@ -193,7 +190,6 @@ public:
                 CudaDeviceAddressMap::Address geometry,
                 CudaDeviceAddressMap::Address pairs,
                 CudaDeviceAddressMap::Address results,
-                CudaDeviceAddressMap::Address candidates,
                 CudaDeviceAddressMap::Address edge_cache,
                 CudaDeviceAddressMap::Address dispatch_args,
                 CudaDeviceAddressMap::Address output,
@@ -205,7 +201,7 @@ public:
                 std::uint32_t edge_capacity,
                 bool compact_header=false) const {
         append(stream.commands(),addresses,transforms,geometry,pairs,
-               results,candidates,edge_cache,dispatch_args,output,
+               results,edge_cache,dispatch_args,output,
                convex_vertices,vertex_count,pair_count,shape_capacity,
                candidate_capacity,edge_capacity,compact_header);
     }

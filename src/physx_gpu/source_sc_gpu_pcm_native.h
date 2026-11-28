@@ -75,7 +75,6 @@ public:
           island_stage_(context,std::move(device_islands)),
           pairs_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           results_(allocator,physx::PxsHeapStats::eNARROWPHASE),
-          candidates_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           previous_edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           work_(allocator,physx::PxsHeapStats::eNARROWPHASE),
@@ -231,7 +230,7 @@ public:
             largest_edge=std::max(largest_edge,requests[i].edge);
         }
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
-        update_pcm_scratch(0u,0u,0u);
+        update_pcm_scratch(0u,0u);
         const auto edge_capacity=std::max(
             largest_edge+1u,minimum_edge_capacity);
         const auto bytes=source_allocation_bytes(
@@ -332,7 +331,7 @@ public:
         last_remap_dispatches_=0u;
         FYZZ_PROFILE_COUNTER("pcm.gjk_staged",staged_gjk_?1u:0u);
         if(requests.empty()) {
-            update_pcm_scratch(0u,0u,0u);
+            update_pcm_scratch(0u,0u);
             update_transient(pairs_,pair_working_set_,0u);
             update_transient(dense_contacts_,dense_working_set_,0u);
             update_transient(journal_,journal_working_set_,0u);
@@ -457,13 +456,9 @@ public:
         // Replaced pair storage has no valid resident descriptor prefix.
         full_upload |= update_transient(pairs_,pair_working_set_,
             source_allocation_bytes(pair_count,20u));
-        // Plane-only PCM frames need no candidate storage; retain the
-        // source stages' nonzero view contract without 16 unused slots
-        // per plane pair.
         const auto candidate_capacity=std::max(candidate_count,1u);
         update_pcm_scratch(
             has_device_witnesses?source_allocation_bytes(pair_count,32u):0u,
-            has_device_witnesses?source_allocation_bytes(candidate_capacity,40u):0u,
             needs_continuation?source_allocation_bytes(
                 std::size_t(pair_count)+1u,4u):0u);
         // Only previously published EdgeIndex records belong to the
@@ -529,7 +524,7 @@ public:
             candidates_stage_.append(stream_,addresses_,
                 transforms_.getDevicePtr(),geometry_.getDevicePtr(),
                 pairs_.getDevicePtr(),results_.getDevicePtr(),
-                candidates_.getDevicePtr(),edges_.getDevicePtr(),
+                edges_.getDevicePtr(),
                 indirect_address_,dense_contacts_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
                 pair_count,shape_capacity,candidate_capacity,edge_capacity,
@@ -543,7 +538,7 @@ public:
                 stage.append(stream_,addresses_,
                     transforms_.getDevicePtr(),geometry_.getDevicePtr(),
                     pairs_.getDevicePtr(),results_.getDevicePtr(),
-                    candidates_.getDevicePtr(),edges_.getDevicePtr(),
+                    edges_.getDevicePtr(),
                     work_.getDevicePtr(),indirect_address_,
                     dense_contacts_.getDevicePtr(),
                     convex_vertices_.getDevicePtr(),convex_vertex_count_,
@@ -574,7 +569,7 @@ public:
             epa_stage_.append(stream_,addresses_,
                 transforms_.getDevicePtr(),geometry_.getDevicePtr(),
                 pairs_.getDevicePtr(),results_.getDevicePtr(),
-                candidates_.getDevicePtr(),edges_.getDevicePtr(),
+                edges_.getDevicePtr(),
                 work_.getDevicePtr(),indirect_address_,
                 dense_contacts_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
@@ -594,7 +589,7 @@ public:
                     transforms_.getDevicePtr(),geometry_.getDevicePtr(),
                     pairs_.getDevicePtr()+std::size_t(first_face_pair)*20u,
                     results_.getDevicePtr()+std::size_t(first_face_pair)*32u,
-                    candidates_.getDevicePtr(),edges_.getDevicePtr(),
+                    edges_.getDevicePtr(),
                     work_.getDevicePtr(),indirect_address_,
                     dense_contacts_.getDevicePtr()+
                         std::size_t(first_face_pair)*
@@ -1152,7 +1147,7 @@ public:
         return last_remap_dispatches_;
     }
     std::size_t pcm_scratch_capacity() const noexcept {
-        return results_.getSize()+candidates_.getSize()+work_.getSize();
+        return results_.getSize()+work_.getSize();
     }
     std::size_t pcm_transaction_storage_capacity() const noexcept {
         return pairs_.getSize()+dense_contacts_.getSize()+journal_.getSize();
@@ -1185,10 +1180,8 @@ private:
     }
 
     void update_pcm_scratch(std::size_t result_bytes,
-                            std::size_t candidate_bytes,
                             std::size_t work_bytes) {
         update_transient(results_,result_working_set_,result_bytes);
-        update_transient(candidates_,candidate_working_set_,candidate_bytes);
         update_transient(work_,continuation_working_set_,work_bytes);
     }
 
@@ -1305,10 +1298,9 @@ private:
         primitive_gjk_stage_,gjk_reduce_stage_,gjk_publish_stage_;
     SourceScContactHistoryNativeStage journal_stage_;
     SourceScDeviceIslandsNativeStage island_stage_;
-    physx::PxgCudaBuffer pairs_,results_,candidates_,edges_,previous_edges_,
+    physx::PxgCudaBuffer pairs_,results_,edges_,previous_edges_,
                          work_,dense_contacts_,journal_;
-    FrameWorkingSet result_working_set_,candidate_working_set_,
-                    continuation_working_set_;
+    FrameWorkingSet result_working_set_,continuation_working_set_;
     FrameWorkingSet pair_working_set_,dense_working_set_,journal_working_set_;
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
     FrameWorkingSet gu_records_working_set_,gu_journal_working_set_;

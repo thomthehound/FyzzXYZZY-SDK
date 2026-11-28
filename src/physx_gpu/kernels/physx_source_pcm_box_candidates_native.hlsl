@@ -23,23 +23,19 @@ RWByteAddressBuffer results : register(u3,space0);
 #ifdef __spirv__
 [[vk::binding(4,0)]]
 #endif
-RWByteAddressBuffer candidates : register(u4,space0);
+RWByteAddressBuffer edgeCaches : register(u4,space0);
 #ifdef __spirv__
 [[vk::binding(5,0)]]
 #endif
-RWByteAddressBuffer edgeCaches : register(u5,space0);
+RWByteAddressBuffer dispatchArgs : register(u5,space0);
 #ifdef __spirv__
 [[vk::binding(6,0)]]
 #endif
-RWByteAddressBuffer dispatchArgs : register(u6,space0);
+RWByteAddressBuffer streamContacts : register(u6,space0);
 #ifdef __spirv__
 [[vk::binding(7,0)]]
 #endif
-RWByteAddressBuffer streamContacts : register(u7,space0);
-#ifdef __spirv__
-[[vk::binding(8,0)]]
-#endif
-RWByteAddressBuffer hullVertices : register(u8,space0);
+RWByteAddressBuffer hullVertices : register(u7,space0);
 
 struct Parameters {
     uint pairCount;
@@ -47,7 +43,6 @@ struct Parameters {
     uint geometryBias;
     uint pairBias;
     uint resultBias;
-    uint candidateBias;
     uint edgeCacheBias;
     uint shapeCapacity;
     uint candidateCapacity;
@@ -98,11 +93,24 @@ float component(float3 v,uint i) {
 uint cachePointAddress(uint edgeBase,uint contactIndex) {
     return edgeBase+80u+contactIndex*40u;
 }
-void storeSelectedContact(uint edgeBase,uint slot,uint source) {
-    uint destinationOffset=cachePointAddress(edgeBase,slot);
-    [unroll]
-    for(uint k=0u;k<10u;++k)
-        edgeCaches.Store(destinationOffset+k*4u,candidates.Load(source+k*4u));
+// Each lane owns its clip points. The vertex/corner/segment enumeration
+// emits at most 15 points; point-major storage keeps lane writes adjacent.
+groupshared float clipX[1024],clipY[1024],clipZ[1024];
+float3 clipPoint(uint lane,uint index) {
+    const uint slot=index*64u+lane;
+    return float3(clipX[slot],clipY[slot],clipZ[slot]);
+}
+void storeSelectedContact(uint edgeBase,uint slot,float3 v,Frame f,
+                          float3x3 A,float3 pa,float3x3 B,float3 pb,
+                          float3 normalB,bool flipped) {
+    const float3 reference=float3(v.xy,0.f);
+    const float3 w0=unproject(f,flipped?v:reference);
+    const float3 w1=unproject(f,flipped?reference:v);
+    const uint dst=cachePointAddress(edgeBase,slot);
+    edgeCaches.Store3(dst,asuint(local(A,pa,w0)));
+    edgeCaches.Store3(dst+12u,asuint(local(B,pb,w1)));
+    edgeCaches.Store3(dst+24u,asuint(normalB));
+    edgeCaches.Store(dst+36u,asuint(-v.z));
 }
 // GuPersistentContactManifold::refreshContactPoints and
 // invalidate_BoxConvex, operating directly on the Sc EdgeIndex record.
@@ -188,21 +196,15 @@ void publishPair(uint offset,uint count,uint overlap,uint status,uint edge,
     results.Store4(offset+16u,uint4(first,selectedCount,packed,regenerated));
 }
 
-void emit(Frame f,float3 reference,float3 incident,float3 normal,
-          float separation,bool flipped,
-          float3x3 A,float3 pa,float3x3 B,float3 pb,
-          uint first,uint limit,inout uint count,inout uint status) {
-    if(count>=limit || count>=64u) {
+void emit(float3 v,uint lane,uint limit,inout uint count,inout uint status) {
+    if(count>=limit || count>=16u) {
         status=2u;
         return;
     }
-    float3 w0=unproject(f,flipped?incident:reference);
-    float3 w1=unproject(f,flipped?reference:incident);
-    uint dst=p.candidateBias+(first+count)*40u;
-    candidates.Store3(dst,asuint(local(A,pa,w0)));
-    candidates.Store3(dst+12u,asuint(local(B,pb,w1)));
-    candidates.Store3(dst+24u,asuint(local(B,float3(0.f,0.f,0.f),normal)));
-    candidates.Store(dst+36u,asuint(separation));
+    const uint slot=count*64u+lane;
+    clipX[slot]=v.x;
+    clipY[slot]=v.y;
+    clipZ[slot]=v.z;
     ++count;
 }
 bool contains(float3 poly[4],float3 v,float3 low,float3 high) {
@@ -241,10 +243,9 @@ bool intersectSegment(float3 start,float3 delta,float3 high,float3 low,
     }
     return enter<=leave && enter<=1.f;
 }
-void clip(Frame f,float3 poly[4],float3 incidentNormal,
-          float faceX,float faceY,float3 normal,float distance,bool flipped,
-          float3x3 A,float3 pa,float3x3 B,float3 pb,
-          uint first,uint limit,inout uint count,inout uint status) {
+void clip(float3 poly[4],float3 incidentNormal,
+          float faceX,float faceY,float distance,
+          uint lane,uint limit,inout uint count,inout uint status) {
     faceX*=1.0001f;faceY*=1.0001f;
     bool penetrating[4],inside[4];
     float3 minimum=float3(3.402823466e38f,3.402823466e38f,3.402823466e38f);
@@ -259,8 +260,7 @@ void clip(Frame f,float3 poly[4],float3 incidentNormal,
         inside[i]=penetrating[i] &&
             abs(v.x)<=faceX && abs(v.y)<=faceY;
         if(inside[i])
-            emit(f,float3(v.x,v.y,0.f),v,normal,-v.z,flipped,
-                 A,pa,B,pb,first,limit,count,status);
+            emit(v,lane,limit,count,status);
     }
     if(count==4u)return;
     if(incidentNormal.z!=0.f) {
@@ -275,9 +275,7 @@ void clip(Frame f,float3 poly[4],float3 incidentNormal,
             float depth=nom/incidentNormal.z;
             float separation=-depth;
             if(distance>separation)
-                emit(f,corner,float3(corner.x,corner.y,depth),
-                     normal,separation,flipped,
-                     A,pa,B,pb,first,limit,count,status);
+                emit(float3(corner.xy,depth),lane,limit,count,status);
         }
     }
     float3 low=float3(-faceX,-faceY,
@@ -293,42 +291,40 @@ void clip(Frame f,float3 poly[4],float3 incidentNormal,
         if(!intersectSegment(poly[i],edge,high,low,t0,t1))continue;
         if(!c0) {
             float3 v=poly[i]+edge*t0;
-            emit(f,float3(v.x,v.y,0.f),v,normal,-v.z,flipped,
-                 A,pa,B,pb,first,limit,count,status);
+            emit(v,lane,limit,count,status);
         }
         if(!c1) {
             float3 v=poly[i]+edge*t1;
-            emit(f,float3(v.x,v.y,0.f),v,normal,-v.z,flipped,
-                 A,pa,B,pb,first,limit,count,status);
+            emit(v,lane,limit,count,status);
         }
     }
 }
 
-// GuPersistentContactManifold::reduceBatchContacts retains its swap-last
-// candidate order. Only indices are stored; source candidates stay resident.
-float3 candidateLocalB(uint base,uint index) {
-    return asfloat(candidates.Load3(p.candidateBias+(base+index)*40u+12u));
+// Reduction uses the same B-local projection and swap-last ordering as
+// the selected witnesses, without materializing discarded local points.
+float3 candidateLocalB(uint lane,uint index,Frame f,float3x3 B,
+                       float3 pb,bool flipped) {
+    const float3 v=clipPoint(lane,index);
+    return local(B,pb,unproject(f,flipped?float3(v.xy,0.f):v));
 }
-float3 candidateNormalB(uint base,uint index) {
-    return asfloat(candidates.Load3(p.candidateBias+(base+index)*40u+24u));
-}
-float candidateDepth(uint base,uint index) {
-    return asfloat(candidates.Load(p.candidateBias+(base+index)*40u+36u));
+float candidateDepth(uint lane,uint index) {
+    return -clipZ[index*64u+lane];
 }
 float candidateDistanceSquared(float3 a,float3 b) {
     float3 d=a-b;
     return dot(d,d);
 }
-uint4 selectBatch(uint base,uint count) {
-    uint available[64];
+uint4 selectBatch(uint lane,uint count,Frame f,float3x3 B,
+                  float3 pb,float3 normalB,bool flipped) {
+    uint available[16];
     for(uint i=0u;i<count;++i)available[i]=i;
     uint remaining=count;
     uint4 selected=uint4(0u,0u,0u,0u);
-    float deepestDepth=candidateDepth(base,0u);
+    float deepestDepth=candidateDepth(lane,0u);
     float shallowestDepth=deepestDepth;
     uint deepest=0u;
     for(uint i=1u;i<count;++i) {
-        float depth=candidateDepth(base,i);
+        float depth=candidateDepth(lane,i);
         shallowestDepth=max(shallowestDepth,depth);
         if(deepestDepth>depth) {
             deepestDepth=depth;
@@ -340,12 +336,12 @@ uint4 selectBatch(uint base,uint count) {
     available[deepest]=available[remaining];
 
     uint furthestPosition=0u;
-    float3 anchor=candidateLocalB(base,selected.x);
+    float3 anchor=candidateLocalB(lane,selected.x,f,B,pb,flipped);
     float farthestSquared=candidateDistanceSquared(
-        candidateLocalB(base,available[0]),anchor);
+        candidateLocalB(lane,available[0],f,B,pb,flipped),anchor);
     for(uint i=1u;i<remaining;++i) {
         float value=candidateDistanceSquared(
-            candidateLocalB(base,available[i]),anchor);
+            candidateLocalB(lane,available[i],f,B,pb,flipped),anchor);
         if(value>farthestSquared) {
             farthestSquared=value;
             furthestPosition=i;
@@ -355,19 +351,19 @@ uint4 selectBatch(uint base,uint count) {
     --remaining;
     available[furthestPosition]=available[remaining];
 
-    float3 baseline=candidateLocalB(base,selected.y)-anchor;
-    float3 transverse=cross(baseline,candidateNormalB(base,selected.x));
+    float3 baseline=candidateLocalB(lane,selected.y,f,B,pb,flipped)-anchor;
+    float3 transverse=cross(baseline,normalB);
     float transverseSquared=dot(transverse,transverse);
     if(transverseSquared>0.f)
         transverse*=1.f/sqrt(transverseSquared);
     else
-        transverse=candidateNormalB(base,selected.x);
+        transverse=normalB;
 
     float greatest=-3.402823466e38f;
     float least=3.402823466e38f;
     uint greatestPosition=0u,leastPosition=0u;
     for(uint i=0u;i<remaining;++i) {
-        float side=dot(candidateLocalB(base,available[i])-anchor,transverse);
+        float side=dot(candidateLocalB(lane,available[i],f,B,pb,flipped)-anchor,transverse);
         if(side>greatest) {
             greatest=side;
             greatestPosition=i;
@@ -384,7 +380,7 @@ uint4 selectBatch(uint base,uint count) {
     if(least*greatest>0.f) {
         greatest=-3.402823466e38f;
         for(uint i=0u;i<remaining;++i) {
-            float side=dot(candidateLocalB(base,available[i])-anchor,transverse);
+            float side=dot(candidateLocalB(lane,available[i],f,B,pb,flipped)-anchor,transverse);
             if(side>greatest) {
                 greatest=side;
                 leastPosition=i;
@@ -398,11 +394,11 @@ uint4 selectBatch(uint base,uint count) {
     const float threshold=0.02f; // PxTolerancesScale.length = 1
     if(deepestDepth<threshold && shallowestDepth>threshold) {
         for(uint i=0u;i<4u;++i) {
-            float depth=candidateDepth(base,selected[i]);
+            float depth=candidateDepth(lane,selected[i]);
             if(depth>threshold) {
                 uint replacement=remaining;
                 for(uint j=0u;j<remaining;++j) {
-                    float candidate=candidateDepth(base,available[j]);
+                    float candidate=candidateDepth(lane,available[j]);
                     if(depth>candidate && threshold>candidate) {
                         depth=candidate;
                         replacement=j;
@@ -422,8 +418,8 @@ uint4 selectBatch(uint base,uint count) {
 #include "physx_source_pcm_sphere_native.hlsli"
 #include "physx_source_pcm_plane_native.hlsli"
 
-[numthreads(128,1,1)]
-void main(uint3 thread : SV_DispatchThreadID) {
+[numthreads(64,1,1)]
+void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint i=thread.x;
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
@@ -453,6 +449,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
         return;
     }
     uint count=0u,overlap=0u,status=0u,regenerated=0u;
+    uint4 selection=uint4(0u,1u,2u,3u);
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || a==b ||
        edge>=p.edgeCapacity ||
        first>p.candidateCapacity ||
@@ -694,8 +691,16 @@ void main(uint3 thread : SV_DispatchThreadID) {
                 project(f,center-(u-v))};
             float3 incidentNormal=project(f,
                 f.position+(facing>0.f?-incident[axis]:incident[axis]));
-            clip(f,poly,incidentNormal,faceX,faceY,normal,distance,flipped,
-                 A,pa,B,pb,first,limit,count,status);
+            clip(poly,incidentNormal,faceX,faceY,distance,
+                 lane.x,limit,count,status);
+            if(status==0u && count!=0u) {
+                const float3 normalB=local(B,float3(0.f,0.f,0.f),normal);
+                if(count>4u)
+                    selection=selectBatch(lane.x,count,f,B,pb,normalB,flipped);
+                for(uint j=0u;j<min(count,4u);++j)
+                    storeSelectedContact(edgeBase,j,clipPoint(lane.x,selection[j]),
+                                         f,A,pa,B,pb,normalB,flipped);
+            }
         }
         // Box clipping owns SAT contacts. A clip without witnesses
         // enters the sparse GJK continuation, not a second inline solve.
@@ -703,9 +708,6 @@ void main(uint3 thread : SV_DispatchThreadID) {
             status=3u;
     }
     uint selectedCount=status==0u?min(count,4u):0u;
-    uint4 selection=uint4(0u,1u,2u,3u);
-    if(status==0u && count>4u)
-        selection=selectBatch(first,count);
     uint packed=selectedCount==0u?0u:
         selection.x|(selection.y<<8u)|(selection.z<<16u)|(selection.w<<24u);
     if(regenerated!=0u && status==2u) {
@@ -718,9 +720,6 @@ void main(uint3 thread : SV_DispatchThreadID) {
     }
     if(regenerated!=0u && (status==0u || status==3u)) {
         uint edgeBase=p.edgeCacheBias+edge*240u;
-        for(uint j=0u;j<selectedCount;++j)
-            storeSelectedContact(edgeBase,j,
-                p.candidateBias+(first+selection[j])*40u);
         edgeCaches.Store(edgeBase+12u,selectedCount);
         // GJK/EPA owns cases where overlap has no clipped witnesses.
         uint needsGjk=status==3u?1u:0u;
