@@ -371,7 +371,6 @@ uint prepBodyOffset(uint source,uint offset) {
     const uint base=p.integrationBias+44u+ordinal*40u;
     if(offset>=36u && offset<=60u)
         return sourceDyInertiaAddress(ordinal)+offset-36u;
-    if(offset==72u)return sourceDyBodyMassAddress(ordinal);
     return base+offset;
 }
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
@@ -410,6 +409,7 @@ float3 prepBody3(uint source,uint offset) {
 }
 float prepBodyFloat(uint source,uint offset) {
     if((source&3u)==3u)return 0.0f;
+    if((source&3u)==1u && offset==72u)return sourceDyBodyMass(source>>2u);
     return asfloat(arena.Load(prepBodyOffset(source,offset)));
 }
 struct SourceDyContactBody {

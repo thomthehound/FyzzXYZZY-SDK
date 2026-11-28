@@ -677,11 +677,13 @@ public:
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
+        bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto& input=integration[ordinal];
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
+                exclusively_responding_rows&=active && input.source_inverse_mass>0.0f;
                 source_indexed_integration|=
                     (input.active&native::gpu_dy_source_indexed_integration)!=0u;
                 if(device_initial_bodies && device_world_motion &&
@@ -1503,6 +1505,9 @@ public:
             ?std::count_if(tasks.begin(),tasks.end(),lane_task):0u;
         const bool packed_only=host_lane_packing &&
             last_schedule_.host_lane_packed_tasks==task_capacity;
+        // Shared nonresponding rows can consume preparation from other lanes.
+        const bool local_body_preparation=packed_only && exclusively_responding_rows &&
+            ordinal_capacity==bodies.size();
         // Packed native joints own their complete numerical row block.
         local_joint_rows_.clear();
         std::size_t local_joint_row_count=0u;
@@ -1728,8 +1733,7 @@ public:
         constexpr std::size_t count=18u;
         // The integration prefix describes Sc/SAP views and the launch
         // table. Solver-body ordinals precede the free-body suffix.
-        const auto solver_body_bytes=packed_only
-            ?bodies.size()*sizeof(float):bodies.size_bytes();
+        const auto solver_body_bytes=packed_only?0u:bodies.size_bytes();
         last_schedule_.solver_body_numerical_bytes=solver_body_bytes;
         const std::array<std::size_t,count> bytes{
             solver_body_bytes,joint_numerical_bytes,
@@ -1883,7 +1887,7 @@ public:
         std::size_t color_alias_offset=0u;
         for(const auto i:order) {
             if((i==14u || i==15u || i==17u) && !bytes[i])continue;
-            if(packed_only && (i==2u || i==3u))continue;
+            if(packed_only && (i==0u || i==2u || i==3u))continue;
             if(i==1u && compact_joint_rows && !bytes[i])continue;
             const auto prefix=i==12u?3u*sizeof(std::uint32_t):0u;
             const auto view_bytes=std::max<std::size_t>(bytes[i],4u)+prefix;
@@ -2567,10 +2571,8 @@ public:
             params[i<6u?i:i+6u]=narrow(
                 static_cast<std::size_t>(params[28])+offsets[i]);
         if(packed_only) {
-            // Bit zero selects mass-only solver-body storage.
-            if(params[0]&1u)
-                throw std::logic_error("Source Dy body arena is not word aligned");
-            params[0]|=1u;
+            // Local solver state has no arena address; bit one selects lane preparation.
+            params[0]=local_body_preparation?3u:1u;
         }
         if(!local_joint_rows_.empty()) {
             // Bit zero selects the compact physical-row map.
@@ -2676,7 +2678,8 @@ public:
                  wide_tasks_.empty() && !resident_wide);
             const bool expands=source_descriptors && (colors || packed);
             const bool admits_extents=expands || (prepares && !source_descriptors);
-            const bool initializes=phase==Launch::InitializeBodies ||
+            const bool initializes=(fused && packed && local_body_preparation) ||
+                phase==Launch::InitializeBodies ||
                 (phase==Launch::Color && device_initial_bodies && !resident_wide) ||
                 (colors && fused && device_initial_bodies &&
                  task_capacity==1u && bodies.size()<=128u);
@@ -2965,7 +2968,7 @@ public:
         // Small single-task scenes initialize within their fused group.
         // Large compact tasks and independent compact islands use a
         // separate ordered dispatch rather than serializing body writes.
-        if(device_initial_bodies && !bodies.empty() &&
+        if(device_initial_bodies && !bodies.empty() && !local_body_preparation &&
            wide_tasks_.empty() &&
            (task_capacity!=1u || bodies.size()>128u)) {
             const auto before=last_schedule_.dispatches;

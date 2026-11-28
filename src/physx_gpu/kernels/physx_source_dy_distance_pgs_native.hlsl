@@ -100,12 +100,20 @@ uint sourceDyJointSource(uint index,uint table) {
 uint sourceDyInertiaAddress(uint ordinal) {
     return arena.Load(p.integrationBias+40u)+ordinal*36u;
 }
-bool sourceDyMassOnlyBodies() {
+bool sourceDyLocalBodies() {
     return (p.bodyBias&1u)!=0u;
 }
-uint sourceDyBodyMassAddress(uint ordinal) {
-    return sourceDyMassOnlyBodies()
-        ?(p.bodyBias&~1u)+ordinal*4u:p.bodyBias+ordinal*52u+48u;
+bool sourceDyLocalBodyPreparation() {
+    return (p.bodyBias&3u)==3u;
+}
+uint sourceDyResidentMassBits(uint ordinal) {
+    const uint input=p.integrationBias+44u+ordinal*40u;
+    const uint local=arena.Load(input+24u);
+    return local==invalidBody?0u:scActorLocals.Load(local+28u);
+}
+float sourceDyBodyMass(uint ordinal) {
+    if(sourceDyLocalBodies())return asfloat(sourceDyResidentMassBits(ordinal));
+    return asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
 }
 static const uint sourceDyPcmExtentValid = 1u<<30u;
 static const uint sourceDyPcmExtentShift = 16u;
@@ -209,7 +217,7 @@ void sourceDyLoadEndpoint(uint ordinal,uint2 retained,SourceDySolverPair prior,
     } else if(ordinal==retained.x) {
         linearDelta=prior.va;
         angular=prior.aa;
-    } else if(!sourceDyMassOnlyBodies()) {
+    } else if(!sourceDyLocalBodies()) {
         const uint address=p.bodyBias+ordinal*52u;
         linearDelta=asfloat(arena.Load3(address));
         angular=asfloat(arena.Load3(address+12u));
@@ -253,8 +261,8 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
             state.mb=loadScalar(first+40u);
         }
     } else {
-        if(desc.y!=invalidBody)state.ma=loadScalar(sourceDyBodyMassAddress(desc.y));
-        if(desc.z!=invalidBody)state.mb=loadScalar(sourceDyBodyMassAddress(desc.z));
+        if(desc.y!=invalidBody)state.ma=sourceDyBodyMass(desc.y);
+        if(desc.z!=invalidBody)state.mb=sourceDyBodyMass(desc.z);
     }
     return true;
 }
@@ -2422,23 +2430,20 @@ bool sourceDyPrepareWorldInertia(uint ordinal) {
     return true;
 }
 
-void initializeSolverBody(uint ordinal,uint source) {
-    if(!sourceDyMassOnlyBodies()) {
+void sourceDyPrepareSolverBody(uint ordinal,uint source) {
+    if(!sourceDyLocalBodies()) {
         const uint target=p.bodyBias+ordinal*52u;
         const uint4 zero=uint4(0u,0u,0u,0u);
         arena.Store4(target,zero);
         arena.Store4(target+16u,zero);
         arena.Store4(target+32u,zero);
+        const uint massBits=source==invalidBody
+            ?sourceDyResidentMassBits(ordinal):arena.Load(source+ordinal*4u);
+        arena.Store(target+48u,massBits);
     }
-    uint massBits=0u;
-    if(source==invalidBody) {
-        const uint input=p.integrationBias+44u+ordinal*40u;
-        const uint local=arena.Load(input+24u);
-        if(local!=invalidBody)
-            massBits=scActorLocals.Load(local+28u);
-    }else
-        massBits=arena.Load(source+ordinal*4u);
-    arena.Store(sourceDyBodyMassAddress(ordinal),massBits);
+    if(!sourceDyPreIntegrateBody(ordinal) ||
+       !sourceDyPrepareWorldInertia(ordinal))
+        sourceDyInvalidatePreparedVelocity(ordinal);
 }
 
 void publishResidentTaskError(uint task,uint error) {
@@ -2612,7 +2617,7 @@ void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
         deltas.angular=state.aa;
         deltas.motionLinear=biasedState.va;
         deltas.motionAngular=biasedState.aa;
-    }else if(!sourceDyMassOnlyBodies()) {
+    }else if(!sourceDyLocalBodies()) {
         // An untouched ordinal has identical biased and final deltas.
         const uint from=p.bodyBias+ordinal*52u;
         deltas.velocityLinear=asfloat(arena.Load3(from));
@@ -2687,6 +2692,18 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     }
     // This invocation owns the descriptor and its complete numerical solve.
     desc.w&=255u;
+    if(sourceDyLocalBodyPreparation()) {
+        if((desc.y!=invalidBody && !any(ordinals==desc.y)) ||
+           (desc.z!=invalidBody && !any(ordinals==desc.z)) ||
+           ordinals.x==ordinals.y) {
+            sourceDyTaskErrorOr(errorAddress,1048576u);
+            publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
+            return;
+        }
+        sourceDyPrepareSolverBody(ordinals.x,invalidBody);
+        if(ordinals.y!=invalidBody)
+            sourceDyPrepareSolverBody(ordinals.y,invalidBody);
+    }
     SourceDyPreparedJoint prepared;
     SourceDyPreparedNormal normal;
     SourceDyPreparedFriction friction;
@@ -2709,7 +2726,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     uint4 remaining=desc;
     if(any(ordinals==desc.y))remaining.y=invalidBody;
     if(any(ordinals==desc.z))remaining.z=invalidBody;
-    if(sourceDyMassOnlyBodies()) {
+    if(sourceDyLocalBodies()) {
         if((remaining.y!=invalidBody && state.ma>0.0f) ||
            (remaining.z!=invalidBody && state.mb>0.0f)) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
@@ -3138,10 +3155,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 if(sourceCounts!=0u && (flags&1u)!=0u &&
                    !sourceDyRespondingSource(ordinal,sourceCounts,sourceHeaderBias))
                     return;
-                initializeSolverBody(ordinal,arena.Load(p.integrationBias+36u));
-                if(!sourceDyPreIntegrateBody(ordinal) ||
-                   !sourceDyPrepareWorldInertia(ordinal))
-                    sourceDyInvalidatePreparedVelocity(ordinal);
+                sourceDyPrepareSolverBody(ordinal,arena.Load(p.integrationBias+36u));
             }
         }
         return;
@@ -3163,10 +3177,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             const uint ordinal=(index-schedule.z)*128u+lane.x;
             const uint source=arena.Load(p.integrationBias+36u);
             if(source!=0u && ordinal<p.bodyCount) {
-                initializeSolverBody(ordinal,source);
-                if(!sourceDyPreIntegrateBody(ordinal) ||
-                   !sourceDyPrepareWorldInertia(ordinal))
-                    sourceDyInvalidatePreparedVelocity(ordinal);
+                sourceDyPrepareSolverBody(ordinal,source);
             }
             return;
         }
@@ -3182,10 +3193,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 if(lane.x<p.bodyCount &&
                    (sourceCounts==0u || (flags&1u)==0u ||
                     sourceDyRespondingSource(lane.x,sourceCounts,sourceHeaderBias))) {
-                    initializeSolverBody(lane.x,source);
-                    if(!sourceDyPreIntegrateBody(lane.x) ||
-                       !sourceDyPrepareWorldInertia(lane.x))
-                        sourceDyInvalidatePreparedVelocity(lane.x);
+                    sourceDyPrepareSolverBody(lane.x,source);
                 }
                 AllMemoryBarrierWithGroupSync();
             }

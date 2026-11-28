@@ -172,10 +172,13 @@ quality rather than individual dispatch or barrier counts.
 
 These are implementation milestones, not hardware-performance acceptance.
 
-- [x] Store only inverse masses in host-admitted packed-only solver-body
-  storage. Retain initial, biased and final deltas within the owning lane;
-  reject responding endpoints outside its integration span. Mixed and
-  device-admitted schedules retain shared body storage.
+- [x] Omit solver-body storage entirely in host-admitted packed-only
+  frames. Read inverse masses from resident actors and retain initial,
+  biased and final deltas in the owning lane. Prepare body motion and
+  inertia within the packed task when all solver rows are exclusively
+  responding and covered by integration ordinals. Shared nonresponding
+  inputs retain ordered preparation. Mixed and device-admitted schedules
+  retain shared body storage.
 
 ## Execution and lifetime work
 
