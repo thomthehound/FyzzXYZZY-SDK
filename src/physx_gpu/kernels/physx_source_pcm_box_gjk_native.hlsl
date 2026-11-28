@@ -253,11 +253,6 @@ void main(uint3 thread : SV_DispatchThreadID) {
         return;
     }
     if(admitted) {
-        const uint destination=p.candidateBias+first*40u;
-        candidates.Store3(destination,asuint(contact.localA));
-        candidates.Store3(destination+12u,asuint(contact.localB));
-        candidates.Store3(destination+24u,asuint(contact.normalB));
-        candidates.Store(destination+36u,asuint(contact.separation));
         const uint persistent=cache+80u;
         edgeCaches.Store3(persistent,asuint(contact.localA));
         edgeCaches.Store3(persistent+12u,asuint(contact.localB));

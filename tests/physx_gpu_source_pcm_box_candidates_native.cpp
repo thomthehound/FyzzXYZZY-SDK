@@ -600,7 +600,7 @@ void verify(Context& context,const char* transform_shader,
                 require(!source_contact && results[i].overlapping==0u,
                         "GPU GJK reported no contact against source");
             }else {
-                const auto& witness=candidates[pairs[i].candidate_offset];
+                const auto& witness=edge_caches[pairs[i].edge_handle].contacts[0];
                 require(results[i].candidate_count==1u &&
                         results[i].overlapping==1u &&
                         source_contact && gjk_reference.separation>0.f &&
@@ -904,7 +904,7 @@ void verify(Context& context,const char* transform_shader,
             " candidate="+std::to_string(results[penetration_pair].candidate_count)+
             " result_status="+std::to_string(results[penetration_pair].status));
     const auto& finished=results[penetration_pair];
-    const auto& witness=candidates[pairs[penetration_pair].candidate_offset];
+    const auto& witness=pending_cache.contacts[0];
     require(finished.status==0u && finished.candidate_count==1u &&
             finished.selected_count==1u &&
             pending_cache.count==1u && pending_cache.needs_gjk==0u &&
@@ -920,8 +920,13 @@ void verify(Context& context,const char* transform_shader,
             near(witness.normal_b[2],expected_epa.normal_b.z),
             "GPU EPA contact differs from native source penetration witness");
     std::clog<<"PCM fixture: sparse EPA published\n"<<std::flush;
-    // A source EPA witness must survive the next quiet Sc PCM refresh
-    // through the same EdgeIndex, without another GJK/EPA invocation.
+    // A retained witness must not be materialized in the clipping arena.
+    const SourcePcmBoxCandidateNative unused_candidate{
+        {1.f,2.f,3.f},{4.f,5.f,6.f},{7.f,8.f,9.f},10.f};
+    const auto unused_offset=candidate_offset+
+        std::size_t(pairs[penetration_pair].candidate_offset)*
+            sizeof(unused_candidate);
+    context.upload(root,unused_offset,&unused_candidate,sizeof(unused_candidate));
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
@@ -943,11 +948,15 @@ void verify(Context& context,const char* transform_shader,
             near(quiet_published.points[0].separation,expected_epa.separation),
             "Quiet Sc refresh did not preserve its Gu world contact");
     const auto& quiet=results[penetration_pair];
-    const auto& cached=candidates[pairs[penetration_pair].candidate_offset];
+    context.download(root,edge_offset+edge*sizeof(pending_cache),
+                     &pending_cache,sizeof(pending_cache));
+    const auto& unused=candidates[pairs[penetration_pair].candidate_offset];
     require(quiet.status==0u && quiet.regenerated==0u &&
             quiet.candidate_count==1u && quiet.selected_count==1u &&
-            near(cached.separation,expected_epa.separation),
-            "Sc PCM did not retain source GPU EPA witness across a quiet frame");
+            pending_cache.count==1u &&
+            near(pending_cache.contacts[0].separation,expected_epa.separation) &&
+            std::memcmp(&unused,&unused_candidate,sizeof(unused))==0,
+            "Quiet Sc PCM failed to publish directly from retained EPA history");
     // An explicitly admitted, source-separated pair must not retain
     // an overlapping result after the GJK/EPA continuation rejects it.
     std::size_t separated_pair=pairs.size();

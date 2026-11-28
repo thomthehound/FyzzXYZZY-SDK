@@ -98,12 +98,6 @@ float component(float3 v,uint i) {
 uint cachePointAddress(uint edgeBase,uint contactIndex) {
     return edgeBase+80u+contactIndex*40u;
 }
-void copyCachedContact(uint edgeBase,uint contactIndex,uint destination) {
-    uint sourceOffset=cachePointAddress(edgeBase,contactIndex);
-    [unroll]
-    for(uint k=0u;k<10u;++k)
-        candidates.Store(destination+k*4u,edgeCaches.Load(sourceOffset+k*4u));
-}
 void storeSelectedContact(uint edgeBase,uint slot,uint source) {
     uint destinationOffset=cachePointAddress(edgeBase,slot);
     [unroll]
@@ -534,11 +528,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
                     const float depth=asfloat(
                         edgeCaches.Load(edgeBase+80u+j*40u+36u));
                     if(depth>distance)continue;
-                    if(count<limit) {
-                        copyCachedContact(edgeBase,j,
-                            p.candidateBias+(first+count)*40u);
-                        packed|=count<<(count*8u);
-                    }
+                    if(count<limit)packed|=count<<(count*8u);
                     ++count;
                 }
                 overlap=count>0u?1u:0u;
@@ -570,12 +560,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
             for(uint j=0u;j<cached;++j) {
                 uint source=cachePointAddress(edgeBase,j);
                 float depth=asfloat(edgeCaches.Load(source+36u));
-                if(depth<=distance) {
-                    if(eligible<limit)
-                        copyCachedContact(edgeBase,j,
-                            p.candidateBias+(first+eligible)*40u);
-                    ++eligible;
-                }
+                if(depth<=distance)++eligible;
             }
             count=min(eligible,limit);
             uint needsGjk=edgeCaches.Load(edgeBase+68u);

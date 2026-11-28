@@ -158,11 +158,6 @@ void main(uint3 thread : SV_DispatchThreadID) {
     uint selectedIndices=0u;
     for(uint j=0u;j<count;++j) {
         const GjkWitness c=contacts[j];
-        const uint candidate=p.candidateBias+(first+j)*40u;
-        candidates.Store3(candidate,asuint(c.localA));
-        candidates.Store3(candidate+12u,asuint(c.localB));
-        candidates.Store3(candidate+24u,asuint(c.normalB));
-        candidates.Store(candidate+36u,asuint(c.separation));
         const uint persistent=cache+80u+j*40u;
         edgeCaches.Store3(persistent,asuint(c.localA));
         edgeCaches.Store3(persistent+12u,asuint(c.localB));
