@@ -1502,22 +1502,27 @@ public:
             ?std::count_if(tasks.begin(),tasks.end(),lane_task):0u;
         const bool packed_only=host_lane_packing &&
             last_schedule_.host_lane_packed_tasks==task_capacity;
-        // A host-authored packed task owns its complete iteration range.
-        // Its single native joint row never needs a numerical address.
+        // Packed native joints own their complete numerical row block.
         local_joint_rows_.clear();
+        std::size_t local_joint_row_count=0u;
         if(host_lane_packing && compact_joint_rows) {
             for(const auto& task:tasks) {
                 if(!lane_task(task))continue;
                 if(task.descriptor_begin>=descriptors.size())
                     throw std::logic_error("Packed Dy task exceeds descriptor inputs");
                 const auto& desc=descriptors[task.descriptor_begin];
-                if((desc.row_count&255u)==1u)
-                    local_joint_rows_.push_back(desc.index);
+                const auto count=desc.row_count&255u;
+                if(count==0u)continue;
+                if(count>6u || desc.index>=logical_joint_rows ||
+                   count>logical_joint_rows-desc.index ||
+                   count>logical_joint_rows-local_joint_row_count)
+                    throw std::logic_error("Packed Dy joint row extent exceeds native capacity");
+                local_joint_rows_.push_back(desc.index);
+                local_joint_row_count+=count;
             }
             std::sort(local_joint_rows_.begin(),local_joint_rows_.end());
             if(std::adjacent_find(local_joint_rows_.begin(),local_joint_rows_.end())!=
-                   local_joint_rows_.end() ||
-               local_joint_rows_.size()>logical_joint_rows)
+                   local_joint_rows_.end())
                 throw std::logic_error("Packed Dy joint has multiple numerical owners");
         }
         local_normal_managers_.clear();
@@ -1594,8 +1599,8 @@ public:
         last_schedule_.normal_numerical_bytes=contact_bytes;
         last_schedule_.local_normal_rows=local_normal_managers_.size()+
             exclusive_pcm_rows+exclusive_gu_rows;
-        const auto materialized_joint_rows=logical_joint_rows-local_joint_rows_.size();
-        last_schedule_.local_joint_rows=local_joint_rows_.size();
+        const auto materialized_joint_rows=logical_joint_rows-local_joint_row_count;
+        last_schedule_.local_joint_rows=local_joint_row_count;
         const auto raw_descriptor_count=source_descriptors && !packed_only
             ?descriptor_capacity:0u;
         const auto device_color_count=device_admission || !source_descriptors
@@ -2453,7 +2458,7 @@ public:
         if(compact_joint_rows)
             std::memset(input_map.data+joint_table-upload_begin,0xff,
                         logical_joint_rows*sizeof(std::uint32_t));
-        std::size_t local_cursor=0u,physical_row=0u;
+        std::size_t local_cursor=0u,physical_row=0u,local_row_count=0u;
         for(std::size_t i=0u;i<joint_records.size();++i) {
             const auto& joint=joint_records[i];
             const auto& desc=joint.descriptor;
@@ -2461,13 +2466,15 @@ public:
             const auto count=desc.row_count&255u;
             const bool local=local_cursor<local_joint_rows_.size() &&
                 local_joint_rows_[local_cursor]==desc.index;
-            if(local && count!=1u)
+            if(local && (count==0u || count>6u))
                 throw std::logic_error("Packed Dy joint row extent disagrees with owner");
             const auto address=local?invalid:narrow(
                 std::size_t(params[28])+offsets[1]+
                 physical_row*sizeof(native::GpuDyJointRow));
-            if(local)++local_cursor;
-            else physical_row+=count;
+            if(local) {
+                ++local_cursor;
+                local_row_count+=count;
+            }else physical_row+=count;
             const auto record_offset=joint_table+logical_joint_rows*4u+i*32u;
             const auto record_address=narrow(std::size_t(params[28])+record_offset);
             const std::array<std::uint32_t,8> record{
@@ -2480,6 +2487,7 @@ public:
             write_input(record_offset,record.data(),sizeof(record));
         }
         if(local_cursor!=local_joint_rows_.size() ||
+           local_row_count!=local_joint_row_count ||
            (compact_joint_rows && physical_row!=materialized_joint_rows))
             throw std::logic_error("Source Dy numerical row ownership disagrees with allocation");
         // Changed actor-local fields share contiguous source DMA spans.

@@ -10640,7 +10640,7 @@ void verify_host_lane_packed_islands(
     gpu.set_velocity(joint_gpu_a,{0.2f,0.1f,-0.05f});
     cpu.set_velocity(joint_cpu_b,{-0.15f,0.f,0.05f});
     gpu.set_velocity(joint_gpu_b,{-0.15f,0.f,0.05f});
-    // A multirow packed joint shares the numerical arena with a cooperative task.
+    // Packed spherical and fixed joints share a scene with cooperative joints.
     const auto sphere_cpu_a=cpu.add_dynamic_box({0.3f,0.3f,0.3f},{-40.f,4.f,0.f},1.f);
     const auto sphere_cpu_b=cpu.add_dynamic_box({0.3f,0.3f,0.3f},{-38.f,4.f,0.f},1.f);
     const auto sphere_gpu_a=gpu.add_dynamic_box({0.3f,0.3f,0.3f},{-40.f,4.f,0.f},1.f);
@@ -10651,6 +10651,18 @@ void verify_host_lane_packed_islands(
     for(const auto body:{sphere_gpu_a,sphere_gpu_b})gpu.set_dynamics(body,joint_dynamics);
     cpu.set_velocity(sphere_cpu_b,{0.15f,0.05f,0.0f});
     gpu.set_velocity(sphere_gpu_b,{0.15f,0.05f,0.0f});
+    const auto fixed_cpu_a=cpu.add_dynamic_box({0.3f,0.3f,0.3f},{-56.f,4.f,0.f},1.f);
+    const auto fixed_cpu_b=cpu.add_dynamic_box({0.3f,0.3f,0.3f},{-54.f,4.f,0.f},1.f);
+    const auto fixed_gpu_a=gpu.add_dynamic_box({0.3f,0.3f,0.3f},{-56.f,4.f,0.f},1.f);
+    const auto fixed_gpu_b=gpu.add_dynamic_box({0.3f,0.3f,0.3f},{-54.f,4.f,0.f},1.f);
+    cpu.create_fixed_constraint(fixed_cpu_a,fixed_cpu_b,{{2.f,0.f,0.f},{}},{});
+    gpu.create_fixed_constraint(fixed_gpu_a,fixed_gpu_b,{{2.f,0.f,0.f},{}},{});
+    for(const auto body:{fixed_cpu_a,fixed_cpu_b})cpu.set_dynamics(body,joint_dynamics);
+    for(const auto body:{fixed_gpu_a,fixed_gpu_b})gpu.set_dynamics(body,joint_dynamics);
+    cpu.set_velocity(fixed_cpu_b,{0.15f,0.05f,0.0f});
+    gpu.set_velocity(fixed_gpu_b,{0.15f,0.05f,0.0f});
+    cpu.set_angular_velocity(fixed_cpu_b,{0.1f,-0.2f,0.15f});
+    gpu.set_angular_velocity(fixed_gpu_b,{0.1f,-0.2f,0.15f});
     // Three joint-connected bodies require a cooperative numerical task.
     std::array<BodyId,3> chain_cpu{},chain_gpu{};
     for(std::size_t i=0u;i<chain_cpu.size();++i) {
@@ -10706,10 +10718,10 @@ void verify_host_lane_packed_islands(
             require(schedule.device_generated_bytes==0u,
                 "Packed-only Dy allocated unused sorted descriptors or partitions");
         if(!device_admission)
-            require(schedule.local_joint_rows==1u &&
+            require(schedule.local_joint_rows==10u &&
                     schedule.joint_numerical_bytes==
-                        (schedule.device_joint_input_rows-1u)*sizeof(native::GpuDyJointRow) &&
-                    schedule.joint_numerical_bytes>=5u*sizeof(native::GpuDyJointRow),
+                        (schedule.device_joint_input_rows-10u)*sizeof(native::GpuDyJointRow) &&
+                    schedule.joint_numerical_bytes==2u*sizeof(native::GpuDyJointRow),
                 "Mixed packed and cooperative joints lost physical row ownership");
         else
             require(schedule.local_joint_rows==0u &&
@@ -10759,6 +10771,12 @@ void verify_host_lane_packed_islands(
         test::compound_compare_state(
             gpu.body_state(sphere_gpu_b),cpu.body_state(sphere_cpu_b),
             0.03f,"Packed multirow joint changed the second response");
+        test::compound_compare_state(
+            gpu.body_state(fixed_gpu_a),cpu.body_state(fixed_cpu_a),
+            0.03f,"Packed fixed joint changed the first response");
+        test::compound_compare_state(
+            gpu.body_state(fixed_gpu_b),cpu.body_state(fixed_cpu_b),
+            0.03f,"Packed fixed joint changed the second response");
         for(std::size_t i=0u;i<chain_cpu.size();++i)
             test::compound_compare_state(
                 gpu.body_state(chain_gpu[i]),cpu.body_state(chain_cpu[i]),

@@ -294,10 +294,11 @@ struct SourceDyJointRow {
     float multiplier;
 };
 
+static const uint dyNativeJointRows=6u;
 struct SourceDyPreparedJoint {
-    SourceDyJointRow row;
-    uint2 coefficients;
-    float impulse;
+    SourceDyJointRow rows[dyNativeJointRows];
+    uint2 coefficients[dyNativeJointRows];
+    float impulses[dyNativeJointRows];
     bool local;
 };
 
@@ -1627,7 +1628,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const uint kind=jointSources.Load(source+140u);
     const uint count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
     if(kind>4u || desc.w!=count ||
-       (first==invalidBody && (!retainSingle || count!=1u))) {
+       (first==invalidBody && !retainSingle)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
     }
@@ -1748,13 +1749,13 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             sourceDyTaskErrorOr(endError,8192u);
             return false;
         }
-        if(retainSingle && count==1u) {
-            prepared.row.axis=axis;
-            prepared.row.ja=ja;
-            prepared.row.jb=jb;
-            prepared.row.multiplier=multiplier;
-            prepared.coefficients=uint2(asuint(constant),asuint(unbiased));
-            prepared.impulse=0.0f;
+        if(retainSingle) {
+            prepared.rows[i].axis=axis;
+            prepared.rows[i].ja=ja;
+            prepared.rows[i].jb=jb;
+            prepared.rows[i].multiplier=multiplier;
+            prepared.coefficients[i]=uint2(asuint(constant),asuint(unbiased));
+            prepared.impulses[i]=0.0f;
             prepared.local=true;
         }else {
             const uint row=first+i*64u;
@@ -1837,12 +1838,12 @@ void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
             continue;
         }
         if(retainSingle && desc.w==1u) {
-            prepared.row.axis=axis;
-            prepared.row.ja=ja;
-            prepared.row.jb=jb;
-            prepared.row.multiplier=multiplier;
-            prepared.coefficients=uint2(asuint(constant),asuint(unbiased));
-            prepared.impulse=loadScalar(row+60u);
+            prepared.rows[0].axis=axis;
+            prepared.rows[0].ja=ja;
+            prepared.rows[0].jb=jb;
+            prepared.rows[0].multiplier=multiplier;
+            prepared.coefficients[0]=uint2(asuint(constant),asuint(unbiased));
+            prepared.impulses[0]=loadScalar(row+60u);
             prepared.local=true;
         }else {
             arena.Store3(row+12u,asuint(ja));
@@ -2446,17 +2447,17 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
                               state)) {
         return;
     }
-    // One exclusively owned joint row has a bounded live working set.
-    const bool localJoint=desc.w==1u;
+    // Native exclusive joints own their complete bounded row block.
+    const bool localJoint=joint && (desc.w==1u || prepared.local);
     const uint jointOffset=state.jointAddress;
     if(localJoint && !prepared.local) {
         if(jointOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,1u);
             return;
         }
-        prepared.row=sourceDyLoadJointRow(jointOffset);
-        prepared.coefficients=arena.Load2(jointOffset+48u);
-        prepared.impulse=loadScalar(jointOffset+60u);
+        prepared.rows[0]=sourceDyLoadJointRow(jointOffset);
+        prepared.coefficients[0]=arena.Load2(jointOffset+48u);
+        prepared.impulses[0]=loadScalar(jointOffset+60u);
     }
     // The normal impulse is private to an exclusive one-point manifold.
     // Friction still consumes the current iteration's normal force.
@@ -2523,9 +2524,14 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
         bool solved;
         if(localJoint) {
             SourceDySolverPair local=state;
-            solved=sourceDySolveJointRow(prepared.row,
-                biased?prepared.coefficients.x:prepared.coefficients.y,
-                errorAddress,local,prepared.impulse);
+            solved=true;
+            [unroll]
+            for(uint row=0u;row<dyNativeJointRows;++row) {
+                if(row<desc.w && solved)
+                    solved=sourceDySolveJointRow(prepared.rows[row],
+                        biased?prepared.coefficients[row].x:prepared.coefficients[row].y,
+                        errorAddress,local,prepared.impulses[row]);
+            }
             if(solved)sourceDyCommitJointPair(desc,local,state);
         } else if(joint)
             solved=solveJointRows(desc,errorAddress,biased,state,localCount,impulses);
@@ -2573,7 +2579,8 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
                 sourceDyTaskErrorOr(errorAddress,1u);
                 return;
             }
-            arena.Store(jointOffset+60u,asuint(prepared.impulse));
+            for(uint row=0u;row<desc.w;++row)
+                arena.Store(jointOffset+row*64u+60u,asuint(prepared.impulses[row]));
         }
         if(localNormal)
             arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normal.impulse));
