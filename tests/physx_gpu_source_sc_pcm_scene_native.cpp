@@ -10569,10 +10569,9 @@ void verify_host_lane_packed_islands(
 int main(int argc,char** argv) {
     try {
         require(argc>=4 && argc<=7,
-                "Expected SAP/PCM manifests, source Dy and convex Dy shaders, optional scenario");
+                "Expected SAP/PCM/Dy manifests, optional convex Dy manifest and scenario");
         const bool has_convex_shader=argc>=5 &&
-            (std::string_view(argv[4]).ends_with(".spv") ||
-             std::string_view(argv[4]).ends_with(".dxil"));
+            std::string_view(argv[4]).ends_with(".manifest");
         const std::string_view scenario=argc>=6?argv[5]:
             (argc==5 && !has_convex_shader?argv[4]:"all");
         if((scenario=="hardware_scene_1k" || scenario=="hardware_scene_10k") &&
@@ -10626,6 +10625,7 @@ int main(int argc,char** argv) {
                  <<" unified_memory="<<adapter.unified_memory
                  <<" name=\""<<adapter.name<<"\"\n";
         verify_rigid_shader_requirements(backend,argv[3]);
+        if(has_convex_shader)verify_rigid_shader_requirements(backend,argv[4]);
         if(scenario=="all" || scenario=="compound_shapes")
             fyzz::tests::measure_gpu_case("sc_pcm","compound_shapes",
                 [&]{verify_compound_shape_gpu_pairs(backend,argv[1]);});
