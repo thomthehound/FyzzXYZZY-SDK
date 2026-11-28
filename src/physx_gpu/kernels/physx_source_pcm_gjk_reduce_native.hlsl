@@ -39,7 +39,7 @@ RWByteAddressBuffer hullVertices : register(u7,space0);
 struct Parameters {
     uint pairCount,transformBias,geometryBias,pairBias,resultBias,
          edgeCacheBias,workBias,shapeCapacity,
-         candidateCapacity,edgeCapacity,outputBias,hullBias,hullCount;
+         edgeCapacity,outputBias,hullBias,hullCount;
 #ifdef FYZZXYZZY_GJK_STAGED_REDUCE
     uint gjkPass;
 #endif

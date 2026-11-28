@@ -179,15 +179,12 @@ void verify(Context& context,const char* transform_shader,
     pairs[index++]={1u,6u,0xffffffffu};
     pairs[index++]={1u,6u,710u};
     require(index==pairs.size(),"Source PCM pair fixture size mismatch");
-    constexpr std::uint32_t per_pair=64u;
+    constexpr std::uint32_t per_pair=16u;
     for(std::uint32_t i=0u;i<pairs.size();++i) {
-        pairs[i].candidate_offset=i*per_pair;
         pairs[i].candidate_capacity=i==pairs.size()-1u?1u:per_pair;
     }
     constexpr std::uint32_t capacity=32u;
     std::array<SourcePcmBoxPairResultNative,pairs.size()> results{};
-    constexpr auto candidate_capacity=
-        static_cast<std::uint32_t>(pairs.size()*per_pair);
     constexpr std::uint32_t edge_capacity=768u;
     std::vector<SourcePcmScEdgeCacheNative> edge_caches(edge_capacity);
     const std::size_t input_offset=4u;
@@ -272,7 +269,7 @@ void verify(Context& context,const char* transform_shader,
             edge_data,work_data,args_data,output_data,
             transforms,0u,
             static_cast<std::uint32_t>(pairs.size()),capacity,
-            candidate_capacity,edge_capacity,
+            edge_capacity,
             0u,0u,0u,0u,pass);
     };
     const auto append_gjk=[&](SourceSapDmaNative& stream) {
@@ -295,7 +292,6 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,
                    edge_capacity);
         sparse.append(stream,addresses,result_data,work_data,args_data,
                       static_cast<std::uint32_t>(pairs.size()));
@@ -493,7 +489,7 @@ void verify(Context& context,const char* transform_shader,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     std::clog<<"PCM fixture: initial sparse EPA complete\n"<<std::flush;
@@ -515,7 +511,7 @@ void verify(Context& context,const char* transform_shader,
     std::uint32_t generated=0u,reduced_batches=0u;
     for(std::size_t i=0;i<pairs.size();++i) {
         require(results[i].edge_handle==pairs[i].edge_handle &&
-                results[i].candidate_offset==pairs[i].candidate_offset,
+                results[i].face_publication_pending==0u,
                 "Source PCM GPU candidate lost original Sc edge identity");
         if(pairs[i].first_element==pairs[i].second_element ||
            pairs[i].edge_handle==0xffffffffu) {
@@ -671,7 +667,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -685,7 +681,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -704,7 +700,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source PCM refresh split the native device stream");
@@ -739,7 +735,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         context.download(root,result_offset,results.data(),sizeof(results));
     };
@@ -782,7 +778,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Sc PCM pose refresh split the native device stream");
@@ -813,7 +809,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -875,7 +871,7 @@ void verify(Context& context,const char* transform_shader,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source EPA continuation split the native GPU command batch");
@@ -929,7 +925,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -1001,7 +997,7 @@ void verify(Context& context,const char* transform_shader,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -1037,7 +1033,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -1067,7 +1063,7 @@ void verify(Context& context,const char* transform_shader,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   candidate_capacity,edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         download_publication();
         require(published[0].status()==0u,

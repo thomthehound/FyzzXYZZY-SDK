@@ -4407,6 +4407,35 @@ void verify_sparse_contact_stream(
     require(producer->pcm_pair_upload_bytes()==0u,
         "Stable PCM manager descriptors triggered a redundant upload");
     check_ordinals();
+    // Per-pair clip limits do not determine any other manager's storage.
+    std::array<native::GpuPcmBoxPair,12> local_limits{};
+    for(const auto& manager:gpu.contacts()) {
+        require(manager.pcm_result_index<local_limits.size(),
+                "Sparse PCM manager has an invalid ordinal");
+        local_limits[manager.pcm_result_index]={
+            manager.pair.a,manager.pair.b,manager.edge_handle,false};
+    }
+    std::array<native::GpuPcmBoxResult,12> limit_results{};
+    const auto check_limit=[&](std::uint32_t limit) {
+        local_limits.front().candidate_capacity=limit;
+        producer->enqueue_gpu_pcm_box_contacts(local_limits,limit_results);
+        producer->finish_gpu_pcm_box_contacts();
+        producer->commit_gpu_step();
+        require(producer->pcm_pair_upload_bytes()==
+                    sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                physx_gpu::SourceScDeviceIslandFixture::
+                    pcm_pair_upload_spans(*producer)==1u,
+            "Changing one clip limit retransmitted unrelated pair descriptors");
+        for(std::size_t i=0u;i<limit_results.size();++i)
+            require(limit_results[i].edge==local_limits[i].edge &&
+                    limit_results[i].status()==0u &&
+                    limit_results[i].count()>0u &&
+                    limit_results[i].touch_transition()==
+                        native::GpuPcmTouchTransition::Persists,
+                "Changing a local clip limit changed a retained contact");
+    };
+    check_limit(4u);
+    check_limit(16u);
     // Distant edits share the PCM command batch without retransferring
     // unchanged descriptors between their original Sc ordinals.
     for(const std::uint32_t i:{0u,11u}) {

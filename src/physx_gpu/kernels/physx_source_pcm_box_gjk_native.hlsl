@@ -50,7 +50,6 @@ struct Parameters {
     uint edgeCacheBias;
     uint workBias;
     uint shapeCapacity;
-    uint candidateCapacity;
     uint edgeCapacity;
     uint outputBias;
     uint hullBias;
@@ -93,10 +92,10 @@ void main(uint3 thread : SV_DispatchThreadID) {
     uint source=p.pairBias+i*20u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
-    uint first=pairs.Load(source+12u);
-    uint limit=pairs.Load(source+16u)&0x1fffffffu;
+    const uint geometryPolicy=pairs.Load(source+12u);
+    uint limit=pairs.Load(source+16u)&0x0fffffffu;
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || edge>=p.edgeCapacity ||
-       first>p.candidateCapacity || limit>p.candidateCapacity-first)return;
+       limit>16u || geometryPolicy>1u)return;
     uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
     float3 pa=asfloat(transforms.Load3(ta+16u));
     float3 pb=asfloat(transforms.Load3(tb+16u));
@@ -270,6 +269,13 @@ void main(uint3 thread : SV_DispatchThreadID) {
     }
     edgeCaches.Store(cache+68u,0u);
     results.Store(result+8u,0u);
+    if(admitted && geometryPolicy!=0u &&
+       boxPair.kindA!=1u && boxPair.kindB!=1u &&
+       (boxPair.kindA==2u || boxPair.kindB==2u) &&
+       results.Load(result+28u)!=0u) {
+        results.Store(result+16u,1u);
+        return;
+    }
     publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
         p.transformBias,p.geometryBias,p.edgeCacheBias,
         p.shapeCapacity,p.edgeCapacity);

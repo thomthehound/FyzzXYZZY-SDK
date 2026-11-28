@@ -44,7 +44,6 @@ struct Parameters {
     uint edgeCacheBias;
     uint workBias;
     uint shapeCapacity;
-    uint candidateCapacity;
     uint edgeCapacity;
     uint outputBias;
     uint hullBias;
@@ -67,8 +66,8 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 #ifndef FYZZXYZZY_EPA_EMPTY_DISPATCH_PROBE
 bool loadEpaPair(uint groupIndex,out uint i,out uint result,
                  out uint a,out uint b,out uint edge,out uint limit,
-                 out uint simplexCount,out GjkBoxPair boxPair) {
-    i=0u;result=0u;a=0u;b=0u;edge=0u;limit=0u;simplexCount=0u;
+                 out uint simplexCount,out uint geometryPolicy,out GjkBoxPair boxPair) {
+    i=0u;result=0u;a=0u;b=0u;edge=0u;limit=0u;simplexCount=0u;geometryPolicy=0u;
     boxPair=(GjkBoxPair)0;
     i=work.Load(p.workBias+groupIndex*4u);
     if(i>=p.pairCount)return false;
@@ -77,10 +76,10 @@ bool loadEpaPair(uint groupIndex,out uint i,out uint result,
     uint source=p.pairBias+i*20u;
     a=pairs.Load(source); b=pairs.Load(source+4u);
     edge=pairs.Load(source+8u);
-    uint first=pairs.Load(source+12u);
-    limit=pairs.Load(source+16u)&0x1fffffffu;
+    geometryPolicy=pairs.Load(source+12u);
+    limit=pairs.Load(source+16u)&0x0fffffffu;
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || edge>=p.edgeCapacity ||
-       first>p.candidateCapacity || limit>p.candidateCapacity-first)return false;
+       limit>16u || geometryPolicy>1u)return false;
     uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
     float3 pa=asfloat(transforms.Load3(ta+16u));
     float3 pb=asfloat(transforms.Load3(tb+16u));
@@ -134,11 +133,11 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     if(i<p.pairCount && lane.x==0u)
         results.Store(p.resultBias+i*32u+24u,0xE001u);
 #else
-    uint i=0u,result=0u,a=0u,b=0u,edge=0u,limit=0u,simplexCount=0u;
+    uint i=0u,result=0u,a=0u,b=0u,edge=0u,limit=0u,simplexCount=0u,geometryPolicy=0u;
     GjkBoxPair boxPair=(GjkBoxPair)0;
     bool valid=false;
     if(lane.x==0u)
-        valid=loadEpaPair(group.x,i,result,a,b,edge,limit,simplexCount,boxPair);
+        valid=loadEpaPair(group.x,i,result,a,b,edge,limit,simplexCount,geometryPolicy,boxPair);
     const uint pending=p.edgeCacheBias+edge*240u;
     GjkWitness contact;
     const bool admitted=epaBoxContinuation(
@@ -189,6 +188,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     }
     edgeCaches.Store(cache+68u,0u);
     results.Store(result+8u,0u);
+    if(geometryPolicy!=0u && boxPair.kindA!=1u && boxPair.kindB!=1u &&
+       (boxPair.kindA==2u || boxPair.kindB==2u) &&
+       results.Load(result+28u)!=0u) {
+        results.Store(result+16u,1u);
+        return;
+    }
     publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
         p.transformBias,p.geometryBias,p.edgeCacheBias,
         p.shapeCapacity,p.edgeCapacity);

@@ -15,20 +15,20 @@
 
 namespace fyzz::physx_gpu {
 
-// Source Sc contact-manager identity and GuPCM candidate destination.
+// Source Sc contact-manager identity and per-pair GuPCM policy.
 struct SourcePcmBoxPairNative {
     std::uint32_t first_element;
     std::uint32_t second_element;
     std::uint32_t edge_handle;
-    std::uint32_t candidate_offset;
+    // Finite pairs request face expansion; plane pairs store contact distance.
+    std::uint32_t geometry_policy;
     // The high bit requests an in-kernel reset of this Sc edge's
     // persistent Gu PCM witness cache before any refresh reads.
     std::uint32_t candidate_capacity;
 };
 static_assert(sizeof(SourcePcmBoxPairNative)==20u);
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
-// Plane-box descriptors reuse the candidate offset and first-element
-// words for the height and contact distance, since they emit no candidates.
+// Plane descriptors store height and contact distance in their geometry words.
 constexpr std::uint32_t source_pcm_plane_bit=0x40000000u;
 // Seed the edge's prior physical-touch state when its Gu cache resets.
 constexpr std::uint32_t source_pcm_prior_touch_bit=0x20000000u;
@@ -54,9 +54,9 @@ struct SourcePcmBoxPairResultNative {
     // 3 overlapping box pair awaiting GJK/EPA continuation.
     std::uint32_t status;
     std::uint32_t edge_handle;
-    std::uint32_t candidate_offset;
+    std::uint32_t face_publication_pending;
     // Source GuPersistentContactManifold output: zero for invalid or
-    // empty, otherwise 1-4 indices into the original candidate window.
+    // empty, otherwise 1-4 indices into the lane-owned clip points.
     std::uint32_t selected_count;
     std::uint32_t selected_indices;
     std::uint32_t regenerated;
@@ -100,7 +100,7 @@ public:
         desc.storage_buffer_binding_count=8u;
         desc.storage_buffer_views.assign(
             8u,compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=56u;
+        desc.push_constant_bytes=52u;
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"pcm.candidates");
@@ -126,26 +126,25 @@ public:
                 std::uint32_t vertex_count,
                 std::uint32_t pair_count,
                 std::uint32_t shape_capacity,
-                std::uint32_t candidate_capacity,
                 std::uint32_t edge_capacity,
                 bool compact_header=false) const {
         if(!pair_count)return;
-        if(!shape_capacity || !candidate_capacity || !edge_capacity)
-            throw std::invalid_argument("Source PCM GPU requires shapes and candidate capacity");
+        if(!shape_capacity || !edge_capacity)
+            throw std::invalid_argument("Source PCM GPU requires shapes and edges");
         const auto groups=(std::uint64_t(pair_count)+63u)/64u;
         if(groups>context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM GPU dispatch exceeds device limit");
-        std::array<std::uint32_t,14> params{
+        std::array<std::uint32_t,13> params{
             pair_count,0u,0u,0u,0u,0u,
-            shape_capacity,candidate_capacity,edge_capacity,0u,0u,0u,
+            shape_capacity,edge_capacity,0u,0u,0u,
             vertex_count,0xffffffffu};
         const auto view=[&](CudaDeviceAddressMap::Address address,
                             std::size_t bytes,std::uint32_t slot,
                             compute::BufferAccess access) {
             return source_native_view(addresses,address,bytes,
                 alignment_,slot,access,
-                slot==5u?params[9]:(slot==6u?params[10]:
-                                      (slot==7u?params[11]:params[slot+1u])),
+                slot==5u?params[8]:(slot==6u?params[9]:
+                                      (slot==7u?params[10]:params[slot+1u])),
                 max_view_);
         };
         compute::DispatchCommand dispatch{};
@@ -175,10 +174,10 @@ public:
                 throw std::invalid_argument(
                     "Source PCM indirect arguments alias Sc data");
         if(compact_header) {
-            const auto offset=std::uint64_t(params[10])+pair_count*84ull;
+            const auto offset=std::uint64_t(params[9])+pair_count*84ull;
             if(offset>std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error("Source PCM compact header offset overflow");
-            params[13]=static_cast<std::uint32_t>(offset);
+            params[12]=static_cast<std::uint32_t>(offset);
         }
         dispatch.push_constants.resize(sizeof(params));
         std::memcpy(dispatch.push_constants.data(),params.data(),sizeof(params));
@@ -197,13 +196,12 @@ public:
                 std::uint32_t vertex_count,
                 std::uint32_t pair_count,
                 std::uint32_t shape_capacity,
-                std::uint32_t candidate_capacity,
                 std::uint32_t edge_capacity,
                 bool compact_header=false) const {
         append(stream.commands(),addresses,transforms,geometry,pairs,
                results,edge_cache,dispatch_args,output,
                convex_vertices,vertex_count,pair_count,shape_capacity,
-               candidate_capacity,edge_capacity,compact_header);
+               edge_capacity,compact_header);
     }
 
 private:

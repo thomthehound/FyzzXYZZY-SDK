@@ -314,12 +314,18 @@ inline void verify_convex_face_dispatch_window(
                managers*sizeof(physx_gpu::SourcePcmGpuContactStreamNative))
             throw std::runtime_error(
                 "Convex face GPU dispatch did not respect Sc pair range");
+        const auto cf=cpu.found_contacts(),gf=gpu.found_contacts();
+        const auto cl=cpu.lost_contacts(),gl=gpu.lost_contacts();
+        if(!std::equal(cf.begin(),cf.end(),gf.begin(),gf.end()) ||
+           !std::equal(cl.begin(),cl.end(),gl.begin(),gl.end()))
+            throw std::runtime_error("Convex face publication changed physical touch transitions");
         for(std::size_t i=0u;i<managers;++i)
             if(cpu.contacts()[i].pair!=gpu.contacts()[i].pair ||
                cpu.contacts()[i].count!=gpu.contacts()[i].count)
                 throw std::runtime_error(
                     "Bounded convex face dispatch changed source Gu contacts");
     };
+    check(3u,1u);
     check(3u,1u);
     // Cooked vertices remain device-resident while only the two
     // box contacts are active; no convex face shader should execute.

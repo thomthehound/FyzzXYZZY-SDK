@@ -37,7 +37,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
     if(boxElement>=p.shapeCapacity || edge>=p.edgeCapacity ||
        !isfinite(planeHeight) || !isfinite(contactDistance) ||
        contactDistance<0.f) {
-        publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+        publishPair(result,0u,0u,1u,edge,0u,0u,0u);
         planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
         return;
     }
@@ -51,13 +51,13 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
         const float radius=asfloat(geometry.Load(boxGeo));
         const float3 center=asfloat(transforms.Load3(boxPose+16u));
         if(!isfinite(radius) || radius<=0.f || !all(isfinite(center))) {
-            publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+            publishPair(result,0u,0u,1u,edge,0u,0u,0u);
             planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
             return;
         }
         const float separation=center.y-planeHeight-radius;
         if(!isfinite(separation)) {
-            publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+            publishPair(result,0u,0u,1u,edge,0u,0u,0u);
             planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
             return;
         }
@@ -73,7 +73,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
             streamContacts.Store4(dst+20u,asuint(float4(witness,separation)));
         }
         const uint count=touching?1u:0u;
-        publishPair(result,count,count,0u,edge,0u,count,0u,1u);
+        publishPair(result,count,count,0u,edge,count,0u,1u);
         const uint transition=sourceScTouchTransition(
             edge,count,0u,p.edgeCacheBias,p.edgeCapacity);
         planePublishHeader(index,edge,count|(count<<6u)|
@@ -82,7 +82,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
         return;
     }
     if(kind!=0u && kind!=2u) {
-        publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+        publishPair(result,0u,0u,1u,edge,0u,0u,0u);
         planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
         return;
     }
@@ -91,7 +91,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
     const float4 rotation=asfloat(transforms.Load4(boxPose));
     if(!all(isfinite(extent)) || !all(extent>0.f) ||
        !all(isfinite(center)) || !all(isfinite(rotation))) {
-        publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+        publishPair(result,0u,0u,1u,edge,0u,0u,0u);
         planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
         return;
     }
@@ -105,7 +105,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
     uint count=edgeCaches.Load(cache+12u);
     bool initialized=edgeCaches.Load(cache+64u)!=0u;
     if(count>4u) {
-        publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+        publishPair(result,0u,0u,1u,edge,0u,0u,0u);
         planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
         return;
     }
@@ -152,7 +152,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
             const uint vertexCount=geometry.Load(boxGeo+56u);
             if(vertexCount<4u || start>p.hullCount ||
                vertexCount>p.hullCount-start) {
-                publishPair(result,0u,0u,1u,edge,0u,0u,0u,0u);
+                publishPair(result,0u,0u,1u,edge,0u,0u,0u);
                 planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
                 return;
             }
@@ -387,7 +387,7 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
             asuint(float4(world,separation)));
         ++emitted;
     }
-    publishPair(result,count,count!=0u?1u:0u,0u,edge,0u,
+    publishPair(result,count,count!=0u?1u:0u,0u,edge,
                 count,0u,regenerate?1u:0u);
     const uint transition=sourceScTouchTransition(
         edge,emitted,0u,p.edgeCacheBias,p.edgeCapacity);

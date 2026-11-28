@@ -126,7 +126,7 @@ void verify(Context& context,const char* advance_dxil,
             stage.append(stream,addresses,transforms_address,geometry_address,
                          pair_address,result_address,
                          edge_address,work_address,indirect_address,output_address,
-                         transforms_address,0u,1u,2u,1u,1u);
+                         transforms_address,0u,1u,2u,1u);
             std::clog<<"GJK stage: submitting "<<name<<"\n"<<std::flush;
             stream.submit();
             std::clog<<"GJK stage: waiting for "<<name<<"\n"<<std::flush;

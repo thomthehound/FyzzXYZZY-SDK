@@ -4,7 +4,7 @@
 // Gu PCM sphere/sphere and sphere/box produce one world-space contact.
 // Store its B-local witness in the existing Sc EdgeIndex cache so the
 // source GPU contact publisher and Dy consume the same device stream.
-bool sourcePcmSpherePair(uint i,uint a,uint b,uint edge,uint first,
+bool sourcePcmSpherePair(uint i,uint a,uint b,uint edge,
                          uint limit,uint result,
                          uint ga,uint gb,float3 pa,float3 pb,
                          float4 qa,float4 qb,float contactDistance) {
@@ -96,7 +96,7 @@ bool sourcePcmSpherePair(uint i,uint a,uint b,uint edge,uint first,
         edgeCaches.Store(dst+36u,asuint(separation));
     }
     publishPair(result,touching?1u:0u,touching?1u:0u,status,
-                edge,first,touching?1u:0u,0u,1u);
+                edge,touching?1u:0u,0u,1u);
     publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                       p.transformBias,p.geometryBias,p.edgeCacheBias,
                       p.shapeCapacity,p.edgeCapacity);

@@ -363,7 +363,6 @@ public:
            requests.size()>std::numeric_limits<std::uint32_t>::max())
             throw std::out_of_range("Source GPU PCM pair capacity overflow");
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
-        std::uint32_t candidate_count=0u;
         std::uint32_t largest_edge=0u;
         bool needs_continuation=false;
         bool has_device_witnesses=false;
@@ -382,7 +381,9 @@ public:
             if(request.host_generated && !request.candidate_complete)
                 throw std::logic_error(
                     "CPU source Gu cannot own GPU continuation pair");
-            if(!request.plane_pair && request.candidate_capacity==4u) {
+            const bool expand_faces=!request.plane_pair && !request.host_generated &&
+                request.candidate_capacity==4u && convex_vertex_count_ && convex_surface_bytes_;
+            if(expand_faces) {
                 first_face_pair=std::min(first_face_pair,i);
                 face_pair_end=i+1u;
             }
@@ -413,13 +414,6 @@ public:
                request.candidate_capacity!=16u)
                 throw std::invalid_argument(
                     "GPU PCM candidate count must match its geometry");
-            const auto reservation=
-                request.host_generated || request.plane_pair
-                    ?0u:request.candidate_capacity;
-            if(reservation>
-               std::numeric_limits<std::uint32_t>::max()-candidate_count)
-                throw std::out_of_range(
-                    "Source GPU PCM candidate capacity overflow");
             const auto resetting=request.reset_cache || reset_manifolds_;
             const auto reset=resetting?source_pcm_reset_cache_bit:0u;
             const auto prior=resetting && request.previously_touching
@@ -432,10 +426,9 @@ public:
                     source_pcm_plane_bit | reset | prior |
                         (request.host_generated?source_pcm_host_gu_bit:0u)}
                 : SourcePcmBoxPairNative{
-                    first,second,request.edge,candidate_count,
+                    first,second,request.edge,expand_faces?1u:0u,
                     request.candidate_capacity | reset | prior |
                         (request.host_generated?source_pcm_host_gu_bit:0u)};
-            candidate_count+=reservation;
             // Track bounded dirty runs during the existing source walk.
             // More than eight runs use one containing transfer interval.
             if(!full_upload &&
@@ -456,7 +449,6 @@ public:
         // Replaced pair storage has no valid resident descriptor prefix.
         full_upload |= update_transient(pairs_,pair_working_set_,
             source_allocation_bytes(pair_count,20u));
-        const auto candidate_capacity=std::max(candidate_count,1u);
         update_pcm_scratch(
             has_device_witnesses?source_allocation_bytes(pair_count,32u):0u,
             needs_continuation?source_allocation_bytes(
@@ -527,7 +519,7 @@ public:
                 edges_.getDevicePtr(),
                 indirect_address_,dense_contacts_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
-                pair_count,shape_capacity,candidate_capacity,edge_capacity,
+                pair_count,shape_capacity,edge_capacity,
                 defer_points);
             last_candidate_dispatches_=1u;
         }
@@ -542,7 +534,7 @@ public:
                     work_.getDevicePtr(),indirect_address_,
                     dense_contacts_.getDevicePtr(),
                     convex_vertices_.getDevicePtr(),convex_vertex_count_,
-                    pair_count,shape_capacity,candidate_capacity,edge_capacity,
+                    pair_count,shape_capacity,edge_capacity,
                     0u,0u,0u,0u,pass,
                     defer_points?pair_count:0u);
             };
@@ -572,7 +564,7 @@ public:
                 work_.getDevicePtr(),indirect_address_,
                 dense_contacts_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
-                pair_count,shape_capacity,candidate_capacity,edge_capacity,
+                pair_count,shape_capacity,edge_capacity,
                 convex_surface_.getDevicePtr(),convex_surface_bytes_,
                 convex_faces_base_,convex_indices_base_,0u,
                 defer_points?pair_count:0u);
@@ -580,8 +572,7 @@ public:
             // convex geometry. Shift source pair/result/contact views
             // to that interval without a separate index upload, GPU
             // compaction or report readback.
-            if(first_face_pair<face_pair_end &&
-               convex_vertex_count_ && convex_surface_bytes_) {
+            if(first_face_pair<face_pair_end) {
                 const auto span=face_pair_end-first_face_pair;
                 last_face_pair_scan_count_=span;
                 face_stage_.append(stream_,addresses_,
@@ -594,7 +585,7 @@ public:
                         std::size_t(first_face_pair)*
                             sizeof(SourcePcmGpuContactStreamNative),
                     convex_vertices_.getDevicePtr(),convex_vertex_count_,
-                    span,shape_capacity,candidate_capacity,edge_capacity,
+                    span,shape_capacity,edge_capacity,
                     convex_surface_.getDevicePtr(),convex_surface_bytes_,
                     convex_faces_base_,convex_indices_base_,0u,
                     defer_points?pair_count:0u,first_face_pair);

@@ -45,7 +45,6 @@ struct Parameters {
     uint resultBias;
     uint edgeCacheBias;
     uint shapeCapacity;
-    uint candidateCapacity;
     uint edgeCapacity;
     uint argsBias;
     uint outputBias;
@@ -191,9 +190,9 @@ bool refreshEdge(uint edgeBase,float3 pa,float3 pb,float4 qa,float4 qb,
     return regenerate;
 }
 void publishPair(uint offset,uint count,uint overlap,uint status,uint edge,
-                 uint first,uint selectedCount,uint packed,uint regenerated) {
+                 uint selectedCount,uint packed,uint regenerated) {
     results.Store4(offset,uint4(count,overlap,status,edge));
-    results.Store4(offset+16u,uint4(first,selectedCount,packed,regenerated));
+    results.Store4(offset+16u,uint4(0u,selectedCount,packed,regenerated));
 }
 
 void emit(float3 v,uint lane,uint limit,inout uint count,inout uint status) {
@@ -427,7 +426,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint source=p.pairBias+i*20u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
-    uint first=pairs.Load(source+12u);
+    uint geometryPolicy=pairs.Load(source+12u);
     uint flags=pairs.Load(source+16u);
     uint limit=flags&0x0fffffffu;
     uint result=p.resultBias+i*32u;
@@ -445,15 +444,13 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
         edgeCaches.Store(state+76u,prior);
     }
     if((flags&0x40000000u)!=0u) {
-        sourcePcmPlanePair(i,b,edge,result,asfloat(a),asfloat(first),flags);
+        sourcePcmPlanePair(i,b,edge,result,asfloat(a),asfloat(geometryPolicy),flags);
         return;
     }
     uint count=0u,overlap=0u,status=0u,regenerated=0u;
     uint4 selection=uint4(0u,1u,2u,3u);
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || a==b ||
-       edge>=p.edgeCapacity ||
-       first>p.candidateCapacity ||
-       limit>p.candidateCapacity-first) {
+       edge>=p.edgeCapacity || limit>16u || geometryPolicy>1u) {
         status=1u;
     }else {
         uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
@@ -476,7 +473,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
         float4 qb=asfloat(transforms.Load4(tb));
         if(edgeCaches.Load(edgeBase+12u)>4u ||
            edgeCaches.Load(edgeBase+64u)>1u) {
-            publishPair(result,0u,0u,1u,edge,first,0u,0u,0u);
+            publishPair(result,0u,0u,1u,edge,0u,0u,0u);
             publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                 p.transformBias,p.geometryBias,p.edgeCacheBias,
                 p.shapeCapacity,p.edgeCapacity);
@@ -503,7 +500,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
                  countB<=p.hullCount-startB);
             if((kindA>2u || kindB>2u) || !validA || !validB ||
                !(marginA>0.f) || !(marginB>0.f)) {
-                publishPair(result,0u,0u,1u,edge,first,0u,0u,0u);
+                publishPair(result,0u,0u,1u,edge,0u,0u,0u);
                 publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                     p.transformBias,p.geometryBias,p.edgeCacheBias,
                     p.shapeCapacity,p.edgeCapacity);
@@ -514,7 +511,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             if(!regenerate) {
                 const uint cached=edgeCaches.Load(edgeBase+12u);
                 if(cached>4u) {
-                    publishPair(result,0u,0u,1u,edge,first,0u,0u,0u);
+                    publishPair(result,0u,0u,1u,edge,0u,0u,0u);
                     publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                         p.transformBias,p.geometryBias,p.edgeCacheBias,
                         p.shapeCapacity,p.edgeCapacity);
@@ -531,7 +528,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
                 overlap=count>0u?1u:0u;
                 status=count>limit?2u:0u;
                 count=min(count,limit);
-                publishPair(result,count,overlap,status,edge,first,
+                publishPair(result,count,overlap,status,edge,
                     count,packed,0u);
                 publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                     p.transformBias,p.geometryBias,p.edgeCacheBias,
@@ -540,13 +537,13 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             }
             edgeCaches.Store(edgeBase+12u,0u);
             edgeCaches.Store(edgeBase+68u,1u);
-            publishPair(result,0u,1u,3u,edge,first,0u,0u,1u);
+            publishPair(result,0u,1u,3u,edge,0u,0u,1u);
             publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                 p.transformBias,p.geometryBias,p.edgeCacheBias,
                 p.shapeCapacity,p.edgeCapacity);
             return;
         }
-        if(sourcePcmSpherePair(i,a,b,edge,first,limit,result,
+        if(sourcePcmSpherePair(i,a,b,edge,limit,result,
                                ga,gb,pa,pb,qa,qb,distance))
             return;
         bool regenerate=refreshEdge(
@@ -566,7 +563,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             else if(needsGjk!=0u)status=3u;
             uint selection=count==0u?0u:
                 0u|(1u<<8u)|(2u<<16u)|(3u<<24u);
-            publishPair(result,count,overlap,status,edge,first,
+            publishPair(result,count,overlap,status,edge,
                         min(count,4u),selection,0u);
             publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                 p.transformBias,p.geometryBias,p.edgeCacheBias,
@@ -726,7 +723,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
         edgeCaches.Store(edgeBase+68u,needsGjk);
         if(needsGjk!=0u)status=3u;
     }
-    publishPair(result,count,overlap,status,edge,first,selectedCount,
+    publishPair(result,count,overlap,status,edge,selectedCount,
                 packed,regenerated);
     publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                 p.transformBias,p.geometryBias,p.edgeCacheBias,

@@ -26,19 +26,15 @@ RWByteAddressBuffer edgeCaches : register(u4,space0);
 #ifdef __spirv__
 [[vk::binding(5,0)]]
 #endif
-RWByteAddressBuffer work : register(u5,space0);
+RWByteAddressBuffer streamContacts : register(u5,space0);
 #ifdef __spirv__
 [[vk::binding(6,0)]]
 #endif
-RWByteAddressBuffer streamContacts : register(u6,space0);
+RWByteAddressBuffer hullVertices : register(u6,space0);
 #ifdef __spirv__
 [[vk::binding(7,0)]]
 #endif
-RWByteAddressBuffer hullVertices : register(u7,space0);
-#ifdef __spirv__
-[[vk::binding(8,0)]]
-#endif
-RWByteAddressBuffer hullSurfaces : register(u8,space0);
+RWByteAddressBuffer hullSurfaces : register(u7,space0);
 
 struct Parameters {
     uint pairCount;
@@ -47,9 +43,7 @@ struct Parameters {
     uint pairBias;
     uint resultBias;
     uint edgeCacheBias;
-    uint workBias;
     uint shapeCapacity;
-    uint candidateCapacity;
     uint edgeCapacity;
     uint outputBias;
     uint hullBias;
@@ -79,19 +73,14 @@ void main(uint3 thread : SV_DispatchThreadID) {
     const uint source=p.pairBias+i*20u;
     if((pairs.Load(source+16u)&0x10000000u)!=0u)return;
     const uint result=p.resultBias+i*32u;
-    // Direct GJK and sparse EPA both publish into Sc's result stream.
-    // Quiet cached managers retain their existing four-point manifold.
-    if(results.Load(result+8u)!=0u ||
-       results.Load(result)!=1u ||
-       results.Load(result+20u)!=1u ||
-       results.Load(result+28u)==0u)return;
+    // GJK/EPA transfer publication ownership for regenerated face pairs.
+    if(results.Load(result+16u)!=1u)return;
     const uint a=pairs.Load(source),b=pairs.Load(source+4u);
     const uint edge=pairs.Load(source+8u);
-    const uint first=pairs.Load(source+12u);
+    const uint geometryPolicy=pairs.Load(source+12u);
     const uint limit=pairs.Load(source+16u)&0x0fffffffu;
     if(a>=p.shapeCapacity || b>=p.shapeCapacity ||
-       edge>=p.edgeCapacity || first>p.candidateCapacity ||
-       limit>p.candidateCapacity-first)return;
+       edge>=p.edgeCapacity || geometryPolicy!=1u || limit>16u)return;
     const uint ga=p.geometryBias+a*64u,gb=p.geometryBias+b*64u;
     GjkBoxPair pair=(GjkBoxPair)0;
     pair.kindA=geometry.Load(ga+28u);
@@ -140,7 +129,13 @@ void main(uint3 thread : SV_DispatchThreadID) {
     GjkWitness contacts[4];
     const uint count=convexFaceContacts(
         pair,contactDistance,witness,contacts);
-    if(count==0u)return;
+    results.Store(result+16u,0u);
+    if(count==0u) {
+        publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
+            p.transformBias,p.geometryBias,p.edgeCacheBias,
+            p.shapeCapacity,p.edgeCapacity);
+        return;
+    }
     if(count>limit) {
         edgeCaches.Store(cache+12u,0u);
         edgeCaches.Store(cache+68u,1u);
