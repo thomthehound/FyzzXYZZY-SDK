@@ -9488,8 +9488,7 @@ void verify_gpu_free_integration(
             "Contact-only native Dy skipped resident world-inertia preparation");
         if(contacts) {
             require(!released &&
-                    schedule.dispatches==2u+
-                        schedule.device_island_indirect_dispatches &&
+                    schedule.dispatches==2u &&
                     schedule.device_initialization_dispatches==0u &&
                     schedule.device_initialized_bodies>0u &&
                     schedule.device_world_motion_bodies>0u &&

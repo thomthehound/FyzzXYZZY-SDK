@@ -2647,7 +2647,8 @@ public:
             using A=compute::BufferAccess;
             auto& accesses=declaration.accesses;
             const bool fused=phase==Launch::Fused;
-            const bool free=phase==Launch::FreeBodies;
+            const bool terminal=phase==Launch::PublishAndFreeBodies;
+            const bool free=phase==Launch::FreeBodies || terminal;
             const bool integrates=fused || free || phase==Launch::Integrate;
             const bool solves=fused || phase==Launch::Partition;
             const bool snapshots=fused || phase==Launch::Motion;
@@ -2662,7 +2663,7 @@ public:
                 (colors && fused && device_initial_bodies &&
                  task_capacity==1u && bodies.size()<=128u);
             const bool publishes=fused || phase==Launch::Color ||
-                phase==Launch::PublishErrors;
+                phase==Launch::PublishErrors || terminal;
             const auto region=[&](std::uint32_t slot,std::size_t offset,
                                   std::size_t size,A access) {
                 if(size)
@@ -2684,8 +2685,10 @@ public:
                 region(island_slot,offset,size,access);
             };
             const bool reads_ordinals=snapshots || (integrates && !free);
-            const bool task_access=!free && phase!=Launch::InitializeBodies;
-            const bool task_writes=task_access && phase!=Launch::PublishErrors;
+            const bool task_access=terminal ||
+                (!free && phase!=Launch::InitializeBodies);
+            const bool task_writes=task_access &&
+                phase!=Launch::PublishErrors && !terminal;
             arena_region(offsets[12]-3u*sizeof(std::uint32_t),
                 3u*sizeof(std::uint32_t)+(initializes || prepares || integrates
                     ?bytes[12]:integration_header_bytes),A::Read);
@@ -2818,7 +2821,7 @@ public:
             if(prepares && retained_source_count)binding(island_slot+2u,A::Read);
         };
         // Phase declarations are frame-local; launches own only their parameters.
-        constexpr auto packed_phase=static_cast<std::size_t>(Launch::BuildPartitionTiles)+1u;
+        constexpr auto packed_phase=static_cast<std::size_t>(Launch::PublishAndFreeBodies)+1u;
         constexpr auto initial_partition_phase=packed_phase+1u;
         std::array<std::shared_ptr<const compute::DispatchResources>,initial_partition_phase+1u> phases{};
         const auto phase_resources=[&](Launch phase,bool packed,bool prepare_partition=false) {
@@ -2827,7 +2830,8 @@ public:
             if(!entry) {
                 compute::DispatchResources declaration{dispatch.buffers,{}};
                 const bool integrates=phase==Launch::Fused || phase==Launch::Integrate ||
-                                      phase==Launch::FreeBodies;
+                                      phase==Launch::FreeBodies ||
+                                      phase==Launch::PublishAndFreeBodies;
                 declaration.buffers[2].access=integrates ? compute::BufferAccess::ReadWrite
                                                      : compute::BufferAccess::Read;
                 declaration.buffers[3].access=integrates ? compute::BufferAccess::Write
@@ -2850,14 +2854,15 @@ public:
             if(resident_wide)params[23]=resident_mode_bias;
             launch_command.resources=phase_resources(phase,false,
                 resident_wide && phase==Launch::Partition && iteration==0u);
+            const bool free=phase==Launch::FreeBodies ||
+                            phase==Launch::PublishAndFreeBodies;
             params[10]=(iteration<<4u)|static_cast<std::uint32_t>(phase)|
                 (compact_friction?0x20000000u:0u)|
                 (device_partitions?0x80000000u:0u)|
-                (device_admission && phase!=Launch::FreeBodies
-                    ?0x08000000u:0u)|
+                (device_admission && !free?0x08000000u:0u)|
                 (device_partitions && (!wide_tasks_.empty() || resident_wide) &&
                  phase!=Launch::Color ?0x40000000u:0u)|
-                (resident_wide && phase!=Launch::FreeBodies?0x04000000u:0u);
+                (resident_wide && !free?0x04000000u:0u);
             // Compact tasks have no cross-workgroup dependencies. Their
             // workgroup count is published by the Sc device prefix, so
             // dispatch directly from that result instead of recopying a
@@ -3055,18 +3060,21 @@ public:
                 }
             }
             launch(Launch::Integrate,body_tiles_);
-            launch(Launch::PublishErrors,{0u,(task_capacity+127u)/128u});
-        }else if(device_admission) {
-            // Even compact tasks must report a failed resident Sc epoch,
-            // including an indirect launch with a mismatched task count.
-            launch(Launch::PublishErrors,{0u,(task_capacity+127u)/128u});
         }
-        // The integration extent fits in launchControl's upper bits
-        // because the packed arena is limited to 32-bit byte offsets.
+        // Error aggregation and free flight have disjoint destinations
+        // and consume the completed numerical epoch independently.
         const auto free_scan_count=source_indexed_integration
             ?integration.size():free_bodies;
-        launch(Launch::FreeBodies,{0u,(free_scan_count+127u)/128u},
-               narrow(integration.size()));
+        const auto free_groups=(free_scan_count+127u)/128u;
+        const auto error_groups=(task_capacity+127u)/128u;
+        if(device_admission && error_groups && free_groups) {
+            launch(Launch::PublishAndFreeBodies,{0u,error_groups+free_groups},
+                   narrow(integration.size()));
+        } else {
+            if(device_admission || !wide_tasks_.empty() || resident_wide)
+                launch(Launch::PublishErrors,{0u,error_groups});
+            launch(Launch::FreeBodies,{0u,free_groups},narrow(integration.size()));
+        }
         const auto mapped=addresses_.resolve(address,output_bytes);
         compute::BufferId device_meta_buffer=0u,device_task_buffer=0u,
                           device_ordinal_buffer=0u;
@@ -3824,7 +3832,8 @@ private:
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
     enum class Launch : std::uint32_t {
         Fused, Prepare, Partition=3u, Motion, Integrate, PublishErrors,
-        FreeBodies, Color, InitializeBodies, BuildPartitionTiles
+        FreeBodies, Color, InitializeBodies, BuildPartitionTiles,
+        PublishAndFreeBodies
     };
     struct WorkTile {
         std::uint32_t task,begin,end,reserved=0u;

@@ -2312,6 +2312,7 @@ static const uint fusedTask=0u, prepareTile=1u;
 static const uint partitionTile=3u, motionTile=4u, integrationTile=5u;
 static const uint publishErrors=6u, freeBodyTile=7u, colorTile=8u;
 static const uint initializeBodiesTile=9u, buildPartitionTiles=10u;
+static const uint publishAndFreeBodies=11u;
 
 // Native Sc resolves inverse mass through the persistent actor-local
 // pool. Standalone Dy callers retain their explicit inverse-mass stream.
@@ -2407,14 +2408,17 @@ void initializeSolverBody(uint ordinal,uint source) {
     arena.Store(target+48u,massBits);
 }
 
+void publishResidentTaskError(uint task,uint error) {
+    if(error!=0u) {
+        const uint scratch=arena.Load(p.integrationBias+28u);
+        arena.InterlockedOr(scratch+36u,error);
+        arena.InterlockedMin(scratch+40u,task);
+    }
+}
 void publishTaskError(uint task,uint error) {
-    if((p.launchControl&0x08000000u)!=0u) {
-        if(error!=0u) {
-            const uint scratch=arena.Load(p.integrationBias+28u);
-            arena.InterlockedOr(scratch+36u,error);
-            arena.InterlockedMin(scratch+40u,task);
-        }
-    }else
+    if((p.launchControl&0x08000000u)!=0u)
+        publishResidentTaskError(task,error);
+    else
         arena.Store(p.writebackBias+p.resultTaskOffset+task*4u,error);
 }
 
@@ -2965,7 +2969,18 @@ uint preparationError(uint errorAddress,uint lane) {
 
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
-    const uint phase=p.launchControl&15u;
+    uint phase=p.launchControl&15u;
+    uint index=p.launchBegin+group.x;
+    const bool terminal=phase==publishAndFreeBodies;
+    if(terminal) {
+        const uint tasks=arena.Load(p.integrationBias+24u);
+        const uint errorGroups=tasks/128u+uint((tasks&127u)!=0u);
+        if(index<errorGroups)phase=publishErrors;
+        else {
+            phase=freeBodyTile;
+            index-=errorGroups;
+        }
+    }
     const bool residentWide=phase!=freeBodyTile &&
         (p.launchControl&0x0c000000u)==0x0c000000u;
     if(phase==buildPartitionTiles) {
@@ -2981,7 +2996,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         (p.launchControl&0x10000000u)!=0u;
     const uint iter=phase==partitionTile || phase==motionTile
         ?(p.launchControl>>4u)&511u:(p.launchControl&0x1fffffffu)>>4u;
-    uint index=p.launchBegin+group.x;
     uint admittedTasks=0xffffffffu;
     uint admittedBodies=0xffffffffu;
     bool deviceBodyOrder=false;
@@ -3002,8 +3016,10 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                header.z>schedule.x || header.w>schedule.y) {
                 if(phase==publishErrors) {
                     const uint task=index*128u+lane.x;
-                    if(task<schedule.z)
-                        publishTaskError(task,0x01000000u);
+                    if(task<schedule.z) {
+                        if(terminal)publishResidentTaskError(task,0x01000000u);
+                        else publishTaskError(task,0x01000000u);
+                    }
                 }
                 return;
             }
@@ -3116,9 +3132,15 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         }
         if(phase==publishErrors) {
             const uint task=index*128u+lane.x;
-            if(task<schedule.z)
-                publishTaskError(task,task<admittedTasks
-                    ?sourceDyTaskLoad(p.taskBias+task*36u+32u):0u);
+            if(task<schedule.z) {
+                const uint address=p.taskBias+task*36u+32u;
+                if(terminal)
+                    publishResidentTaskError(task,task<admittedTasks
+                        ?scIslandWork.Load(address):0u);
+                else
+                    publishTaskError(task,task<admittedTasks
+                        ?sourceDyTaskLoad(address):0u);
+            }
             return;
         }
         const bool residentTile=residentWide && phase!=colorTile;
