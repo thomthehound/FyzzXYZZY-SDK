@@ -248,6 +248,11 @@ These are implementation milestones, not hardware-performance acceptance.
   schedules. Actor-local, joint and friction histories retain their own
   lifetimes.
 
+- [x] Use compact touch-only journaling for host-origin PCM epochs.
+  Publish the eight-byte snapshot with the completed host witness;
+  allocate and upload candidate descriptors only for GPU PCM epochs.
+  Mixed epochs retain their full numerical cache journal.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

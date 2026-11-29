@@ -2520,8 +2520,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             physx_gpu::SourceScDeviceIslandFixture::
                 source_submissions(*producer)==before_host_only_tokens &&
             physx_gpu::SourceScDeviceIslandFixture::
-                pcm_candidate_dispatches(*producer)==0u,
-        "CPU-origin PCM submitted its snapshot before the host witness");
+                pcm_candidate_dispatches(*producer)==0u &&
+            producer->pcm_pair_upload_bytes()==0u,
+        "CPU-origin PCM queued unnecessary candidate input or submission");
     // An unsubmitted source snapshot cannot be restored from the device
     // journal. Reject it, then admit the same epoch without a stale copy.
     producer->invalidate_after_rollback();
@@ -2549,9 +2550,28 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             physx_gpu::SourceScDeviceIslandFixture::
                 source_submissions(*producer)==0u,
         "Collision-only PCM did not commit its queued publication once");
-    require((physx_gpu::SourceScDeviceIslandFixture::touch(
-                 *producer,sphere_edge)[0]&1u)!=0u,
+    const auto committed_host_touch=
+        physx_gpu::SourceScDeviceIslandFixture::touch(*producer,sphere_edge);
+    require((committed_host_touch[0]&1u)!=0u,
         "CPU-origin PCM failed to commit its device touch history");
+
+    // An accepted compact journal restores both touch words after a
+    // rejected host-only publication.
+    auto lost_host_results=host_only_results;
+    lost_host_results[0].set_primitive(0u,true);
+    producer->enqueue_gpu_pcm_box_contacts(host_only,lost_host_results);
+    producer->enqueue_host_pcm_contacts(host_only,lost_host_results);
+    require((physx_gpu::SourceScDeviceIslandFixture::touch(
+                 *producer,sphere_edge)[0]&1u)==0u,
+        "CPU-origin PCM failed to publish a host touch loss");
+    producer->invalidate_after_rollback();
+    const std::array<native::GpuPcmBoxPair,0> no_host_pairs{};
+    std::array<native::GpuPcmBoxResult,0> no_host_results{};
+    producer->enqueue_gpu_pcm_box_contacts(no_host_pairs,no_host_results);
+    require(physx_gpu::SourceScDeviceIslandFixture::touch(*producer,sphere_edge)==
+                committed_host_touch,
+        "Rejected host-only journal changed committed touch history");
+    producer->commit_gpu_step();
 }
 
 // A PCM readback may remain pending while independent Dy integration

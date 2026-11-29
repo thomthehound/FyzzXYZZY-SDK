@@ -130,6 +130,9 @@ public:
                 physx::PxgCudaBuffer::swapBuffer(edges_,previous_edges_);
             edge_relocation_pending_=false;
         }
+        // Host-only history is first journaled with its actual witness.
+        if(journal_host_only_ && !host_upload_pending_ && pcm_transaction_pending_)
+            journal_pair_count_=0u;
         host_upload_pending_=false;
         result_pending_=false;
         island_work_ready_=false;
@@ -445,7 +448,8 @@ public:
             largest_edge+1u,minimum_edge_capacity);
         // Replaced pair storage has no valid resident descriptor prefix.
         full_upload |= update_transient(pairs_,pair_working_set_,
-            source_allocation_bytes(pair_count,20u));
+            has_device_witnesses?source_allocation_bytes(pair_count,20u):0u);
+        if(!has_device_witnesses)pair_host_.clear();
         update_pcm_scratch(
             has_device_witnesses?source_allocation_bytes(pair_count,32u):0u,
             needs_continuation?source_allocation_bytes(
@@ -459,11 +463,11 @@ public:
             edge_capacity,240u);
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
-            source_allocation_bytes(pair_count,240u));
+            source_allocation_bytes(pair_count,has_device_witnesses?240u:8u));
         update_transient(dense_contacts_,dense_working_set_,
             source_allocation_bytes(
                 pair_count,sizeof(SourcePcmGpuContactStreamNative)+
-                    (defer_points?8u:0u)));
+                    (defer_points && has_device_witnesses?8u:0u)));
         // Sc's reset intent travels with the source pair. The GPU
         // candidate owner initializes its own EdgeIndex record before
         // refreshing it, without a separate upload per new manager.
@@ -482,7 +486,7 @@ public:
             last_pair_upload_bytes_+=bytes;
             ++last_pair_upload_spans_;
         };
-        if(first_dirty<last_dirty) {
+        if(has_device_witnesses && first_dirty<last_dirty) {
             if(full_upload || dirty_runs_exceeded)
                 queue_pair_range(first_dirty,last_dirty);
             else
@@ -501,9 +505,9 @@ public:
         if(initialized_edges<edge_capacity)
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Initialize,
-                pairs_.getDevicePtr(),edges_.getDevicePtr(),
-                journal_.getDevicePtr(),0u,edge_capacity,initialized_edges);
-        if(pair_count)
+                edges_.getDevicePtr(),edges_.getDevicePtr(),
+                edges_.getDevicePtr(),0u,edge_capacity,initialized_edges);
+        if(has_device_witnesses)
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Snapshot,
                 pairs_.getDevicePtr(),edges_.getDevicePtr(),
@@ -597,7 +601,7 @@ public:
         // share one GPU completion boundary.
         gpu_downloads_.clear();
         deferred_point_downloads_.clear();
-        if(defer_points)header_records_.resize(pair_count);
+        if(defer_points && has_device_witnesses)header_records_.resize(pair_count);
         for(std::size_t i=0u;i<pair_count;) {
             if(requests[i].host_generated) {
                 ++i;
@@ -653,7 +657,7 @@ public:
         journal_batch_generation_=stream_.command_batch_generation();
         journal_pair_count_=pair_count;
         journal_edge_capacity_=edge_capacity;
-        journal_host_only_=false;
+        journal_host_only_=!has_device_witnesses;
         pending_host_inputs_=std::any_of(requests.begin(),requests.end(),
             [](const auto& request){return request.host_generated;});
         pending_edge_span_bytes_=std::size_t(edge_capacity)*240u;
@@ -661,8 +665,7 @@ public:
         // independently admits speculative topology and CPU Gu.
         // No host wait occurs until the first GPU witness consumer.
         if(!gpu_downloads_.empty())stream_.begin_fetch(gpu_downloads_);
-        // Host-only PCM has no witness consumer before its Gu upload.
-        // Keep the snapshot and its publication in one submission.
+        // Host-only PCM journals its touch words with the actual Gu upload.
     }
     // Source Sc produces bounded primitive witnesses independently of
     // general GPU PCM. Snapshot their uploads before the Sc witness join;
@@ -700,14 +703,17 @@ public:
         if(uploads.empty())
             throw std::logic_error("Mixed PCM epoch has no bounded CPU Gu records");
         stream_.queue_uploads(uploads);
-        // This updates both GPU PCM and CPU Gu physical-touch words in
-        // source order. It executes after the independent GPU contact
-        // producer and the CPU Gu upload, without blocking Sc's readback.
+        // Only host-only epochs snapshot touch here; mixed epochs have
+        // already journaled their GPU and CPU contact history.
         journal_stage_.append(stream_,addresses_,
-            SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
+            journal_host_only_
+                ?SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot
+                :SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
             dense_contacts_.getDevicePtr(),edges_.getDevicePtr(),
             journal_.getDevicePtr(),journal_pair_count_,
             journal_edge_capacity_);
+        if(journal_host_only_)
+            journal_batch_generation_=stream_.command_batch_generation();
         last_host_contact_upload_bytes_=bytes;
         host_upload_pending_=true;
         // The next device consumer or collision-only commit owns submission.
