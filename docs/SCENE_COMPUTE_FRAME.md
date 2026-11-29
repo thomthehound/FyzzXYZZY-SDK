@@ -290,8 +290,9 @@ constructed on production Scene frames. Standalone numerical inputs without
 a Scene actor identity retain their explicit inline body payload.
 All numerical contacts in one frame share inverse-timestep, timestep,
 rigid-bias and bounce-threshold coefficients.
-The GPU Dy path still fetches 8 bytes of edge/touch metadata for ordinary
-GPU pairs before numerical admission. Sc validates geometrically sound,
+The GPU Dy path fetches 8 bytes of edge/touch metadata for ordinary
+GPU pairs for Sc publication. Joined numerical admission consumes these
+witnesses; eligible resident admission does not wait for them. Sc validates geometrically sound,
 material-compatible retained friction patches while GPU PCM executes.
 When more than one historical patch is eligible, Sc queues their
 source-ordered local normals and anchors into Dy's resident friction input
@@ -310,9 +311,9 @@ regenerates anchors when the normal changes. Broken, retired or
 material-incompatible history does not require a normal transfer.
 This removes the separate early normal readback at the cost of bounded
 candidate uploads; representative hardware latency and transfer-cost
-qualification is still required. Full PCM-to-Dy numerical submission
-continues to depend on Sc's host header publication. Resident PCM supplies
-numerical normals and contacts directly to Dy. The Sc EdgeIndex touch word retains exact PCM
+qualification is still required. Joined numerical submission depends on
+Sc's host header publication; resident numerical submission can precede it.
+Resident PCM supplies numerical normals and contacts directly to Dy. The Sc EdgeIndex touch word retains exact PCM
 emission counts in bits 8–10, with bit 16 marking the PCM source. CPU Gu
 uses bits 8–15 for its exact count and bit 17 for its numerical source;
 both paths preserve the existing eight-byte Gu touch upload and journal.
@@ -412,8 +413,9 @@ remain free-flight work. The source-indexed result path does not download
 the redundant solver-body ordinal list. Unrelated free actors occupy
 the suffix. The early device path retains the PCM preparation prefix
 through publication; host-scheduled
-tasks compact their preparation by touching manager. Numerical enqueue
-still requires Sc activation, sleep arbitration and free-body admission.
+tasks compact their preparation by touching manager. Joined numerical enqueue
+requires Sc activation, sleep arbitration and free-body admission; resident
+admission evaluates the corresponding device activity and integration inputs.
 Known authored and SAP wake seeds are projected through the existing
 speculative island membership before numerical admission. Dormant
 candidates in that wake reach can supply retained contact and joint
@@ -465,12 +467,12 @@ accumulators in Dy sleepCheck; rejected candidates leave sleep state
 unchanged. Sc validates returned integration identities against its active
 publication before committing motion.
 
-Retiring this join requires one Sc-authored, source-ordered table of stable
-candidate identities and typed responding endpoints. GPU PCM must derive
-actual touch, compact contact/constraint ranges, and runnable task extents
-from resident results before Dy consumes them. Numerical admission must not
-require Sc to reconstruct its current contact rows or friction patches from
-the header transfer. Sc reconciles the completed physical-touch transitions,
+Pre-witness numerical admission uses one Sc-authored, source-ordered table
+of stable candidate identities and typed responding endpoints. Device admission
+derives actual touch, compact contact/constraint ranges, and runnable task
+extents from resident results before Dy consumes them. Eligible resident
+admission does not reconstruct current contact rows or friction patches
+from the host header transfer. Sc reconciles the completed physical-touch transitions,
 retained friction history, public events, and persistent island identities
 under the same transaction. Mixed CPU Gu and host callbacks retain their
 explicit producer and observation dependencies; zero-contact candidates

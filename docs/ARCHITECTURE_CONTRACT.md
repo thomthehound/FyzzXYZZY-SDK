@@ -258,9 +258,9 @@ connect otherwise independent dynamic components through a shared
 nonresponding endpoint. Their zero iteration words are valid, and Dy
 initializes only the actual emitted solver-body ordinals rather than
 assuming a dense responding prefix.
-The generated indirect launch triple is copied into the source queue's
-existing physical indirect resource after island compaction; it requires no
-additional host upload, allocation or synchronization boundary. Native Dy
+Island admission writes the indirect launch triple directly into the shared
+physical indirect resource. No intermediate copy, host upload or additional
+synchronization boundary is required. Native Dy
 copies the task, body-ordinal and response-token streams between resident
 source allocations. Task and body-ordinal destinations are outside the Dy
 host-upload extent; raw descriptors, colors and partition-state scratch are
@@ -284,19 +284,19 @@ the actual compact task records and body ordinals as additional spans in
 its existing result batch, without extra GPU mirror copies or an additional
 host synchronization. Writeback uses those GPU-authored ranges.
 Rejected epochs retain their original task-error reporting before rollback.
-Large tiled tasks retain
-their explicit partition launch dependencies until the device-owned wide
-scheduler is complete.
+Wide tiled tasks retain explicit ordered partition dependencies. Resident
+admission selects and constructs the wide schedule within Sc's bounded
+candidate capacities.
 
-For compact PCM-owned production frames, Scene consumes the accurate
-island boundaries it has already prepared. It does not reconstruct those
-islands in a second device graph. Explicit device-authored numerical
-admission remains available at the producer interface, where a resident
-source graph rather than CPU Sc must provide the task stream. Wide tiled
-tasks retain their existing numerical partition scheduler. The Gu witness
-join and Sc friction/constraint preparation precede both execution choices
-when those operations consume contact geometry. Zero authored velocity
-iterations retain Dy's mandatory final solve/writeback iteration.
+Scene selects pre-witness device admission when the required source graph,
+contact and joint inputs, and actor state are available. Compact and wide
+resident numerical work can then run before Sc publishes PCM witnesses.
+When a frame requires joined preparation, Sc reuses its accurate island
+task boundaries, or selects late device admission to split eligible grouped
+tasks into independent responding islands. A prepared early graph may be
+discarded when the frame cannot use it; this does not create a second
+persistent topology owner. Zero authored velocity iterations retain Dy's
+mandatory final solve/writeback iteration.
 
 CPU Gu and GPU PCM publish physical-touch transitions into the same device
 EdgeIndex history. Accurate device connectivity and new-touch wake admission
@@ -356,21 +356,19 @@ independently, while host joins still obey actual consumer dependencies
 and scene-epoch rollback.
 Native Scene now enqueues GPU Dy numerical work before initializing
 its Gu-indexed result buffers and consuming source force modifications.
-The existing Dy completion join still validates numerical results before
-Sc publishes contact impulses, integrated poses and sleep state. CPU
-accurate-island/friction/Dy descriptor construction still happens after
-the PCM witness join; this scheduling overlap does not retire that
-earlier CPU admission dependency.
+The Dy completion join validates numerical results before Sc publishes
+contact impulses, integrated poses and sleep state. Joined execution still
+uses the host witness dependency where CPU correlation or admission requires
+it.
 
-**Current hybrid execution boundary:** general GPU PCM publishes its
-contact witnesses for CPU Sc correlation and accurate-island routing before
-Dy's numerical execution. Independent CPU Gu work overlaps the queued GPU
-PCM generation and witness transfer. GPU and CPU Dy share the authoritative
-Sc scene, contact history and completion contract; changing executor only
-invalidates affected device pose caches. A transient device admission pass
-is selected only when it exposes numerical parallelism absent from the
-existing CPU task groups. The witness join is a measurable cost, not an
-unconditional migration requirement.
+**Current hybrid execution boundary:** eligible resident GPU PCM frames
+submit Dy before witness publication. Sc reconciles accurate island identity,
+contact history, and public results within the same transaction. Other frames
+join witnesses before their numerical preparation. Independent CPU Gu work
+overlaps queued GPU PCM work. GPU and CPU Dy share the authoritative Sc
+scene, contact history and completion contract; changing executor invalidates
+affected device pose caches. Compare both admission paths by whole-frame
+cost, including any discarded early work.
 
 Qualify CPU and GPU critical paths and scene-consumer synchronization before
 moving this boundary. Verify failure recovery across queued witness fetch,

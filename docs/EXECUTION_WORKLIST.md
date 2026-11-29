@@ -265,6 +265,10 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Close recorded source uploads at the commit of a frame without
   a numerical consumer. Release epoch-local joint staging markers;
   preserve rollback ownership until the final source join.
+- [x] Retire submitted source commands at commit when no later consumer
+  joins them, including discarded early admission and idle history repair.
+- [x] Include fused and standalone readback copies in native D3D12 GPU
+  timestamp traces; check operation identity and extent on both backends.
 
 ## Execution and lifetime work
 
