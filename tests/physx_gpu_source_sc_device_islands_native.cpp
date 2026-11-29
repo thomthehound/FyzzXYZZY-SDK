@@ -439,7 +439,7 @@ void verify(Context& context,const char* filename) {
         check_task_mapping(stable);
         require(header(stable).connectivity_reused==1u &&
                 header(stable).ordering_reused() &&
-                header(stable).task_ranges_reused()==(nodes>256u) &&
+                header(stable).task_ranges_reused() &&
                 root(stable,2u)==0u && task(stable,0u).position_iterations==8u,
                 "Stable roots did not retain current numerical admission");
         const auto split=next(&stable,edges,{0x10201u,0x10000u},flags);
