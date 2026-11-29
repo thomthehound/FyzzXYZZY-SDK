@@ -1419,6 +1419,7 @@ private:
     };
     SolverBodyRow& admit_solver_row(BodyId id);
     SolverBodyRow& prepared_solver_row(BodyId id);
+    bool prepare_solver_body(BodyId id,bool device_inertia);
     // Source: DySolverContact.h::SolverContactPoint and
     // DySolverConstraintsShared.h::solveDynamicContacts. Each generated
     // contact owns its individual effective mass, angular Jacobians,

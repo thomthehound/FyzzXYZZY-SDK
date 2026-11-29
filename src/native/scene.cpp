@@ -8364,80 +8364,71 @@ void Scene::prepare_solver_bodies() {
         if(visited!=island.constraint_count)
             throw std::logic_error("Source 1D constraint island list truncated");
     }
-    // Dy::DynamicsContext::iterateIslandsNodes hands contiguous accurate
-    // island nodes to preIntegrationParallel. Free-flight bodies retain the
-    // source no-constraint integration path without preparing unused rows.
-    const bool gpu_world_inertia=gpu_dy_active();
-    for(std::size_t island:active_accurate_island_batches_) {
-        // Contact and joint geometry consume the same resident Dy inertia.
-        // CPU execution alone requires a host world-response matrix.
-        const bool device_inertia=gpu_world_inertia;
-        for(std::size_t index=accurate_island_offsets_[island];
-            index<accurate_island_offsets_[island+1];++index) {
-            const BodyId id=accurate_island_nodes_[index];
-            if(actors_[id].solver_row_generation!=
-               solver_preparation_generation_)
-                continue;
-            auto& row=prepared_solver_row(id);
-            // A newly admitted row is already zero-initialized, including
-            // DyConstraintPartition's progress words for zero-capped
-            // managers. Do not clear the same large row a second time.
-            if(row.prepared_generation!=solver_preparation_generation_)
-                continue;
-            solver_active_ids_.push_back(id);
-            const Actor& actor=actors_[id];
-            row.data.position=mass_position(actor);
-            row.data.orientation=mass_orientation(actor);
-            row.data.linear_velocity=actor.velocity;
-            row.data.angular_velocity=actor.angular_velocity;
-            // DyRigidBodyToSolverBody::copyToSolverBodyData masks
-            // angular baseline motion but retains sqrtInvInertia columns.
-            lock_angular_axes(row.data.angular_velocity,
-                              actor.dynamics.lock_flags);
-            row.data.inverse_mass=actor.inverse_mass;
-            // The provisional translation-only mass admission does not
-            // authorize a rotation-locked rigid contact. PhysX requires
-            // the source body's real angular response for its per-point
-            // contact Jacobians; an unavailable inverse inertia tensor
-            // cannot silently become a zero-inertia solver body.
-            if(!actor.angular_inertia_available)
-                throw std::logic_error(
-                    "Native rigid contact requires representable angular inertia");
-            row.device_world_inertia=device_inertia;
-            if(device_inertia)continue;
+}
 
-            // CmUtils.h::transformInertiaTensor(sqrt(invInertia), pose.q).
-            // Reuse the six unique terms of the symmetric world tensor.
-            const Vec3 local{
-                std::sqrt(actor.inverse_inertia_local.x),
-                std::sqrt(actor.inverse_inertia_local.y),
-                std::sqrt(actor.inverse_inertia_local.z)};
-            const Quat q=mass_orientation(actor);
-            if(q.x==0.0f && q.y==0.0f && q.z==0.0f && q.w==1.0f) {
-                row.data.sqrt_inverse_inertia={
-                    Vec3{local.x,0.0f,0.0f},Vec3{0.0f,local.y,0.0f},
-                    Vec3{0.0f,0.0f,local.z}};
-                continue;
-            }
-            const Vec3 rx=rotate(q,{1.0f,0.0f,0.0f});
-            const Vec3 ry=rotate(q,{0.0f,1.0f,0.0f});
-            const Vec3 rz=rotate(q,{0.0f,0.0f,1.0f});
-            const float xx=local.x*rx.x*rx.x + local.y*ry.x*ry.x +
-                           local.z*rz.x*rz.x;
-            const float yy=local.x*rx.y*rx.y + local.y*ry.y*ry.y +
-                           local.z*rz.y*rz.y;
-            const float zz=local.x*rx.z*rx.z + local.y*ry.z*ry.z +
-                           local.z*rz.z*rz.z;
-            const float xy=local.x*rx.x*rx.y + local.y*ry.x*ry.y +
-                           local.z*rz.x*rz.y;
-            const float xz=local.x*rx.x*rx.z + local.y*ry.x*ry.z +
-                           local.z*rz.x*rz.z;
-            const float yz=local.x*rx.y*rx.z + local.y*ry.y*ry.z +
-                           local.z*rz.y*rz.z;
-            row.data.sqrt_inverse_inertia={
-                Vec3{xx,xy,xz},Vec3{xy,yy,yz},Vec3{xz,yz,zz}};
-        }
+bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
+    if(actors_[id].solver_row_generation!=
+       solver_preparation_generation_)
+        return false;
+    auto& row=prepared_solver_row(id);
+    // A newly admitted row is already zero-initialized, including
+    // DyConstraintPartition's progress words for zero-capped
+    // managers. Do not clear the same large row a second time.
+    if(row.prepared_generation!=solver_preparation_generation_)
+        return false;
+    solver_active_ids_.push_back(id);
+    const Actor& actor=actors_[id];
+    row.data.position=mass_position(actor);
+    row.data.orientation=mass_orientation(actor);
+    row.data.linear_velocity=actor.velocity;
+    row.data.angular_velocity=actor.angular_velocity;
+    // DyRigidBodyToSolverBody::copyToSolverBodyData masks
+    // angular baseline motion but retains sqrtInvInertia columns.
+    lock_angular_axes(row.data.angular_velocity,
+                      actor.dynamics.lock_flags);
+    row.data.inverse_mass=actor.inverse_mass;
+    // The provisional translation-only mass admission does not
+    // authorize a rotation-locked rigid contact. PhysX requires
+    // the source body's real angular response for its per-point
+    // contact Jacobians; an unavailable inverse inertia tensor
+    // cannot silently become a zero-inertia solver body.
+    if(!actor.angular_inertia_available)
+        throw std::logic_error(
+            "Native rigid contact requires representable angular inertia");
+    row.device_world_inertia=device_inertia;
+    if(device_inertia)return true;
+
+    // CmUtils.h::transformInertiaTensor(sqrt(invInertia), pose.q).
+    // Reuse the six unique terms of the symmetric world tensor.
+    const Vec3 local{
+        std::sqrt(actor.inverse_inertia_local.x),
+        std::sqrt(actor.inverse_inertia_local.y),
+        std::sqrt(actor.inverse_inertia_local.z)};
+    const Quat q=mass_orientation(actor);
+    if(q.x==0.0f && q.y==0.0f && q.z==0.0f && q.w==1.0f) {
+        row.data.sqrt_inverse_inertia={
+            Vec3{local.x,0.0f,0.0f},Vec3{0.0f,local.y,0.0f},
+            Vec3{0.0f,0.0f,local.z}};
+        return true;
     }
+    const Vec3 rx=rotate(q,{1.0f,0.0f,0.0f});
+    const Vec3 ry=rotate(q,{0.0f,1.0f,0.0f});
+    const Vec3 rz=rotate(q,{0.0f,0.0f,1.0f});
+    const float xx=local.x*rx.x*rx.x + local.y*ry.x*ry.x +
+                   local.z*rz.x*rz.x;
+    const float yy=local.x*rx.y*rx.y + local.y*ry.y*ry.y +
+                   local.z*rz.y*rz.y;
+    const float zz=local.x*rx.z*rx.z + local.y*ry.z*ry.z +
+                   local.z*rz.z*rz.z;
+    const float xy=local.x*rx.x*rx.y + local.y*ry.x*ry.y +
+                   local.z*rz.x*rz.y;
+    const float xz=local.x*rx.x*rx.z + local.y*ry.x*ry.z +
+                   local.z*rz.x*rz.z;
+    const float yz=local.x*rx.y*rx.z + local.y*ry.y*ry.z +
+                   local.z*rz.y*rz.z;
+    row.data.sqrt_inverse_inertia={
+        Vec3{xx,xy,xz},Vec3{xy,yy,yz},Vec3{xz,yz,zz}};
+    return true;
 }
 
 void Scene::partition_constraints() {
@@ -8491,8 +8482,26 @@ void Scene::partition_constraints() {
     std::size_t task_body_count=0;
     std::size_t task_constraint_count=0;
     std::size_t task_first_batch=0;
-    std::size_t prepared_solver_bodies=0;
+    std::size_t prepared_solver_bodies=0,prior_task_bodies=0;
+    std::size_t responding_task_count=0;
+    bool wide_source_task=false;
     std::uint8_t task_pos_iters=0, task_vel_iters=0;
+    const auto emit_task=[&](std::size_t batch_end) {
+        const auto bodies=prepared_solver_bodies-prior_task_bodies;
+        responding_task_count+=bodies!=0u;
+        wide_source_task|=bodies>=gpu_dy_wide_task_threshold &&
+            task_constraint_count>=gpu_dy_wide_task_threshold;
+        prior_task_bodies=prepared_solver_bodies;
+        sort_constraints();
+        solver_tasks_.push_back({task_first_batch,batch_end,
+            admitted_manager_end,0,0,prepared_solver_bodies,
+            task_pos_iters,task_vel_iters,
+            admitted_joint_end,gpu_dy_free_ids_.size()});
+        task_first_batch=batch_end;
+        task_body_count=0;
+        task_constraint_count=0;
+        task_pos_iters=task_vel_iters=0;
+    };
     // Source DyDynamicsContext::updatePostKinematic combines consecutive
     // accurate active islands into solver task chains. With the SDK's
     // default rigid-only scene, mSolverBatchSize is 128 bodies and the
@@ -8525,10 +8534,7 @@ void Scene::partition_constraints() {
             const auto& d=actors_[id].dynamics;
             task_pos_iters=std::max(task_pos_iters,d.position_iterations);
             task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
-            if(actors_[id].solver_row_generation==
-                   solver_preparation_generation_ &&
-               prepared_solver_row(id).prepared_generation==
-                   solver_preparation_generation_)
+            if(prepare_solver_body(id,gpu_integration))
                 ++prepared_solver_bodies;
             else if(gpu_integration && !actors_[id].sleeping)
                 gpu_dy_free_ids_.push_back(id);
@@ -8542,36 +8548,14 @@ void Scene::partition_constraints() {
             island.contact_count+island.constraint_count>0u) ||
            (task_body_count>=source_solver_batch_size &&
             task_constraint_count>=1)) {
-            sort_constraints();
-            solver_tasks_.push_back({task_first_batch,batch_index+1,
-                admitted_manager_end,0,0,prepared_solver_bodies,
-                task_pos_iters,task_vel_iters,
-                admitted_joint_end,gpu_dy_free_ids_.size()});
-            task_first_batch=batch_index+1;
-            task_body_count=0;
-            task_constraint_count=0;
-            task_pos_iters=task_vel_iters=0;
+            emit_task(batch_index+1);
         }
     }
-    if(task_body_count) {
-        sort_constraints();
-        solver_tasks_.push_back({task_first_batch,
-            active_accurate_island_batches_.size(),
-            admitted_manager_end,0,0,prepared_solver_bodies,
-            task_pos_iters,task_vel_iters,
-            admitted_joint_end,gpu_dy_free_ids_.size()});
-    }
+    if(task_body_count)
+        emit_task(active_accurate_island_batches_.size());
     if(admitted_manager_end!=indexed_managers_.size() ||
        admitted_joint_end!=indexed_joints_.size())
         throw std::logic_error("Sc island tasks do not cover admitted edge streams");
-    // Emit selected device numerical identities during the same source
-    // task traversal that constructs Dy descriptors.
-    std::size_t responding_task_count=0u,prior_task_bodies=0u;
-    if(device_sc_grouping && !gpu_dy_early_islands_)
-        for(const auto& task:solver_tasks_) {
-            if(task.solver_body_end>prior_task_bodies)++responding_task_count;
-            prior_task_bodies=task.solver_body_end;
-        }
     bool prepare_device_graph=device_sc_grouping &&
         !gpu_dy_early_islands_ &&
         gpu_dy_responding_island_count_>responding_task_count &&
@@ -8580,7 +8564,7 @@ void Scene::partition_constraints() {
     // Wide tasks retain their own GPU coloring. Select the owner
     // before packing any host descriptors. Sleeping sources do not
     // contribute to the actual numerical width.
-    if(prepare_device_graph) {
+    if(prepare_device_graph && wide_source_task) {
         const auto responds=[&](BodyId id0,BodyId id1) {
             const auto& a=actors_[id0];
             const auto& b=actors_[id1];
@@ -8624,27 +8608,7 @@ void Scene::partition_constraints() {
     }
     // Early submitted tasks already own wide and compact scheduling.
     // A late resident graph can still use compact numerical admission.
-    bool compact_source_tasks=true;
-    if(gpu_integration && gpu_dy_early_islands_ &&
-       !gpu_dy_prewitness_solve_ && gpu_dy_responding_island_count_!=0u) {
-        std::size_t prior_bodies=0u,prior_managers=0u,prior_joints=0u;
-        for(const auto& task:solver_tasks_) {
-            if(task.solver_body_end<prior_bodies ||
-               task.manager_end<prior_managers ||
-               task.joint_end<prior_joints)
-                throw std::logic_error("Early Sc source task range regressed");
-            // Dy descriptors do not exist yet. Source manager and joint
-            // ranges bound a connected task's eventual numerical width.
-            const auto sources=task.manager_end-prior_managers+
-                task.joint_end-prior_joints;
-            if(task.solver_body_end-prior_bodies>=gpu_dy_wide_task_threshold &&
-               sources>=gpu_dy_wide_task_threshold)
-                compact_source_tasks=false;
-            prior_bodies=task.solver_body_end;
-            prior_managers=task.manager_end;
-            prior_joints=task.joint_end;
-        }
-    }
+    const bool compact_source_tasks=gpu_dy_prewitness_solve_ || !wide_source_task;
     const bool device_source_responses=gpu_integration &&
         gpu_dy_early_islands_ &&
         (gpu_dy_prewitness_solve_ || gpu_dy_responding_island_count_!=0u) &&

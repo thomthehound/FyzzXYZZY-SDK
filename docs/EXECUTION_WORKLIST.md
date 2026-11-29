@@ -215,6 +215,11 @@ These are implementation milestones, not hardware-performance acceptance.
   island counts instead of traversing the intrusive edge chains again;
   preserve per-task joint ordering.
 
+- [x] Prepare admitted solver-body rows while classifying accurate
+  island tasks. Emit responding-task counts and potential wide-task
+  bounds with each task; only wide late-admission candidates require
+  a separate exact response check.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
