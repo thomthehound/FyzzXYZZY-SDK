@@ -718,6 +718,8 @@ public:
         if(dy_distance_)dy_distance_->commit_step();
         if(pcm_)pcm_->commit_step();
         else if(stream_.has_unjoined_commands())stream_.wait_at_fetch();
+        // Completed scene work no longer borrows deferred heap blocks.
+        manager_->flushDeferredDeallocs();
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const auto heap=manager_->getDeviceHeapStats();
         FYZZ_PROFILE_COUNTER("heap.device_reserved_bytes",manager_->getDeviceMemorySize());

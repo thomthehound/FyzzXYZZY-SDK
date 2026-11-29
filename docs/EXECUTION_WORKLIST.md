@@ -269,6 +269,8 @@ These are implementation milestones, not hardware-performance acceptance.
   joins them, including discarded early admission and idle history repair.
 - [x] Include fused and standalone readback copies in native D3D12 GPU
   timestamp traces; check operation identity and extent on both backends.
+- [x] Return deferred buddy blocks to the scene heap at completed frame
+  commit; verify idle arena contraction releases the actual solver charge.
 
 ## Execution and lifetime work
 

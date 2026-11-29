@@ -34,6 +34,10 @@ struct SourceScDeviceIslandFixture {
         return owner.dy_distance_?owner.dy_distance_->transient_storage_capacities():
             std::array<std::size_t,4>{};
     }
+    static std::uint64_t solver_heap_bytes(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.manager_->getDeviceHeapStats().stats[physx::PxsHeapStats::eSOLVER];
+    }
     static std::size_t pcm_candidate_dispatches(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_candidate_dispatches() : 0u;
@@ -2686,6 +2690,8 @@ void verify_device_sc_dy_indirect_api(
     require(transient[0]!=0u && transient[1]!=0u && transient[2]!=0u,
             "Device admission did not exercise numerical storage");
     const auto before_idle=producer->stream_submission_stats().command_batches;
+    const auto solver_heap_before=physx_gpu::SourceScDeviceIslandFixture::
+        solver_heap_bytes(*producer);
     for(unsigned i=0u;i<physx_gpu::FrameWorkingSet::contraction_frames;++i) {
         producer->enqueue_gpu_pcm_box_contacts(no_pairs,no_witness);
         producer->commit_gpu_step();
@@ -2695,6 +2701,10 @@ void verify_device_sc_dy_indirect_api(
                     std::array<std::size_t,4>{} &&
             producer->stream_submission_stats().command_batches==before_idle,
         "Idle numerical storage retained its peak or submitted cleanup work");
+    require(solver_heap_before>=transient[0] &&
+            physx_gpu::SourceScDeviceIslandFixture::solver_heap_bytes(*producer)<=
+                solver_heap_before-transient[0],
+        "Idle numerical arena remained charged to the device heap");
 
     // The declared task/body capacity is deliberately larger than the
     // source graph's one runnable island. GPU admission owns the valid
