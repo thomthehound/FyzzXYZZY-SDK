@@ -4157,15 +4157,21 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_fence_retired(*producer),
         "Repeated Dy completion retired the PCM witness twice");
-    bool premature_commit_rejected=false;
-    try {
-        producer->commit_gpu_step();
-    } catch(const std::logic_error&) {
-        premature_commit_rejected=true;
+    const auto commit_storage=physx_gpu::SourceScDeviceIslandFixture::
+        dy_transient_storage_capacities(*producer);
+    require(commit_storage[0]!=0u,"Missing numerical arena at commit gate");
+    for(unsigned i=0;i<=physx_gpu::FrameWorkingSet::contraction_frames;++i) {
+        bool premature_commit_rejected=false;
+        try {
+            producer->commit_gpu_step();
+        } catch(const std::logic_error&) {
+            premature_commit_rejected=true;
+        }
+        require(premature_commit_rejected && witness[0].packed_counts==0u &&
+                physx_gpu::SourceScDeviceIslandFixture::
+                    dy_transient_storage_capacities(*producer)==commit_storage,
+            "Rejected Sc commit changed unpublished numerical state");
     }
-    require(premature_commit_rejected &&
-            witness[0].packed_counts==0u,
-        "Source Sc committed numerical results before PCM publication");
     producer->finish_gpu_pcm_box_contacts();
     require(!physx_gpu::SourceScDeviceIslandFixture::
                 pcm_fence_retired(*producer) &&

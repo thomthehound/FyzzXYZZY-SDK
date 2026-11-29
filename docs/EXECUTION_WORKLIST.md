@@ -273,6 +273,8 @@ These are implementation milestones, not hardware-performance acceptance.
   commit; verify idle arena contraction releases the actual solver charge.
 - [x] Reclaim deferred blocks after a drained rollback; reject further
   scene commits if heap reclamation fails.
+- [x] Validate pending witness publication before consuming Dy commit state;
+  repeated rejected commits do not age numerical storage.
 
 ## Execution and lifetime work
 

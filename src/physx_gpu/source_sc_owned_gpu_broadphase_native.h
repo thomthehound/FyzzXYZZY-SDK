@@ -717,6 +717,7 @@ public:
         if(dy_distance_ && dy_distance_->has_queued_solve())
             throw std::logic_error(
                 "Source Sc frame cannot commit before Dy numerical writeback");
+        if(pcm_)pcm_->validate_commit_step();
         if(dy_distance_)dy_distance_->commit_step();
         if(pcm_)pcm_->commit_step();
         else if(stream_.has_unjoined_commands())stream_.wait_at_fetch();

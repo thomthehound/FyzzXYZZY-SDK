@@ -168,12 +168,16 @@ public:
         return restore_pending_ || rebuild_required_;
     }
 
-    void commit_step() {
+    void validate_commit_step() const {
         if(result_pending_ || deferred_points_pending_)
             throw std::logic_error("Source PCM epoch committed before Sc publication");
         if(island_work_ready_ && !stream_.commands().empty())
             throw std::logic_error(
                 "Source Sc island admission committed before numerical submission");
+    }
+
+    void commit_step() {
+        validate_commit_step();
         island_roots_committed_=island_work_ready_;
         if(!island_work_ready_) {
             update_transient(island_work_,island_working_set_,0u);
