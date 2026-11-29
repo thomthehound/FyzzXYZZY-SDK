@@ -242,6 +242,12 @@ These are implementation milestones, not hardware-performance acceptance.
   and permits mapped-input reuse without retiring submission tokens or
   publishing readbacks. Both backends retain their device dependencies.
 
+- [x] Age Dy numerical arena, input, result and indirect partition
+  storage during committed idle frames. Contract partition arguments
+  under sustained lower demand; replacement invalidates retained launch
+  schedules. Actor-local, joint and friction histories retain their own
+  lifetimes.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

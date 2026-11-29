@@ -278,6 +278,7 @@ public:
     }
     void invalidate_after_rollback() noexcept {
         resident_schedule_committed_=false;
+        solved_since_commit_=false;
         pending_solve_.reset();
         deferred_result_downloads_.clear();
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
@@ -384,6 +385,41 @@ public:
         if(!prewitness_joint_source_slots_.empty())
             joint_source_live_slots_=std::max(joint_source_live_slots_,
                 std::size_t(prewitness_joint_source_slots_.back())+1u);
+    }
+
+    // Only accepted frames age idle numerical storage. Resident actor,
+    // joint and friction history are independent of the frame arena.
+    void commit_step() {
+        discard_unconsumed_actor_sources();
+        discard_unconsumed_retained_friction_sources();
+        if(std::exchange(solved_since_commit_,false))return;
+        resident_schedule_committed_=false;
+        if(arena_.getSize() &&
+           arena_working_set_.should_contract(0u,arena_.getSize())) {
+            arena_.deallocateDeferred();
+            arena_working_set_.reset();
+        }
+        if(input_upload_buffer_ &&
+           input_working_set_.should_contract(0u,input_upload_capacity_)) {
+            stream_.retire_root(input_upload_buffer_);
+            input_upload_buffer_=0u;
+            input_upload_capacity_=input_upload_initialized_=0u;
+            input_working_set_.reset();
+        }
+        if(host_result_capacity_ &&
+           result_working_set_.should_contract(0u,host_result_capacity_)) {
+            host_.reset();
+            host_result_capacity_=0u;
+            result_working_set_.reset();
+        }
+        update_partition_dispatch_storage(0u);
+        upload_retained_friction_sources({});
+    }
+
+    // Current allocations, independently of the last completed solve's metrics.
+    std::array<std::size_t,4> transient_storage_capacities() const noexcept {
+        return {arena_.getSize(),input_upload_capacity_,host_result_capacity_,
+                partition_dispatch_capacity_};
     }
 
     void discard_unconsumed_actor_sources() noexcept {
@@ -2216,6 +2252,13 @@ public:
             joint_source_capacity_=next_joint_capacity;
         }
         const auto address=arena_.getDevicePtr();
+        if(partition_dispatch_count_ &&
+           ((device_admission && !resident_wide) ||
+            partition_dispatch_count_>max_view_/16u ||
+            partition_dispatch_count_>std::numeric_limits<std::uint32_t>::max()/16u))
+            throw std::out_of_range("Device Dy partition dispatch extent exceeds view");
+        const bool partition_dispatch_replaced=
+            update_partition_dispatch_storage(partition_dispatch_count_*16u);
         if(resident_wide) {
             // Retained endpoints, scatter positions, partition ends
             // and tiles occupy device-only ranges of this exact layout.
@@ -2225,8 +2268,8 @@ public:
                 descriptor_capacity,bodies.size(),wide_bounds.nodes,
                 wide_bounds.stages,partition_output_count_,
                 partition_dispatch_count_,total};
-            const bool reuse=prior_schedule && layout==resident_schedule_layout_ &&
-                partition_dispatch_buffer_ &&
+            const bool reuse=prior_schedule && !partition_dispatch_replaced &&
+                layout==resident_schedule_layout_ && partition_dispatch_buffer_ &&
                 partition_dispatch_count_<=partition_dispatch_capacity_/16u;
             resident_schedule_layout_=layout;
             last_schedule_.resident_schedule_reuse_candidate=reuse;
@@ -2587,21 +2630,6 @@ public:
         const auto resident_mode_bias=resident_wide
             ?narrow(std::size_t(params[28])+mode_output_offset):params[23];
         if(resident_wide)params[23]=resident_mode_bias;
-        if(partition_dispatch_count_) {
-            if((device_admission && !resident_wide) ||
-               partition_dispatch_count_>max_view_/16u ||
-               partition_dispatch_count_>std::numeric_limits<std::uint32_t>::max()/16u)
-                throw std::out_of_range("Device Dy partition dispatch extent exceeds view");
-            const auto dispatch_bytes=partition_dispatch_count_*16u;
-            if(dispatch_bytes>partition_dispatch_capacity_) {
-                const auto next=context_.create_buffer(
-                    dispatch_bytes,compute::MemoryPlacement::DeviceLocal);
-                if(partition_dispatch_buffer_)
-                    context_.retire_buffer(partition_dispatch_buffer_);
-                partition_dispatch_buffer_=next;
-                partition_dispatch_capacity_=dispatch_bytes;
-            }
-        }
         if(pending_device_contact_references) {
             if(!contact_endpoints_pipeline_ ||
                device_admission->contact_manager_capacity!=manifolds.size())
@@ -3700,6 +3728,7 @@ public:
                 prep_bytes+inline_body_bytes+
                 last_schedule_.retained_friction_source_bytes);
         resident_schedule_committed_=last_schedule_.resident_wide_schedule;
+        solved_since_commit_=true;
     }
     std::size_t last_resident_pose_count() const noexcept {
         return last_resident_pose_count_;
@@ -4316,6 +4345,24 @@ private:
         last_schedule_.tile_bytes=tiles_.size()*sizeof(WorkTile);
     }
 
+    bool update_partition_dispatch_storage(std::size_t bytes) {
+        const bool contract=partition_dispatch_working_set_.should_contract(
+            bytes,partition_dispatch_capacity_);
+        if(bytes<=partition_dispatch_capacity_ && !contract)return false;
+        const auto next=bytes?context_.create_buffer(
+            bytes,compute::MemoryPlacement::DeviceLocal):0u;
+        try {
+            if(partition_dispatch_buffer_)stream_.retire_root(partition_dispatch_buffer_);
+        }catch(...) {
+            if(next)context_.retire_buffer(next);
+            throw;
+        }
+        partition_dispatch_buffer_=next;
+        partition_dispatch_capacity_=bytes;
+        partition_dispatch_working_set_.reset();
+        return true;
+    }
+
     void upload_retained_friction_sources(
             std::span<const native::GpuDyRetainedFrictionCandidate> candidates) {
         if(candidates.empty()) {
@@ -4499,8 +4546,9 @@ private:
     std::size_t partition_header_begin_=0u,partition_task_begin_=0u;
     compute::BufferId partition_dispatch_buffer_=0u;
     std::size_t partition_dispatch_capacity_=0u;
+    FrameWorkingSet partition_dispatch_working_set_;
     std::array<std::uint64_t,16> resident_schedule_layout_{};
-    bool resident_schedule_committed_=false;
+    bool resident_schedule_committed_=false,solved_since_commit_=false;
     std::array<bool,255> position_ends_{};
     std::uint32_t wide_iterations_=0u;
     SourceDyLaunchStats last_schedule_{};

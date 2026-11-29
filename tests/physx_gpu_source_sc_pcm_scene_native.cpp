@@ -29,6 +29,11 @@ struct SourceScDeviceIslandFixture {
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
+    static std::array<std::size_t,4> dy_transient_storage_capacities(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.dy_distance_?owner.dy_distance_->transient_storage_capacities():
+            std::array<std::size_t,4>{};
+    }
     static std::size_t pcm_candidate_dispatches(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_candidate_dispatches() : 0u;
@@ -2642,6 +2647,24 @@ void verify_device_sc_dy_indirect_api(
             std::fabs(poses[2].position[0]-(10.f+0.75f*seconds))<0.002f,
         "Device-indirect Dy omitted an isolated responding body");
     producer->commit_gpu_step();
+
+    // Committed collision-only epochs age numerical storage without
+    // submitting another solve. Retain actor-local state for the next
+    // numerical epoch, which must reconstruct only its transient views.
+    const auto transient=physx_gpu::SourceScDeviceIslandFixture::
+        dy_transient_storage_capacities(*producer);
+    require(transient[0]!=0u && transient[1]!=0u && transient[2]!=0u,
+            "Device admission did not exercise numerical storage");
+    const auto before_idle=producer->stream_submission_stats().command_batches;
+    for(unsigned i=0u;i<physx_gpu::FrameWorkingSet::contraction_frames;++i) {
+        producer->enqueue_gpu_pcm_box_contacts(no_pairs,no_witness);
+        producer->commit_gpu_step();
+    }
+    require(physx_gpu::SourceScDeviceIslandFixture::
+                dy_transient_storage_capacities(*producer)==
+                    std::array<std::size_t,4>{} &&
+            producer->stream_submission_stats().command_batches==before_idle,
+        "Idle numerical storage retained its peak or submitted cleanup work");
 
     // The declared task/body capacity is deliberately larger than the
     // source graph's one runnable island. GPU admission owns the valid
