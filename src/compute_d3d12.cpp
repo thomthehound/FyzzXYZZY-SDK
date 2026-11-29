@@ -346,6 +346,9 @@ struct Context::Impl {
     struct RetiredBuffer {
         std::uint64_t release_after_fence = 0;
         Buffer buffer;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        BufferId profile_id=0u;
+#endif
     };
     std::vector<RetiredBuffer> retired_buffers;
     // Completed command allocator/list and descriptor heap reuse. Never
@@ -656,7 +659,14 @@ struct Context::Impl {
         if(value<=completed_fence)return;
         completed_fence=value;
         std::erase_if(retired_buffers,[&](const RetiredBuffer& retired) {
-            return retired.release_after_fence<=completed_fence;
+            if(retired.release_after_fence>completed_fence)return false;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            hardware_profile::buffer_event({
+                "d3d12","reclaim",profile_context_id,
+                hardware_profile::current_trace_id(),retired.profile_id,
+                retired.buffer.bytes,0u});
+#endif
+            return true;
         });
     }
 
@@ -838,8 +848,18 @@ struct Context::Impl {
             throw std::invalid_argument("Unknown D3D12 buffer");
         if (it->second.cpu_mapped)
             throw std::logic_error("Cannot retire mapped D3D12 GPU storage");
-        if(it->second.last_reference_fence>completed_fence)
-            retired_buffers.push_back({it->second.last_reference_fence,it->second});
+        if(it->second.last_reference_fence>completed_fence) {
+            retired_buffers.push_back({it->second.last_reference_fence,it->second
+#if defined(FYZZXYZZY_PROFILE_GPU)
+                ,id
+#endif
+            });
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            hardware_profile::buffer_event({
+                "d3d12","defer",profile_context_id,
+                hardware_profile::current_trace_id(),id,it->second.bytes,0u});
+#endif
+        }
         // The handle becomes unusable immediately. Its backing resource
         // lives in retired_buffers until the last dependent queue fence.
         buffers.erase(it);
@@ -934,6 +954,7 @@ struct Context::Impl {
         // Ownership is attached BEFORE queue submission. A later allocation
         // failure cannot free the memory while the GPU still reads it.
         submission.owned_upload = std::move(staging);
+        FYZZ_PROFILE_COUNTER("d3d12.upload_staging_allocated_bytes",total);
         return enqueue(std::move(submission),referenced);
     }
 
@@ -955,9 +976,13 @@ struct Context::Impl {
     ComPtr<ID3D12Resource> acquire_readback(std::size_t bytes) {
         auto cached=completed_readbacks_.acquire(bytes,
             [](ComPtr<ID3D12Resource>) noexcept {});
-        if(!cached.capacity)
-            return allocate_resource(device.Get(),bytes,
+        if(!cached.capacity) {
+            auto staging=allocate_resource(device.Get(),bytes,
                 D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE);
+            FYZZ_PROFILE_COUNTER("d3d12.readback_staging_allocated_bytes",bytes);
+            return staging;
+        }
+        FYZZ_PROFILE_COUNTER("d3d12.readback_staging_reused_bytes",cached.capacity);
         return std::move(cached.resource);
     }
     void recycle_readback(ComPtr<ID3D12Resource> staging) noexcept {
@@ -1448,6 +1473,7 @@ struct Context::Impl {
             const D3D12_RANGE written{0,upload_total_bytes};
             staging->Unmap(0,&written);
             submission.owned_upload=std::move(staging);
+            FYZZ_PROFILE_COUNTER("d3d12.upload_staging_allocated_bytes",upload_total_bytes);
         }
         if(profile)begin_timestamps(submission,
 #if defined(FYZZXYZZY_PROFILE_GPU)

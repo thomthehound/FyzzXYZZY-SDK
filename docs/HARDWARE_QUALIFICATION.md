@@ -112,7 +112,9 @@ Results are written beneath `build-hardware-evidence/<UTC timestamp>/`:
   adapter, per-frame `FYZZXYZZY_METRIC` fields and corresponding log.
 - `trace.jsonl`: frame-correlated CPU/main-and-worker phase spans,
   source queue waits, stage transfer and scheduling counts, named GPU command
-  segments, and logical buffer creation/retirement. Committed-frame counters
+  segments, logical buffer creation/retirement, and deferred buffer `defer`/
+  `reclaim` events at retirement and observed fence completion. These events
+  report buffer extents, not driver residency. Committed-frame counters
   include device heap root reservations, active broadphase/narrowphase/solver
   allocations, interval high-water marks of charged device heap bytes and
   reserved roots, and PCM witness-transfer sizes. Backend counters distinguish
@@ -190,8 +192,9 @@ full allocation/residency high-water measurements, descriptor/pipeline
 churn accounting, 100K whole-scene throughput, and workload contact/constraint
 counts beyond the rigid-body totals. Device heap live charges and root
 reservations include interval high-water marks at allocation time. Committed category totals are sampled after deferred
-block reclamation. These counters do not include native backend staging heaps,
-descriptor resources or fence-delayed physical resource release. The profiling build
+block reclamation. Transfer staging allocation/reuse and fence-delayed buffer
+reclamation are recorded separately; complete native allocation and physical
+residency accounting remains outside these counters. The profiling build
 includes main/worker CPU spans, important host joins and per-command GPU
 segments, but the GPU clock is not calibrated to host time. Timestamp
 queries alter execution cost; compare normal Release frame times separately

@@ -292,6 +292,9 @@ struct Context::Impl {
     struct RetiredBuffer {
         SubmissionId release_after;
         Buffer buffer;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        BufferId profile_id=0u;
+#endif
     };
     std::vector<RetiredBuffer> retired_buffers;
     // A fixed-capacity, non-allocating cache. Retirement happens after GPU
@@ -528,6 +531,12 @@ struct Context::Impl {
         std::erase_if(retired_buffers,[&](const RetiredBuffer& retired) {
             if(retired.release_after>completed_id)return false;
             release_buffer(retired.buffer);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            hardware_profile::buffer_event({
+                "vulkan","reclaim",profile_context_id,
+                hardware_profile::current_trace_id(),retired.profile_id,
+                retired.buffer.bytes,0u});
+#endif
             return true;
         });
     }
@@ -808,7 +817,19 @@ struct Context::Impl {
             Buffer retired{};
             retired.buffer=buffer.buffer;
             retired.memory=buffer.memory;
-            retired_buffers.push_back({buffer.last_reference,std::move(retired)});
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            retired.bytes=buffer.bytes;
+#endif
+            retired_buffers.push_back({buffer.last_reference,std::move(retired)
+#if defined(FYZZXYZZY_PROFILE_GPU)
+                ,id
+#endif
+            });
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            hardware_profile::buffer_event({
+                "vulkan","defer",profile_context_id,
+                hardware_profile::current_trace_id(),id,buffer.bytes,0u});
+#endif
         }
         buffers.erase(it);
     }

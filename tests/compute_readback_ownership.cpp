@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 namespace {
@@ -542,8 +543,30 @@ int main() {
             {retired,0u,peak.data(),sizeof(peak)}
         }};
         const auto retired_readback=context.submit_download_batch(retired_download);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        auto& buffer_events=fyzz::hardware_profile::archive.buffers;
+        const auto retirement_begin=buffer_events.size();
+        const auto count_retirement_events=[&](std::string_view action) {
+            std::size_t count=0u;
+            for(std::size_t i=retirement_begin;i<buffer_events.size();++i) {
+                const auto& event=buffer_events[i];
+                if(event.buffer==retired && action==event.action &&
+                   event.bytes==sizeof(input))++count;
+            }
+            return count;
+        };
+#endif
         context.retire_buffer(retired);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        if(count_retirement_events("defer")!=1u ||
+           count_retirement_events("reclaim")!=0u)
+            throw std::runtime_error("Buffer trace did not preserve deferred ownership");
+#endif
         context.finish_download_batch(retired_readback,true);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        if(count_retirement_events("reclaim")!=1u)
+            throw std::runtime_error("Buffer trace omitted fence-delayed reclamation");
+#endif
         for(std::size_t i=0u;i<peak.size();++i)
             if(peak[i]!=input[i%32u])
                 throw std::runtime_error("Retired buffer lost a pending transfer");
