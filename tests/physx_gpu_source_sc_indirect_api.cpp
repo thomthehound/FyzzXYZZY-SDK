@@ -80,11 +80,7 @@ void verify(const char* source_shader,const char* consumer_shader) {
         context.upload(result_buffer,0u,output.data(),result_bytes);
 
         stage.append(stream,addresses,0u,0u,node_address,work_address,
-                     node_count,0u,0u,SourceScDeviceIslandSources{});
-        stream.queue_device_copy(
-            indirect_address,
-            work_address+offsetof(SourceScDeviceIslandHeader,dispatch_x),
-            sizeof(DispatchSize));
+                     indirect_address,node_count,0u,0u,SourceScDeviceIslandSources{});
 
         DispatchCommand dispatch{};
         dispatch.pipeline=consumer;
