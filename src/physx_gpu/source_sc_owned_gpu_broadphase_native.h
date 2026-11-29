@@ -712,6 +712,8 @@ public:
     }
     void post_reports_cleanup() override { producer_->post_reports_cleanup(); }
     void commit_gpu_step() override {
+        if(aborted_)
+            throw std::runtime_error("Source Sc GPU owner aborted");
         if(dy_distance_ && dy_distance_->has_queued_solve())
             throw std::logic_error(
                 "Source Sc frame cannot commit before Dy numerical writeback");
@@ -719,7 +721,12 @@ public:
         if(pcm_)pcm_->commit_step();
         else if(stream_.has_unjoined_commands())stream_.wait_at_fetch();
         // Completed scene work no longer borrows deferred heap blocks.
-        manager_->flushDeferredDeallocs();
+        try {
+            manager_->flushDeferredDeallocs();
+        } catch (...) {
+            aborted_=true;
+            throw;
+        }
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const auto heap=manager_->getDeviceHeapStats();
         const auto peaks=allocators_.deviceAlloc.takeProfilePeaks();
@@ -763,6 +770,13 @@ public:
         producer_->invalidate_after_rollback();
         if(pcm_)pcm_->invalidate_after_rollback();
         if(dy_distance_)dy_distance_->invalidate_after_rollback();
+        if(!aborted_) {
+            try {
+                manager_->flushDeferredDeallocs();
+            } catch (...) {
+                aborted_=true;
+            }
+        }
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const auto peaks=allocators_.deviceAlloc.takeProfilePeaks();
         FYZZ_PROFILE_COUNTER("heap.device_peak_live_bytes",peaks.liveBytes);

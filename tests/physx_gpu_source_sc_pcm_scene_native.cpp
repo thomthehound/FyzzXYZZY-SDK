@@ -4207,7 +4207,14 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
                 sizeof(physx_gpu::SourceDyActorLocalNative)+
                 sizeof(native::GpuDyJointInput),
         "Dy source growth copied invalidated actor or joint storage");
+    const auto rejected_growth_bytes=physx_gpu::SourceScDeviceIslandFixture::
+        solver_heap_bytes(*producer);
+    const auto rejected_growth_batches=producer->stream_submission_stats().command_batches;
     producer->invalidate_after_rollback();
+    require(physx_gpu::SourceScDeviceIslandFixture::solver_heap_bytes(*producer)<
+                rejected_growth_bytes &&
+            producer->stream_submission_stats().command_batches==rejected_growth_batches,
+        "Rejected source growth retained deferred heap blocks or submitted cleanup work");
     std::array<native::GpuPcmBoxResult,1> numerical_retry{};
     launch(numerical_retry,inputs,poses);
     producer->finish_gpu_dy_distance();

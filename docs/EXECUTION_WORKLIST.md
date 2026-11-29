@@ -271,6 +271,8 @@ These are implementation milestones, not hardware-performance acceptance.
   timestamp traces; check operation identity and extent on both backends.
 - [x] Return deferred buddy blocks to the scene heap at completed frame
   commit; verify idle arena contraction releases the actual solver charge.
+- [x] Reclaim deferred blocks after a drained rollback; reject further
+  scene commits if heap reclamation fails.
 
 ## Execution and lifetime work
 
