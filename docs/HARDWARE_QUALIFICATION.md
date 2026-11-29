@@ -151,6 +151,32 @@ ordering/barrier costs; they are not isolated ALU kernel time. GPU clocks
 are not calibrated to the host clock, so do not reconstruct precise CPU/GPU
 overlap from these timestamps alone.
 
+## Execution architecture qualification inventory
+
+The first physical-device baseline must exercise the following ownership and
+scheduling patterns. Use the listed production fixture scenarios and inspect
+their existing numerical checks together with the indicated evidence.
+
+| Responsibility | Scenario | Evidence |
+| --- | --- | --- |
+| SAP overlap, dirty bounds and rejection | `sap_overlap`, `compound_shapes` | Rebuild and publication behavior |
+| Witness and resident admission | `scene`, `device_admission`, `device_admission_scene` | Host joins, device task extents, rejected transactions, retained connectivity |
+| Mixed and joint-only resident topology | `device_admission_mixed_scene`, `device_admission_joint_scene` | Compact/wide selection, retained scheduling, materialized row extents |
+| Packed and exclusive numerical ownership | `host_packed`, `sphere_solver`, `compound_solver`, `dual_hub` | Solver-body and row storage, preparation, joint/contact outcomes |
+| Dependent numerical runs | `wide_islands`, `zero_response_wide`, `star_island` | Local runs, partition ordering, biased motion, dispatches and publication |
+| Contact geometry and friction | `friction_normal`, `convex_finite`, `convex_plane`, `coupled_stack` | Normal and tangent impulses, anchor lifetime, geometry |
+| Independent integration and mixed producers | `free_integration`, `mixed_solver`, `dy_switch`, `aggregate_coupled` | Actor state, source lifetime, numerical ownership and transfers |
+| Whole-frame scaling | `hardware_scene_1k`, `hardware_scene_10k`, `wide_islands_10k`, `star_island_10k` | Frame distribution, device time, host waits and memory traffic |
+
+The appliance enables Dy pipeline-construction metrics and retains shader
+binary size and creation wall time in the scenario logs and run metrics.
+Separate these cold-path costs from warmed frame measurements. Inspect
+hardware compiler register use, spills/private memory, occupancy and memory
+traffic for the specialized fused, packed, wide and auxiliary kernels.
+In particular, compare bounded joint-row indexing and retained contact
+working sets on the physical device before selecting further shader changes.
+A small shader binary is not a throughput acceptance criterion.
+
 ## Acceptance and next measurements
 
 A passing appliance establishes real-device execution of its covered

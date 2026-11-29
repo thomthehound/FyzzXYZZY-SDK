@@ -205,6 +205,7 @@ if ($ValidateArtifactsOnly) {
 $env:FYZZXYZZY_D3D12_REQUIRE_HARDWARE = '1'
 $env:FYZZXYZZY_VULKAN_REQUIRE_HARDWARE = '1'
 $env:FYZZXYZZY_D3D12_FORCE_WARP = '0'
+$env:FYZZXYZZY_PIPELINE_METRICS = '1'
 
 $root = Resolve-RepositoryPath $OutputDirectory
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
@@ -331,16 +332,18 @@ if ($Scenario) {
 }
 
 $correctness = @(
-    'scene', 'device_admission', 'indirect_api',
-    'coupled_solver', 'mixed_solver', 'legacy_gu_solver', 'dy_switch',
+    'sap_overlap', 'compound_shapes', 'scene', 'device_admission',
+    'device_admission_scene', 'device_admission_mixed_scene',
+    'device_admission_joint_scene', 'indirect_api',
+    'coupled_stack', 'coupled_solver', 'mixed_solver', 'legacy_gu_solver', 'dy_switch',
     'host_packed', 'plane_only_pcm', 'single_island', 'distance_solver', 'free_integration',
-    'sparse_contacts', 'compound_solver', 'sphere_solver',
+    'sparse_contacts', 'compound_solver', 'sphere_solver', 'friction_normal',
     'convex_plane', 'convex_finite', 'aggregate_coupled',
     'wide_islands', 'zero_response_wide', 'dual_hub', 'star_island',
     'hardware_scene_1k'
 )
 $profiles = @('hardware_scene_1k', 'coupled_solver', 'mixed_solver',
-    'single_island', 'wide_islands')
+    'host_packed', 'device_admission_mixed_scene', 'single_island', 'wide_islands')
 if ($Scale) {
     $correctness += @('hardware_scene_10k', 'star_island_10k', 'wide_islands_10k')
     $profiles += @('hardware_scene_10k', 'star_island_10k')

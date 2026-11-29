@@ -180,6 +180,13 @@ These are implementation milestones, not hardware-performance acceptance.
   inputs retain ordered preparation. Mixed and device-admitted schedules
   retain shared body storage.
 
+- [x] Compile fused, host-packed, wide numerical and auxiliary Dy modes
+  independently; instantiate only used pipelines.
+- [x] Share retained and partitioned descriptor execution, packed body
+  preparation and integration, and resident packed numerical entry.
+- [x] Use prepared joint Jacobians for orthogonalization and a common
+  row iteration for private and materialized joints.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
@@ -212,9 +219,6 @@ These are implementation milestones, not hardware-performance acceptance.
     Multi-anchor and coupled patches retain physical backing. Persistent
     EdgeIndex anchor history grows independently of transient numerical
     storage; transient growth and contraction preserve no history bytes.
-- [x] Compile fused, host-packed, wide numerical and auxiliary Dy execution
-  modes separately. Instantiate only used pipelines; record shader size
-  and construction time during software Vulkan qualification.
 - [ ] Audit shader work and binding granularity. Keep pair- or group-local
   intermediates in registers/shared memory where practical; reduce
   redundant dispatch, compaction, scan and publication work.
@@ -263,6 +267,30 @@ These are implementation milestones, not hardware-performance acceptance.
 - [ ] Complete final architectural and capability review before physical
   hardware qualification. Record remaining feature gaps separately from
   execution infrastructure.
+
+## Execution architecture exit criteria
+
+Before the physical-device baseline:
+
+- [ ] Verify the production frame graph from SAP through PCM, Sc admission,
+  Dy and integration, including host witnesses, indirect launches, retained
+  topology and rollback. Resolve unnecessary producer/consumer boundaries
+  and repeated scheduling traversals with a demonstrable dependency or
+  ownership simplification.
+- [ ] Verify resource lifetime and access extents in both backends, including
+  pending submissions, lazy pipeline creation, scratch replacement and
+  retained history. Establish pipeline ownership and reuse without sharing
+  mutable scene state.
+- [ ] Close correctness and ownership gaps in mixed compact/wide admission,
+  joint-only islands, free integration and changing contact topology.
+  Establish the physical-GPU workload inventory and evidence requirements.
+- [ ] Complete a focused cleanup and full numerical CI pass. Record any
+  remaining architecture limitations and feature gaps.
+
+Physical-device measurements determine further kernel fusion, workgroup and
+wave sizing, private row layout, unrolling, occupancy, memory placement,
+capacity tuning and CPU/GPU crossover policy. Do not require speculative
+shader tuning or physical performance acceptance before the first baseline.
 
 ## Qualification
 
