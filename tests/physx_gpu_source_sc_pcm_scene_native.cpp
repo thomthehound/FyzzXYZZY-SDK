@@ -10039,7 +10039,7 @@ void verify_exclusive_joint_blocks(fyzz::native::GpuBroadphaseProducer& producer
         require(tasks[0].error==0u,"Exclusive joint block rejected");
         return bodies;
     };
-    for(const auto count:{3u,6u})
+    for(const auto count:{1u,3u,4u,5u,6u})
         for(const bool initialized:{false,true}) {
             const auto reference=solve(count,false,initialized);
             const auto actual=solve(count,true,initialized);
