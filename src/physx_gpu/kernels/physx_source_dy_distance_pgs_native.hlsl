@@ -392,21 +392,33 @@ void sourceDyFlushImpulses(uint base,uint stride,uint count,float4 impulses) {
 
 bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
                     inout SourceDySolverPair state,
-                    uint localCount,inout float4 impulses) {
+                    uint localCount,inout float4 impulses,
+                    bool localJoint,inout SourceDyPreparedJoint prepared) {
     SourceDySolverPair local=state;
     const uint first=state.jointAddress;
-    if(first==invalidBody) {
+    if(localJoint?desc.w>dyNativeJointRows:first==invalidBody) {
         sourceDyTaskErrorOr(errorAddress,1u);
         return false;
     }
+    [loop]
     for(uint row=0u;row<desc.w;++row) {
         const uint offset=first+row*64u;
-        const SourceDyJointRow data=sourceDyLoadJointRow(offset);
-        const uint coefficient=arena.Load(offset+(biased?48u:52u));
-        float previous=localCount!=0u?impulses[row]:loadScalar(offset+60u);
+        SourceDyJointRow data;
+        uint coefficient;
+        float previous;
+        if(localJoint) {
+            data=prepared.rows[row];
+            coefficient=biased?prepared.coefficients[row].x:prepared.coefficients[row].y;
+            previous=prepared.impulses[row];
+        }else {
+            data=sourceDyLoadJointRow(offset);
+            coefficient=arena.Load(offset+(biased?48u:52u));
+            previous=localCount!=0u?impulses[row]:loadScalar(offset+60u);
+        }
         if(!sourceDySolveJointRow(data,coefficient,errorAddress,local,previous))
             return false;
-        if(localCount!=0u)impulses[row]=previous;
+        if(localJoint)prepared.impulses[row]=previous;
+        else if(localCount!=0u)impulses[row]=previous;
         else arena.Store(offset+60u,asuint(previous));
     }
     sourceDyCommitJointPair(desc,local,state);
@@ -416,7 +428,8 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
 bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
                     inout SourceDySolverPair state) {
     float4 unused=0.0f;
-    return solveJointRows(desc,errorAddress,biased,state,0u,unused);
+    SourceDyPreparedJoint unusedJoint=(SourceDyPreparedJoint)0;
+    return solveJointRows(desc,errorAddress,biased,state,0u,unused,false,unusedJoint);
 }
 
 // Native Dy reconstructs the mass frame from resident actor motion.
@@ -2538,19 +2551,9 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
         const bool friction=!biased || iters.x-iteration<=3u;
         const bool finalPass=iteration+1u==total;
         bool solved;
-        if(localJoint) {
-            SourceDySolverPair local=state;
-            solved=true;
-            [unroll]
-            for(uint row=0u;row<dyNativeJointRows;++row) {
-                if(row<desc.w && solved)
-                    solved=sourceDySolveJointRow(prepared.rows[row],
-                        biased?prepared.coefficients[row].x:prepared.coefficients[row].y,
-                        errorAddress,local,prepared.impulses[row]);
-            }
-            if(solved)sourceDyCommitJointPair(desc,local,state);
-        } else if(joint)
-            solved=solveJointRows(desc,errorAddress,biased,state,localCount,impulses);
+        if(joint)
+            solved=solveJointRows(desc,errorAddress,biased,state,
+                                  localCount,impulses,localJoint,prepared);
         else
             solved=solveContactRows(desc,span,errorAddress,biased,friction,
                                     finalPass,state,localNormal,normal,
