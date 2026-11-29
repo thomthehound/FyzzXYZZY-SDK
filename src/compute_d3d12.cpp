@@ -9,9 +9,7 @@
 #include "fyzzxyzzy/compute.h"
 #include "compute_readback_cache.h"
 #include "compute_range_hazards.h"
-#if defined(FYZZXYZZY_PROFILE_GPU)
 #include "hardware_profile.h"
-#endif
 
 #ifndef _WIN32
 #error D3D12 compute is Windows-only
