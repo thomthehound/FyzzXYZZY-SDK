@@ -2066,24 +2066,19 @@ void solveOwnedRun(uint begin,uint length,uint laneBit,uint2 iters,
         const bool finalPass=iteration+1u==total;
         const bool friction=!biased || iters.x-iteration<=3u;
         const bool snapshot=captureMotion && iteration+1u==iters.x;
-        if(laneBit==0u) {
-            for(uint i=begin;i<begin+length;++i)
-                if(!sourceDyAdvanceOwnedDescriptor(sourceDyNumericalDescriptor(i),
-                        endError,biased,friction,finalPass,snapshot,retained,prior))
-                    return;
-        }else {
-            uint first=begin;
-            for(uint color=0u;color<length;++color) {
-                const uint head=arena.Load(p.descriptorBias+first*16u+12u);
+        uint first=begin;
+        for(uint color=0u;color<length;++color) {
+            uint index=first++;
+            if(laneBit!=0u) {
+                const uint head=arena.Load(p.descriptorBias+index*16u+12u);
                 const uint active=(head>>10u)&dyOwnedMask;
-                if((active&laneBit)!=0u) {
-                    const uint rank=countbits(active&(laneBit-1u));
-                    const uint4 desc=sourceDyNumericalDescriptor(first+rank);
-                    if(!sourceDyAdvanceOwnedDescriptor(desc,endError,biased,friction,
-                            finalPass,snapshot,retained,prior))return;
-                }
-                first+=countbits(active);
+                first=index+countbits(active);
+                if((active&laneBit)==0u)continue;
+                index+=countbits(active&(laneBit-1u));
             }
+            if(!sourceDyAdvanceOwnedDescriptor(sourceDyNumericalDescriptor(index),
+                    endError,biased,friction,finalPass,snapshot,retained,prior))
+                return;
         }
         if(snapshot)
             sourceDyStoreMotionPair(uint4(0u,retained,0u),prior);
@@ -2700,9 +2695,9 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
             return;
         }
-        sourceDyPrepareSolverBody(ordinals.x,invalidBody);
-        if(ordinals.y!=invalidBody)
-            sourceDyPrepareSolverBody(ordinals.y,invalidBody);
+        [loop]
+        for(uint body=0u;body<bodies.y-bodies.x;++body)
+            sourceDyPrepareSolverBody(ordinals[body],invalidBody);
     }
     SourceDyPreparedJoint prepared;
     SourceDyPreparedNormal normal;
@@ -2734,9 +2729,9 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
             return;
         }
     }else sourceDyStoreSolverPair(remaining,state,false);
-    sourceDyIntegrateOwnedBody(ordinals.x,desc,state,biasedState);
-    if(ordinals.y!=invalidBody)
-        sourceDyIntegrateOwnedBody(ordinals.y,desc,state,biasedState);
+    [loop]
+    for(uint body=0u;body<bodies.y-bodies.x;++body)
+        sourceDyIntegrateOwnedBody(ordinals[body],desc,state,biasedState);
     publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
 }
 
@@ -3462,14 +3457,12 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             for(uint pass=0u;pass<passes;++pass) {
                 const uint2 iterations=initializedMotion?uint2(0u,total):
                     pass==0u?uint2(0u,iters.x):uint2(iters.x,total);
-                if(serialPartitions) {
-                    if(lane.x==0u)
-                        solveOwnedRun(descriptors.x,descriptors.y-descriptors.x,0u,
-                                      iters,iterations,endError,initializedMotion);
-                } else if(ownedTask) {
-                    if(lane.x<dyOwnedWidth)
-                        solveOwnedRun(descriptors.x,ownedTaskLength,1u<<lane.x,
-                                      iters,iterations,endError,initializedMotion);
+                if(serialPartitions || ownedTask) {
+                    if(lane.x<(serialPartitions?1u:dyOwnedWidth))
+                        solveOwnedRun(descriptors.x,
+                            serialPartitions?descriptors.y-descriptors.x:ownedTaskLength,
+                            serialPartitions?0u:1u<<lane.x,
+                            iters,iterations,endError,initializedMotion);
                 } else {
                     for(uint i=descriptors.x+lane.x;i<descriptors.y;i+=128u) {
                         const uint4 desc=sourceDyNumericalDescriptor(i);
@@ -3502,11 +3495,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     const bool captureMotion=initializedMotion &&
                         (fused || (residentWide && phase==partitionTile)) &&
                         iteration+1u==iters.x;
-                    if(serialPartitions) {
-                        if(lane.x==0u)
-                            solveOwnedRun(descriptors.x,descriptors.y-descriptors.x,0u,
-                                iters,uint2(iteration,iteration+1u),endError,captureMotion);
-                    } else {
+                    {
                         uint begin=descriptors.x;
                         uint partition=partitions.x;
                         uint end=descriptors.y;
@@ -3529,10 +3518,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                                         sourceDyTaskErrorOr(endError,0x02000000u);
                                     break;
                                 }
-                                if(lane.x<dyOwnedWidth)
-                                    solveOwnedRun(begin,ownedLength,1u<<lane.x,iters,
-                                        uint2(iteration,iteration+1u),
-                                        endError,captureMotion);
                                 partition+=ownedLength;
                                 end=arena.Load(p.partitionBias+(partition-1u)*4u);
                                 nextEnd=partition<partitions.y?
@@ -3548,15 +3533,15 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                                         ++partition;
                                     }
                                 }
-                                if(singleton) {
-                                    if(lane.x==0u)
-                                        solveOwnedRun(begin,end-begin,0u,iters,
-                                            uint2(iteration,iteration+1u),
-                                            endError,captureMotion);
-                                } else {
-                                    solvePartition(begin,end,lane.x,iters,
-                                                   iteration,endError,captureMotion);
-                                }
+                            }
+                            if(ownedLength>1u || singleton) {
+                                if(lane.x<(singleton?1u:dyOwnedWidth))
+                                    solveOwnedRun(begin,singleton?end-begin:ownedLength,
+                                        singleton?0u:1u<<lane.x,iters,
+                                        uint2(iteration,iteration+1u),endError,captureMotion);
+                            }else {
+                                solvePartition(begin,end,lane.x,iters,
+                                               iteration,endError,captureMotion);
                             }
                             // The final range hands off at integration
                             // or the dispatch boundary.
