@@ -499,6 +499,32 @@ struct Context::Impl {
         return submission;
     }
 
+    void begin_timestamps(Submission& submission,UINT count) {
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        if(submission.query_capacity<count) {
+            submission.query_heap.Reset();
+            submission.query_readback.Reset();
+            submission.query_capacity=0u;
+        }
+#endif
+        if(!submission.query_heap) {
+            D3D12_QUERY_HEAP_DESC desc{};
+            desc.Type=D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+            desc.Count=count;
+            check(device->CreateQueryHeap(&desc,IID_PPV_ARGS(&submission.query_heap)),
+                  "CreateQueryHeap(timestamp)");
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            submission.query_capacity=count;
+#endif
+        }
+        if(!submission.query_readback)
+            submission.query_readback=allocate_resource(device.Get(),
+                static_cast<std::size_t>(count)*sizeof(std::uint64_t),
+                D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE);
+        submission.commands->EndQuery(submission.query_heap.Get(),
+            D3D12_QUERY_TYPE_TIMESTAMP,0u);
+    }
+
     void recycle_completed(Submission&& submission) {
         submission.owned_upload.Reset(); // GPU completed; staging no longer referenced.
         submission.owned_readback.Reset();
@@ -868,6 +894,17 @@ struct Context::Impl {
         std::vector<Buffer*> referenced;
         referenced.reserve(destinations.size());
         Submission submission = new_commands();
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        const bool hardware_trace=trace_frequency!=0u;
+        UINT query_index=1u;
+        if(hardware_trace) {
+            if(uploads.size()>=std::numeric_limits<UINT>::max())
+                throw std::out_of_range("Hardware trace query count exceeds 32-bit range");
+            begin_timestamps(submission,static_cast<UINT>(uploads.size()+1u));
+            submission.profile_trace_id=hardware_profile::current_trace_id();
+            submission.profile_ops.reserve(uploads.size());
+        }
+#endif
         for (const auto id : destinations)
             referenced.push_back(&get_buffer(id));
         position = 0;
@@ -880,7 +917,20 @@ struct Context::Impl {
                 get_buffer(upload.destination).resource.Get(),
                 upload.destination_offset, staging.Get(), position, upload.bytes);
             position += upload.bytes;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            if(hardware_trace) {
+                submission.commands->EndQuery(submission.query_heap.Get(),
+                    D3D12_QUERY_TYPE_TIMESTAMP,query_index++);
+                submission.profile_ops.push_back({0u,upload.bytes,0u,0u,0u,false});
+            }
+#endif
         }
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        if(hardware_trace)
+            submission.commands->ResolveQueryData(submission.query_heap.Get(),
+                D3D12_QUERY_TYPE_TIMESTAMP,0u,query_index,
+                submission.query_readback.Get(),0u);
+#endif
         // Ownership is attached BEFORE queue submission. A later allocation
         // failure cannot free the memory while the GPU still reads it.
         submission.owned_upload = std::move(staging);
@@ -1399,40 +1449,13 @@ struct Context::Impl {
             staging->Unmap(0,&written);
             submission.owned_upload=std::move(staging);
         }
+        if(profile)begin_timestamps(submission,
 #if defined(FYZZXYZZY_PROFILE_GPU)
-        if(profile && submission.query_capacity<trace_count) {
-            submission.query_heap.Reset();
-            submission.query_readback.Reset();
-            submission.query_capacity=0u;
-        }
-#endif
-        if (profile) {
-            D3D12_QUERY_HEAP_DESC desc{};
-            desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-            desc.Count = 2;
-#if defined(FYZZXYZZY_PROFILE_GPU)
-            desc.Count=static_cast<UINT>(trace_count);
-#endif
-            if (!submission.query_heap) {
-                check(device->CreateQueryHeap(&desc, IID_PPV_ARGS(&submission.query_heap)),
-                      "CreateQueryHeap(timestamp)");
-#if defined(FYZZXYZZY_PROFILE_GPU)
-                submission.query_capacity=desc.Count;
-#endif
-            }
-            if (!submission.query_readback)
-                submission.query_readback = allocate_resource(
-                    device.Get(),
-#if defined(FYZZXYZZY_PROFILE_GPU)
-                    static_cast<std::size_t>(desc.Count) *
+            static_cast<UINT>(trace_count)
 #else
-                    2u *
+            2u
 #endif
-                    sizeof(std::uint64_t),
-                    D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE);
-            submission.commands->EndQuery(submission.query_heap.Get(),
-                                           D3D12_QUERY_TYPE_TIMESTAMP, 0);
-        }
+        );
         UINT increment = device->GetDescriptorHandleIncrementSize(
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
         if (descriptor_count) {
@@ -1458,6 +1481,8 @@ struct Context::Impl {
                                                    IID_PPV_ARGS(&replacement)),
                       "CreateDescriptorHeap");
                 submission.heap = std::move(replacement);
+                FYZZ_PROFILE_COUNTER("d3d12.descriptor_heap_creations",1u);
+                FYZZ_PROFILE_COUNTER("d3d12.descriptor_heap_created_slots",desired);
                 submission.cached_views.clear();
                 submission.cached_pipelines.clear();
             }
@@ -1466,10 +1491,14 @@ struct Context::Impl {
                 submission.cached_pipelines = pipeline_sequence;
                 submission.cached_views.assign(descriptor_count, {});
             }
+            FYZZ_PROFILE_COUNTER("d3d12.descriptor_heap_capacity",submission.heap->GetDesc().NumDescriptors);
             ID3D12DescriptorHeap* heaps[] = {submission.heap.Get()};
             submission.commands->SetDescriptorHeaps(1, heaps);
         }
 
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        std::size_t descriptor_writes=0u;
+#endif
         // Whole-buffer barriers separate conflicting access epochs.
         // Each barrier's destination stages cover the complete next epoch.
         std::vector<OperationRangeUse> uses;
@@ -1641,6 +1670,9 @@ struct Context::Impl {
                         device->CreateShaderResourceView(next.resource, &view, cpu);
                     }
                     cached = next;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+                    ++descriptor_writes;
+#endif
                 }
             }
             if(bound_pipeline!=cmd.pipeline) {
@@ -1717,6 +1749,7 @@ struct Context::Impl {
         }
 #if defined(FYZZXYZZY_PROFILE_GPU)
         if(hardware_trace) {
+            FYZZ_PROFILE_COUNTER("d3d12.descriptor_writes",descriptor_writes);
             FYZZ_PROFILE_COUNTER("d3d12.barrier_calls",barrier_calls);
             FYZZ_PROFILE_COUNTER("d3d12.buffer_barriers",barriers.size());
             submission.profile_trace_id=hardware_profile::current_trace_id();

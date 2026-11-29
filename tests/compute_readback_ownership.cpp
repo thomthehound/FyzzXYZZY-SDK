@@ -592,6 +592,21 @@ int main() {
             };
             verify_trace(false);
             verify_trace(true);
+            const std::array<std::uint32_t,2> values{31u,47u};
+            const std::vector<UploadSpan> upload_spans{
+                {gpu,0u,&values[0],sizeof(values[0])},
+                {gpu,8u,&values[1],sizeof(values[1])}};
+            const auto start=events.size();
+            const auto upload_id=context.submit_upload_batch(upload_spans);
+            context.wait_submission(upload_id);
+            if(events.size()!=start+upload_spans.size())
+                throw std::runtime_error("GPU trace omitted standalone upload operations");
+            for(std::size_t i=0u;i<upload_spans.size();++i) {
+                const auto& event=events[start+i];
+                if(event.submission!=upload_id || event.op!=i ||
+                   event.pipeline!=0u || event.bytes!=upload_spans[i].bytes)
+                    throw std::runtime_error("GPU trace lost upload identity or extent");
+            }
         }
 #endif
         context.destroy_buffer(staging);

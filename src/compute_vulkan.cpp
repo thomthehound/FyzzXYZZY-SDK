@@ -1589,12 +1589,15 @@ struct Context::Impl {
                             "vkCreateDescriptorPool");
                     descriptor_capacity = pool_size.descriptorCount;
                     set_capacity = create.maxSets;
+                    FYZZ_PROFILE_COUNTER("vulkan.descriptor_pool_creations",1u);
+                    FYZZ_PROFILE_COUNTER("vulkan.descriptor_pool_created_slots",descriptor_capacity);
                 } else {
                     reuse_sets=descriptor_reuse.sets.size()==set_count &&
                         descriptor_reuse.pipelines==table_pipelines;
                     if(!reuse_sets) {
                         require(vkResetDescriptorPool(device, pool, 0),
                                 "vkResetDescriptorPool");
+                        FYZZ_PROFILE_COUNTER("vulkan.descriptor_pool_resets",1u);
                         descriptor_reuse={};
                     }
                 }
@@ -1629,6 +1632,7 @@ struct Context::Impl {
                     allocate.pSetLayouts=layouts.data();
                     require(vkAllocateDescriptorSets(device,&allocate,descriptor_sets.data()),
                             "vkAllocateDescriptorSets");
+                    FYZZ_PROFILE_COUNTER("vulkan.descriptor_sets_allocated",set_count);
                 }
                 // A completed set keeps its own binding identity. Only
                 // rewrite slots whose original buffer ID or native view
@@ -1660,6 +1664,8 @@ struct Context::Impl {
                         writes.push_back(write);
                     }
                 }
+                FYZZ_PROFILE_COUNTER("vulkan.descriptor_pool_capacity",descriptor_capacity);
+                FYZZ_PROFILE_COUNTER("vulkan.descriptor_writes",writes.size());
                 if(!writes.empty())
                     vkUpdateDescriptorSets(device,
                         static_cast<std::uint32_t>(writes.size()),
