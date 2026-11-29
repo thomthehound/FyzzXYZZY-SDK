@@ -7230,13 +7230,18 @@ void Scene::rebuild_accurate_island_offsets() {
             return ia<ib || (ia==ib && a<b);
         });
     accurate_island_offsets_.clear();
-    accurate_island_offsets_.push_back(0);
-    for(std::size_t i=1;i<accurate_island_nodes_.size();++i)
-        if(accurate_islands_.node_island[accurate_island_nodes_[i-1]]!=
-           accurate_islands_.node_island[accurate_island_nodes_[i]])
-            accurate_island_offsets_.push_back(i);
-    if(!accurate_island_nodes_.empty())
-        accurate_island_offsets_.push_back(accurate_island_nodes_.size());
+    for(std::size_t i=0;i<accurate_island_nodes_.size();++i) {
+        const auto handle=accurate_islands_.node_island[accurate_island_nodes_[i]];
+        if(i && accurate_islands_.node_island[accurate_island_nodes_[i-1]]==handle)
+            continue;
+        if(handle>=accurate_islands_.islands.size() ||
+           accurate_island_offsets_.size()>=IslandGraph::invalid)
+            throw std::logic_error("Accurate island batch has no valid owner");
+        accurate_islands_.islands[handle].accurate_batch=
+            static_cast<std::uint32_t>(accurate_island_offsets_.size());
+        accurate_island_offsets_.push_back(i);
+    }
+    accurate_island_offsets_.push_back(accurate_island_nodes_.size());
 }
 bool Scene::repair_lost_island_graph(bool accurate) {
     auto& graph=accurate?accurate_islands_:speculative_islands_;
@@ -8176,28 +8181,20 @@ void Scene::synchronize_active_island_nodes_for_graph(
 }
 void Scene::prepare_active_accurate_island_batches() {
     FYZZ_PROFILE_SCOPE("sc.accurate_batches");
-    // wakeIslands and third-pass retirement already reconciled the
-    // authoritative graph lists before Dy consumes these batches.
-    // Dy::DynamicsContext::iterateIslandsNodes consumes source
-    // IslandSim::mActiveIslands, never all dormant island-node ranges.
-    // The contiguous source node ranges remain sorted by island handle,
-    // so resolve each active handle by binary search over their offsets.
-    // This visits only active islands, in their persistent source order.
+    // Active handles retain their accurate node-range indices until the
+    // graph changes. Reverse ownership rejects retired or reused slots.
     const auto& graph=accurate_islands_;
     active_accurate_island_batches_.clear();
     if(accurate_island_offsets_.size()<2)return;
-    const auto end=accurate_island_offsets_.end()-1;
     for(const auto handle:graph.active_islands) {
-        const auto found=std::lower_bound(
-            accurate_island_offsets_.begin(),end,handle,
-            [&](std::size_t offset, IslandGraph::IslandId target) {
-                return graph.node_island[accurate_island_nodes_[offset]]<target;
-            });
-        if(found==end ||
-           graph.node_island[accurate_island_nodes_[*found]]!=handle)
+        if(handle>=graph.islands.size())
+            throw std::logic_error("Active accurate island handle is invalid");
+        const auto& island=graph.islands[handle];
+        const auto batch=island.accurate_batch;
+        if(!island.live || batch>=accurate_island_offsets_.size()-1u ||
+           graph.node_island[accurate_island_nodes_[accurate_island_offsets_[batch]]]!=handle)
             continue;
-        active_accurate_island_batches_.push_back(
-            static_cast<std::size_t>(found-accurate_island_offsets_.begin()));
+        active_accurate_island_batches_.push_back(batch);
     }
 }
 // Active native CPU stages remain within the one Scene owner:

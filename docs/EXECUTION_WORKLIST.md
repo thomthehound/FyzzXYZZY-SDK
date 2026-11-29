@@ -220,6 +220,10 @@ These are implementation milestones, not hardware-performance acceptance.
   bounds with each task; only wide late-admission candidates require
   a separate exact response check.
 
+- [x] Resolve active accurate-island node ranges through the owning
+  island record. Rebuild the reverse index with the contiguous offsets;
+  graph checkpoint and rollback retain both together.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -1794,6 +1794,8 @@ private:
             BodyId tail=std::numeric_limits<BodyId>::max();
             std::size_t count=0;
             bool live=false;
+            // Accurate graph: index into the contiguous Dy node ranges.
+            std::uint32_t accurate_batch=invalid;
             // IslandSim::mIslandStaticTouchCount, updated on static-edge
             // found/lost and transferred on dynamic-island merges.
             std::size_t static_touches=0;
