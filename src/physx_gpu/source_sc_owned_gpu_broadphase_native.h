@@ -717,6 +717,7 @@ public:
                 "Source Sc frame cannot commit before Dy numerical writeback");
         if(dy_distance_)dy_distance_->commit_step();
         if(pcm_)pcm_->commit_step();
+        else if(!stream_.commands().empty())stream_.wait_at_fetch();
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const auto heap=manager_->getDeviceHeapStats();
         FYZZ_PROFILE_COUNTER("heap.device_reserved_bytes",manager_->getDeviceMemorySize());

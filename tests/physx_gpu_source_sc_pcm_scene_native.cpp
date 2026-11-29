@@ -4199,10 +4199,31 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         "Rolled-back numerical completion corrupted PCM journal recovery");
     producer->commit_gpu_step();
 
+    // A committed frame can stage rigid sources without a numerical
+    // consumer. Its queued inputs and epoch-local markers must not
+    // remain attached to the next numerical admission.
+    const std::array<native::GpuPcmBoxPair,0> idle_pairs{};
+    std::array<native::GpuPcmBoxResult,0> idle_witness{};
+    producer->enqueue_gpu_pcm_box_contacts(idle_pairs,idle_witness);
+    producer->begin_gpu_dy_actor_sources();
+    producer->enqueue_gpu_dy_actor_sources(high_actor);
+    producer->enqueue_gpu_dy_joint_sources(staged_joint);
+    require(physx_gpu::SourceScDeviceIslandFixture::
+                recorded_copy_bytes(*producer)>0u,
+        "Idle frame did not stage source inputs");
+    producer->commit_gpu_step();
+    require(physx_gpu::SourceScDeviceIslandFixture::
+                recorded_copy_bytes(*producer)==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                source_submissions(*producer)==0u,
+        "Idle frame committed with outstanding source uploads");
+
     // Reject a numerical epoch before either source result is fetched.
     // Neither borrowed output may survive the common rollback boundary.
     std::array<native::GpuPcmBoxResult,1> rejected{};
     launch(rejected,inputs,poses);
+    require(producer->dy_launch_stats().prewitness_joint_source_upload_bytes==0u,
+        "Idle frame joint staging leaked into the next numerical epoch");
     producer->invalidate_after_rollback();
     require(!producer->has_queued_gpu_dy_distance() &&
             producer->device_pcm_contact_count()==0u &&

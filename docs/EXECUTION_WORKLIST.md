@@ -262,6 +262,10 @@ These are implementation milestones, not hardware-performance acceptance.
   without rebuilding canonical roots. Compact admission needs no retained
   responding-node bitmap or post-wake publication of that bitmap.
 
+- [x] Close recorded source uploads at the commit of a frame without
+  a numerical consumer. Release epoch-local joint staging markers;
+  preserve rollback ownership until the final source join.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

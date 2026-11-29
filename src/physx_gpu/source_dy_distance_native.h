@@ -392,6 +392,9 @@ public:
     void commit_step() {
         discard_unconsumed_actor_sources();
         discard_unconsumed_retained_friction_sources();
+        prewitness_joint_source_slots_.clear();
+        prewitness_joint_source_upload_bytes_=0u;
+        prewitness_joint_source_upload_spans_=0u;
         if(std::exchange(solved_since_commit_,false))return;
         resident_schedule_committed_=false;
         if(arena_.getSize() &&
