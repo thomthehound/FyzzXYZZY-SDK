@@ -4,6 +4,9 @@
 #include "fyzzxyzzy/compute.h"
 #include "compute_readback_cache.h"
 #include "compute_range_hazards.h"
+#if defined(FYZZXYZZY_PROFILE_GPU)
+#include "hardware_profile.h"
+#endif
 
 #include <array>
 #include <chrono>
@@ -566,6 +569,31 @@ int main() {
         if(peak[13u]!=replacement)
             throw std::runtime_error("Direct relocation lost submission ordering");
         context.wait_submission(reused_copy);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        // Both backend traces include the actual ordered readback copies.
+        std::vector<BatchCommand> traced_copy{CopyCommand{gpu,9u*4u,gpu,10u*4u,4u}};
+        if(context.profile_batch_gpu_nanoseconds(traced_copy).has_value()) {
+            auto& events=fyzz::hardware_profile::archive.gpu;
+            const std::array<DownloadSpan,2u> outputs{{small[0],large[0]}};
+            const auto verify_trace=[&](bool fused) {
+                const auto start=events.size();
+                const auto id=fused?context.submit_batch_with_readback(traced_copy,outputs):
+                    context.submit_download_batch(outputs);
+                context.finish_download_batch(id,true);
+                const std::size_t producer_count=fused?1u:0u;
+                if(events.size()!=start+producer_count+outputs.size())
+                    throw std::runtime_error("GPU trace omitted readback operations");
+                for(std::size_t i=0u;i<outputs.size();++i) {
+                    const auto& event=events[start+producer_count+i];
+                    if(event.submission!=id || event.op!=producer_count+i ||
+                       event.pipeline!=0u || event.bytes!=outputs[i].bytes)
+                        throw std::runtime_error("GPU trace lost readback identity or extent");
+                }
+            };
+            verify_trace(false);
+            verify_trace(true);
+        }
+#endif
         context.destroy_buffer(staging);
         context.destroy_buffer(gpu);
         std::cout<<"Compute independent readback ownership PASS\n";

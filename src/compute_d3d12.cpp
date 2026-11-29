@@ -1156,6 +1156,12 @@ struct Context::Impl {
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const bool hardware_trace=!profile && trace_frequency!=0u;
         profile=profile || hardware_trace;
+        const auto readback_count=readback_tail?readback_tail->sources.size():0u;
+        if(hardware_trace &&
+           (commands.size()>=std::numeric_limits<UINT>::max() ||
+            readback_count>=std::numeric_limits<UINT>::max()-commands.size()))
+            throw std::out_of_range("Hardware trace query count exceeds 32-bit range");
+        const auto trace_count=hardware_trace?commands.size()+readback_count+1u:2u;
 #endif
         if (commands.empty() && !readback_tail)
             throw std::invalid_argument("Empty D3D12 command batch");
@@ -1394,8 +1400,7 @@ struct Context::Impl {
             submission.owned_upload=std::move(staging);
         }
 #if defined(FYZZXYZZY_PROFILE_GPU)
-        if(hardware_trace &&
-           submission.query_capacity<=commands.size()) {
+        if(profile && submission.query_capacity<trace_count) {
             submission.query_heap.Reset();
             submission.query_readback.Reset();
             submission.query_capacity=0u;
@@ -1406,11 +1411,7 @@ struct Context::Impl {
             desc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
             desc.Count = 2;
 #if defined(FYZZXYZZY_PROFILE_GPU)
-            if(hardware_trace) {
-                if(commands.size()>=std::numeric_limits<UINT>::max())
-                    throw std::out_of_range("Hardware trace query count exceeds 32-bit range");
-                desc.Count=static_cast<UINT>(commands.size()+1u);
-            }
+            desc.Count=static_cast<UINT>(trace_count);
 #endif
             if (!submission.query_heap) {
                 check(device->CreateQueryHeap(&desc, IID_PPV_ARGS(&submission.query_heap)),
@@ -1423,7 +1424,7 @@ struct Context::Impl {
                 submission.query_readback = allocate_resource(
                     device.Get(),
 #if defined(FYZZXYZZY_PROFILE_GPU)
-                    static_cast<std::size_t>(hardware_trace?desc.Count:2u) *
+                    static_cast<std::size_t>(desc.Count) *
 #else
                     2u *
 #endif
@@ -1692,6 +1693,11 @@ struct Context::Impl {
                     resource_access[resource_ordinals.at(item.source)].buffer->resource.Get(),item.source_offset,
                     item.bytes);
                 offset+=item.bytes;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+                if(hardware_trace)
+                    submission.commands->EndQuery(submission.query_heap.Get(),
+                        D3D12_QUERY_TYPE_TIMESTAMP,hardware_query_index++);
+#endif
             }
         }
         if (profile) {
@@ -1703,7 +1709,7 @@ struct Context::Impl {
             submission.commands->ResolveQueryData(
                 submission.query_heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP,
 #if defined(FYZZXYZZY_PROFILE_GPU)
-                0,hardware_trace?static_cast<UINT>(commands.size()+1u):2u,
+                0,static_cast<UINT>(trace_count),
 #else
                 0, 2,
 #endif
@@ -1714,7 +1720,7 @@ struct Context::Impl {
             FYZZ_PROFILE_COUNTER("d3d12.barrier_calls",barrier_calls);
             FYZZ_PROFILE_COUNTER("d3d12.buffer_barriers",barriers.size());
             submission.profile_trace_id=hardware_profile::current_trace_id();
-            submission.profile_ops.reserve(commands.size());
+            submission.profile_ops.reserve(trace_count-1u);
             for(const auto& operation:commands) {
                 if(const auto* copy=std::get_if<CopyCommand>(&operation))
                     submission.profile_ops.push_back(
@@ -1729,6 +1735,10 @@ struct Context::Impl {
                         dispatch.groups.z,dispatch.indirect.has_value()});
                 }
             }
+            if(readback_tail)
+                for(const auto& item:readback_tail->sources)
+                    submission.profile_ops.push_back(
+                        {0u,item.bytes,0u,0u,0u,false});
         }
 #endif
         return enqueue(std::move(submission),referenced);
