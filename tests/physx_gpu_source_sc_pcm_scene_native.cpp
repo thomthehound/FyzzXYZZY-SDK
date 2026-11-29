@@ -9138,12 +9138,8 @@ void verify_compound_actor_gpu_solver(
         {.execution=ExecutionMode::NativePortableGpu,.contact_notifications=true});
     World cpu({.execution=ExecutionMode::NativeCpu,.contact_notifications=true});
     const auto verify_stage=[&](const char* name,auto&& verify) {
-        try { verify(); }
-        catch(...) {
-            std::cerr<<"FYZZXYZZY_METRIC suite=sc_pcm case=compound_solver"
-                     <<" rejected_stage="<<name<<'\n';
-            throw;
-        }
+        fyzz::tests::measure_gpu_case("sc_pcm.compound",name,
+            std::forward<decltype(verify)>(verify));
     };
     verify_stage("compound_mass_and_motion",[&]{test::compound_mass_and_motion(gpu,&cpu);});
     verify_stage("compound_contact_lifetimes",[&]{test::compound_contact_lifetimes(gpu,&cpu);});
@@ -10735,10 +10731,13 @@ int main(int argc,char** argv) {
         if(scenario=="all" || scenario=="scene")
             fyzz::tests::measure_gpu_case("sc_pcm","scene",
                 [&]{
-                    verify(backend,argv[1],argv[2]);
-                    verify_queued_pcm_dy(backend,argv[1],argv[2],argv[3]);
-                    verify_device_sc_dy_task_admission(
-                        backend,argv[1],argv[2],argv[3]);
+                    fyzz::tests::measure_gpu_case("sc_pcm.scene","pcm",
+                        [&]{verify(backend,argv[1],argv[2]);});
+                    fyzz::tests::measure_gpu_case("sc_pcm.scene","queued_dy",
+                        [&]{verify_queued_pcm_dy(backend,argv[1],argv[2],argv[3]);});
+                    fyzz::tests::measure_gpu_case("sc_pcm.scene","device_admission",
+                        [&]{verify_device_sc_dy_task_admission(
+                            backend,argv[1],argv[2],argv[3]);});
                 });
         if(scenario=="all" || scenario=="sparse_contacts")
             fyzz::tests::measure_gpu_case("sc_pcm","sparse_contacts",
