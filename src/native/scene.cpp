@@ -8243,6 +8243,8 @@ void Scene::prepare_solver_bodies() {
         solver_preparation_generation_=1;
     }
     solver_active_ids_.clear();
+    indexed_managers_.clear();
+    indexed_joints_.clear();
     world_solver_row_ = {};
     // The early Sc graph already has a stable, ascending BodyId stream.
     // Assign its active contact/joint participants solver rows in that
@@ -8299,6 +8301,9 @@ void Scene::prepare_solver_bodies() {
             accurate_island_offsets_[batch]];
         const auto handle=accurate_islands_.node_island[root];
         const auto& island=accurate_islands_.islands[handle];
+        if(island.node_type_counts[rigid_node_type_index]!=island.count)
+            throw std::logic_error(
+                "Non-rigid island node requires its own solver admission");
         std::size_t visited=0;
         for(EdgeIndex edge=island.first_contact;edge!=invalid_edge;
             edge=island_edges_[edge].island_next) {
@@ -8309,6 +8314,14 @@ void Scene::prepare_solver_bodies() {
             if(!manager.live || !manager.connected || manager.retiring)
                 throw std::logic_error(
                     "PhysX active island contains an inactive contact manager");
+            // Resolve the Gu index while admitting the edge's bodies.
+            if(edge>=manifold_by_edge_.size() ||
+               manifold_by_edge_[edge].generation!=manifold_lookup_generation_ ||
+               manifold_by_edge_[edge].index>=manifolds_.size() ||
+               !(manifolds_[manifold_by_edge_[edge].index].pair==manager.shapes))
+                throw std::logic_error(
+                    "Active PhysX island has an unindexed contact manager");
+            indexed_managers_.push_back(manifold_by_edge_[edge].index);
             const Pair pair=manager.pair;
             prepare_kinematic(pair.a);
             prepare_kinematic(pair.b);
@@ -8339,6 +8352,7 @@ void Scene::prepare_solver_bodies() {
             if(!joint.live || !joint.connected ||
                joint.constraint_id==invalid_edge)
                 throw std::logic_error("Source 1D constraint is not admitted");
+            indexed_joints_.push_back(edge);
             for(BodyId id:{joint.pair.a,joint.pair.b}) {
                 prepare_kinematic(id);
                 if(actors_[id].motion==Motion::Dynamic &&
@@ -8448,20 +8462,8 @@ void Scene::partition_constraints() {
     // unassigned dynamic descriptors for each overflow wave; compact the
     // same reusable descriptor buffer in place to avoid an O(waves*all
     // manifolds) rescan for high-degree constraint graphs.
-    // DyDynamicsBase::iterateIslandsIslandEdges enumerates the
-    // accurate active islands' eCONTACT_MANAGER edges. Gu manifolds
-    // remain pair-sorted for source collision caches and writeback,
-    // but that order is *not* the source constraint descriptor input.
-    // Map handle -> original Gu index once, without a second contact
-    // registry or a binary search for every island edge.
-    // The preceding Gu narrowphase publication bound every live
-    // manifold index to its persistent contact-manager EdgeIndex. Quiet
-    // steps do not touch this lookup; topology/handle changes publish
-    // the next one atomically with their new contact arena.
-    // The generation test below rejects stale slots after touch loss,
-    // contact-manager retirement and source handle reuse.
-    indexed_managers_.clear();
-    indexed_joints_.clear();
+    // Solver-body admission supplies the validated source edge streams.
+    // Each accurate island owns a contiguous range in both streams.
     solver_tasks_.clear();
     gpu_dy_free_ids_.clear();
     gpu_dy_source_body_order_=false;
@@ -8474,17 +8476,17 @@ void Scene::partition_constraints() {
          !active_constraint_handles_.empty());
     // Device Sc expands compact grouped source ranges into distinct
     // accurate-island numerical tasks using its resident touch graph.
-    std::size_t joint_task_begin=0;
+    std::size_t admitted_manager_end=0u,admitted_joint_end=0u,joint_task_begin=0u;
     const auto sort_constraints=[&] {
         // DyDynamicsBase::ConstraintLess compares Dy::Constraint::index
         // descending, not graph EdgeIndex or body-pair identity.
         auto first=indexed_joints_.begin()+joint_task_begin;
-        std::sort(first,indexed_joints_.end(),
+        std::sort(first,indexed_joints_.begin()+admitted_joint_end,
             [&](EdgeIndex a,EdgeIndex b) {
                 return island_edges_[a].constraint_id >
                        island_edges_[b].constraint_id;
             });
-        joint_task_begin=indexed_joints_.size();
+        joint_task_begin=admitted_joint_end;
     };
     std::size_t task_body_count=0;
     std::size_t task_constraint_count=0;
@@ -8504,40 +8506,11 @@ void Scene::partition_constraints() {
         const BodyId root=accurate_island_nodes_[offset];
         const auto handle=accurate_islands_.node_island[root];
         const auto& island=accurate_islands_.islands[handle];
-        // The current Dy rigid PGS lowering consumes only registered
-        // rigid body nodes. A non-rigid node may belong to this island
-        // once its owning solver path is installed, but must never be
-        // accidentally lowered as a PxSolverBody by this path.
-        if(island.node_type_counts[rigid_node_type_index]!=island.count)
-            throw std::logic_error(
-                "Non-rigid island node requires its own solver admission");
-        std::size_t count=0;
-        for(EdgeIndex edge=island.first_contact;edge!=invalid_edge;
-            edge=island_edges_[edge].island_next) {
-            if(edge>=manifold_by_edge_.size() ||
-               manifold_by_edge_[edge].generation!=
-                   manifold_lookup_generation_ ||
-               manifold_by_edge_[edge].index>=manifolds_.size() ||
-               !(manifolds_[manifold_by_edge_[edge].index].pair==
-                 island_edges_[edge].shapes))
-                throw std::logic_error(
-                    "Active PhysX island has an unindexed contact manager");
-            indexed_managers_.push_back(manifold_by_edge_[edge].index);
-            if(++count>island.contact_count)
-                throw std::logic_error("PhysX island contact list cycle");
-        }
-        if(count!=island.contact_count)
-            throw std::logic_error("PhysX island contact list truncated");
-        count=0;
-        for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
-            edge=island_edges_[edge].island_next) {
-            if(++count>island.constraint_count ||
-               island_edges_[edge].constraint_id==invalid_edge)
-                throw std::logic_error("Source 1D edge descriptor invalid");
-            indexed_joints_.push_back(edge);
-        }
-        if(count!=island.constraint_count)
-            throw std::logic_error("Source 1D edge list truncated");
+        if(island.contact_count>indexed_managers_.size()-admitted_manager_end ||
+           island.constraint_count>indexed_joints_.size()-admitted_joint_end)
+            throw std::logic_error("Sc admitted island edge range exceeds source stream");
+        admitted_manager_end+=island.contact_count;
+        admitted_joint_end+=island.constraint_count;
         task_body_count+=island.count;
         task_constraint_count+=island.contact_count+island.constraint_count;
         // Only islands with prepared numerical bodies can gain a Dy task
@@ -8571,9 +8544,9 @@ void Scene::partition_constraints() {
             task_constraint_count>=1)) {
             sort_constraints();
             solver_tasks_.push_back({task_first_batch,batch_index+1,
-                indexed_managers_.size(),0,0,prepared_solver_bodies,
+                admitted_manager_end,0,0,prepared_solver_bodies,
                 task_pos_iters,task_vel_iters,
-                indexed_joints_.size(),gpu_dy_free_ids_.size()});
+                admitted_joint_end,gpu_dy_free_ids_.size()});
             task_first_batch=batch_index+1;
             task_body_count=0;
             task_constraint_count=0;
@@ -8584,10 +8557,13 @@ void Scene::partition_constraints() {
         sort_constraints();
         solver_tasks_.push_back({task_first_batch,
             active_accurate_island_batches_.size(),
-            indexed_managers_.size(),0,0,prepared_solver_bodies,
+            admitted_manager_end,0,0,prepared_solver_bodies,
             task_pos_iters,task_vel_iters,
-            indexed_joints_.size(),gpu_dy_free_ids_.size()});
+            admitted_joint_end,gpu_dy_free_ids_.size()});
     }
+    if(admitted_manager_end!=indexed_managers_.size() ||
+       admitted_joint_end!=indexed_joints_.size())
+        throw std::logic_error("Sc island tasks do not cover admitted edge streams");
     // Emit selected device numerical identities during the same source
     // task traversal that constructs Dy descriptors.
     std::size_t responding_task_count=0u,prior_task_bodies=0u;

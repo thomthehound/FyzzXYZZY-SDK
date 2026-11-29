@@ -210,6 +210,11 @@ These are implementation milestones, not hardware-performance acceptance.
   joined execution packs only accurate active and free-flight sources.
   Inactive candidate slots remain empty without a separate clearing pass.
 
+- [x] Resolve active Gu and joint source streams during solver-body
+  admission. Partition tasks consume the existing indexed ranges and
+  island counts instead of traversing the intrusive edge chains again;
+  preserve per-task joint ordering.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
