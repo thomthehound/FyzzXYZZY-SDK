@@ -229,6 +229,10 @@ These are implementation milestones, not hardware-performance acceptance.
   tokens in place; reuse canonical root indices without another union
   traversal.
 
+- [x] Publish Sc task dispatch arguments directly to the shared physical
+  indirect resource. Preserve the diagnostic header and zero both launch
+  extents on numerical admission errors; no intermediate copy is required.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

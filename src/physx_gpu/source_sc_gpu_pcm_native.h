@@ -870,16 +870,9 @@ public:
         const auto before_islands=stream_.commands().size();
         island_stage_.append(stream_,addresses_,
             source_edges,device_edge_history_address(),source_nodes,
-            island_work_.getDevicePtr(),
+            island_work_.getDevicePtr(),indirect_address_,
             node_count,edge_count,edge_capacity,sources,retain_roots);
         last_island_dispatches_=stream_.commands().size()-before_islands;
-        // The device-authored task count is final at admission. Dy
-        // resolves body and joint rows while consuming the stream.
-        stream_.queue_device_copy(
-            indirect_address_,
-            island_work_.getDevicePtr()+
-                offsetof(SourceScDeviceIslandHeader,dispatch_x),
-            sizeof(compute::DispatchSize));
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,
         // without creating another CPU observation or host fence.

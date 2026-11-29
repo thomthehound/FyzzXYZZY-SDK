@@ -113,6 +113,8 @@ void verify(Context& context,const char* filename) {
             node_bytes,MemoryPlacement::DeviceLocal);
         const auto output_buffer=context.create_buffer(
             layout.bytes,MemoryPlacement::DeviceLocal);
+        const auto dispatch_buffer=context.create_buffer(
+            sizeof(DispatchSize),MemoryPlacement::DeviceLocal);
         CudaDeviceAddressMap addresses{};
         const auto edge_addr=addresses.register_slice(
             edge_buffer,0u,input_bytes);
@@ -122,6 +124,8 @@ void verify(Context& context,const char* filename) {
             node_buffer,0u,node_bytes);
         const auto output_addr=addresses.register_slice(
             output_buffer,0u,layout.bytes);
+        const auto dispatch_addr=addresses.register_slice(
+            dispatch_buffer,0u,sizeof(DispatchSize));
         if(!edges.empty())
             context.upload(edge_buffer,0u,edges.data(),
                            edges.size()*sizeof(edges[0]));
@@ -154,7 +158,7 @@ void verify(Context& context,const char* filename) {
         }
         SourceSapDmaNative stream(context,addresses);
         stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
-                     node_count,static_cast<std::uint32_t>(edges.size()),
+                     dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,
                      previous!=nullptr);
         if(node_count<=256u && edges.size()<=256u)
@@ -213,7 +217,7 @@ void verify(Context& context,const char* filename) {
         if(!node_count && (!edges.empty() || !touches.empty())) {
             const auto* dispatch=std::get_if<DispatchCommand>(
                 &stream.commands().back());
-            require(dispatch && dispatch->buffers.size()==4u &&
+            require(dispatch && dispatch->buffers.size()==5u &&
                     dispatch->buffers[2].buffer!=output_buffer,
                     "Nonresponding Sc node input aliases writable task output");
         }
@@ -226,7 +230,7 @@ void verify(Context& context,const char* filename) {
             stream.queue_uploads(std::vector<SourceSapUpload>{
                 {node_addr,remap.data(),remap.size()*sizeof(remap[0])}});
             stage.append_body_remap(stream,addresses,node_addr,output_addr,
-                                    node_count,static_cast<std::uint32_t>(
+                                    dispatch_addr,node_count,static_cast<std::uint32_t>(
                                         edges.size()),
                                     remap_capacity.value_or(node_count),
                                     joint_row_capacity,
@@ -244,12 +248,20 @@ void verify(Context& context,const char* filename) {
         stream.wait_at_fetch();
         std::vector<std::byte> bytes(layout.bytes);
         context.download(output_buffer,0u,bytes.data(),bytes.size());
+        std::array<std::uint32_t,3> dispatch_args{};
+        context.download(dispatch_buffer,0u,dispatch_args.data(),sizeof(dispatch_args));
+        require(std::memcmp(dispatch_args.data(),
+                    bytes.data()+offsetof(SourceScDeviceIslandHeader,dispatch_x),
+                    sizeof(dispatch_args))==0,
+                "Sc indirect arguments disagree with the admission header");
+        addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
         addresses.unregister_slice(node_addr);
         addresses.unregister_slice(touch_addr);
         addresses.unregister_slice(edge_addr);
         require(addresses.live_allocations()==0u,
                 "Device Sc island stage leaked virtual allocations");
+        context.destroy_buffer(dispatch_buffer);
         context.destroy_buffer(output_buffer);
         context.destroy_buffer(node_buffer);
         context.destroy_buffer(touch_buffer);

@@ -239,9 +239,9 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc pipeline{};
         pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=4u;
+        pipeline.storage_buffer_binding_count=5u;
         pipeline.storage_buffer_views.assign(
-            4u,compute::StorageBufferViewKind::RawReadWrite);
+            5u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
 #if defined(FYZZXYZZY_PROFILE_GPU)
@@ -267,6 +267,7 @@ public:
                 CudaDeviceAddressMap::Address touch_history,
                 CudaDeviceAddressMap::Address node_flags,
                 CudaDeviceAddressMap::Address output,
+                CudaDeviceAddressMap::Address task_dispatch,
                 std::uint32_t node_count,std::uint32_t edge_count,
                 std::uint32_t edge_capacity,
                 SourceScDeviceIslandSources sources,
@@ -276,7 +277,7 @@ public:
         // preceding frame's nonzero task admission.
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,edge_count,sources.contact_managers);
-        if(!output || (node_count && !node_flags) ||
+        if(!output || !task_dispatch || (node_count && !node_flags) ||
            (edge_count && !edges) ||
            (edge_capacity && !touch_history))
             throw std::invalid_argument("Missing device Sc island resource");
@@ -312,7 +313,8 @@ public:
                 args[2],max_view_),
             source_native_view(addresses,output,layout.bytes,
                 alignment_,3u,compute::BufferAccess::ReadWrite,
-                args[3],max_view_)};
+                args[3],max_view_),
+            task_dispatch_view(addresses,task_dispatch)};
         const auto offset=[](std::size_t value,std::uint32_t bias) {
             const auto sum=std::uint64_t(value)+bias;
             if(sum>=std::numeric_limits<std::uint32_t>::max())
@@ -456,6 +458,7 @@ public:
                            const CudaDeviceAddressMap& addresses,
                            CudaDeviceAddressMap::Address mapping,
                            CudaDeviceAddressMap::Address output,
+                           CudaDeviceAddressMap::Address task_dispatch,
                            std::uint32_t node_count,
                            std::uint32_t edge_count,
                            std::uint32_t solver_row_capacity,
@@ -464,7 +467,7 @@ public:
                            std::uint32_t contact_manager_count=0u) const {
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,edge_count,contact_manager_count);
-        if(!mapping || !output || !node_count || !solver_row_capacity ||
+        if(!mapping || !output || !task_dispatch || !node_count || !solver_row_capacity ||
            (joint_source_count && !joint_row_capacity) ||
            layout.bytes>max_view_)
             throw std::invalid_argument("Missing Sc numerical remap resource");
@@ -482,7 +485,8 @@ public:
                 alignment_,2u,compute::BufferAccess::Read,args[2],max_view_),
             source_native_view(addresses,output,layout.bytes,
                 alignment_,3u,compute::BufferAccess::ReadWrite,
-                args[3],max_view_)};
+                args[3],max_view_),
+            task_dispatch_view(addresses,task_dispatch)};
         const auto offset=[](std::size_t pos,std::uint32_t bias) {
             const auto value=std::uint64_t(pos)+bias;
             if(value>=std::numeric_limits<std::uint32_t>::max())
@@ -523,6 +527,16 @@ public:
     }
 
 private:
+    compute::BufferBinding task_dispatch_view(
+            const CudaDeviceAddressMap& addresses,
+            CudaDeviceAddressMap::Address address) const {
+        std::uint32_t bias=0u;
+        auto view=source_native_view(addresses,address,sizeof(compute::DispatchSize),
+            alignment_,4u,compute::BufferAccess::Write,bias,max_view_);
+        if(bias!=0u)
+            throw std::invalid_argument("Sc indirect arguments require an aligned view");
+        return view;
+    }
     static void declare_phase_accesses(
             compute::DispatchCommand& dispatch,const SourceScDeviceIslandLayout& layout,
             std::size_t nodes,std::size_t edges,std::size_t contacts,
@@ -669,6 +683,15 @@ private:
                 }
             }
         }else throw std::logic_error("Unknown Sc admission phase access");
+        const bool dispatch_output=phase==0u || (phase>=42u && phase<=44u) ||
+            (phase==4u && blocks<=128u) || phase==5u || phase==33u ||
+            (phase>=8u && phase<20u &&
+                ((phase-8u)%3u==1u ||
+                 ((phase-8u)%3u==2u &&
+                  (phase-8u)/3u+1u==SourceScDeviceIslandLayout::radix_passes(
+                      static_cast<std::uint32_t>(nodes)))));
+        if(dispatch_output)
+            accesses.push_back({4u,dispatch.buffers[4].accessed_extent(),A::Write});
     }
 
     compute::Context& context_;

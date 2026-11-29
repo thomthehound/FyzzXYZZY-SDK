@@ -21,6 +21,10 @@ RWByteAddressBuffer nodeFlags:register(u2,space0);
 [[vk::binding(3,0)]]
 #endif
 RWByteAddressBuffer work:register(u3,space0);
+#ifdef __spirv__
+[[vk::binding(4,0)]]
+#endif
+RWByteAddressBuffer taskDispatch:register(u4,space0);
 
 struct Parameters {
     uint edgeBias,touchBias,nodeBias,workBias;
@@ -61,15 +65,25 @@ void reject(uint bits) {
     uint previous;
     work.InterlockedOr(p.workBias,bits,previous);
 }
+void invalidateDispatch() {
+    work.Store(p.workBias+16u,0u);
+    taskDispatch.Store(0u,0u);
+}
+void resetDispatch() {
+    work.Store4(p.workBias+16u,uint4(0u,1u,1u,p.edgeCount));
+    taskDispatch.Store3(0u,uint3(0u,1u,1u));
+}
 void publishDispatch(uint groups) {
     const uint y=groups==0u?1u:1u+(groups-1u)/p.maxGroups;
     if(y>p.maxGroupsY) {
         reject(128u);
         work.Store2(p.workBias+16u,uint2(0u,1u));
+        taskDispatch.Store3(0u,uint3(0u,1u,1u));
         return;
     }
     const uint x=groups==0u?0u:1u+(groups-1u)/y;
     work.Store2(p.workBias+16u,uint2(x,y));
+    taskDispatch.Store3(0u,uint3(x,y,1u));
 }
 bool validNode(uint node) {
     if(node==invalid)return true;
@@ -213,7 +227,7 @@ uint responseToken(uint edgeIndex) {
     const uint source=work.Load(address);
     if(source>=0x40000000u) {
         reject(64u);
-        work.Store(p.workBias+16u,0u);
+        invalidateDispatch();
         return invalid;
     }
     const uint kind=work.Load(address+20u);
@@ -242,7 +256,7 @@ uint responseExtent(uint edgeIndex) {
     if((pcm && gu) || (pcm && emitted>4u) ||
        ((touch&1u)!=0u)!=(emitted!=0u)) {
         reject(256u);
-        work.Store(p.workBias+16u,0u);
+        invalidateDispatch();
         return 0u;
     }
     const uint root=work.Load(address+16u);
@@ -300,17 +314,17 @@ void scatterItem(uint position,uint item) {
     const uint bodyCount=work.Load(task+20u)-bodyBegin;
     const uint start=bodyBegin+responseBegin;
     if(position<start) {
-        reject(128u);work.Store(p.workBias+16u,0u);return;
+        reject(128u);invalidateDispatch();return;
     }
     const uint local=position-start;
     if(item<p.nodeCount) {
         if(local>=bodyCount) {
-            reject(128u);work.Store(p.workBias+16u,0u);return;
+            reject(128u);invalidateDispatch();return;
         }
         work.Store(p.bodyOrderBias+(bodyBegin+local)*4u,item);
     } else {
         if(local<bodyCount || local-bodyCount>=responseCount) {
-            reject(128u);work.Store(p.workBias+16u,0u);return;
+            reject(128u);invalidateDispatch();return;
         }
         const uint response=responseBegin+local-bodyCount;
         const uint edge=item-p.nodeCount;
@@ -431,7 +445,7 @@ void admitCompact(uint lane,bool speculativeWake) {
             work.Store3(p.workBias+4u,uint3(0u,0u,0u));
             work.Store(p.workBias+32u,0u);
         }
-        work.Store4(p.workBias+16u,uint4(0u,1u,1u,p.edgeCount));
+        resetDispatch();
         work.Store3(p.workBias+36u,uint3(0u,0u,0u));
     }
     for(uint word=lane;word<(p.primaryCapacity/32u+
@@ -812,7 +826,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 ?nodeFlags.Load(p.nodeBias+actor*4u):invalid;
             if(row==invalid || row>=p.primaryCapacity) {
                 reject(512u);
-                work.Store(p.workBias+16u,0u);
+                invalidateDispatch();
             } else work.Store(p.bodyOrderBias+index*4u,row);
         }
         if(p.fullDescriptorCount==0u)return;
@@ -827,7 +841,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                         (p.nodeCount+ordinal)*4u):invalid;
                 if(row==invalid || row>=p.jointRowCount) {
                     reject(512u);
-                    work.Store(p.workBias+16u,0u);
+                    invalidateDispatch();
                 } else work.Store(address,0x80000000u|row);
             }
         }
@@ -945,7 +959,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 work.Store(p.workBias+4u,0u);
                 work.Store2(p.workBias+8u,uint2(invalid,invalid));
             }
-            work.Store4(p.workBias+16u,uint4(0u,1u,1u,p.edgeCount));
+            resetDispatch();
             work.Store2(p.workBias+32u,uint2(0u,0u));
             work.Store(p.workBias+44u,previousValid
                 ?reuseOrdering|reuseTaskRanges:0u);
@@ -1313,7 +1327,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             }
             if(carry!=p.combinedCount) {
                 reject(32u);
-                work.Store(p.workBias+16u,0u);
+                invalidateDispatch();
             }
         }
         GroupMemoryBarrierWithGroupSync();
