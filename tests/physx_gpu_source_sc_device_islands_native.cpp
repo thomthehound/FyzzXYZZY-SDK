@@ -161,7 +161,6 @@ void verify(Context& context,const char* filename) {
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,
                      previous!=nullptr);
-        BufferId order_dispatch_buffer=0u;
         if(node_count<=256u && edges.size()<=256u)
             require(stream.commands().size()==1u,
                 "Compact Sc device graph dispatched more than once");
@@ -181,23 +180,6 @@ void verify(Context& context,const char* filename) {
                 require(!dispatch->accesses.empty(),
                         "Large Sc admission has no phase access declaration");
                 require(phase!=7u,"Radix ordering materializes identity indices");
-                if(phase>=8u && phase<20u) {
-                    require(dispatch->indirect.has_value(),
-                            "Sc radix work ignores the device ordering decision");
-                    const auto args=*dispatch->indirect;
-                    const auto operation=(phase-8u)%3u;
-                    const auto final_scatter=operation==2u &&
-                        (phase-8u)/3u+1u==passes;
-                    require(args.offset==(operation==1u?16u:final_scatter?32u:0u),
-                            "Sc radix phase consumes the wrong launch extent");
-                    if(order_dispatch_buffer)
-                        require(args.buffer==order_dispatch_buffer,
-                                "Sc radix phases have different argument owners");
-                    order_dispatch_buffer=args.buffer;
-                    for(const auto& binding:dispatch->buffers)
-                        require(binding.buffer!=order_dispatch_buffer,
-                                "Sc radix dispatch aliases its indirect arguments");
-                }
                 if(phase==8u || phase==10u+3u*(passes-1u)) {
                     const auto sort_begin=layout.response_primary;
                     const auto sort_end=layout.radix_histogram;
@@ -235,7 +217,7 @@ void verify(Context& context,const char* filename) {
         if(!node_count && (!edges.empty() || !touches.empty())) {
             const auto* dispatch=std::get_if<DispatchCommand>(
                 &stream.commands().back());
-            require(dispatch && dispatch->buffers.size()==6u &&
+            require(dispatch && dispatch->buffers.size()==5u &&
                     dispatch->buffers[2].buffer!=output_buffer,
                     "Nonresponding Sc node input aliases writable task output");
         }
@@ -272,23 +254,6 @@ void verify(Context& context,const char* filename) {
                     bytes.data()+offsetof(SourceScDeviceIslandHeader,dispatch_x),
                     sizeof(dispatch_args))==0,
                 "Sc indirect arguments disagree with the admission header");
-        if(order_dispatch_buffer) {
-            const auto header=load<SourceScDeviceIslandHeader>(bytes,0u);
-            std::array<std::uint32_t,12> grid{};
-            context.download(order_dispatch_buffer,0u,grid.data(),sizeof(grid));
-            const auto limits=source_sc_indirect_group_limits(context.device_info());
-            const auto check_grid=[&](std::size_t offset,std::uint64_t groups) {
-                const auto x=std::min<std::uint64_t>(groups,limits[0]);
-                const auto y=groups?1u+(groups-1u)/limits[0]:1u;
-                require(grid[offset]==x && grid[offset+1u]==y && grid[offset+2u]==1u,
-                        "Sc radix launch extent differs from current admission");
-            };
-            const auto rebuild=(std::uint64_t(node_count)+edges.size()+127u)/128u;
-            const auto refresh=(std::uint64_t(header.admitted_edges)+127u)/128u;
-            check_grid(0u,header.ordering_reused()?0u:rebuild);
-            check_grid(4u,header.ordering_reused()?0u:1u);
-            check_grid(8u,header.ordering_reused()?refresh:rebuild);
-        }
         addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
         addresses.unregister_slice(node_addr);

@@ -25,10 +25,6 @@ RWByteAddressBuffer work:register(u3,space0);
 [[vk::binding(4,0)]]
 #endif
 RWByteAddressBuffer taskDispatch:register(u4,space0);
-#ifdef __spirv__
-[[vk::binding(5,0)]]
-#endif
-RWByteAddressBuffer orderDispatch:register(u5,space0);
 
 struct Parameters {
     uint edgeBias,touchBias,nodeBias,workBias;
@@ -385,21 +381,6 @@ bool retainedTaskRangeValid(uint root,bool runnable,uint nodes,uint edges) {
     const uint2 body=work.Load2(task+16u);
     return response.y>=response.x && response.y-response.x==edges &&
            body.y>=body.x && body.y-body.x==nodes;
-}
-// The prefix owns both the sort decision and the current response extent.
-uint3 orderGrid(uint items) {
-    const uint groups=(items>>7u)+uint((items&127u)!=0u);
-    const uint x=min(groups,p.maxGroups);
-    const uint y=groups==0u?1u:1u+(groups-1u)/p.maxGroups;
-    return uint3(x,y,1u);
-}
-void publishOrderDispatch() {
-    const bool reuse=(work.Load(p.workBias+44u)&reuseOrdering)!=0u;
-    const uint3 rebuild=orderGrid(reuse?0u:p.combinedCount);
-    const uint3 refresh=orderGrid(reuse?work.Load(p.workBias+12u):p.combinedCount);
-    orderDispatch.Store3(0u,rebuild);
-    orderDispatch.Store3(16u,uint3(reuse?0u:1u,1u,1u));
-    orderDispatch.Store3(32u,refresh);
 }
 void publishRetainedTaskDispatch() {
     const uint count=work.Load(p.workBias+4u);
@@ -831,21 +812,7 @@ void scanContactBlock(uint lane) {
 [numthreads(128,1,1)]
 void main(uint3 thread:SV_DispatchThreadID,
           uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
-    uint index=p.first+thread.x;
-    // Radix work uses the device-authored two-dimensional launch grid.
-    if(p.phase>=8u && p.phase<20u) {
-        const uint pass=(p.phase-8u)/3u;
-        const uint operation=(p.phase-8u)%3u;
-        const bool reuse=(work.Load(p.workBias+44u)&reuseOrdering)!=0u;
-        const uint items=reuse && operation==2u && pass+1u==p.radixPasses
-            ?work.Load(p.workBias+12u):p.combinedCount;
-        const uint groups=(items>>7u)+uint((items&127u)!=0u);
-        if(operation!=1u) {
-            const uint block=group.x+group.y*min(groups,p.maxGroups);
-            if(block>=groups)return;
-            index=block*128u+lane.x;
-        }
-    }
+    const uint index=p.first+thread.x;
     if(p.phase==32u || p.phase==39u) {
         if(group.x==0u)admitCompact(lane.x,p.phase==39u);
         return;
@@ -1159,10 +1126,7 @@ void main(uint3 thread:SV_DispatchThreadID,
     }
     if(p.phase==4u) {
         if((work.Load(p.workBias+44u)&reuseTaskRanges)!=0u) {
-            if(p.blockCount<=128u && index==0u) {
-                publishRetainedTaskDispatch();
-                publishOrderDispatch();
-            }
+            if(p.blockCount<=128u && index==0u)publishRetainedTaskDispatch();
             return;
         }
         // Small root sets use one workgroup and no tile carry.
@@ -1203,7 +1167,6 @@ void main(uint3 thread:SV_DispatchThreadID,
                 publishDispatch(work.Load(p.workBias+32u)==0u && taskCarry>1u
                         ?(taskCarry>>7u)+uint((taskCarry&127u)!=0u)
                         :taskCarry);
-                publishOrderDispatch();
             }
             return;
         }
@@ -1229,10 +1192,7 @@ void main(uint3 thread:SV_DispatchThreadID,
     if(p.phase==5u) {
         if(group.x!=0u)return;
         if((work.Load(p.workBias+44u)&reuseTaskRanges)!=0u) {
-            if(index==0u) {
-                publishRetainedTaskDispatch();
-                publishOrderDispatch();
-            }
+            if(index==0u)publishRetainedTaskDispatch();
             return;
         }
         if(lane.x==0u) {
@@ -1272,7 +1232,6 @@ void main(uint3 thread:SV_DispatchThreadID,
             publishDispatch(work.Load(p.workBias+32u)==0u && taskCarry>1u
                         ?(taskCarry>>7u)+uint((taskCarry&127u)!=0u)
                         :taskCarry);
-            publishOrderDispatch();
         }
         return;
     }

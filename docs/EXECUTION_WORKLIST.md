@@ -233,11 +233,6 @@ These are implementation milestones, not hardware-performance acceptance.
   indirect resource. Preserve the diagnostic header and zero both launch
   extents on numerical admission errors; no intermediate copy is required.
 
-- [x] Drive parallel radix dispatch extents from the device task prefix.
-  Retained ordering disables histogram, radix prefix and intermediate
-  scatter work; the final launch covers only current response refresh.
-  Keep indirect arguments physically separate from their consumer UAVs.
-
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
