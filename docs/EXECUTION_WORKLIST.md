@@ -195,6 +195,10 @@ These are implementation milestones, not hardware-performance acceptance.
   validated source ordinals for edge remapping, joint preparation and
   numerical publication without repeating endpoint searches.
 
+- [x] Accumulate resident wide-schedule bounds during candidate component
+  validation. Retain compact width records only for potentially wide
+  components; reduce those records rather than revisiting every actor.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -2326,10 +2326,12 @@ private:
     std::vector<GpuDyIslandEdge> gpu_dy_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
     struct GpuDyCandidateWidth {
+        IslandGraph::IslandId owner=IslandGraph::invalid;
         std::uint32_t nodes=0u,responses=0u,cover=0u;
         std::uint32_t position=0u,velocity=0u;
     };
     std::vector<GpuDyCandidateWidth> gpu_dy_candidate_widths_;
+    std::vector<std::uint32_t> gpu_dy_candidate_width_slots_;
     std::vector<std::uint8_t> gpu_dy_candidate_covered_;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;

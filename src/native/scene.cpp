@@ -5646,7 +5646,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
        gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
        gpu_dy_island_edges_.size()>=gpu_dy_wide_task_threshold) {
         const auto nodes=gpu_dy_early_actor_ids_.size();
-        bool may_be_wide=false;
+        auto& widths=gpu_dy_candidate_widths_;
+        auto& slots=gpu_dy_candidate_width_slots_;
+        widths.clear();
+        // Only components large enough for wide scheduling need bounds.
+        // The compact records validate the reusable island-to-slot index.
         for(const auto id:gpu_dy_early_actor_ids_) {
             if(id>=speculative.node_island.size()) {
                 prewitness_ready=false;
@@ -5658,69 +5662,73 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 prewitness_ready=false;
                 break;
             }
-            may_be_wide|=speculative.islands[owner].count>=
-                gpu_dy_wide_task_threshold;
-        }
-        if(prewitness_ready && may_be_wide) {
-            // A conflict-free color uses each dynamic endpoint at most
-            // once. A vertex cover therefore bounds its parallel width.
-            // Mandatory static endpoints and a maximal matching cover
-            // every candidate response, including any later touch subset.
-            constexpr std::uint32_t invalid=0xffffffffu;
-            auto& widths=gpu_dy_candidate_widths_;
-            widths.resize(speculative.islands.size());
-            for(const auto id:gpu_dy_early_actor_ids_)
-                widths[speculative.node_island[id]]={};
-            for(const auto id:gpu_dy_early_actor_ids_) {
-                auto& width=widths[speculative.node_island[id]];
-                ++width.nodes;
-                const auto& dynamics=actors_[id].dynamics;
-                width.position=std::max(width.position,
-                    std::uint32_t(dynamics.position_iterations));
-                width.velocity=std::max(width.velocity,
-                    std::uint32_t(dynamics.velocity_iterations));
+            if(speculative.islands[owner].count<gpu_dy_wide_task_threshold)
+                continue;
+            if(slots.size()<speculative.islands.size())
+                slots.resize(speculative.islands.size());
+            auto& slot=slots[owner];
+            if(slot>=widths.size() || widths[slot].owner!=owner) {
+                slot=static_cast<std::uint32_t>(widths.size());
+                widths.push_back({owner});
             }
+            auto& width=widths[slot];
+            ++width.nodes;
+            const auto& dynamics=actors_[id].dynamics;
+            width.position=std::max(width.position,
+                std::uint32_t(dynamics.position_iterations));
+            width.velocity=std::max(width.velocity,
+                std::uint32_t(dynamics.velocity_iterations));
+        }
+        if(prewitness_ready && !widths.empty()) {
+            // A conflict-free color uses each dynamic endpoint at most
+            // once. Mandatory static endpoints and a maximal matching
+            // cover every candidate response, including later touch subsets.
+            constexpr std::uint32_t invalid=0xffffffffu;
             auto& covered=gpu_dy_candidate_covered_;
             covered.assign(nodes,0u);
-            const auto component=[&](std::uint32_t node)
-                -> GpuDyCandidateWidth& {
+            const auto owner_of=[&](std::uint32_t node) {
                 if(node>=nodes)
                     throw std::logic_error("Sc candidate endpoint is invalid");
-                return widths[speculative.node_island[
-                    gpu_dy_early_actor_ids_[node]]];
+                return speculative.node_island[gpu_dy_early_actor_ids_[node]];
             };
-            const auto cover=[&](std::uint32_t node) {
+            const auto wide_component=[&](IslandGraph::IslandId owner)
+                -> GpuDyCandidateWidth* {
+                const auto slot=slots[owner];
+                if(slot>=widths.size() || widths[slot].owner!=owner ||
+                   widths[slot].nodes<gpu_dy_wide_task_threshold)
+                    return nullptr;
+                return &widths[slot];
+            };
+            const auto cover=[&](std::uint32_t node,GpuDyCandidateWidth& width) {
                 if(!covered[node]) {
                     covered[node]=1u;
-                    ++component(node).cover;
+                    ++width.cover;
                 }
             };
             for(const auto& edge:gpu_dy_island_edges_) {
                 if(edge.kind&2u)continue;
                 const auto a=edge.node_a,b=edge.node_b;
-                if(a!=invalid && b!=invalid &&
-                   &component(a)!=&component(b))
-                    throw std::logic_error("Sc response crosses speculative components");
                 const auto node=a!=invalid?a:b;
-                if(node!=invalid) {
-                    auto& width=component(node);
-                    if(width.nodes>=gpu_dy_wide_task_threshold) {
-                        ++width.responses;
-                        if(a==invalid || b==invalid)cover(node);
-                    }
+                if(node==invalid)continue;
+                const auto owner=owner_of(node);
+                if(a!=invalid && b!=invalid && owner_of(b)!=owner)
+                    throw std::logic_error("Sc response crosses speculative components");
+                if(auto* width=wide_component(owner)) {
+                    ++width->responses;
+                    if(a==invalid || b==invalid)cover(node,*width);
                 }
             }
             for(const auto& edge:gpu_dy_island_edges_) {
                 const auto a=edge.node_a,b=edge.node_b;
                 if((edge.kind&2u) || a==invalid || b==invalid ||
-                   component(a).nodes<gpu_dy_wide_task_threshold ||
-                   (covered[a] || covered[b]))continue;
-                cover(a);
-                cover(b);
+                   covered[a] || covered[b])continue;
+                if(auto* width=wide_component(owner_of(a))) {
+                    cover(a,*width);
+                    cover(b,*width);
+                }
             }
             std::uint32_t max_wide_colors=0u;
-            for(const auto id:gpu_dy_early_actor_ids_) {
-                auto& width=widths[speculative.node_island[id]];
+            for(const auto& width:widths) {
                 if(width.nodes>=gpu_dy_wide_task_threshold &&
                    width.cover>=gpu_dy_cross_group_color_min) {
                     wide_bounds.nodes+=width.nodes;
@@ -5729,7 +5737,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     wide_bounds.iterations=std::max(wide_bounds.iterations,
                         width.position+std::max(width.velocity,1u));
                 }
-                width.nodes=0u;
             }
             if(wide_bounds.nodes) {
                 // Only colors spanning multiple workgroups need a
