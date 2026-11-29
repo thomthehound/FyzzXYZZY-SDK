@@ -188,7 +188,7 @@ if ($SummarizeEvidence) {
         if ($record.instrumentation -ne $instrumentation) {
             throw "Qualification evidence instrumentation mismatch: $($record.log)"
         }
-        if ($record.exit_code -ne 0) {
+        if ($record.exit_code -ne 0 -or -not $record.qualified) {
             throw "Cannot summarize failed qualification: $($record.log)"
         }
         $records.Add($record)
@@ -225,7 +225,7 @@ $env:FYZZXYZZY_PIPELINE_METRICS = if ($Uninstrumented) { '0' } else { '1' }
 $root = Resolve-RepositoryPath $OutputDirectory
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $out = Join-Path $root $stamp
-New-Item -ItemType Directory -Path $out -Force | Out-Null
+New-Item -ItemType Directory -Path $out | Out-Null
 $commit = (& git -C $repo rev-parse HEAD 2>$null)
 $dirty = @(& git -C $repo status --porcelain 2>$null)
 $adapters = @(Get-CimInstance Win32_VideoController |
@@ -276,12 +276,28 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
     $adapterLines = @($lines | Where-Object { $_.StartsWith('FYZZXYZZY_ADAPTER ') })
     $pass = @($lines | Where-Object { $_ -eq "Native Sc GPU PCM scene $Case PASS" })
     $selectedAdapter = if ($adapterLines.Count -gt 0) { $adapterLines[0] } else { $null }
+    $hasTrace = @($lines | Where-Object { $_.StartsWith('FYZZXYZZY_TRACE ') }).Count -gt 0
+    $hasGpuTrace = @($lines | Where-Object { $_.StartsWith('FYZZXYZZY_TRACE kind=gpu ') }).Count -gt 0
+    $traceOverflow = @($lines | Where-Object {
+        $_.StartsWith('FYZZXYZZY_TRACE kind=overflow ')
+    }).Count -ne 0
+    $failure = if ($traceOverflow) {
+        'Profiling could not retain the complete trace'
+    } elseif ($Uninstrumented -and $hasTrace) {
+        'Uninstrumented build emitted profiling records'
+    } elseif (-not $Uninstrumented -and $Case.StartsWith('hardware_scene_') -and -not $hasGpuTrace) {
+        'Hardware scene produced no GPU timestamps'
+    } elseif ($status -ne 0 -or $adapterLines.Count -ne 1 -or $pass.Count -ne 1) {
+        'Qualification failed'
+    } else { $null }
     $record = [pscustomobject][ordered]@{
         backend = $Config.Api
         case = $Case
         phase = $Phase
         run = $Index
         exit_code = $status
+        qualified = $null -eq $failure
+        failure = $failure
         instrumentation = $instrumentation
         process_wall_ms = $clock.Elapsed.TotalMilliseconds
         adapter = $selectedAdapter
@@ -307,21 +323,7 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
     if ($traceRecords.Count -gt 0) {
         Add-Content -LiteralPath $traces -Value $traceRecords.ToArray() -Encoding utf8
     }
-    if (@($lines | Where-Object {
-        $_.StartsWith('FYZZXYZZY_TRACE kind=overflow ')
-    }).Count -ne 0) {
-        throw "Profiling could not retain the complete trace: $logPath"
-    }
-    if ($Uninstrumented -and $traceRecords.Count -ne 0) {
-        throw "Uninstrumented build emitted profiling records: $logPath"
-    }
-    if (-not $Uninstrumented -and $Case.StartsWith('hardware_scene_') -and
-        -not (@($lines | Where-Object {
-            $_.StartsWith('FYZZXYZZY_TRACE kind=gpu ')
-        }).Count -gt 0)) {
-        throw "Hardware scene produced no GPU timestamps: $logPath"
-    }
-    if ($status -ne 0 -or $adapterLines.Count -ne 1 -or $pass.Count -ne 1) {
+    if ($failure) {
         $diagnostics = @($lines | Where-Object {
             $_.StartsWith('Native Sc GPU PCM scene regression FAILED:') -or
             ($_.StartsWith('FYZZXYZZY_METRIC ') -and
@@ -336,7 +338,7 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
         foreach ($diagnostic in $diagnostics) {
             Write-Host $diagnostic
         }
-        throw "Qualification failed: $($Config.Api) $Case ($Phase) -- $logPath"
+        throw "${failure}: $($Config.Api) $Case ($Phase) -- $logPath"
     }
     Write-Host ('{0,-6} {1,-20} {2,-10} process_wall_ms={3,9:N2}' -f
         $Config.Api, $Case, $Phase, $clock.Elapsed.TotalMilliseconds)

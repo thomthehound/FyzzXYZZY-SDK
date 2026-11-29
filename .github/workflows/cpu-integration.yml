@@ -495,6 +495,8 @@ jobs:
             run = 0
             log = 'sample.log'
             exit_code = 0
+            qualified = $true
+            failure = $null
             instrumentation = 'FYZZXYZZY_PROFILE_GPU'
             process_wall_ms = 16.0
             metrics = @(
@@ -541,6 +543,17 @@ jobs:
               (Test-Path (Join-Path $releaseEvidence 'stages.json'))) {
             throw 'Release qualification evidence reporting regression'
           }
+          $rejectedEvidence = Join-Path $env:RUNNER_TEMP 'qualify-rejected-report-regression'
+          New-Item -ItemType Directory -Path $rejectedEvidence -Force | Out-Null
+          $record.qualified = $false
+          $record.failure = 'Qualification failed'
+          $record | ConvertTo-Json -Compress -Depth 8 |
+            Set-Content -LiteralPath (Join-Path $rejectedEvidence 'runs.jsonl')
+          pwsh -NoProfile -File tools/hardware/qualify.ps1 -Uninstrumented -SummarizeEvidence $rejectedEvidence
+          if ($LASTEXITCODE -eq 0 -or (Test-Path (Join-Path $rejectedEvidence 'summary.json'))) {
+            throw 'Qualification report accepted a rejected zero-exit run'
+          }
+          $global:LASTEXITCODE = 0
       - name: Configure without external source or network
         if: matrix.suite != 'profile'
         shell: pwsh

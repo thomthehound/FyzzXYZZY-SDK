@@ -377,6 +377,28 @@ wave sizing, private row layout, unrolling, occupancy, memory placement,
 capacity tuning and CPU/GPU crossover policy. Do not require speculative
 shader tuning or physical performance acceptance before the first baseline.
 
+## Initial physical-device baseline
+
+The initial baseline uses the production Scene fixture and the procedure in
+[Physical-GPU qualification](HARDWARE_QUALIFICATION.md). The independent
+Release and instrumented configurations cover the same workload inventory.
+
+- [x] Exercise ordered source submission, witness and numerical publication,
+  rollback, compact/wide admission and changing topology in integration CI.
+- [x] Exercise buffer range hazards, readback ownership, fence-delayed
+  reclamation and heap allocation lifetime on both compute backends.
+- [x] Instrument source queue waits, transfers, GPU command segments, retained
+  scheduling, device heap peaks, descriptor churn and staging allocations.
+- [ ] Pass the complete qualification harness on physical Vulkan and D3D12.
+- [ ] Establish warmed Release frame distributions and numerical budgets.
+- [ ] Attribute the measured bottlenecks before further scheduling changes.
+
+The baseline does not close SDK capability coverage or final performance
+acceptance. Full native allocation/residency accounting, calibrated CPU/GPU
+overlap, larger-scale throughput and workload-specific shader tuning remain
+measurement work. The execution and lifetime work above remains open where
+physical evidence or additional implementation is required.
+
 ## Qualification
 
 Measure physical Vulkan and D3D12 GPUs across sparse/free bodies, compact

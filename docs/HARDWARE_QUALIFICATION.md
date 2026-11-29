@@ -123,7 +123,8 @@ Results are written beneath `build-hardware-evidence/<UTC timestamp>/`:
 - `metadata.json`: host OS, graphics drivers, source revision, build paths,
   run parameters.
 - `runs.jsonl`: backend, scenario, phase, process-wall duration, selected
-  adapter, per-frame `FYZZXYZZY_METRIC` fields and corresponding log.
+  adapter, qualification result and failure reason, per-frame
+  `FYZZXYZZY_METRIC` fields and corresponding log.
 - `trace.jsonl`: frame-correlated CPU/main-and-worker phase spans,
   source queue waits, stage transfer and scheduling counts, named GPU command
   segments, logical buffer creation/retirement, and deferred buffer `defer`/
