@@ -233,6 +233,10 @@ These are implementation milestones, not hardware-performance acceptance.
   indirect resource. Preserve the diagnostic header and zero both launch
   extents on numerical admission errors; no intermediate copy is required.
 
+- [x] Reuse completed source upload pages before host witness
+  publication. Query completion only when another page would be allocated;
+  retain the original submission and readback ownership until their joins.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

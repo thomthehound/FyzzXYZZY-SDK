@@ -38,7 +38,8 @@ struct SourceSapUpload {
 //
 // Source HtoD bytes are snapshotted into upload pages at enqueue.
 // Pages remain immutable through the ordered batch's completion fence.
-// All submission tokens are reaped only at the source fetch boundary.
+// Completion permits page reuse independently of token retirement and
+// host result publication at the source fetch boundary.
 class SourceSapDmaNative final {
 public:
     struct SubmissionStats {
@@ -459,6 +460,21 @@ private:
         if(best) {
             best->idle_requests=0u;
             return *best;
+        }
+        // Poll only when an additional allocation would be needed.
+        // The oldest suitable ticket is sufficient to release its page;
+        // publication and retirement still belong to the original join.
+        UploadPage* candidate=nullptr;
+        for(auto& page:upload_pages_)
+            if(page.ticket && page.capacity>=capacity &&
+               page.capacity-capacity<=capacity &&
+               (!candidate || page.ticket<candidate->ticket))
+                candidate=&page;
+        if(candidate && (!context_.buffer_in_use(candidate->buffer) ||
+                         context_.submission_complete(candidate->ticket))) {
+            const auto completed=candidate->ticket;
+            reclaim_upload_pages(completed);
+            return *candidate;
         }
         upload_pages_.reserve(upload_pages_.size()+1u);
         const auto buffer=context_.create_buffer(

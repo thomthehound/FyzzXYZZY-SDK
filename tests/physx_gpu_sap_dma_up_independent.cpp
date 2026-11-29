@@ -210,9 +210,8 @@ void exercise(Context& context) {
             stream.queue_uploads({{
                 probe_address,next_values.data(),sizeof(next_values)
             }});
-            require(std::get<CopyCommand>(stream.commands().front()).source!=
-                        first_copy.source,
-                    "In-flight upload page was reused before its fence");
+            // A completed producer may release its upload page before
+            // witness publication. The earlier snapshot must remain intact.
             stream.submit();
             stream.finish_fetch();
             require(read_values==expected_snapshot,
@@ -230,6 +229,40 @@ void exercise(Context& context) {
             stream.fetch(probe_readback);
             require(read_values==next_values,
                     "Discarded source upload reached the GPU");
+            // Use an extent with no existing idle page. A separate ordered
+            // GPU observation completes its upload without publishing the
+            // source witness or consuming the source submission token.
+            constexpr std::size_t large_bytes=1024u*1024u;
+            const auto large=context.create_buffer(large_bytes,MemoryPlacement::DeviceLocal);
+            const auto large_address=addresses.register_allocation(large,large_bytes);
+            std::vector<std::uint32_t> large_input(large_bytes/4u,0x12345678u);
+            std::uint32_t large_witness=0u;
+            const std::array<DownloadSpan,1> large_readback{{
+                {large,0u,&large_witness,sizeof(large_witness)}
+            }};
+            stream.queue_uploads({{large_address,large_input.data(),large_bytes}});
+            const auto large_copy=std::get<CopyCommand>(stream.commands().front());
+            stream.begin_fetch(large_readback);
+            std::uint32_t observed_large=0u;
+            context.download(large,0u,&observed_large,sizeof(observed_large));
+            require(observed_large==0x12345678u && large_witness==0u &&
+                    stream.has_pending_fetch(),
+                    "Independent completion prematurely published the source witness");
+            large_input.front()=0x87654321u;
+            stream.queue_uploads({{large_address,large_input.data(),large_bytes}});
+            require(std::get<CopyCommand>(stream.commands().front()).source==large_copy.source,
+                    "Completed upload page was unavailable before witness publication");
+            stream.submit();
+            stream.finish_fetch();
+            require(large_witness==0x12345678u,
+                    "Reused upload page changed the earlier source witness");
+            stream.wait_at_fetch();
+            context.download(large,0u,&observed_large,sizeof(observed_large));
+            require(observed_large==0x87654321u,
+                    "Reused upload page lost its later source snapshot");
+            require(addresses.unregister_allocation(large_address)==large,
+                    "Large source probe allocation lost its owner");
+            context.retire_buffer(large);
             read_values.fill(0u);
             stream.begin_fetch(probe_readback);
             stream.queue_uploads({{
