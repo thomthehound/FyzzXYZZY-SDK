@@ -1959,8 +1959,13 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
         physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
     const auto reused_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
-    require(reused_graph.errors==0u && reused_graph.connectivity_reused==1u,
-        "Stable device island did not reuse committed connectivity");
+    require(reused_graph.errors==0u && reused_graph.connectivity_reused==1u &&
+            reused_graph.ordering_reused() && reused_graph.task_ranges_reused() &&
+            reused_graph.runnable_components==graph.runnable_components &&
+            reused_graph.responding_nodes==graph.responding_nodes &&
+            reused_graph.admitted_edges==graph.admitted_edges &&
+            reused_graph.dispatch_x==graph.dispatch_x,
+        "Stable compact island did not retain committed numerical ranges");
     producer->finish_gpu_pcm_box_contacts();
     producer->commit_gpu_step();
     require(producer->pcm_pair_upload_bytes()==0u &&
@@ -2013,6 +2018,7 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
     const auto rebuilt_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
     require(rebuilt_graph.errors==0u && rebuilt_graph.connectivity_reused==0u &&
+            !rebuilt_graph.ordering_reused() && !rebuilt_graph.task_ranges_reused() &&
             rebuilt_graph.runnable_components==1u &&
             rebuilt_graph.responding_nodes==1u && rebuilt_graph.admitted_edges==1u,
         "Retired device island storage failed to rebuild source topology");

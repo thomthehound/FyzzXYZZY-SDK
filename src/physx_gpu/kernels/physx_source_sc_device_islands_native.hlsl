@@ -196,6 +196,7 @@ groupshared uint contactGroupCarry;
 groupshared uint compactBodyKeys[256],compactBodyStarts[256];
 groupshared uint compactEdgeKeys[256],compactEdgeStarts[256];
 groupshared uint compactRetained,compactTopologyChanged,compactOrderingChanged;
+groupshared uint compactTaskRangesChanged;
 groupshared uint2 compactPreviousCounts;
 
 uint responseRoot(uint edgeIndex) {
@@ -418,15 +419,20 @@ void admitCompact(uint lane,bool speculativeWake) {
         compactRetained=uint(p.first!=0u && work.Load(p.workBias)==0u);
         compactTopologyChanged=1u-compactRetained;
         compactOrderingChanged=1u-compactRetained;
+        compactTaskRangesChanged=1u-compactRetained;
         compactPreviousCounts=compactRetained!=0u
             ?work.Load2(p.workBias+8u):uint2(invalid,invalid);
     }
     GroupMemoryBarrierWithGroupSync();
     const bool retained=compactRetained!=0u;
     if(lane==0u) {
-        work.Store4(p.workBias,uint4(0u,0u,0u,0u));
+        work.Store(p.workBias,0u);
+        if(!retained) {
+            work.Store3(p.workBias+4u,uint3(0u,0u,0u));
+            work.Store(p.workBias+32u,0u);
+        }
         work.Store4(p.workBias+16u,uint4(0u,1u,1u,p.edgeCount));
-        work.Store4(p.workBias+32u,uint4(0u,0u,0u,0u));
+        work.Store3(p.workBias+36u,uint3(0u,0u,0u));
     }
     for(uint word=lane;word<(p.primaryCapacity/32u+
             uint((p.primaryCapacity&31u)!=0u));word+=128u)
@@ -439,7 +445,8 @@ void admitCompact(uint lane,bool speculativeWake) {
         }
         const uint count=p.countBias+node*24u;
         work.Store4(count,uint4(0u,0u,0u,0u));
-        work.Store2(count+16u,uint2(0u,invalid));
+        work.Store(count+16u,0u);
+        if(!retained)work.Store(count+20u,invalid);
         if(speculativeWake)work.Store(p.responseBiasA+node*4u,0u);
     }
     AllMemoryBarrierWithGroupSync();
@@ -486,9 +493,10 @@ void admitCompact(uint lane,bool speculativeWake) {
     if(lane==0u)work.Store(p.workBias+36u,uint(compactTopologyChanged==0u));
 
     for(uint node=lane;node<p.nodeCount;node+=128u) {
-        const uint root=findRoot(node,p.rootBias);
-        if(root!=invalid) {
-            work.Store(p.rootBias+node*4u,root);
+        const uint root=compactTopologyChanged!=0u
+            ?findRoot(node,p.rootBias):work.Load(p.rootBias+node*4u);
+        if(root<p.nodeCount) {
+            if(compactTopologyChanged!=0u)work.Store(p.rootBias+node*4u,root);
             const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
             const uint position=flags&255u;
             const bool responds=(flags&nonrespondingNode)==0u;
@@ -518,8 +526,8 @@ void admitCompact(uint lane,bool speculativeWake) {
             const uint node=respondingNode(edge.y)?edge.y:
                 respondingNode(edge.z)?edge.z:invalid;
             if(node!=invalid) {
-                owner=findRoot(node,p.rootBias);
-                if(owner!=invalid) {
+                owner=work.Load(p.rootBias+node*4u);
+                if(owner<p.nodeCount) {
                     const uint count=p.countBias+owner*24u;
                     uint previous;
                     if((kind&noResponse)==0u)
@@ -551,12 +559,43 @@ void admitCompact(uint lane,bool speculativeWake) {
     // Wake propagation has released its temporary node words.
     for(uint node=lane;node<p.nodeCount;node+=128u)
         work.Store(p.responseBiasA+node*4u,uint(respondingNode(node)));
-    if(lane==0u && work.Load(p.workBias)==0u) {
+    AllMemoryBarrierWithGroupSync();
+    if(work.Load(p.workBias)!=0u) {
+        if(lane==0u)work.Store3(p.workBias+4u,uint3(0u,0u,0u));
+        return;
+    }
+    if(retained) {
+        for(uint root=lane;root<p.nodeCount;root+=128u) {
+            const bool runnable=runnableRoot(root);
+            const uint2 counts=work.Load2(p.countBias+root*24u);
+            if(!retainedTaskRangeValid(root,runnable,counts.x,counts.y)) {
+                uint unused;
+                InterlockedOr(compactTaskRangesChanged,1u,unused);
+            }
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const bool reuseRanges=compactTaskRangesChanged==0u;
+    if(reuseRanges) {
+        for(uint root=lane;root<p.nodeCount;root+=128u) {
+            if(!runnableRoot(root))continue;
+            const uint count=p.countBias+root*24u;
+            const uint ordinal=work.Load(count+20u);
+            const uint task=p.taskBias+ordinal*36u;
+            work.Store2(task+8u,work.Load2(task));
+            work.Store3(task+24u,uint3(work.Load(count+12u),
+                                      work.Load(count+16u),0u));
+        }
+        if(lane==0u)publishRetainedTaskDispatch();
+    }else if(lane==0u) {
         uint taskCount=0u,bodyCount=0u,responseCount=0u;
         uint nonSingleton=0u;
         for(uint root=0u;root<p.nodeCount;++root) {
-            if(!runnableRoot(root))continue;
             const uint count=p.countBias+root*24u;
+            if(!runnableRoot(root)) {
+                work.Store(count+20u,invalid);
+                continue;
+            }
             const uint bodies=work.Load(count);
             const uint edges=work.Load(count+4u);
             nonSingleton|=(bodies!=1u || edges!=1u)?1u:0u;
@@ -594,7 +633,8 @@ void admitCompact(uint lane,bool speculativeWake) {
     }else if(lane==0u)compactOrderingChanged=1u;
     GroupMemoryBarrierWithGroupSync();
     const bool reuseOrder=compactOrderingChanged==0u;
-    if(lane==0u)work.Store(p.workBias+44u,uint(reuseOrder));
+    if(lane==0u)work.Store(p.workBias+44u,
+        (reuseOrder?reuseOrdering:0u)|(reuseRanges?reuseTaskRanges:0u));
     if(reuseOrder) {
         for(uint item=lane;item<currentCounts.y;item+=128u)
             publishResponse(item,work.Load(p.responseOrderBias+item*4u));

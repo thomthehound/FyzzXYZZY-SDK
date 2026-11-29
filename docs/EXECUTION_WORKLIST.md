@@ -224,6 +224,11 @@ These are implementation milestones, not hardware-performance acceptance.
   island record. Rebuild the reverse index with the contiguous offsets;
   graph checkpoint and rollback retain both together.
 
+- [x] Retain compact device task ranges after parallel root/range
+  validation. Refresh iteration limits, partition bounds and numerical
+  tokens in place; reuse canonical root indices without another union
+  traversal.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
