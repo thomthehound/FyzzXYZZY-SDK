@@ -130,7 +130,6 @@ public:
                 physx::PxgCudaBuffer::swapBuffer(edges_,previous_edges_);
             edge_relocation_pending_=false;
         }
-        host_snapshot_unsubmitted_=false;
         host_upload_pending_=false;
         result_pending_=false;
         island_work_ready_=false;
@@ -263,7 +262,7 @@ public:
             SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
             dense_contacts_.getDevicePtr(),edges_.getDevicePtr(),
             journal_.getDevicePtr(),pair_count,edge_capacity);
-        // Submit the snapshot before Sc can reject this epoch.
+        // The recorded snapshot belongs to the same transaction as Dy.
         pcm_transaction_pending_=true;
         journal_host_only_=true;
         journal_batch_generation_=stream_.command_batch_generation();
@@ -273,7 +272,6 @@ public:
         published_pair_count_=pair_count;
         pending_host_inputs_=false;
         host_upload_pending_=true;
-        stream_.submit();
         last_pair_upload_bytes_=0u;
         last_pair_upload_spans_=0u;
         last_contact_download_bytes_=0u;
@@ -314,7 +312,6 @@ public:
         last_host_contact_upload_bytes_=0u;
         last_early_gu_touch_bytes_=0u;
         host_upload_pending_=false;
-        host_snapshot_unsubmitted_=false;
         island_work_ready_=false;
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
@@ -659,7 +656,6 @@ public:
         journal_host_only_=false;
         pending_host_inputs_=std::any_of(requests.begin(),requests.end(),
             [](const auto& request){return request.host_generated;});
-        host_snapshot_unsubmitted_=!has_device_witnesses;
         pending_edge_span_bytes_=std::size_t(edge_capacity)*240u;
         // The DMA follows the last PCM shader immediately, while Sc
         // independently admits speculative topology and CPU Gu.
@@ -714,10 +710,7 @@ public:
             journal_edge_capacity_);
         last_host_contact_upload_bytes_=bytes;
         host_upload_pending_=true;
-        if(host_snapshot_unsubmitted_) {
-            stream_.submit();
-            host_snapshot_unsubmitted_=false;
-        }
+        // The next device consumer or collision-only commit owns submission.
     }
 
     // Legacy CPU Gu publishes only its existing EdgeIndex and physical
@@ -1051,8 +1044,7 @@ public:
             }
             deferred_points_pending_=!deferred_point_downloads_.empty();
         }
-        // CPU Gu was submitted before this host witness join. No later
-        // device continuation can extend the readback dependency.
+        // CPU Gu is queued independently of the GPU witness readback.
         if(pending_host_inputs_ && !host_upload_pending_)
             throw std::logic_error("Mixed PCM host Gu was not admitted before fetch");
         published_pair_count_=journal_pair_count_;
@@ -1317,7 +1309,7 @@ private:
     bool rebuild_required_=false;
     bool pcm_transaction_pending_=false,restore_pending_=false;
     bool result_pending_=false,host_upload_pending_=false;
-    bool pending_host_inputs_=false,host_snapshot_unsubmitted_=false;
+    bool pending_host_inputs_=false;
     bool island_work_ready_=false;
     bool island_roots_committed_=false;
     bool island_deferred_body_remap_=false;

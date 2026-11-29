@@ -187,6 +187,10 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Use prepared joint Jacobians for orthogonalization and a common
   row iteration for private and materialized joints.
 
+- [x] Keep CPU-origin PCM history publication recorded until its first
+  device consumer or collision-only commit. A host witness publication
+  does not require a separate device submission.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

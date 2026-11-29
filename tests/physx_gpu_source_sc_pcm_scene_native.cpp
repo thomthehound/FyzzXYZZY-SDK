@@ -2509,9 +2509,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         producer->stream_submission_stats().command_batches;
     const auto accepted_host_only_tokens=
         physx_gpu::SourceScDeviceIslandFixture::source_submissions(*producer);
-    require(accepted_host_only_batches==before_host_only_batches+1u &&
-            accepted_host_only_tokens==before_host_only_tokens+1u,
-        "CPU-origin PCM did not coalesce snapshot and host publication");
+    require(accepted_host_only_batches==before_host_only_batches &&
+            accepted_host_only_tokens==before_host_only_tokens,
+        "CPU-origin PCM submitted before a device consumer");
     producer->finish_gpu_pcm_box_contacts();
     require(physx_gpu::SourceScDeviceIslandFixture::
                 source_submissions(*producer)==accepted_host_only_tokens &&
@@ -2523,8 +2523,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         "CPU-origin PCM blocked on GPU or lost its source witness");
     producer->commit_gpu_step();
     require(producer->stream_submission_stats().command_batches==
-                accepted_host_only_batches,
-        "CPU-origin PCM committed with a redundant GPU submission");
+                accepted_host_only_batches+1u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                source_submissions(*producer)==0u,
+        "Collision-only PCM did not commit its queued publication once");
     require((physx_gpu::SourceScDeviceIslandFixture::touch(
                  *producer,sphere_edge)[0]&1u)!=0u,
         "CPU-origin PCM failed to commit its device touch history");
@@ -4206,9 +4208,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         "Deferred PCM witness publication did not restore world points");
     producer->commit_gpu_step();
 
-    // A host Gu PCM upload submits its source history before numerical Dy.
-    // The Dy result fence retires that earlier submission with its own
-    // readback; Sc commit must not join an already completed source token.
+    // Host Gu publication and the numerical consumer share a batch.
+    // The result fence retires the complete source transaction.
     const std::array<native::GpuPcmBoxPair,1> host_request{{
         {moving,fixed,edge,false,1u,false,0.f,0.f,true,true,true}
     }};
@@ -4217,20 +4218,30 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     host_results[0].set_primitive(1u,true);
     host_results[0].normal={-1.f,0.f,0.f};
     host_results[0].points[0]={{0.4f,1.f,0.f},-0.1f};
+    const auto before_host_dy=producer->stream_submission_stats();
     producer->upload_host_pcm_contacts(host_request,host_results);
-    require(physx_gpu::SourceScDeviceIslandFixture::
-                source_submissions(*producer)>0u,
-        "Host PCM upload did not submit its source history");
+    require(producer->stream_submission_stats().command_batches==
+                before_host_dy.command_batches &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                source_submissions(*producer)==0u,
+        "Host PCM upload submitted before its numerical consumer");
     poses={};
     producer->enqueue_gpu_dy_distance(
         {},{},{},{},{},{},{},{},{},{},{},{},{},{},
         inputs,poses);
     producer->finish_gpu_dy_distance();
     require(poses[0].valid==1u &&
+            producer->stream_submission_stats().command_batches==
+                before_host_dy.command_batches+1u &&
+            producer->stream_submission_stats().fused_readbacks==
+                before_host_dy.fused_readbacks+1u &&
             physx_gpu::SourceScDeviceIslandFixture::
                 source_submissions(*producer)==0u,
-        "Completed Dy result fence retained an earlier source submission");
+        "Host PCM and Dy did not complete in one numerical submission");
     producer->commit_gpu_step();
+    require(producer->stream_submission_stats().command_batches==
+                before_host_dy.command_batches+1u,
+        "Sc commit resubmitted completed host PCM history");
 
     // A friction-dependent manager fetches its current normal without
     // fetching point geometry. Its independent neighbor stays deferred.
