@@ -103,9 +103,9 @@ static_assert(sizeof(SourceScDeviceIslandHeader)==48u &&
               offsetof(SourceScDeviceIslandHeader,dispatch_x)==16u &&
               offsetof(SourceScDeviceIslandHeader,has_non_singleton_task)==32u);
 
-// Canonical roots and source admission records survive committed frames.
-// Counts, ordering, and typed numerical tokens are rebuilt for each frame.
-// Body-remap storage serves as union-parent scratch before Dy remapping.
+// Canonical roots, source admissions, ordering and task ranges survive
+// committed frames when validated. Counts and numerical tokens are current
+// to each epoch. Body-remap storage serves as union-parent scratch.
 struct SourceScDeviceIslandLayout {
     std::size_t roots=sizeof(SourceScDeviceIslandHeader);
     std::size_t counts=0u,admissions=0u,tasks=0u;

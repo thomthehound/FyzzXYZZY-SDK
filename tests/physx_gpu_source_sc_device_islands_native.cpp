@@ -497,6 +497,31 @@ void verify(Context& context,const char* filename) {
                 header(moved).responding_nodes==1u &&
                 load<std::uint32_t>(moved.second,moved.first.body_order)==2u,
                 "Equal counts retained the wrong active source body");
+
+        // Response ownership can change without changing any union.
+        // Roots stay valid; numerical membership and ordering do not.
+        auto isolated_nonresponding=one_active;
+        isolated_nonresponding[2u]|=source_sc_device_island_nonresponding_bit;
+        const auto isolated=next(&moved,edges,{0x10000u,0x10000u},
+                                 isolated_nonresponding);
+        no_errors(isolated);
+        check_task_mapping(isolated);
+        require(header(isolated).connectivity_reused==1u &&
+                !header(isolated).ordering_reused() &&
+                !header(isolated).task_ranges_reused() &&
+                header(isolated).responding_nodes==0u &&
+                root(isolated,2u)==2u,
+                "Isolated response change invalidated roots or retained a task");
+        const auto responding=next(&isolated,edges,{0x10000u,0x10000u},
+                                   one_active);
+        no_errors(responding);
+        check_task_mapping(responding);
+        require(header(responding).connectivity_reused==1u &&
+                !header(responding).ordering_reused() &&
+                !header(responding).task_ranges_reused() &&
+                header(responding).responding_nodes==1u &&
+                load<std::uint32_t>(responding.second,responding.first.body_order)==2u,
+                "Isolated response restoration changed connectivity or membership");
     }
 
     {

@@ -453,10 +453,6 @@ void admitCompact(uint lane,bool speculativeWake) {
         work.Store(p.contactAdmissionBias+word*4u,0u);
     for(uint node=lane;node<p.nodeCount;node+=128u) {
         if(!retained)work.Store(p.rootBias+node*4u,node);
-        else if(work.Load(p.responseBiasA+node*4u)!=uint(respondingNode(node))) {
-            uint previous;
-            InterlockedOr(compactTopologyChanged,1u,previous);
-        }
         const uint count=p.countBias+node*24u;
         work.Store4(count,uint4(0u,0u,0u,0u));
         work.Store(count+16u,0u);
@@ -472,15 +468,11 @@ void admitCompact(uint lane,bool speculativeWake) {
             const uint input=p.edgeBias+item*20u;
             const uint4 edge=scEdges.Load4(input);
             const uint kind=scEdges.Load(input+16u);
-            const bool connected=validNode(edge.y) && validNode(edge.z) &&
-                edgeConnected(edge.x,kind) && validSource(edge.w,kind) &&
-                respondingNode(edge.y) && respondingNode(edge.z);
-            const uint address=p.admissionBias+item*24u;
-            const uint2 oldNodes=work.Load2(address+8u);
-            const bool oldConnected=work.Load(address+16u)!=invalid &&
-                respondingNode(oldNodes.x) && respondingNode(oldNodes.y);
+            const bool connected=currentUnion(edge,kind);
+            const bool oldConnected=retainedUnion(item);
             if(connected!=oldConnected ||
-               (connected && any(oldNodes!=edge.yz))) {
+               (connected && any(edge.yz!=work.Load2(
+                   p.admissionBias+item*24u+8u)))) {
                 uint previous;
                 InterlockedOr(compactTopologyChanged,1u,previous);
             }
@@ -570,10 +562,6 @@ void admitCompact(uint lane,bool speculativeWake) {
             propagateSpeculativeWake(node);
         AllMemoryBarrierWithGroupSync();
     }
-    // Wake propagation has released its temporary node words.
-    for(uint node=lane;node<p.nodeCount;node+=128u)
-        work.Store(p.responseBiasA+node*4u,uint(respondingNode(node)));
-    AllMemoryBarrierWithGroupSync();
     if(work.Load(p.workBias)!=0u) {
         if(lane==0u)work.Store3(p.workBias+4u,uint3(0u,0u,0u));
         return;

@@ -257,6 +257,11 @@ These are implementation milestones, not hardware-performance acceptance.
   reuse. A changed task invalidates the shared tile pool without
   invalidating independent tasks' prior-count proof.
 
+- [x] Share compact and parallel retained connectivity validation.
+  A changed isolated response flag invalidates numerical membership
+  without rebuilding canonical roots. Compact admission needs no retained
+  responding-node bitmap or post-wake publication of that bitmap.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
