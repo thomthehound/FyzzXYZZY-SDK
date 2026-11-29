@@ -14,6 +14,7 @@ param(
     [int]$WarmupRuns = 2,
     [string]$Scenario,
     [switch]$Scale,
+    [switch]$Uninstrumented,
     [switch]$ValidateArtifactsOnly,
     [string]$SummarizeEvidence
 )
@@ -31,6 +32,11 @@ if (-not $ValidateArtifactsOnly -and -not $SummarizeEvidence -and
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$instrumentation = if ($Uninstrumented) { 'none' } else { 'FYZZXYZZY_PROFILE_GPU' }
+if ($Uninstrumented) {
+    if (-not $PSBoundParameters.ContainsKey('VulkanBuild')) { $VulkanBuild = 'build-native' }
+    if (-not $PSBoundParameters.ContainsKey('D3D12Build')) { $D3D12Build = 'build-native-d3d12' }
+}
 function Resolve-RepositoryPath([string]$Path) {
     if ([System.IO.Path]::IsPathRooted($Path)) {
         return [System.IO.Path]::GetFullPath($Path)
@@ -112,8 +118,9 @@ function Get-BackendConfig([string]$Api, [string]$Build) {
     if ($cacheText -match '(?m)^CMAKE_BUILD_TYPE:STRING=(?!Release\r?$)\S+') {
         throw "The $Api build is not a Release configuration."
     }
-    if ($cacheText -notmatch '(?m)^FYZZXYZZY_PROFILE_GPU:BOOL=ON\r?$') {
-        throw "The $Api build must enable -DFYZZXYZZY_PROFILE_GPU=ON."
+    $profileSetting = if ($Uninstrumented) { 'OFF' } else { 'ON' }
+    if ($cacheText -notmatch "(?m)^FYZZXYZZY_PROFILE_GPU:BOOL=$profileSetting\r?$") {
+        throw "The $Api build must set -DFYZZXYZZY_PROFILE_GPU=$profileSetting."
     }
     $suffix = if ($Api -eq 'Vulkan') { 'spv' } else { 'dxil' }
     $manifestType = if ($Api -eq 'Vulkan') { 'spirv' } else { 'dxil' }
@@ -164,7 +171,12 @@ if ($SummarizeEvidence) {
     $out = Resolve-RepositoryPath $SummarizeEvidence
     $evidence = Join-Path $out 'runs.jsonl'
     $traces = Join-Path $out 'trace.jsonl'
-    foreach ($file in @($evidence, $traces)) {
+    $requiredEvidence = @($evidence)
+    if (-not $Uninstrumented) { $requiredEvidence += $traces }
+    elseif (Test-Path -LiteralPath $traces -PathType Leaf) {
+        throw 'Instrumented evidence cannot be summarized as uninstrumented.'
+    }
+    foreach ($file in $requiredEvidence) {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
             throw "Missing qualification evidence: $file"
         }
@@ -173,6 +185,9 @@ if ($SummarizeEvidence) {
     foreach ($line in [System.IO.File]::ReadLines($evidence)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         $record = ConvertFrom-Json -InputObject $line
+        if ($record.instrumentation -ne $instrumentation) {
+            throw "Qualification evidence instrumentation mismatch: $($record.log)"
+        }
         if ($record.exit_code -ne 0) {
             throw "Cannot summarize failed qualification: $($record.log)"
         }
@@ -205,7 +220,7 @@ if ($ValidateArtifactsOnly) {
 $env:FYZZXYZZY_D3D12_REQUIRE_HARDWARE = '1'
 $env:FYZZXYZZY_VULKAN_REQUIRE_HARDWARE = '1'
 $env:FYZZXYZZY_D3D12_FORCE_WARP = '0'
-$env:FYZZXYZZY_PIPELINE_METRICS = '1'
+$env:FYZZXYZZY_PIPELINE_METRICS = if ($Uninstrumented) { '0' } else { '1' }
 
 $root = Resolve-RepositoryPath $OutputDirectory
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
@@ -228,7 +243,7 @@ $metadata = [ordered]@{
     warmup_runs = $WarmupRuns
     scale = [bool]$Scale
     scenario = $Scenario
-    instrumentation = 'FYZZXYZZY_PROFILE_GPU'
+    instrumentation = $instrumentation
     builds = @($configs | ForEach-Object { [ordered]@{
         backend = $_.Api
         directory = $_.Build
@@ -267,6 +282,7 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
         phase = $Phase
         run = $Index
         exit_code = $status
+        instrumentation = $instrumentation
         process_wall_ms = $clock.Elapsed.TotalMilliseconds
         adapter = $selectedAdapter
         metrics = @(Get-ScenarioMetrics $lines)
@@ -296,7 +312,10 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
     }).Count -ne 0) {
         throw "Profiling could not retain the complete trace: $logPath"
     }
-    if ($Case.StartsWith('hardware_scene_') -and
+    if ($Uninstrumented -and $traceRecords.Count -ne 0) {
+        throw "Uninstrumented build emitted profiling records: $logPath"
+    }
+    if (-not $Uninstrumented -and $Case.StartsWith('hardware_scene_') -and
         -not (@($lines | Where-Object {
             $_.StartsWith('FYZZXYZZY_TRACE kind=gpu ')
         }).Count -gt 0)) {
@@ -374,6 +393,7 @@ foreach ($config in $configs) {
             backend = $config.Api
             case = $case
             samples = $times.Count
+            instrumentation = $instrumentation
             process_wall_p50_ms = (Percentile $times 0.50)
             process_wall_p95_ms = (Percentile $times 0.95)
             process_wall_p99_ms = (Percentile $times 0.99)
@@ -406,6 +426,10 @@ foreach ($config in $configs) {
 $summary | ConvertTo-Json -Depth 5 |
     Set-Content -LiteralPath (Join-Path $out 'summary.json') -Encoding utf8
 
+if ($Uninstrumented) {
+    Write-Host "Release qualification summary: $out"
+    exit 0
+}
 if (-not (Test-Path -LiteralPath $traces -PathType Leaf)) {
     throw "Profiling produced no trace file: $traces"
 }

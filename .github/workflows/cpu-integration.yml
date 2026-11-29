@@ -495,6 +495,7 @@ jobs:
             run = 0
             log = 'sample.log'
             exit_code = 0
+            instrumentation = 'FYZZXYZZY_PROFILE_GPU'
             process_wall_ms = 16.0
             metrics = @(
               @{ suite = 'hardware_step'; gpu_dy = 0.0; step_ms = 1.25 },
@@ -526,6 +527,19 @@ jobs:
               @($stages | Where-Object { $_.stage -eq 'dy.distance_pgs' -and
                 $_.segment_p50_ms -eq 0.15 }).Count -ne 1) {
             throw 'Qualification evidence reporting regression'
+          }
+          $releaseEvidence = Join-Path $env:RUNNER_TEMP 'qualify-release-report-regression'
+          New-Item -ItemType Directory -Path $releaseEvidence -Force | Out-Null
+          $record.instrumentation = 'none'
+          $record | ConvertTo-Json -Compress -Depth 8 |
+            Set-Content -LiteralPath (Join-Path $releaseEvidence 'runs.jsonl')
+          pwsh -NoProfile -File tools/hardware/qualify.ps1 -Uninstrumented -SummarizeEvidence $releaseEvidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = @(Get-Content -LiteralPath (Join-Path $releaseEvidence 'summary.json') -Raw | ConvertFrom-Json)
+          if ($release.Count -ne 1 -or $release[0].instrumentation -ne 'none' -or
+              $release[0].gpu_frame_p50_ms -ne 1.5 -or
+              (Test-Path (Join-Path $releaseEvidence 'stages.json'))) {
+            throw 'Release qualification evidence reporting regression'
           }
       - name: Configure without external source or network
         if: matrix.suite != 'profile'

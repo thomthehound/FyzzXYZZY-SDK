@@ -35,9 +35,21 @@ cmake --build build-profile-d3d12 --target fyzzxyzzy_source_sc_gpu_pcm_scene_d3d
 Use a development shell with MSVC and DXC accessible, and a Vulkan SDK for
 the Vulkan build. Normal Release builds omit the profiling option (OFF by
 default), so no tracepoint, timestamp-query or telemetry-buffer code is
-included. The appliance rejects builds without the enabled option.
+included. The appliance checks the requested instrumentation mode against
+both CMake caches.
 
 ## Run
+
+For the normal Release baseline, build the same scene targets in separate
+`build-native` and `build-native-d3d12` directories using the preparation
+commands with `-DFYZZXYZZY_PROFILE_GPU=OFF` and the corresponding build
+paths. Run the Release baseline before the instrumented suite:
+
+```powershell
+pwsh -NoProfile -File tools/hardware/qualify.ps1 -Backend Both -Uninstrumented -Scale
+```
+
+The instrumented run uses the same cases and assertions:
 
 ```powershell
 pwsh -NoProfile -File tools/hardware/qualify.ps1 -Backend Both -Scale
@@ -82,8 +94,10 @@ pwsh -NoProfile -File tools/hardware/qualify.ps1 `
 ```
 
 The report-only path reads `runs.jsonl` and `trace.jsonl` and writes
-`summary.json` and `stages.json` in that directory. The run logs, raw trace
-and provenance remain unchanged.
+`summary.json` and `stages.json` in that directory. Use `-Uninstrumented`
+with `-SummarizeEvidence` for a normal Release run; it produces only
+`summary.json`. Run and summary records identify their instrumentation mode.
+The run logs, raw trace and provenance remain unchanged.
 
 The appliance enforces physical-device creation in both backends.
 `FYZZXYZZY_D3D12_REQUIRE_HARDWARE=1` rejects D3D12 software adapters.
