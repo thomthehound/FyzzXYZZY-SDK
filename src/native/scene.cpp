@@ -5604,19 +5604,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     "Early device contact endpoints lost Sc interaction order");
         }
     }
-    // Candidate body inputs occupy their final numerical ordinals.
-    // Source state is available independently of integration eligibility.
-    if(gpu_dy_early_islands_) {
-        gpu_dy_integration_inputs_.assign(gpu_dy_early_actor_ids_.size(),{});
-        for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
-            auto& input=gpu_dy_integration_inputs_[i];
-            pack_gpu_dy_integration_input(gpu_dy_early_actor_ids_[i],
-                                          step_seconds,input);
-            input.active=0u;
-        }
-    }
-    FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
-        gpu_dy_early_islands_?gpu_dy_early_actor_ids_.size():0u);
     // Independent awake bodies use the existing free-integration suffix.
     // Retired edges have no numerical source; Sc has already removed
     // their counted interactions and queued their touch losses.
@@ -5822,17 +5809,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_dy_integrated_poses_.resize(integration_count);
         gpu_dy_sleep_states_.resize(integration_count);
         gpu_dy_friction_impulses_.resize(gpu_dy_friction_anchors_.size());
-        for(auto& input:gpu_dy_integration_inputs_) {
-            const auto& actor=actors_[input.source_actor];
-            input.active=1u|32u|gpu_dy_source_indexed_integration|
-                (gpu_dy_actor_source_staged(input.source_actor)
-                    ?gpu_dy_staged_actor_local:0u)|
-                (input.source_element!=invalid_shape?4u:0u)|
+        gpu_dy_integration_inputs_.assign(integration_count,{});
+        for(std::size_t i=0u;i<nodes;++i) {
+            const auto id=gpu_dy_early_actor_ids_[i];
+            const auto& actor=actors_[id];
+            auto& input=gpu_dy_integration_inputs_[i];
+            pack_gpu_dy_integration_input(id,step_seconds,input);
+            input.active|=32u|gpu_dy_source_indexed_integration|
                 ((actor.sleeping || actor.ready_for_sleep)
                     ?gpu_dy_conditional_integration:0u)|
                 (actor.sleeping?gpu_dy_wake_integration:0u);
         }
-        gpu_dy_integration_inputs_.resize(integration_count);
         // Kinematic joint rows supply velocity but never own integration.
         for(std::size_t i=0u;i<gpu_dy_joint_kinematic_ids_.size();++i) {
             const auto id=gpu_dy_joint_kinematic_ids_[i];
@@ -5862,6 +5849,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             resident_capacity,gpu_dy_joint_sources_);
         gpu_dy_prewitness_solve_=true;
     }
+    FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
+        gpu_dy_prewitness_solve_?gpu_dy_early_actor_ids_.size():0u);
     FYZZ_PROFILE_COUNTER("dy.prewitness_solve",gpu_dy_prewitness_solve_?1u:0u);
     if(gpu_results_pending) {
         FYZZ_PROFILE_SCOPE("sc.pcm_witness_join");
@@ -10774,30 +10763,19 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         }
         gpu_dy_free_ordinals_[i]=integration_count++;
     }
-    if(early_device_admission) {
-        if(gpu_dy_integration_inputs_.size()!=gpu_dy_early_actor_ids_.size())
-            throw std::logic_error("Early Sc integration source range missing");
-        gpu_dy_integration_inputs_.resize(integration_count);
-    }else
-        gpu_dy_integration_inputs_.assign(integration_count,{});
+    // The joined path packs only accurately admitted integration inputs.
+    // Unused candidate ordinals retain an inactive, empty record.
+    gpu_dy_integration_inputs_.assign(integration_count,{});
     const auto admit_input=[&](BodyId id,std::size_t ordinal) {
+        if(ordinal>=gpu_dy_integration_inputs_.size())
+            throw std::logic_error("Sc numerical body source exceeds its range");
         auto& input=gpu_dy_integration_inputs_[ordinal];
         if(input.active)
             throw std::logic_error("Sc actor duplicates a numerical body source");
-        if(early_device_admission && ordinal<gpu_dy_early_actor_ids_.size()) {
-            const auto& actor=actors_[id];
-            if(input.source_actor!=id ||
-               input.counted_interactions!=actor.num_counted_interactions)
-                throw std::logic_error("Early Sc actor source identity changed");
-            // Island activation can reset sleep energy without editing
-            // the authored mass frame, dynamics or velocity modifiers.
-            input.wake_counter=actor.wake_counter;
-            pack(input.sleep_linear_acc,actor.sleep_linear_acc);
-            pack(input.sleep_angular_acc,actor.sleep_angular_acc);
-            input.active=1u|(input.source_element!=invalid_shape?4u:0u)|
-                (gpu_dy_actor_source_staged(id)?gpu_dy_staged_actor_local:0u);
-        }else
-            pack_gpu_dy_integration_input(id,seconds,input);
+        if(early_device_admission && ordinal<gpu_dy_early_actor_ids_.size() &&
+           gpu_dy_early_actor_ids_[ordinal]!=id)
+            throw std::logic_error("Early Sc actor source identity changed");
+        pack_gpu_dy_integration_input(id,seconds,input);
     };
     gpu_dy_integrated_poses_.resize(integration_count);
     gpu_dy_sleep_states_.resize(integration_count);
@@ -10848,10 +10826,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         pack(input.linear_velocity,actor.velocity);
         pack(input.angular_velocity,actor.angular_velocity);
     }
-    if(early_device_admission)
-        for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i)
-            if(!gpu_dy_integration_inputs_[i].active)
-                gpu_dy_integration_inputs_[i]={};
     if(!joint_rows_.empty() ||
        gpu_dy_joint_sources_.size()!=gpu_dy_joint_inputs_.size())
         throw std::logic_error(

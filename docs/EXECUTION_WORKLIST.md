@@ -205,6 +205,11 @@ These are implementation milestones, not hardware-performance acceptance.
   numerical dependency boundary. Early actor staging omits integration-only
   fields.
 
+- [x] Construct integration records only at the selected numerical
+  submission. Pre-witness execution packs its admitted candidate range;
+  joined execution packs only accurate active and free-flight sources.
+  Inactive candidate slots remain empty without a separate clearing pass.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
