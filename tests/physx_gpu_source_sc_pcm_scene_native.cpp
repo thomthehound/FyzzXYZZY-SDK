@@ -847,6 +847,17 @@ struct GpuPcmFrictionAnchorFixture {
                    actor.inverse_mass)
                 throw std::runtime_error(
                     "GPU resident actor input lost its authoritative inverse mass");
+            const auto& input=scene.gpu_dy_integration_inputs_[ordinal];
+            if(actor_has_staged_source(scene,id) &&
+               (!(input.active&gpu_dy_staged_actor_local) ||
+                input.linear_damping!=0.f || input.angular_damping!=0.f ||
+                input.max_linear_speed_squared!=0.f ||
+                input.max_angular_speed_squared!=0.f ||
+                input.actor_position[0]!=0.f ||
+                input.actor_position[1]!=0.f ||
+                input.actor_position[2]!=0.f))
+                throw std::runtime_error(
+                    "GPU integration reconstructed staged actor-local metadata");
         }
     }
     static void verify_resident_joint_rows(const Scene& scene) {

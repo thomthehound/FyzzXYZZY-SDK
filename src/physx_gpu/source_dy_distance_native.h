@@ -399,7 +399,7 @@ public:
         if(pending_solve_)
             throw std::logic_error("Dy actor source overlaps a numerical epoch");
         if(inputs.empty())return;
-        const std::size_t first_dirty_slot=prewitness_actor_slots_.size();
+        const std::size_t first_staged_slot=prewitness_actor_slots_.size();
         pending_actor_locals_.clear();
         std::size_t needed_actor_slots=0u;
         for(const auto& input:inputs) {
@@ -476,17 +476,12 @@ public:
                             &local.wake_counter,sleep_bytes);
             state|=(metadata_changed?actor_prewitness_metadata:0u)|
                    (pose_changed?actor_prewitness_pose:0u);
-            if(dirty) {
+            if(!(state&actor_prewitness_staged)) {
+                state|=actor_prewitness_staged;
                 prewitness_actor_slots_.push_back(id);
-                pending_actor_locals_.push_back({id,dirty});
             }
+            if(dirty)pending_actor_locals_.push_back({id,dirty});
         }
-        std::sort(prewitness_actor_slots_.begin()+first_dirty_slot,
-                  prewitness_actor_slots_.end());
-        if(std::adjacent_find(prewitness_actor_slots_.begin()+first_dirty_slot,
-                             prewitness_actor_slots_.end())!=
-           prewitness_actor_slots_.end())
-            throw std::logic_error("Pre-witness Dy actor source admitted twice");
         build_actor_local_uploads();
         auto& uploads=stream_.upload_scratch();
         uploads.assign(actor_local_uploads_.begin(),actor_local_uploads_.end());
@@ -495,7 +490,7 @@ public:
         prewitness_actor_local_upload_spans_+=uploads.size();
         stream_.queue_uploads(uploads);
         actor_local_live_slots_=std::max(actor_local_live_slots_,needed_actor_slots);
-        for(std::size_t i=first_dirty_slot;i<prewitness_actor_slots_.size();++i) {
+        for(std::size_t i=first_staged_slot;i<prewitness_actor_slots_.size();++i) {
             const auto id=prewitness_actor_slots_[i];
             actor_state_[id]|=actor_metadata_valid|actor_pose_valid;
         }
@@ -690,6 +685,14 @@ public:
                id>(invalid-128u)/sizeof(SourceDyActorLocalNative))
                 throw std::overflow_error(
                     "Source Dy rigid actor local-pose index exceeds GPU address space");
+            if(input.active&native::gpu_dy_staged_actor_local) {
+                constexpr auto required=actor_prewitness_staged|
+                    actor_metadata_valid|actor_pose_valid;
+                if(!device_world_motion || id>=actor_state_.size() ||
+                   (actor_state_[id]&required)!=required ||
+                   actor_local_host_[id].inverse_mass!=input.source_inverse_mass)
+                    throw std::logic_error("Dy integration lacks its staged actor-local source");
+            }
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
         }
         if(has_shape_targets && (!shape_cache || !shape_bounds || !shape_geometry))
@@ -1261,52 +1264,59 @@ public:
                 auto& state=actor_state_[id];
                 const bool resident_valid=(state&actor_metadata_valid)!=0u;
                 const bool resident_velocity_valid=(state&actor_velocity_valid)!=0u;
-                SourceDyActorLocalNative local{};
-                std::memcpy(local.position,input.mass_local_position,
-                            sizeof(local.position));
-                std::memcpy(local.orientation,input.mass_local_orientation,
-                            sizeof(local.orientation));
-                local.inverse_mass=input.source_inverse_mass;
-                local.linear_damping=input.linear_damping;
-                local.angular_damping=input.angular_damping;
-                local.max_linear_speed_squared=input.max_linear_speed_squared;
-                local.max_angular_speed_squared=input.max_angular_speed_squared;
-                std::memcpy(local.inverse_inertia_local,input.inverse_inertia_local,
-                            sizeof(local.inverse_inertia_local));
-                local.dynamics_flags=input.dynamics_flags;
-                // Only the immutable mass-frame prefix participates in
-                // metadata invalidation; Dy owns the trailing velocities.
-                constexpr auto metadata_bytes=
-                    offsetof(SourceDyActorLocalNative,linear_velocity);
-                if(!resident_valid ||
-                   std::memcmp(&actor_local_host_[id],&local,metadata_bytes)!=0) {
-                    std::memcpy(&actor_local_host_[id],&local,metadata_bytes);
-                    state&=~actor_metadata_valid;
-                    pending_actor_locals_.push_back({id,1u});
-                }else if((state&actor_prewitness_metadata)==0u)
-                    ++last_schedule_.reused_actor_local_poses;
-                // Authored and restored poses re-seed only their actor slot.
-                // Unchanged integrated poses remain the next device input.
-                if(device_world_motion) {
-                    const bool reused=(state&actor_pose_valid) &&
-                        std::memcmp(actor_local_host_[id].world_position,
-                            input.actor_position,
-                            sizeof(local.world_position))==0 &&
-                        std::memcmp(actor_local_host_[id].world_orientation,
-                            input.actor_orientation,
-                            sizeof(local.world_orientation))==0;
-                    if(reused) {
-                        if((state&actor_prewitness_pose)==0u)
-                            ++last_resident_pose_count_;
-                    }else {
-                        std::memcpy(actor_local_host_[id].world_position,
-                                    input.actor_position,
-                                    sizeof(local.world_position));
-                        std::memcpy(actor_local_host_[id].world_orientation,
-                                    input.actor_orientation,
-                                    sizeof(local.world_orientation));
+                if(input.active&native::gpu_dy_staged_actor_local) {
+                    if((state&actor_prewitness_metadata)==0u)
+                        ++last_schedule_.reused_actor_local_poses;
+                    if((state&actor_prewitness_pose)==0u)
+                        ++last_resident_pose_count_;
+                }else {
+                    SourceDyActorLocalNative local{};
+                    std::memcpy(local.position,input.mass_local_position,
+                                sizeof(local.position));
+                    std::memcpy(local.orientation,input.mass_local_orientation,
+                                sizeof(local.orientation));
+                    local.inverse_mass=input.source_inverse_mass;
+                    local.linear_damping=input.linear_damping;
+                    local.angular_damping=input.angular_damping;
+                    local.max_linear_speed_squared=input.max_linear_speed_squared;
+                    local.max_angular_speed_squared=input.max_angular_speed_squared;
+                    std::memcpy(local.inverse_inertia_local,input.inverse_inertia_local,
+                                sizeof(local.inverse_inertia_local));
+                    local.dynamics_flags=input.dynamics_flags;
+                    // Only the immutable mass-frame prefix participates in
+                    // metadata invalidation; Dy owns the trailing velocities.
+                    constexpr auto metadata_bytes=
+                        offsetof(SourceDyActorLocalNative,linear_velocity);
+                    if(!resident_valid ||
+                       std::memcmp(&actor_local_host_[id],&local,metadata_bytes)!=0) {
+                        std::memcpy(&actor_local_host_[id],&local,metadata_bytes);
                         state&=~actor_metadata_valid;
-                        pending_actor_locals_.push_back({id,8u});
+                        pending_actor_locals_.push_back({id,1u});
+                    }else if((state&actor_prewitness_metadata)==0u)
+                        ++last_schedule_.reused_actor_local_poses;
+                    // Authored and restored poses re-seed only their actor slot.
+                    // Unchanged integrated poses remain the next device input.
+                    if(device_world_motion) {
+                        const bool reused=(state&actor_pose_valid) &&
+                            std::memcmp(actor_local_host_[id].world_position,
+                                input.actor_position,
+                                sizeof(local.world_position))==0 &&
+                            std::memcmp(actor_local_host_[id].world_orientation,
+                                input.actor_orientation,
+                                sizeof(local.world_orientation))==0;
+                        if(reused) {
+                            if((state&actor_prewitness_pose)==0u)
+                                ++last_resident_pose_count_;
+                        }else {
+                            std::memcpy(actor_local_host_[id].world_position,
+                                        input.actor_position,
+                                        sizeof(local.world_position));
+                            std::memcpy(actor_local_host_[id].world_orientation,
+                                        input.actor_orientation,
+                                        sizeof(local.world_orientation));
+                            state&=~actor_metadata_valid;
+                            pending_actor_locals_.push_back({id,8u});
+                        }
                     }
                 }
                 std::uint32_t changed=0u;
@@ -4450,7 +4460,9 @@ private:
         actor_pose_valid=4u,
         actor_prewitness_metadata=8u,
         actor_prewitness_pose=16u,
-        actor_prewitness_mask=actor_prewitness_metadata|actor_prewitness_pose
+        actor_prewitness_staged=32u,
+        actor_prewitness_mask=actor_prewitness_metadata|actor_prewitness_pose|
+            actor_prewitness_staged
     };
     std::vector<std::uint8_t> actor_state_;
     std::vector<float> prepared_velocity_components_,force_mod_components_;

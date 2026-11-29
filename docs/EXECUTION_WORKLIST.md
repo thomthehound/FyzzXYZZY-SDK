@@ -199,6 +199,12 @@ These are implementation milestones, not hardware-performance acceptance.
   validation. Retain compact width records only for potentially wide
   components; reduce those records rather than revisiting every actor.
 
+- [x] Consume staged actor-local metadata and pose directly during Dy
+  admission. Validate source-epoch ownership and inverse mass; prepare
+  velocity, sleep, force modifications and interaction counts at their
+  numerical dependency boundary. Early actor staging omits integration-only
+  fields.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

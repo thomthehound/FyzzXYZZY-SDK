@@ -4854,7 +4854,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
         bool admitted=true;
         bool has_legacy_gu=false;
-        const float seconds=inverse_step>0.f?1.f/inverse_step:0.f;
         // Authored joint kinds determine exact numerical row ranges before Gu.
         for(std::size_t i=0u;i<gpu_dy_early_joint_edges_.size();++i) {
             const EdgeIndex edge=gpu_dy_early_joint_edges_[i];
@@ -5034,7 +5033,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             }
             // Queue authored actor-local inputs on Sc's early device
             // submission; final Dy admission validates any Sc changes.
-            stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_,seconds,false,true);
+            stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_,false,true);
             if(has_legacy_gu) {
                 // CPU Gu physical touch must enter the ordered queue
                 // before device connectivity consumes its EdgeIndex.
@@ -5078,8 +5077,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     gpu_dy_immovable_source_ids_.push_back(id);
             }
         }
-        stage_gpu_dy_actor_sources(
-            gpu_dy_immovable_source_ids_,1.0f/inverse_step,true);
+        stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
     }
     // The speculative IslandSim consumes SAP membership, never Gu
     // witness geometry. Admit its first/second-pass topology on the CPU
@@ -5114,8 +5112,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             gpu_dy_early_actor_ids_.push_back(shapes_[pair.first].body);
             gpu_dy_early_actor_ids_.push_back(shapes_[pair.second].body);
         }
-        stage_gpu_dy_actor_sources(
-            gpu_dy_early_actor_ids_,1.0f/inverse_step);
+        stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_);
         gpu_dy_early_actor_ids_.clear();
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_actor_sources",
@@ -5557,8 +5554,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     // Physically touching Gu endpoints enter the same ordered device
     // epoch before Sc observes the PCM witness headers.
     if(defer_device_points && step_seconds>0.0f && gpu_dy_active())
-        stage_gpu_dy_actor_sources(
-            gpu_dy_immovable_source_ids_,step_seconds,true);
+        stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
     // The old Gu arena also identifies physically lost, BP-retired
     // contacts before any GPU PCM result becomes visible to Sc.
     while(old_cursor<manifolds_.size())
@@ -5829,6 +5825,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         for(auto& input:gpu_dy_integration_inputs_) {
             const auto& actor=actors_[input.source_actor];
             input.active=1u|32u|gpu_dy_source_indexed_integration|
+                (gpu_dy_actor_source_staged(input.source_actor)
+                    ?gpu_dy_staged_actor_local:0u)|
                 (input.source_element!=invalid_shape?4u:0u)|
                 ((actor.sleeping || actor.ready_for_sleep)
                     ?gpu_dy_conditional_integration:0u)|
@@ -10446,8 +10444,13 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
         gpu_dy_island_edges_,gpu_dy_island_node_flags_,
         {narrow(gpu_dy_manifolds_.size()),narrow(gpu_dy_joint_row_count_),0u});
 }
+bool Scene::gpu_dy_actor_source_staged(BodyId id) const {
+    return gpu_dy_actor_stage_epoch_!=0u &&
+        id<gpu_dy_actor_stage_epochs_.size() &&
+        gpu_dy_actor_stage_epochs_[id]==gpu_dy_actor_stage_epoch_;
+}
 void Scene::stage_gpu_dy_actor_sources(
-    std::span<const BodyId> ids,float seconds,bool immovable,bool include_dormant) {
+    std::span<const BodyId> ids,bool immovable,bool include_dormant) {
     if(gpu_dy_actor_stage_epochs_.size()<actors_.size())
         gpu_dy_actor_stage_epochs_.resize(actors_.size(),0u);
     gpu_dy_integration_inputs_.clear();
@@ -10460,12 +10463,12 @@ void Scene::stage_gpu_dy_actor_sources(
            (immovable ? actor.motion==Motion::Dynamic :
                         actor.motion!=Motion::Dynamic ||
                          (actor.sleeping && !include_dormant)) ||
-           gpu_dy_actor_stage_epochs_[id]==gpu_dy_actor_stage_epoch_)
+           gpu_dy_actor_source_staged(id))
             continue;
         gpu_dy_actor_stage_epochs_[id]=gpu_dy_actor_stage_epoch_;
         ++gpu_dy_staged_actor_count_;
         auto& input=gpu_dy_integration_inputs_.emplace_back();
-        pack_gpu_dy_integration_input(id,seconds,input);
+        pack_gpu_dy_actor_input(id,input,false);
         if(immovable) {
             input.active|=0x100u;
             input.source_inverse_mass=0.0f;
@@ -10475,14 +10478,16 @@ void Scene::stage_gpu_dy_actor_sources(
         gpu_broadphase_->enqueue_gpu_dy_actor_sources(
             gpu_dy_integration_inputs_);
 }
-void Scene::pack_gpu_dy_integration_input(
-    BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const {
+void Scene::pack_gpu_dy_actor_input(
+    BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local) const {
     const auto& actor=actors_[id];
     const auto pack=[](float(&out)[3],Vec3 v) {
         out[0]=v.x;out[1]=v.y;out[2]=v.z;
     };
-        input.source_actor=id;
-        input.source_inverse_mass=actor.inverse_mass;
+    input.source_actor=id;
+    input.source_inverse_mass=actor.inverse_mass;
+    input.active=1u|(staged_local?gpu_dy_staged_actor_local:0u);
+    if(!staged_local) {
         const auto& d=actor.dynamics;
         input.linear_damping=d.linear_damping;
         input.angular_damping=d.angular_damping;
@@ -10491,40 +10496,40 @@ void Scene::pack_gpu_dy_integration_input(
         pack(input.inverse_inertia_local,actor.inverse_inertia_local);
         input.dynamics_flags=(d.gravity_enabled?1u:0u)|
             (d.gyroscopic_forces_enabled?2u:0u);
-        input.wake_counter=actor.wake_counter;
-        pack(input.sleep_linear_acc,actor.sleep_linear_acc);
-        pack(input.sleep_angular_acc,actor.sleep_angular_acc);
-        input.counted_interactions=actor.num_counted_interactions;
-        pack(input.pending_linear_velocity_delta,
-             actor.pending_linear_velocity_delta);
-        pack(input.pending_linear_acceleration,
-             actor.pending_linear_acceleration);
-        pack(input.pending_angular_velocity_delta,
-             actor.pending_angular_velocity_delta);
-        pack(input.pending_angular_acceleration,
-             actor.pending_angular_acceleration);
-        // Native Dy reconstructs its mass frame from the resident actor
-        // pose and mass-local transform; Sc supplies only actor edits.
         pack(input.actor_position,actor.position);
         input.actor_orientation[0]=actor.orientation.x;
         input.actor_orientation[1]=actor.orientation.y;
         input.actor_orientation[2]=actor.orientation.z;
         input.actor_orientation[3]=actor.orientation.w;
         pack(input.mass_local_position,actor.mass_local_pose.position);
-        const auto local_q=actor.mass_local_pose.orientation;
-        input.mass_local_orientation[0]=local_q.x;input.mass_local_orientation[1]=local_q.y;
-        input.mass_local_orientation[2]=local_q.z;input.mass_local_orientation[3]=local_q.w;
-        input.source_shape_count=actor.simulation_shape_count;
-        input.source_element=actor.first_simulation_shape;
-        input.lock_flags=actor.dynamics.lock_flags;
-        input.seconds=seconds;
-        input.active=1u;
-        // Every finite shape now retains the authored quaternion.
-        // The sphere AABB remains rotation-invariant on the device.
-        if(actor.first_simulation_shape!=invalid_shape)
-            input.active|=4u;
+        const auto q=actor.mass_local_pose.orientation;
+        input.mass_local_orientation[0]=q.x;input.mass_local_orientation[1]=q.y;
+        input.mass_local_orientation[2]=q.z;input.mass_local_orientation[3]=q.w;
+    }
+    input.wake_counter=actor.wake_counter;
+    pack(input.sleep_linear_acc,actor.sleep_linear_acc);
+    pack(input.sleep_angular_acc,actor.sleep_angular_acc);
     pack(input.linear_velocity,actor.velocity);
     pack(input.angular_velocity,actor.angular_velocity);
+}
+void Scene::pack_gpu_dy_integration_input(
+    BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const {
+    const auto& actor=actors_[id];
+    const auto pack=[](float(&out)[3],Vec3 v) {
+        out[0]=v.x;out[1]=v.y;out[2]=v.z;
+    };
+    pack_gpu_dy_actor_input(id,input,gpu_dy_actor_source_staged(id));
+    input.counted_interactions=actor.num_counted_interactions;
+    pack(input.pending_linear_velocity_delta,actor.pending_linear_velocity_delta);
+    pack(input.pending_linear_acceleration,actor.pending_linear_acceleration);
+    pack(input.pending_angular_velocity_delta,actor.pending_angular_velocity_delta);
+    pack(input.pending_angular_acceleration,actor.pending_angular_acceleration);
+    input.source_shape_count=actor.simulation_shape_count;
+    input.source_element=actor.first_simulation_shape;
+    input.lock_flags=actor.dynamics.lock_flags;
+    input.seconds=seconds;
+    if(actor.first_simulation_shape!=invalid_shape)
+        input.active|=4u;
 }
 std::size_t Scene::gpu_dy_body_index(BodyId id) const {
     return gpu_dy_source_body_order_?gpu_dy_source_body_index(id):
@@ -10789,7 +10794,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             input.wake_counter=actor.wake_counter;
             pack(input.sleep_linear_acc,actor.sleep_linear_acc);
             pack(input.sleep_angular_acc,actor.sleep_angular_acc);
-            input.active=1u|(input.source_element!=invalid_shape?4u:0u);
+            input.active=1u|(input.source_element!=invalid_shape?4u:0u)|
+                (gpu_dy_actor_source_staged(id)?gpu_dy_staged_actor_local:0u);
         }else
             pack_gpu_dy_integration_input(id,seconds,input);
     };
@@ -13561,7 +13567,7 @@ void Scene::advance_collision_internal(
                 gpu_dy_early_actor_ids_.end(),
                 speculative_islands_.activating_nodes.begin(),
                 speculative_islands_.activating_nodes.end());
-            stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_,step_seconds);
+            stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_);
             gpu_dy_early_actor_ids_.clear();
         }
         // Authored joint sources are independent of SAP and Gu results.
@@ -13694,8 +13700,7 @@ void Scene::advance_collision_internal(
                         gpu_dy_immovable_source_ids_.push_back(id);
                 }
             }
-            stage_gpu_dy_actor_sources(
-                gpu_dy_immovable_source_ids_,step_seconds,true);
+            stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
         }
     }
     // Source first speculative and second accurate pass: edge insertion

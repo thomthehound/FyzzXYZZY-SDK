@@ -211,6 +211,8 @@ inline constexpr std::uint32_t gpu_dy_source_indexed_integration=0x200u;
 inline constexpr std::uint32_t gpu_dy_conditional_integration=0x400u;
 // A dormant source initializes sleep state only on admitted integration.
 inline constexpr std::uint32_t gpu_dy_wake_integration=0x800u;
+// Actor-local metadata and pose already belong to this source epoch.
+inline constexpr std::uint32_t gpu_dy_staged_actor_local=0x1000u;
 inline constexpr std::uint32_t gpu_dy_integration_inactive=2u;
 // DyBodyCoreIntegrator::integrateCore inputs.
 struct GpuDyBodyIntegrationInput {
@@ -1642,9 +1644,12 @@ private:
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
     void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                                    bool source_order,bool staged_sources);
+    bool gpu_dy_actor_source_staged(BodyId id) const;
+    void pack_gpu_dy_actor_input(
+        BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local) const;
     void pack_gpu_dy_integration_input(
         BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const;
-    void stage_gpu_dy_actor_sources(std::span<const BodyId> ids,float seconds,
+    void stage_gpu_dy_actor_sources(std::span<const BodyId> ids,
                                     bool immovable=false,bool include_dormant=false);
     static constexpr EdgeIndex invalid_edge=std::numeric_limits<EdgeIndex>::max();
     static constexpr std::size_t invalid_instance=

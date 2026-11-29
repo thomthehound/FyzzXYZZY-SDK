@@ -351,7 +351,8 @@ public:
             const auto dy_flags=input.active&
                 (32u|native::gpu_dy_source_indexed_integration|
                  native::gpu_dy_conditional_integration|
-                 native::gpu_dy_wake_integration);
+                 native::gpu_dy_wake_integration|
+                 native::gpu_dy_staged_actor_local);
             if(!input.active || input.source_element==0xffffffffu) {
                 input.active=(input.active&1u)|dy_flags;
                 continue;
