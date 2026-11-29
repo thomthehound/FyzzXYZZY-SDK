@@ -64,6 +64,9 @@ public:
         return pending_fetch_!=0u && pending_fetch_reaped_;
     }
     std::size_t submitted_token_count() const noexcept { return tokens_.size(); }
+    bool has_unjoined_commands() const noexcept {
+        return !pending_.empty() || !tokens_.empty();
+    }
     // Advances only when the pending command batch enters the native queue.
     std::size_t command_batch_generation() const noexcept {
         return stats_.command_batches;

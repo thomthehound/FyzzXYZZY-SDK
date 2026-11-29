@@ -1849,6 +1849,14 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->commit_gpu_step();
     require(producer->device_island_work_address()==0u,
         "Committed joint-only task survived its source epoch");
+    producer->enqueue_gpu_dy_island_admission(joint_edge,joint_flags,
+        physx_gpu::SourceScDeviceIslandSources{0u,0u,1u},true);
+    producer->discard_gpu_dy_island_admission();
+    require(physx_gpu::SourceScDeviceIslandFixture::source_submissions(*producer)>0u,
+        "Discarded early admission did not exercise a submitted source batch");
+    producer->commit_gpu_step();
+    require(physx_gpu::SourceScDeviceIslandFixture::source_submissions(*producer)==0u,
+        "Committed frame retained a discarded early admission submission");
     const auto cpu_a=cpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{0.0f,1.0f,0.0f},1.0f);
     const auto cpu_b=cpu.add_static_box(
@@ -2293,6 +2301,8 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         producer->enqueue_gpu_pcm_box_contacts(
             no_pcm_pairs,no_pcm_results,gu_edge+1u);
         producer->commit_gpu_step();
+        require(physx_gpu::SourceScDeviceIslandFixture::source_submissions(*producer)==0u,
+            "Idle PCM commit retained a submitted history repair");
     }
     require(physx_gpu::SourceScDeviceIslandFixture::
                 gu_touch_storage_capacity(*producer)==0u &&

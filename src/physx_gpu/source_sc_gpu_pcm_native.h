@@ -182,14 +182,13 @@ public:
         if(!restore_pending_ && !gu_touch_count_)
             update_gu_touch_storage(0u);
         if(!pcm_transaction_pending_) {
-            if(!stream_.commands().empty())stream_.wait_at_fetch();
+            if(stream_.has_unjoined_commands())stream_.wait_at_fetch();
             island_work_ready_=false;
             island_body_remap_={};
             return;
         }
-        // A frame without a numerical consumer joins remaining source
-        // uploads at commit, before releasing the history journal.
-        if(!stream_.commands().empty() ||
+        // Join remaining source commands before releasing the history journal.
+        if(stream_.has_unjoined_commands() ||
            host_upload_pending_ || gu_touch_count_!=0u ||
            (journal_pair_count_==0u &&
             pending_edge_span_bytes_>published_edge_span_bytes_)) {
