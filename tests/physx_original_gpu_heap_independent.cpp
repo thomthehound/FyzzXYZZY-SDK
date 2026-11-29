@@ -96,6 +96,14 @@ void exercise(Context& context) {
         heap.flushDeferredDeallocs();
         require(heap.getHeapStats().stats[group] == 768u,
                 "Original PhysX deferred free was not accounted at fetch");
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        const auto growth_peaks=heap.takeProfilePeaks();
+        require(growth_peaks.liveBytes==1024u && growth_peaks.reservedBytes==8192u,
+                "Heap peak omitted the simultaneously live copy allocations");
+        const auto baseline=heap.takeProfilePeaks();
+        require(baseline.liveBytes==768u && baseline.reservedBytes==8192u,
+                "Heap peak interval did not retain its live baseline");
+#endif
         physx::PxgCudaBuffer reused(heap, group);
         reused.allocate(256u, PX_FL);
         require(reused.getDevicePtr() == oldAddress && roots.live_roots() == 1u,

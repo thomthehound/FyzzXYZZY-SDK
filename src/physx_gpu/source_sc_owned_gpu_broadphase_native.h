@@ -722,6 +722,9 @@ public:
         manager_->flushDeferredDeallocs();
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const auto heap=manager_->getDeviceHeapStats();
+        const auto peaks=allocators_.deviceAlloc.takeProfilePeaks();
+        FYZZ_PROFILE_COUNTER("heap.device_peak_live_bytes",peaks.liveBytes);
+        FYZZ_PROFILE_COUNTER("heap.device_peak_reserved_bytes",peaks.reservedBytes);
         FYZZ_PROFILE_COUNTER("heap.device_reserved_bytes",manager_->getDeviceMemorySize());
         FYZZ_PROFILE_COUNTER("heap.broadphase_live_bytes",
             heap.stats[physx::PxsHeapStats::eBROADPHASE]);
@@ -760,6 +763,11 @@ public:
         producer_->invalidate_after_rollback();
         if(pcm_)pcm_->invalidate_after_rollback();
         if(dy_distance_)dy_distance_->invalidate_after_rollback();
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        const auto peaks=allocators_.deviceAlloc.takeProfilePeaks();
+        FYZZ_PROFILE_COUNTER("heap.device_peak_live_bytes",peaks.liveBytes);
+        FYZZ_PROFILE_COUNTER("heap.device_peak_reserved_bytes",peaks.reservedBytes);
+#endif
     }
     const SourceSapSceneFrameNativeResult& last_frame() const {
         return producer_->last_frame();

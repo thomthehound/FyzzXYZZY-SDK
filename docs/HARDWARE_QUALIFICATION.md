@@ -114,7 +114,8 @@ Results are written beneath `build-hardware-evidence/<UTC timestamp>/`:
   source queue waits, stage transfer and scheduling counts, named GPU command
   segments, and logical buffer creation/retirement. Committed-frame counters
   include device heap root reservations, active broadphase/narrowphase/solver
-  allocations and PCM witness-transfer sizes. Every record identifies its
+  allocations, interval high-water marks of charged device heap bytes and
+  reserved roots, and PCM witness-transfer sizes. Every record identifies its
   scenario and run; frame-owned records carry a trace ID.
 - `summary.json`: sampled whole-process p50/p95/p99 for each profiled case,
   plus pooled CPU/GPU whole-scene frame percentiles for 1K/10K workloads.
@@ -184,10 +185,10 @@ correctness scenarios, including the coupled numerical paths and switching.
 The remaining hardware gate requires calibrated CPU/GPU overlap attribution,
 full allocation/residency high-water measurements, descriptor/pipeline
 churn accounting, 100K whole-scene throughput, and workload contact/constraint
-counts beyond the rigid-body totals. Device heap root reservations and
-live heap categories are sampled at the committed frame boundary, but they
-do not capture transient intra-frame peaks, native backend staging heaps,
-descriptor resources or fence-delayed resource release. The profiling build
+counts beyond the rigid-body totals. Device heap live charges and root reservations include interval high-water
+marks at allocation time. Committed category totals are sampled after deferred
+block reclamation. These counters do not include native backend staging heaps,
+descriptor resources or fence-delayed physical resource release. The profiling build
 includes main/worker CPU spans, important host joins and per-command GPU
 segments, but the GPU clock is not calibrated to host time. Timestamp
 queries alter execution cost; compare normal Release frame times separately

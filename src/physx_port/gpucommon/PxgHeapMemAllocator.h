@@ -116,6 +116,10 @@ namespace physx
 
 		PxU64 getTotalSize();
 		PxsHeapStats& getHeapStats() { return mHeapStats; }
+#if defined(FYZZXYZZY_PROFILE_GPU)
+		struct ProfilePeaks { PxU64 liveBytes, reservedBytes; };
+		ProfilePeaks takeProfilePeaks() noexcept;
+#endif
 
 		//Used for memcheck support
 #if PX_DEBUG || PX_STOMP_ALLOCATED_MEMORY
@@ -136,6 +140,11 @@ namespace physx
 		PxU32 mBitfield;
 		PxU64 mTotalMem;
 		PxsHeapStats mHeapStats;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+		PxU64 mProfileLiveBytes = 0;
+		ProfilePeaks mProfilePeaks{};
+		void profileAllocation(PxU64 bytes) noexcept;
+#endif
 
 		PxPool<BlockHeader> mBlockHeaderPool;
 
