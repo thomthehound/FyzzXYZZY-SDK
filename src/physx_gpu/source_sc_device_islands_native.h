@@ -239,9 +239,9 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc pipeline{};
         pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=5u;
+        pipeline.storage_buffer_binding_count=6u;
         pipeline.storage_buffer_views.assign(
-            5u,compute::StorageBufferViewKind::RawReadWrite);
+            6u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
 #if defined(FYZZXYZZY_PROFILE_GPU)
@@ -253,6 +253,7 @@ public:
     SourceScDeviceIslandsNativeStage& operator=(
         const SourceScDeviceIslandsNativeStage&)=delete;
     ~SourceScDeviceIslandsNativeStage() {
+        if(order_dispatch_buffer_)context_.retire_buffer(order_dispatch_buffer_);
         if(pipeline_)context_.destroy_compute_pipeline(pipeline_);
     }
 
@@ -271,7 +272,7 @@ public:
                 std::uint32_t node_count,std::uint32_t edge_count,
                 std::uint32_t edge_capacity,
                 SourceScDeviceIslandSources sources,
-                bool retain_roots=false) const {
+                bool retain_roots=false) {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
@@ -355,8 +356,12 @@ public:
         args[30]=offset(layout.contact_admissions,args[3]);
         args[31]=offset(layout.response_prefixes,args[3]);
         dispatch.push_constants.resize(sizeof(args));
-        // A bounded single-workgroup graph avoids the multi-dispatch
-        // union, prefix and response-ordering schedule.
+        // Unused UAV slots refer to a read-only source, never the
+        // physical resource consumed by an indirect dispatch.
+        auto unused_order=dispatch.buffers[2];
+        unused_order.slot=5u;
+        dispatch.buffers.push_back(unused_order);
+        // Compact graphs complete admission within one workgroup.
         if(node_count<=256u && edge_count<=256u) {
             args[12]=sources.speculative_wake_groups?39u:32u;
             args[13]=retain_roots?1u:0u;
@@ -366,15 +371,42 @@ public:
             stream.commands().emplace_back(std::move(dispatch));
             return;
         }
+        const auto order_groups=(std::uint64_t(node_count)+edge_count+127u)/128u;
+        if(order_groups>std::uint64_t(limits[0])*limits[1])
+            throw std::out_of_range("Device Sc ordering exceeds indirect grid");
+        if(!order_dispatch_buffer_)
+            order_dispatch_buffer_=context_.create_buffer(
+                48u,compute::MemoryPlacement::DeviceLocal);
         auto& ordered=stream.commands();
         const auto original_command_count=ordered.size();
         try {
         const auto launch=[&](std::uint32_t phase,std::uint32_t count) {
             if(!count)return;
             args[12]=phase;
+            const bool publishes_order=(phase==4u && args[15]<=128u) || phase==5u;
+            dispatch.buffers[5]=publishes_order
+                ?compute::BufferBinding{5u,order_dispatch_buffer_,0u,48u,
+                    compute::BufferAccess::Write}:unused_order;
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
                                    0u,retain_roots);
+            if(publishes_order)
+                for(std::size_t offset:{0u,16u,32u})
+                    dispatch.accesses.push_back({5u,{offset,sizeof(compute::DispatchSize)},
+                                                 compute::BufferAccess::Write});
+            if(phase>=8u && phase<20u) {
+                const auto operation=(phase-8u)%3u;
+                const bool final_scatter=operation==2u &&
+                    (phase-8u)/3u+1u==args[21];
+                args[13]=0u;
+                dispatch.groups={1u,1u,1u};
+                dispatch.indirect=compute::DispatchIndirectArgs{
+                    order_dispatch_buffer_,operation==1u?16u:final_scatter?32u:0u};
+                std::memcpy(dispatch.push_constants.data(),args.data(),sizeof(args));
+                ordered.emplace_back(dispatch);
+                dispatch.indirect.reset();
+                return;
+            }
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -487,6 +519,9 @@ public:
                 alignment_,3u,compute::BufferAccess::ReadWrite,
                 args[3],max_view_),
             task_dispatch_view(addresses,task_dispatch)};
+        auto unused_order=dispatch.buffers[2];
+        unused_order.slot=5u;
+        dispatch.buffers.push_back(unused_order);
         const auto offset=[](std::size_t pos,std::uint32_t bias) {
             const auto value=std::uint64_t(pos)+bias;
             if(value>=std::numeric_limits<std::uint32_t>::max())
@@ -696,6 +731,7 @@ private:
 
     compute::Context& context_;
     compute::PipelineId pipeline_=0u;
+    compute::BufferId order_dispatch_buffer_=0u;
     std::size_t alignment_=0u;
     std::uint64_t max_view_=0u;
 };
