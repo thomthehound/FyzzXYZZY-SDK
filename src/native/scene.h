@@ -1615,6 +1615,7 @@ private:
     void solve_gpu_distance_constraints(float seconds);
     std::size_t gpu_dy_body_index(BodyId id) const;
     std::size_t gpu_dy_source_body_index(BodyId id) const;
+    std::size_t gpu_dy_find_source_body_index(BodyId id) const;
     void solve_constraint_task(std::size_t task_index);
     void integrate_solver_task(std::size_t task_index,float seconds,
                                std::vector<BodyId>& ready_nodes);
@@ -2332,6 +2333,7 @@ private:
     std::vector<std::uint8_t> gpu_dy_candidate_covered_;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
+    std::vector<std::uint32_t> gpu_dy_source_ordinals_;
     std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
     std::uint32_t gpu_dy_actor_stage_epoch_=0u;
     std::size_t gpu_dy_staged_actor_count_=0u;

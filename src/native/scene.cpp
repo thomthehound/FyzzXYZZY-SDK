@@ -4829,6 +4829,21 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_dy_island_edges_.clear();
         gpu_dy_early_joint_edges_=active_constraint_handles_;
         gpu_dy_joint_kinematic_ids_.clear();
+        if(gpu_dy_source_ordinals_.size()<actors_.size())
+            gpu_dy_source_ordinals_.resize(actors_.size());
+        // The canonical source lists validate cached ordinals even after
+        // rejected frames and actor-slot reuse.
+        const auto contains_source=[&](const std::vector<BodyId>& ids,BodyId id) {
+            const auto ordinal=gpu_dy_source_ordinals_[id];
+            return ordinal<ids.size() && ids[ordinal]==id;
+        };
+        const auto append_source=[&](std::vector<BodyId>& ids,BodyId id) {
+            if(contains_source(ids,id))return;
+            if(ids.size()>=invalid_solver_row)
+                throw std::overflow_error("Sc source body ordinal overflow");
+            gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ids.size());
+            ids.push_back(id);
+        };
         std::sort(gpu_dy_early_joint_edges_.begin(),
                   gpu_dy_early_joint_edges_.end(),
             [&](EdgeIndex a,EdgeIndex b) {
@@ -4862,14 +4877,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 const BodyId id=side?endpoints.b:endpoints.a;
                 const auto& actor=actors_[id];
                 if(actor.motion==Motion::Kinematic)
-                    gpu_dy_joint_kinematic_ids_.push_back(id);
+                    append_source(gpu_dy_joint_kinematic_ids_,id);
                 if(actor.motion!=Motion::Dynamic)continue;
                 if((actor.sleeping && !speculative_wake(id) &&
                     !possible_wake(id)) || !actor.dynamics.position_iterations) {
                     admitted=false;
                     break;
                 }
-                gpu_dy_early_actor_ids_.push_back(id);
+                append_source(gpu_dy_early_actor_ids_,id);
                 nodes[side]=id;
             }
             if(!admitted)break;
@@ -4928,7 +4943,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     admitted=false;
                     break;
                 }
-                gpu_dy_early_actor_ids_.push_back(id);
+                append_source(gpu_dy_early_actor_ids_,id);
                 nodes[side]=id;
             }
             if(!admitted)break;
@@ -4940,41 +4955,37 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     kinematic_veto(id0,id1)});
         }
         if(admitted) {
-            std::sort(gpu_dy_early_actor_ids_.begin(),
-                      gpu_dy_early_actor_ids_.end());
-            gpu_dy_early_actor_ids_.erase(
-                std::unique(gpu_dy_early_actor_ids_.begin(),
-                            gpu_dy_early_actor_ids_.end()),
-                gpu_dy_early_actor_ids_.end());
             // Wake membership can outlive a retired speculative bridge.
             // Admit missing dormant members as isolated integration sources,
             // not as artificial accurate contact or joint edges.
-            const auto candidate_count=gpu_dy_early_actor_ids_.size();
             for(const auto owner:projected_wake_groups) {
                 const auto& group=speculative.islands[owner];
                 for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
                     const auto& actor=actors_[id];
                     if(!actor.alive || actor.motion!=Motion::Dynamic ||
                        !actor.sleeping ||
-                       std::binary_search(gpu_dy_early_actor_ids_.begin(),
-                           gpu_dy_early_actor_ids_.begin()+candidate_count,id))
+                       contains_source(gpu_dy_early_actor_ids_,id))
                         continue;
                     if(!actor.dynamics.position_iterations) {
                         admitted=false;
                         break;
                     }
-                    gpu_dy_early_actor_ids_.push_back(id);
+                    append_source(gpu_dy_early_actor_ids_,id);
                 }
                 if(!admitted)break;
             }
-            if(gpu_dy_early_actor_ids_.size()!=candidate_count)
-                std::sort(gpu_dy_early_actor_ids_.begin(),
-                          gpu_dy_early_actor_ids_.end());
             admitted=admitted && !gpu_dy_early_actor_ids_.empty() &&
                      gpu_dy_early_actor_ids_.size()<=
                          gpu_broadphase_->gpu_dy_direct_task_limit();
         }
         if(admitted) {
+            const auto canonicalize=[&](std::vector<BodyId>& ids) {
+                std::sort(ids.begin(),ids.end());
+                for(std::size_t i=0u;i<ids.size();++i)
+                    gpu_dy_source_ordinals_[ids[i]]=static_cast<std::uint32_t>(i);
+            };
+            canonicalize(gpu_dy_early_actor_ids_);
+            canonicalize(gpu_dy_joint_kinematic_ids_);
             gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());
             for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
                 const auto& actor=actors_[gpu_dy_early_actor_ids_[i]];
@@ -5012,22 +5023,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             }
             const auto ordinal=[&](std::uint32_t actor) {
                 if(actor==invalid)return invalid;
-                const auto it=std::lower_bound(
-                    gpu_dy_early_actor_ids_.begin(),
-                    gpu_dy_early_actor_ids_.end(),actor);
-                if(it==gpu_dy_early_actor_ids_.end() || *it!=actor)
-                    throw std::logic_error("Early Sc node lacks source actor");
-                return static_cast<std::uint32_t>(
-                    it-gpu_dy_early_actor_ids_.begin());
+                const auto index=gpu_dy_source_body_index(actor);
+                if(index>=gpu_dy_early_actor_ids_.size())
+                    throw std::logic_error("Early Sc node lacks responding actor");
+                return static_cast<std::uint32_t>(index);
             };
             for(auto& edge:gpu_dy_island_edges_) {
                 edge.node_a=ordinal(edge.node_a);
                 edge.node_b=ordinal(edge.node_b);
             }
-            auto& kinematics=gpu_dy_joint_kinematic_ids_;
-            std::sort(kinematics.begin(),kinematics.end());
-            kinematics.erase(std::unique(kinematics.begin(),kinematics.end()),
-                             kinematics.end());
             // Queue authored actor-local inputs on Sc's early device
             // submission; final Dy admission validates any Sc changes.
             stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_,seconds,false,true);
@@ -5738,8 +5742,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()!=live_dynamic_count_) {
         const auto in_graph=[&](BodyId id) {
-            return std::binary_search(gpu_dy_early_actor_ids_.begin(),
-                                      gpu_dy_early_actor_ids_.end(),id);
+            return gpu_dy_find_source_body_index(id)!=invalid_solver_row;
         };
         const auto append_free=[&](BodyId id) {
             const auto& actor=actors_[id];
@@ -10520,14 +10523,27 @@ std::size_t Scene::gpu_dy_body_index(BodyId id) const {
     return gpu_dy_source_body_order_?gpu_dy_source_body_index(id):
         actors_[id].solver_row_index;
 }
-std::size_t Scene::gpu_dy_source_body_index(BodyId id) const {
-    const bool kinematic=actors_[id].motion==Motion::Kinematic;
+std::size_t Scene::gpu_dy_find_source_body_index(BodyId id) const {
+    if(id>=actors_.size() || id>=gpu_dy_source_ordinals_.size())
+        return invalid_solver_row;
+    const auto motion=actors_[id].motion;
+    if(motion!=Motion::Dynamic && motion!=Motion::Kinematic)
+        return invalid_solver_row;
+    const bool kinematic=motion==Motion::Kinematic;
     const auto& ids=kinematic?gpu_dy_joint_kinematic_ids_:gpu_dy_early_actor_ids_;
-    const auto it=std::lower_bound(ids.begin(),ids.end(),id);
-    if(it==ids.end() || *it!=id)
+    const auto index=gpu_dy_source_ordinals_[id];
+    if(index>=ids.size() || ids[index]!=id)
+        return invalid_solver_row;
+    const auto offset=kinematic?gpu_dy_early_actor_ids_.size():0u;
+    if(offset>=invalid_solver_row || index>=invalid_solver_row-offset)
+        throw std::overflow_error("Device Sc numerical body ordinal overflow");
+    return offset+index;
+}
+std::size_t Scene::gpu_dy_source_body_index(BodyId id) const {
+    const auto index=gpu_dy_find_source_body_index(id);
+    if(index==invalid_solver_row)
         throw std::logic_error("Device Sc numerical body has no source ordinal");
-    return static_cast<std::size_t>(it-ids.begin())+
-        (kinematic?gpu_dy_early_actor_ids_.size():0u);
+    return index;
 }
 void Scene::pack_gpu_dy_contact_descriptor(
         const ContactManifold& m,std::span<const FrictionPatch> source_patches,
@@ -10738,11 +10754,9 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i) {
         const auto id=gpu_dy_free_ids_[i];
         if(early_device_admission) {
-            const auto source=std::lower_bound(gpu_dy_early_actor_ids_.begin(),
-                gpu_dy_early_actor_ids_.end(),id);
-            if(source!=gpu_dy_early_actor_ids_.end() && *source==id) {
-                gpu_dy_free_ordinals_[i]=static_cast<std::size_t>(
-                    source-gpu_dy_early_actor_ids_.begin());
+            const auto source=gpu_dy_find_source_body_index(id);
+            if(source<gpu_dy_early_actor_ids_.size()) {
+                gpu_dy_free_ordinals_[i]=source;
                 continue;
             }
         }
@@ -10967,11 +10981,9 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         const auto end=gpu_dy_integration_inputs_.end();
         for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i) {
             const auto id=gpu_dy_free_ids_[i];
-            const auto node=std::lower_bound(gpu_dy_early_actor_ids_.begin(),
-                gpu_dy_early_actor_ids_.end(),id);
-            if(node!=gpu_dy_early_actor_ids_.end() && *node==id) {
-                gpu_dy_free_ordinals_[i]=static_cast<std::size_t>(
-                    node-gpu_dy_early_actor_ids_.begin());
+            const auto node=gpu_dy_find_source_body_index(id);
+            if(node<gpu_dy_early_actor_ids_.size()) {
+                gpu_dy_free_ordinals_[i]=node;
                 continue;
             }
             const auto found=std::lower_bound(first,end,id,

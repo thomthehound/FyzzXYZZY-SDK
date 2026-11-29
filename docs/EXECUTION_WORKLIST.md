@@ -191,6 +191,10 @@ These are implementation milestones, not hardware-performance acceptance.
   device consumer or collision-only commit. A host witness publication
   does not require a separate device submission.
 
+- [x] Admit unique Sc candidate bodies before canonical sorting. Reuse
+  validated source ordinals for edge remapping, joint preparation and
+  numerical publication without repeating endpoint searches.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
