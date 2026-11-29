@@ -893,9 +893,12 @@ uint sourceDyRetainedTask(uint taskId) {
     const uint taskCapacity=arena.Load(p.integrationBias+24u);
     return p.resultTaskOffset+taskCapacity*4u+taskId*20u;
 }
+// The low 31 bits retain the prior task count for independent color
+// validation. Only the high bit rejects reuse of the shared tile pool.
+static const uint dyScheduleRebuildBit=0x80000000u;
 void sourceDyRejectScheduleReuse(uint scratch) {
     uint unused;
-    arena.InterlockedExchange(scratch+32u,invalidBody,unused);
+    arena.InterlockedOr(scratch+32u,dyScheduleRebuildBit,unused);
 }
 void sourceDyInitializeColorState(uint4 desc,uint bodyState,uint colors,uint i) {
     const bool da=(desc.w&0x100u)!=0u;
@@ -1083,6 +1086,7 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
             const uint header=p.taskBias-arena.Load(scratch+24u);
             uint previousCount;
             arena.InterlockedOr(scratch+32u,0u,previousCount);
+            previousCount&=~dyScheduleRebuildBit;
             if(previousCount==scIslandWork.Load(header+4u) &&
                taskId<previousCount && partitionFirst==first) {
                 const uint record=sourceDyRetainedTask(taskId);

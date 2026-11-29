@@ -253,6 +253,10 @@ These are implementation milestones, not hardware-performance acceptance.
   allocate and upload candidate descriptors only for GPU PCM epochs.
   Mixed epochs retain their full numerical cache journal.
 
+- [x] Separate retained Dy task-color validation from shared tile-pool
+  reuse. A changed task invalidates the shared tile pool without
+  invalidating independent tasks' prior-count proof.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
