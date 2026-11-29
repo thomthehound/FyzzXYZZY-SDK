@@ -321,17 +321,20 @@ void verify_direct_frame_input(Context& context,const char* shader) {
         require(unchanged==grown,"Completed mapped input was not reusable");
         stage.append(stream,addresses,unchanged,bounds,cache,geometry,unchanged,
                      0u,1u,count);
-        stream.submit();
+        const auto reader=stream.submit();
         shapes[0].position[0]=42.f;
-        const auto busy_replacement=input.write(shapes.data(),sizeof(shapes));
-        require(busy_replacement!=unchanged && input.capacity()>=sizeof(shapes),
-                "Mapped input overwrote an outstanding reader");
+        const auto replacement=input.write(shapes.data(),sizeof(shapes));
+        require(input.capacity()>=sizeof(shapes) &&
+                (replacement!=unchanged || context.submission_complete(reader)),
+                "Mapped input reused storage before GPU completion");
+        require(stream.submitted_token_count()==1u,
+                "Mapped input reuse retired its source submission");
         stream.wait_submitted();
         context.download(bounds_buffer,0u,&result,sizeof(result));
         require(std::abs(result.minimum[0]+1.f)<1.0e-5f,
                 "Mapped input replacement changed a submitted snapshot");
         const auto reused=input.write(shapes.data(),sizeof(shapes));
-        require(reused==busy_replacement,
+        require(reused==replacement,
                 "Stable mapped frame input changed its allocation");
         stage.append(stream,addresses,reused,bounds,cache,geometry,reused,
                      0u,count,count);
