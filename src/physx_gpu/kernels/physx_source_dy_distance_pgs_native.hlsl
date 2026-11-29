@@ -1690,8 +1690,8 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
         return false;
     }
     const float invDt=1.0f/dt;
-    float3 linearRows[6],angularA[6],angularB[6],jacA[6],jacB[6];
-    float invResponse[6],projectedError[6];
+    float3 angularA[dyNativeJointRows],angularB[dyNativeJointRows];
+    float projectedError[dyNativeJointRows];
     const float requiredDistance=asfloat(jointSources.Load(source+136u));
     for(uint i=0u;i<count;++i) {
         float3 axis=0.0f,angA=0.0f,angB=0.0f;
@@ -1730,14 +1730,15 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
         float3 ja=mass0>0.0f?sourceDyJointInertia(desc.y,angA):0.0f;
         float3 jb=mass1>0.0f?sourceDyJointInertia(desc.z,angB):0.0f;
         for(uint j=0u;j<i;++j) {
-            const float factor=((mass0+mass1)*sourceDyDot3(axis,linearRows[j])+
-                sourceDyDot3(ja,jacA[j])+sourceDyDot3(jb,jacB[j]))*
-                invResponse[j];
-            axis-=linearRows[j]*factor;
+            const SourceDyJointRow previous=prepared.rows[j];
+            const float factor=((mass0+mass1)*sourceDyDot3(axis,previous.axis)+
+                sourceDyDot3(ja,previous.ja)+sourceDyDot3(jb,previous.jb))*
+                -previous.multiplier;
+            axis-=previous.axis*factor;
             angA-=angularA[j]*factor;
             angB-=angularB[j]*factor;
-            ja-=jacA[j]*factor;
-            jb-=jacB[j]*factor;
+            ja-=previous.ja*factor;
+            jb-=previous.jb*factor;
             // Geometry and its error must share the same source projection.
             error-=projectedError[j]*factor;
         }
@@ -1747,13 +1748,11 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             sourceDyTaskErrorOr(endError,8192u);
             return false;
         }
-        invResponse[i]=1.0f/response;
         projectedError[i]=error;
-        linearRows[i]=axis;angularA[i]=angA;angularB[i]=angB;
-        jacA[i]=ja;jacB[i]=jb;
+        angularA[i]=angA;angularB[i]=angB;
         const float velocity=sourceDyDot3(axis,vA-vB)+
             sourceDyDot3(angA,omegaA)-sourceDyDot3(angB,omegaB);
-        const float multiplier=-invResponse[i];
+        const float multiplier=-(1.0f/response);
         const float constant=multiplier*(error*invDt+velocity);
         const float unbiased=multiplier*velocity;
         if(!all(isfinite(axis)) || !all(isfinite(ja)) ||
@@ -1762,11 +1761,12 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             sourceDyTaskErrorOr(endError,8192u);
             return false;
         }
+        // Projection consumes the same Jacobians and response as PGS.
+        prepared.rows[i].axis=axis;
+        prepared.rows[i].ja=ja;
+        prepared.rows[i].jb=jb;
+        prepared.rows[i].multiplier=multiplier;
         if(retainSingle) {
-            prepared.rows[i].axis=axis;
-            prepared.rows[i].ja=ja;
-            prepared.rows[i].jb=jb;
-            prepared.rows[i].multiplier=multiplier;
             prepared.coefficients[i]=uint2(asuint(constant),asuint(unbiased));
             prepared.impulses[i]=0.0f;
             prepared.local=true;
