@@ -380,7 +380,8 @@ public:
     // Neither API stages a transfer or takes ownership of the buffer.
     // Mapping twice or freeing/retiring a mapped buffer is invalid.
     bool buffer_is_host_visible(BufferId id) const;
-    // Conservative reference check against already observed completion.
+    // Nonblocking reference check. Polls completion only if the cached
+    // completed queue prefix does not already cover the last reference.
     bool buffer_in_use(BufferId id) const;
     void* map_buffer(BufferId id,
                      HostMapAccess access = HostMapAccess::ReadWrite);

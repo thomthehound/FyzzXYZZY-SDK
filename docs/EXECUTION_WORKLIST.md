@@ -237,6 +237,11 @@ These are implementation milestones, not hardware-performance acceptance.
   publication. Query completion only when another page would be allocated;
   retain the original submission and readback ownership until their joins.
 
+- [x] Observe native queue completion when an otherwise busy allocation
+  is considered for reuse. A completed prefix releases retired buffers
+  and permits mapped-input reuse without retiring submission tokens or
+  publishing readbacks. Both backends retain their device dependencies.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
@@ -247,10 +252,10 @@ These are implementation milestones, not hardware-performance acceptance.
   extents. Exclude alignment padding and identify phase-specific reads and
   writes within numerical arenas. Validate bounds before recording work;
   use no additional descriptors or copies solely to communicate hazards.
-- [ ] Extend Vulkan dependency ownership across submissions. Eliminate
-  blanket dependencies where exact producer/consumer ordering suffices.
-  Preserve host visibility, fence retirement, deferred frees, resource
-  reuse and failed-submission behavior.
+- [x] Retain Vulkan byte-range producer and reader scopes across
+  submissions. Commit dependency history only after successful submission;
+  publish written mappable ranges to the host without a device-wide
+  memory barrier. Preserve fence retirement and deferred frees.
 - [ ] Audit transient arena peaks, initialization, scratch reuse and
   placement. Keep persistent histories separate in lifetime from frame
   scratch where useful; avoid unnecessary CPU mirrors, staging, copies,

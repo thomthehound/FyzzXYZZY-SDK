@@ -558,7 +558,13 @@ struct Context::Impl {
         }
     }
 #endif
-    bool submission_complete(SubmissionId id) const {
+    void observe_completion(SubmissionId id) noexcept {
+        if(id<=completed_submission)return;
+        completed_submission=id;
+        release_retired_through(id);
+    }
+
+    bool submission_complete(SubmissionId id) {
         const auto it = submissions.find(id);
         if (it == submissions.end()) {
             throw std::out_of_range("Unknown compute submission ID");
@@ -570,6 +576,7 @@ struct Context::Impl {
         }
         if(status==VK_ERROR_DEVICE_LOST)device_lost=true;
         require(status, "vkGetFenceStatus");
+        observe_completion(id);
         return true;
     }
 
@@ -582,8 +589,7 @@ struct Context::Impl {
             device,1,&fence,VK_TRUE,UINT64_MAX);
         if(result==VK_ERROR_DEVICE_LOST)device_lost=true;
         require(result,"vkWaitForFences");
-        completed_submission=id;
-        release_retired_through(completed_submission);
+        observe_completion(id);
     }
 
     void wait_submission(SubmissionId id) {
@@ -2023,7 +2029,8 @@ bool Context::buffer_is_host_visible(BufferId id) const {
     return impl_->buffer_is_host_visible(id);
 }
 bool Context::buffer_in_use(BufferId id) const {
-    return impl_->get(id).last_reference>impl_->completed_submission;
+    const auto last=impl_->get(id).last_reference;
+    return last>impl_->completed_submission && !impl_->submission_complete(last);
 }
 void* Context::map_buffer(BufferId id, HostMapAccess access) {
     return impl_->map_buffer(id, access);

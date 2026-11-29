@@ -6,9 +6,11 @@
 #include "compute_range_hazards.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -373,6 +375,18 @@ int main() {
         if(first[0]!=sentinel || second[0]!=sentinel)
             throw std::runtime_error(
                 "Queued GPU readbacks published without a host completion");
+        // Completion of a later queue reference releases its earlier
+        // GPU users without retiring either borrowed readback.
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+        while(context.buffer_in_use(gpu)) {
+            if(std::chrono::steady_clock::now()>=deadline)
+                throw std::runtime_error("Completed buffer reference was not observed");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if(!context.submission_complete(first_id) ||
+           !context.submission_complete(second_id) ||
+           first[0]!=sentinel || second[0]!=sentinel)
+            throw std::runtime_error("Completion query retired a borrowed readback");
         context.finish_download_batch(second_id,true);
         for(std::size_t i=0u;i<second.size();++i)
             if(second[i]!=input[20u+i])

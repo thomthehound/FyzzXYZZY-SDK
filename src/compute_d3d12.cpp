@@ -615,6 +615,17 @@ struct Context::Impl {
         observe_completion(observed);
     }
 
+    bool poll_completion(std::uint64_t value) {
+        if(value<=completed_fence)return true;
+        const auto completed=fence->GetCompletedValue();
+        if(completed==std::numeric_limits<std::uint64_t>::max())
+            throw std::runtime_error("D3D12 device removed during completion query");
+        if(first_unsignaled_fence && value>=first_unsignaled_fence)
+            throw std::runtime_error("D3D12 submission has no completion fence");
+        observe_completion(completed);
+        return completed>=value;
+    }
+
     void observe_completion(std::uint64_t value) noexcept {
         if(value<=completed_fence)return;
         completed_fence=value;
@@ -1789,7 +1800,7 @@ bool Context::buffer_is_host_visible(BufferId id) const {
     return impl_->get_buffer(id).host_visible;
 }
 bool Context::buffer_in_use(BufferId id) const {
-    return impl_->get_buffer(id).last_reference_fence>impl_->completed_fence;
+    return !impl_->poll_completion(impl_->get_buffer(id).last_reference_fence);
 }
 void* Context::map_buffer(BufferId id, HostMapAccess access) {
     return impl_->map_buffer(id, access);
@@ -1870,14 +1881,7 @@ bool Context::submission_complete(SubmissionId id) const {
     auto it = impl_->submissions.find(id);
     if (it == impl_->submissions.end())
         throw std::invalid_argument("Unknown D3D12 submission");
-    const auto completed=impl_->fence->GetCompletedValue();
-    if(completed==std::numeric_limits<std::uint64_t>::max())
-        throw std::runtime_error("D3D12 device removed during completion query");
-    if(impl_->first_unsignaled_fence &&
-       it->second.fence_value>=impl_->first_unsignaled_fence)
-        throw std::runtime_error("D3D12 submission has no completion fence");
-    impl_->observe_completion(completed);
-    return completed>=it->second.fence_value;
+    return impl_->poll_completion(it->second.fence_value);
 }
 void Context::wait_submission(SubmissionId id) { impl_->wait_submission(id); }
 void Context::wait_submissions(std::span<const SubmissionId> ordered) {

@@ -470,8 +470,7 @@ private:
                page.capacity-capacity<=capacity &&
                (!candidate || page.ticket<candidate->ticket))
                 candidate=&page;
-        if(candidate && (!context_.buffer_in_use(candidate->buffer) ||
-                         context_.submission_complete(candidate->ticket))) {
+        if(candidate && !context_.buffer_in_use(candidate->buffer)) {
             const auto completed=candidate->ticket;
             reclaim_upload_pages(completed);
             return *candidate;
