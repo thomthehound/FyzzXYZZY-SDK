@@ -60,7 +60,7 @@ void verify(const char* source_shader,const char* consumer_shader) {
         const auto work_buffer=context.create_buffer(
             layout.bytes,MemoryPlacement::DeviceLocal);
         const auto indirect_buffer=context.create_buffer(
-            sizeof(DispatchSize),MemoryPlacement::DeviceLocal);
+            sizeof(SourceScDeviceIslandDispatch),MemoryPlacement::DeviceLocal);
         const auto result_buffer=context.create_buffer(
             result_bytes,MemoryPlacement::DeviceLocal);
         const auto node_address=addresses.register_slice(
@@ -68,7 +68,7 @@ void verify(const char* source_shader,const char* consumer_shader) {
         const auto work_address=addresses.register_slice(
             work_buffer,0u,layout.bytes);
         const auto indirect_address=addresses.register_slice(
-            indirect_buffer,0u,sizeof(DispatchSize));
+            indirect_buffer,0u,sizeof(SourceScDeviceIslandDispatch));
 
         std::vector<std::uint32_t> nodes(node_count);
         for(std::uint32_t i=0u;i<node_count;++i)
@@ -98,6 +98,14 @@ void verify(const char* source_shader,const char* consumer_shader) {
 
         SourceScDeviceIslandHeader header{};
         context.download(work_buffer,0u,&header,sizeof(header));
+        SourceScDeviceIslandDispatch launches{};
+        context.download(indirect_buffer,0u,&launches,sizeof(launches));
+        require(launches.cooperative.x==header.dispatch_x &&
+                launches.cooperative.y==header.dispatch_y &&
+                launches.cooperative.z==header.dispatch_z &&
+                launches.packed.x==0u && launches.packed.y==1u &&
+                launches.packed.z==1u,
+                "Device Sc published an invalid cooperative launch record");
         context.download(result_buffer,0u,output.data(),result_bytes);
         const auto limits=source_sc_indirect_group_limits(context.device_info());
         require(header.errors==0u &&
