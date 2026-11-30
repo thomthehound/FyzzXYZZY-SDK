@@ -20,7 +20,7 @@ template<class T> CudaDeviceAddressMap::Address addr(T* value) {
     return static_cast<CudaDeviceAddressMap::Address>(
         reinterpret_cast<std::uintptr_t>(value));
 }
-constexpr std::uint32_t kRadixBlocks=32u, kSortAxes=3u, kRadixThreads=1024u;
+constexpr std::uint32_t kRadixBlocks=32u, kSortAxes=3u, kRadixThreads=256u;
 constexpr std::uint32_t kRankBlocks=64u, kRankThreads=256u;
 constexpr std::size_t kCountWords=16u*kRadixBlocks;
 struct alignas(16) RankParams {
@@ -73,7 +73,7 @@ SourceSapRadixNativeStage::SourceSapRadixNativeStage(
        gpu.max_workgroup_count[0]<kRankBlocks ||
        gpu.max_workgroup_count[1]<kSortAxes ||
        !gpu.max_storage_buffer_range)
-        throw std::runtime_error("Original source SAP radix 32x3x1024/64x256 GPU launch unsupported");
+        throw std::runtime_error("Source SAP radix 32x3x256/64x256 GPU launch unsupported");
     using_wave_count_=!force_portable && !count_wave.bytes.empty() &&
         gpu.supports_wave_arithmetic && gpu.subgroup_size>=4u &&
         kRadixThreads%gpu.subgroup_size==0u;

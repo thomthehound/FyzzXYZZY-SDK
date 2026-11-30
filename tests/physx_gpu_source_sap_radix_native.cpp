@@ -41,10 +41,8 @@ void require(bool condition,const char* message) {
     if(!condition)throw std::runtime_error(message);
 }
 void run(Context& context,const SourceSapRadixNativeStage& stage,
-         bool wr,bool shared) {
-    // WR: 3 previous boxes -> 6 live endpoints, padded to 8.
-    // WOR: 2 previous + 1 created -> 6 live endpoints, padded to 8.
-    constexpr std::uint32_t boxes=3u,keys=8u;
+         bool wr,bool shared,std::uint32_t boxes=3u) {
+    const std::uint32_t live=boxes*2u,keys=(live+3u)&~3u;
     constexpr std::uint32_t perAxis=7u;
     constexpr std::uint32_t hist=512u;
     // [projection, rank, tempProjection, tempRank, radixCounts,
@@ -59,7 +57,7 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
         auto& rank=initial[base+1u];
         auto& old=initial[base+5u];
         auto& current=initial[base+6u];
-        for(std::uint32_t i=0u;i<6u;++i) {
+        for(std::uint32_t i=0u;i<live;++i) {
             // Deliberate equal projections to verify stable ordering.
             projection[i]=100u+16u*((7u*i+3u*axis)%4u);
             rank[i]=0xf0000000u;
@@ -68,10 +66,11 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
             expected[axis].push_back({
                 projection[i],wr?i:current[i]});
         }
-        projection[6u]=projection[7u]=0xffffffffu;
-        expected[axis].push_back({0xffffffffu,wr?6u:0x3fffffffu});
-        expected[axis].push_back({0xffffffffu,wr?7u:0x3fffffffu});
-        if(!wr)current[6u]=current[7u]=0x3fffffffu;
+        for(std::uint32_t i=live;i<keys;++i) {
+            projection[i]=0xffffffffu;
+            expected[axis].push_back({0xffffffffu,wr?i:0x3fffffffu});
+            if(!wr)current[i]=0x3fffffffu;
+        }
         std::stable_sort(expected[axis].begin(),expected[axis].end(),
             [](const auto& a,const auto& b){return a.first<b.first;});
     }
@@ -137,12 +136,12 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
     bool rejected=false;
     try {
         if(wr)stage.append_wr(commands,source,bad,map,boxes);
-        else stage.append_wor(commands,bad,map,2u,1u);
+        else stage.append_wor(commands,bad,map,boxes-1u,1u);
     }catch(const std::exception&){rejected=true;}
     require(rejected && commands.empty(),
             "Invalid late original radix descriptor partially appended GPU work");
     if(wr)stage.append_wr(commands,source,radix,map,boxes);
-    else stage.append_wor(commands,radix,map,2u,1u);
+    else stage.append_wor(commands,radix,map,boxes-1u,1u);
     require(commands.size()==(wr?18u:16u),
             "Source sort did not enqueue all eight count/scatter passes");
     const auto& sorted=std::get<DispatchCommand>(commands[wr?1u:0u]);
@@ -162,16 +161,21 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
         const auto base=axis*perAxis;
         const auto projections=read(base);
         const auto ranks=read(base+(wr?1u:6u));
-        // The last source radix pass (bits 28..31) leaves six normal
-        // keys in digit 0 and two padded sentinels in digit 15.
-        // All 31 empty partitions MUST publish zero histogram bins,
-        // even though their GPU workgroups skip shared-memory reduction.
+        // The last pass sees ordinary keys before padded sentinels.
         const auto histogram=read(base+4u);
+        constexpr std::uint32_t tile_keys=256u*4u,partitions=32u;
+        const auto partition_keys=
+            ((keys+tile_keys*partitions-1u)/(tile_keys*partitions))*tile_keys;
         for(std::uint32_t digit=0u;digit<16u;++digit)
-            for(std::uint32_t block=0u;block<32u;++block)
-                require(histogram[digit*32u+block]==
-                    (block==0u?(digit==0u?6u:(digit==15u?2u:0u)):0u),
-                    "Original source radix emitted a nonzero empty partition or incorrect histogram");
+            for(std::uint32_t block=0u;block<partitions;++block) {
+                const auto first=std::min(block*partition_keys,keys);
+                const auto last=std::min(first+partition_keys,keys);
+                const auto ordinary=std::min(last,live)-std::min(first,live);
+                const auto count=digit==0u?ordinary:
+                    (digit==15u?last-first-ordinary:0u);
+                require(histogram[digit*partitions+block]==count,
+                    "Source radix partition histogram differs from stable input");
+            }
         for(std::uint32_t i=0u;i<keys;++i) {
             require(projections[i]==expected[axis][i].first,
                     "Source radix stable projection order differs from PhysX");
@@ -182,7 +186,7 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
                 "Source WR radix mutated previous-frame handle history");
         if(wr) {
             const auto curr=read(base+6u);
-            for(std::uint32_t i=0u;i<6u;++i) {
+            for(std::uint32_t i=0u;i<live;++i) {
                 const auto rank=expected[axis][i].second;
                 require(curr[i]==initial[base+5u][rank],
                         "Source WR handle gather used wrong previous rank");
@@ -409,9 +413,10 @@ int main(int argc,char** argv) {
             shader(argv[3]),shader(argv[4]),shader(argv[5]),true,shader(argv[6]));
         run(context,stage,true,false);
         run(context,portable,false,true);
+        run(context,stage,true,true,16385u);
         std::cout<<"Source WR/WOR stable radix, ranks and original handles PASS\n";
         if(benchmark || benchmark_alternating) {
-            for(const auto boxes:{256u,4096u,10000u}) {
+            for(const auto boxes:{256u,4096u,10000u,100000u}) {
                 profile_wr_radix(context,stage,boxes,
                     benchmark_alternating?&portable:nullptr);
                 profile_wr_radix(context,portable,boxes,

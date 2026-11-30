@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 thomthehound
 // SPDX-License-Identifier: Apache-2.0
 // PxgCudaBroadPhaseSap::runRadixSort / RS_CALCULATERANKS_MULTIBLOCK_COUNT.
-// Wave-optimized stable 4-bit LSD radix, source 32x3x1024 work distribution. Original
+// Wave-optimized stable 4-bit LSD radix, source 32x3x256 work distribution. Original
 // key/payload ping-pong pointers; histograms stay in the source allocation.
 #ifdef __spirv__
 [[vk::binding(0,0)]]
@@ -100,11 +100,11 @@ void store_rank(uint axis,uint byteOffset,uint value) {if(axis==0u)outRankX.Stor
 groupshared uint bucketBase[16];
 groupshared uint carriedCount[16];
 groupshared uint claimedWaves;
-groupshared uint waveCounts[256];
-groupshared uint waveBases[256];
+groupshared uint waveCounts[64];
+groupshared uint waveBases[64];
 groupshared uint chunkPackedTotal;
 
-[numthreads(1024, 1, 1)]
+[numthreads(256, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint block = group.x;
     const uint axis = group.y;
@@ -115,9 +115,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint radixCounts=axis==0u?p.cx:(axis==1u?p.cy:p.cz);
 
     const uint numVectors = (p.numKeys + 3u) / 4u;
-    const uint requiredBlocks = (numVectors + 1023u) / 1024u;
+    const uint requiredBlocks = (numVectors + 255u) / 256u;
     const uint iterationsPerBlock = (requiredBlocks + 31u) / 32u;
-    if (iterationsPerBlock * block * 1024u >= numVectors) return;
+    if (iterationsPerBlock * block * 256u >= numVectors) return;
 
     if (thread.x < 16u) {
         uint start = 0u;
@@ -137,12 +137,12 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     uint waveId = 0u;
     if (WaveIsFirstLane()) InterlockedAdd(claimedWaves, 1u, waveId);
     waveId = WaveReadLaneFirst(waveId);
-    const uint waveCount = 1024u / laneCount;
+    const uint waveCount = 256u / laneCount;
     const uint logicalThread = waveId * laneCount + laneIndex;
 
     for (uint iter = 0u; iter < iterationsPerBlock; ++iter) {
         const uint vectorIndex =
-            iterationsPerBlock * block * 1024u + iter * 1024u + logicalThread;
+            iterationsPerBlock * block * 256u + iter * 256u + logicalThread;
         const bool hasVector = vectorIndex < numVectors;
         uint4 keys = uint4(0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
         uint4 ranks = uint4(0u, 0u, 0u, 0u);

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 thomthehound
 // SPDX-License-Identifier: Apache-2.0
 // Source RS_MULTIBLOCK_COUNT native wave path.
-// Original 32x3x1024 source slices; reduce per-lane counts within each
+// Original 32x3x256 source slices; reduce per-lane counts within each
 // hardware wave before one LDS atomic per digit/wave. No fixed wave32
 // assumption, packed-half overflow, or GPU vendor special case.
 #ifdef __spirv__
@@ -48,16 +48,16 @@ void store_total(uint axis,uint offset,uint value) {
     else if(axis==1u)countsY.Store(offset,value);
     else countsZ.Store(offset,value);
 }
-[numthreads(1024,1,1)]
+[numthreads(256,1,1)]
 void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
     const uint block=group.x, axis=group.y;
     const uint input=axis==0u?p.kx:(axis==1u?p.ky:p.kz);
     const uint output=axis==0u?p.hx:(axis==1u?p.hy:p.hz);
     const uint vectors=(p.numKeys+3u)/4u;
-    const uint required=(vectors+1023u)/1024u;
+    const uint required=(vectors+255u)/256u;
     const uint iterations=(required+31u)/32u;
-    const uint first=min(iterations*block*1024u,vectors);
-    const uint last=min(first+iterations*1024u,vectors);
+    const uint first=min(iterations*block*256u,vectors);
+    const uint last=min(first+iterations*256u,vectors);
     // Empty source partitions still write all sixteen histogram bins.
     // Avoid wave reductions and LDS barriers for those GPU workgroups.
     if(first==last) {
@@ -69,7 +69,7 @@ void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
     GroupMemoryBarrierWithGroupSync();
     uint bins[16];
     [unroll]for(uint d=0u;d<16u;++d)bins[d]=0u;
-    for(uint v=first+thread.x;v<last;v+=1024u) {
+    for(uint v=first+thread.x;v<last;v+=256u) {
         [unroll]for(uint lane=0u;lane<4u;++lane) {
             const uint index=v*4u+lane;
             const uint value=index<p.numKeys?
