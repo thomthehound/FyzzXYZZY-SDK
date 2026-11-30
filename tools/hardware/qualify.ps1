@@ -130,6 +130,18 @@ function Get-BackendConfig([string]$Api, [string]$Build) {
     } else {
         'fyzzxyzzy_source_sc_gpu_pcm_scene_d3d12'
     }
+    if (-not $ValidateArtifactsOnly) {
+        $sourceEntry = [regex]::Match($cacheText, '(?m)^CMAKE_HOME_DIRECTORY:INTERNAL=([^\r\n]+)')
+        if (-not $sourceEntry.Success -or
+            (Resolve-Path -LiteralPath $sourceEntry.Groups[1].Value).Path -ne $repo) {
+            throw "The $Api build does not belong to this repository: $buildPath"
+        }
+        Write-Host "Building $Api qualification artifacts: $buildPath"
+        & cmake --build $buildPath --config Release --target $exeName --parallel 8 | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            throw "$Api qualification build failed ($LASTEXITCODE)."
+        }
+    }
     $kernels = Join-Path $buildPath 'kernels'
     $shaderArguments = @(
         (Join-Path $kernels "fyzzxyzzy_native_sap_$manifestType.manifest"),
@@ -143,7 +155,7 @@ function Get-BackendConfig([string]$Api, [string]$Build) {
             throw "Missing compiled shader artifact: $file"
         }
     }
-    foreach ($manifest in @($shaderArguments[0], $shaderArguments[1], $aggregate)) {
+    foreach ($manifest in @($shaderArguments) + @($aggregate)) {
         foreach ($line in (Get-Content -LiteralPath $manifest | Select-Object -Skip 1)) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             $fields = $line -split '\s+'
