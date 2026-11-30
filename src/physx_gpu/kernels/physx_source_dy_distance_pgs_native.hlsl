@@ -1915,17 +1915,11 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
     }
 }
 
-void prepareConstraint(uint4 desc,uint lane,uint lanes,uint endError,
-                       bool retainSingle,out SourceDyPreparedJoint prepared,
-                       out SourceDyPreparedNormal normal,
-                       out SourceDyPreparedFriction friction) {
-    prepared=(SourceDyPreparedJoint)0;
+void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
+                              bool retainSingle,out SourceDyPreparedNormal normal,
+                              out SourceDyPreparedFriction friction) {
     normal=(SourceDyPreparedNormal)0;
     friction=(SourceDyPreparedFriction)0;
-    if(desc.w!=0u) {
-        prepareJointRows(desc,lane,lanes,endError,retainSingle,prepared);
-        return;
-    }
     if(desc.x>=p.manifoldCount) {
         sourceDyTaskErrorOr(endError,4096u);
         return;
@@ -1988,6 +1982,19 @@ void prepareConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     }
     if(covered!=manager.w)
         sourceDyTaskErrorOr(endError,4096u);
+}
+
+void prepareConstraint(uint4 desc,uint lane,uint lanes,uint endError,
+                       bool retainSingle,out SourceDyPreparedJoint prepared,
+                       out SourceDyPreparedNormal normal,
+                       out SourceDyPreparedFriction friction) {
+    prepared=(SourceDyPreparedJoint)0;
+    if(desc.w!=0u) {
+        normal=(SourceDyPreparedNormal)0;
+        friction=(SourceDyPreparedFriction)0;
+        prepareJointRows(desc,lane,lanes,endError,retainSingle,prepared);
+    }else
+        prepareContactConstraint(desc,lane,lanes,endError,retainSingle,normal,friction);
 }
 
 void prepareConstraints(uint begin,uint end,uint lane,uint endError) {
@@ -2472,25 +2479,34 @@ void publishTaskError(uint task,uint error) {
         arena.Store(p.writebackBias+p.resultTaskOffset+task*4u,error);
 }
 
-// Each lane owns one independent constraint and up to two integrated bodies.
-// The descriptor owns its responding endpoints for this iteration range.
-void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
-                            bool integrateOwned,uint errorAddress,
-                            SourceDyPreparedJoint prepared,
-                            SourceDyPreparedNormal preparedNormal,
-                            SourceDyPreparedFriction preparedFriction,bool ownedMotion,
-                            out SourceDySolverPair state,out SourceDySolverPair biasedState) {
-    SourceDyContactSpan span=(SourceDyContactSpan)0;
+// The numerical owner retains its biased-phase snapshot and responding deltas.
+void sourceDyAdvanceExclusiveIteration(uint4 desc,uint2 iters,uint iteration,
+                                       bool integrateOwned,bool ownedMotion,
+                                       inout SourceDySolverPair state,
+                                       inout SourceDySolverPair biasedState) {
+    if(iteration+1u==iters.x) {
+        if(integrateOwned)biasedState=state;
+        else if(ownedMotion)sourceDyStoreMotionPair(desc,state);
+    }
+    if(desc.y==desc.z && desc.y!=invalidBody) {
+        if(state.mb>0.0f) {
+            state.va=state.vb;
+            state.aa=state.ab;
+        }else if(state.ma>0.0f) {
+            state.vb=state.va;
+            state.ab=state.aa;
+        }
+    }
+}
+
+void sourceDySolveExclusiveJoint(uint4 desc,uint2 iters,uint2 iterations,
+                                bool integrateOwned,uint errorAddress,
+                                SourceDyPreparedJoint prepared,bool ownedMotion,
+                                out SourceDySolverPair state,out SourceDySolverPair biasedState) {
     state=(SourceDySolverPair)0;
     biasedState=(SourceDySolverPair)0;
-    const bool joint=desc.w!=0u;
-    if((!joint && !sourceDyLoadContactSpan(desc,errorAddress,span)) ||
-       !sourceDyLoadSolverPair(desc,errorAddress,joint || span.manager.y!=0u,
-                              state)) {
-        return;
-    }
-    // Native exclusive joints own their complete bounded row block.
-    const bool localJoint=joint && (desc.w==1u || prepared.local);
+    if(!sourceDyLoadSolverPair(desc,errorAddress,true,state))return;
+    const bool localJoint=desc.w==1u || prepared.local;
     const uint jointOffset=state.jointAddress;
     if(localJoint && !prepared.local) {
         if(jointOffset==invalidBody) {
@@ -2501,9 +2517,42 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
         prepared.coefficients[0]=arena.Load2(jointOffset+48u);
         prepared.impulses[0]=loadScalar(jointOffset+60u);
     }
+    const uint localCount=!localJoint && desc.w<=dyLocalImpulseCapacity?desc.w:0u;
+    float4 impulses=sourceDyLoadImpulses(jointOffset+60u,64u,localCount);
+    const uint total=iters.x+max(iters.y,1u);
+    for(uint iteration=iterations.x;iteration<iterations.y;++iteration) {
+        if(!solveJointRows(desc,errorAddress,iteration<iters.x,state,
+                           localCount,impulses,localJoint,prepared))return;
+        sourceDyAdvanceExclusiveIteration(desc,iters,iteration,integrateOwned,
+            ownedMotion,state,biasedState);
+    }
+    if(iterations.y<total) {
+        if(localJoint) {
+            if(jointOffset==invalidBody) {
+                sourceDyTaskErrorOr(errorAddress,1u);
+                return;
+            }
+            for(uint row=0u;row<desc.w;++row)
+                arena.Store(jointOffset+row*64u+60u,asuint(prepared.impulses[row]));
+        }
+        sourceDyFlushImpulses(jointOffset+60u,64u,localCount,impulses);
+    }
+    if(!integrateOwned)sourceDyStoreSolverPair(desc,state,false);
+}
+
+void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
+                                  bool integrateOwned,uint errorAddress,
+                                  SourceDyPreparedNormal preparedNormal,
+                                  SourceDyPreparedFriction preparedFriction,bool ownedMotion,
+                                  out SourceDySolverPair state,out SourceDySolverPair biasedState) {
+    SourceDyContactSpan span;
+    state=(SourceDySolverPair)0;
+    biasedState=(SourceDySolverPair)0;
+    if(!sourceDyLoadContactSpan(desc,errorAddress,span) ||
+       !sourceDyLoadSolverPair(desc,errorAddress,span.manager.y!=0u,state))return;
     // The normal impulse is private to an exclusive one-point manifold.
     // Friction still consumes the current iteration's normal force.
-    const bool localNormal=!joint && span.manager.y==1u &&
+    const bool localNormal= span.manager.y==1u &&
         span.manager.w==1u && span.singlePatch.y==1u;
     SourceDyNormalRow normal=(SourceDyNormalRow)0;
     uint normalAddress=0u;
@@ -2530,11 +2579,7 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
         else normal=sourceDyLoadNormalRow(normalAddress,span,pointIndex);
     }
     uint localCount=0u,impulseBase=0u,impulseStride=0u;
-    if(joint && !localJoint && desc.w<=dyLocalImpulseCapacity) {
-        localCount=desc.w;
-        impulseBase=jointOffset+60u;
-        impulseStride=64u;
-    }else if(!joint && span.manager.y==1u) {
+    if(span.manager.y==1u) {
         const uint4 patch=span.singlePatch;
         uint physical;
         if(!sourceDyFrictionStorage(patch,physical)) {
@@ -2563,45 +2608,45 @@ void sourceDySolveExclusive(uint4 desc,uint2 iters,uint2 iterations,
         const bool biased=iteration<iters.x;
         const bool friction=!biased || iters.x-iteration<=3u;
         const bool finalPass=iteration+1u==total;
-        bool solved;
-        if(joint)
-            solved=solveJointRows(desc,errorAddress,biased,state,
-                                  localCount,impulses,localJoint,prepared);
-        else
-            solved=solveContactRows(desc,span,errorAddress,biased,friction,
-                                    finalPass,state,localNormal,normal,
-                                    localCount,impulses,preparedFriction);
-        if(!solved)return;
-        if(iteration+1u==iters.x) {
-            // Position integration consumes the biased-phase snapshot,
-            // without publishing the live velocity deltas.
-            if(integrateOwned)biasedState=state;
-            else if(ownedMotion)sourceDyStoreMotionPair(desc,state);
-        }
-        if(desc.y==desc.z && desc.y!=invalidBody) {
-            if(state.mb>0.0f) {
-                state.va=state.vb;
-                state.aa=state.ab;
-            } else if(state.ma>0.0f) {
-                state.vb=state.va;
-                state.ab=state.aa;
-            }
-        }
+        if(!solveContactRows(desc,span,errorAddress,biased,friction,
+                             finalPass,state,localNormal,normal,
+                             localCount,impulses,preparedFriction))return;
+        sourceDyAdvanceExclusiveIteration(desc,iters,iteration,integrateOwned,
+            ownedMotion,state,biasedState);
     }
     if(iterations.y<total) {
-        if(localJoint) {
-            if(jointOffset==invalidBody) {
-                sourceDyTaskErrorOr(errorAddress,1u);
-                return;
-            }
-            for(uint row=0u;row<desc.w;++row)
-                arena.Store(jointOffset+row*64u+60u,asuint(prepared.impulses[row]));
-        }
         if(localNormal)
             arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normal.impulse));
         sourceDyFlushImpulses(impulseBase,impulseStride,localCount,impulses);
     }
     if(!integrateOwned)sourceDyStoreSolverPair(desc,state,false);
+}
+
+// Compact numerical tasks retain only the rows of their constraint kind.
+void sourceDySolveOwnedConstraint(uint4 desc,uint2 iters,uint2 iterations,
+                                  bool integrateOwned,uint errorAddress,
+                                  bool prepareRows,bool ownedMotion,
+                                  out SourceDySolverPair state,out SourceDySolverPair biasedState) {
+    state=(SourceDySolverPair)0;
+    biasedState=(SourceDySolverPair)0;
+    if(sourceDyTaskLoad(errorAddress)!=0u)return;
+    [branch]
+    if(desc.w!=0u) {
+        SourceDyPreparedJoint prepared=(SourceDyPreparedJoint)0;
+        if(prepareRows)
+            prepareJointRows(desc,0u,1u,errorAddress,true,prepared);
+        if(sourceDyTaskLoad(errorAddress)!=0u)return;
+        sourceDySolveExclusiveJoint(desc,iters,iterations,integrateOwned,errorAddress,
+                                    prepared,ownedMotion,state,biasedState);
+    }else {
+        SourceDyPreparedNormal normal=(SourceDyPreparedNormal)0;
+        SourceDyPreparedFriction friction=(SourceDyPreparedFriction)0;
+        if(prepareRows)
+            prepareContactConstraint(desc,0u,1u,errorAddress,true,normal,friction);
+        if(sourceDyTaskLoad(errorAddress)!=0u)return;
+        sourceDySolveExclusiveContact(desc,iters,iterations,integrateOwned,errorAddress,
+                                      normal,friction,ownedMotion,state,biasedState);
+    }
 }
 
 // The packed task owns its integration ordinals. Responding endpoints
@@ -2706,19 +2751,10 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         for(uint body=0u;body<bodies.y-bodies.x;++body)
             sourceDyPrepareSolverBody(ordinals[body],invalidBody);
     }
-    SourceDyPreparedJoint prepared;
-    SourceDyPreparedNormal normal;
-    SourceDyPreparedFriction friction;
-    prepareConstraint(desc,0u,1u,errorAddress,true,prepared,normal,friction);
-    if(sourceDyTaskLoad(errorAddress)!=0u) {
-        publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
-        return;
-    }
-
     const uint total=iters.x+max(iters.y,1u);
     SourceDySolverPair state,biasedState;
-    sourceDySolveExclusive(desc,iters,uint2(0u,total),true,errorAddress,
-                           prepared,normal,friction,false,state,biasedState);
+    sourceDySolveOwnedConstraint(desc,iters,uint2(0u,total),true,errorAddress,
+                                 true,false,state,biasedState);
     if(sourceDyTaskLoad(errorAddress)!=0u) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
@@ -3472,17 +3508,11 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     pass==0u?uint2(0u,iters.x):uint2(iters.x,total);
                 for(uint i=descriptors.x+lane.x;i<descriptors.y;i+=128u) {
                     const uint4 desc=sourceDyNumericalDescriptor(i);
-                    SourceDyPreparedJoint prepared=(SourceDyPreparedJoint)0;
-                    SourceDyPreparedNormal normal=(SourceDyPreparedNormal)0;
-                    SourceDyPreparedFriction friction=(SourceDyPreparedFriction)0;
-                    if(exclusivePrepare)
-                        prepareConstraint(desc,0u,1u,endError,true,
-                                          prepared,normal,friction);
                     if(sourceDyTaskLoad(endError)!=0u)break;
                     SourceDySolverPair unusedState,unusedBiasedState;
-                    sourceDySolveExclusive(desc,iters,iterations,
-                        false,endError,prepared,normal,friction,
-                        initializedMotion,unusedState,unusedBiasedState);
+                    sourceDySolveOwnedConstraint(desc,iters,iterations,
+                        false,endError,exclusivePrepare,initializedMotion,
+                        unusedState,unusedBiasedState);
                 }
                 if(!initializedMotion && pass==0u) {
                     AllMemoryBarrierWithGroupSync();
