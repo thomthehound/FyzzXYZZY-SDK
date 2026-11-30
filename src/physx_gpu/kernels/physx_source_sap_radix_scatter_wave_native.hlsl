@@ -94,7 +94,7 @@ ConstantBuffer<Params> p:register(b0,space0);
 
 uint load_key(uint axis,uint byteOffset) {if(axis==0u)return inKeyX.Load(byteOffset);if(axis==1u)return inKeyY.Load(byteOffset);return inKeyZ.Load(byteOffset);}
 uint load_rank(uint axis,uint byteOffset) {if(axis==0u)return inRankX.Load(byteOffset);if(axis==1u)return inRankY.Load(byteOffset);return inRankZ.Load(byteOffset);}
-uint load_count(uint axis,uint byteOffset) {if(axis==0u)return countX.Load(byteOffset);if(axis==1u)return countY.Load(byteOffset);return countZ.Load(byteOffset);}
+uint2 load_count_pair(uint axis,uint byteOffset) {if(axis==0u)return countX.Load2(byteOffset);if(axis==1u)return countY.Load2(byteOffset);return countZ.Load2(byteOffset);}
 void store_key(uint axis,uint byteOffset,uint value) {if(axis==0u)outKeyX.Store(byteOffset,value);else if(axis==1u)outKeyY.Store(byteOffset,value);else outKeyZ.Store(byteOffset,value);}
 void store_rank(uint axis,uint byteOffset,uint value) {if(axis==0u)outRankX.Store(byteOffset,value);else if(axis==1u)outRankY.Store(byteOffset,value);else outRankZ.Store(byteOffset,value);}
 groupshared uint bucketBase[16];
@@ -118,15 +118,6 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     const uint iterationsPerBlock = (requiredBlocks + 31u) / 32u;
     if (iterationsPerBlock * block * 256u >= numVectors) return;
 
-    if (thread.x < 16u) {
-        uint start = 0u;
-        for (uint digit = 0u; digit < thread.x; ++digit)
-            for (uint b = 0u; b < 32u; ++b)
-                start += load_count(axis,radixCounts + (digit * 32u + b) * 4u);
-        for (uint b = 0u; b < block; ++b)
-            start += load_count(axis,radixCounts + (thread.x * 32u + b) * 4u);
-        bucketBase[thread.x] = start;
-    }
     if (thread.x == 0u) claimedWaves = 0u;
     GroupMemoryBarrierWithGroupSync();
 
@@ -137,6 +128,28 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     waveId = WaveReadLaneFirst(waveId);
     const uint waveCount = 256u / laneCount;
     const uint logicalThread = waveId * laneCount + laneIndex;
+
+    // Scan the digit-major histogram once per group. Each digit's
+    // selected lane supplies the prefix immediately before this partition.
+    const uint2 counts = load_count_pair(axis,radixCounts + logicalThread * 8u);
+    const uint pairTotal = counts.x + counts.y;
+    const uint pairPrefix = WavePrefixSum(pairTotal);
+    const uint histogramWaveTotal = WaveActiveSum(pairTotal);
+    if (WaveIsFirstLane()) wavePrefixes[waveId] = histogramWaveTotal;
+    const uint partitionPair = block >> 1u;
+    if ((logicalThread & 15u) == partitionPair)
+        bucketBase[logicalThread >> 4u] = pairPrefix +
+            ((block & 1u) != 0u ? counts.x : 0u);
+    GroupMemoryBarrierWithGroupSync();
+
+    if (thread.x < 16u) {
+        const uint selectedWave = (thread.x * 16u + partitionPair) / laneCount;
+        uint base = bucketBase[thread.x];
+        for (uint wave = 0u; wave < selectedWave; ++wave)
+            base += wavePrefixes[wave];
+        bucketBase[thread.x] = base;
+    }
+    GroupMemoryBarrierWithGroupSync();
 
     for (uint iter = 0u; iter < iterationsPerBlock; ++iter) {
         const uint vectorIndex =
