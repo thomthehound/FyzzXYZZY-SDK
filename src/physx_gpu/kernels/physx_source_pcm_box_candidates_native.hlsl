@@ -573,7 +573,8 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
         regenerated=1u;
         float3x3 A=quaternionBasis(qa);
         float3x3 B=quaternionBasis(qb);
-        float3 delta=pb-pa;
+        precise float3 delta=pb-pa;
+        const float3 pairA=0.f,pairB=delta;
         float3 s[6]={A[0],A[1],A[2],B[0],B[1],B[2]};
         float3x3 incident;
         float overlapFaces[6],sign[6];
@@ -622,9 +623,10 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             bool nonpositive=sign[feature]<=0.f;
             float3x3 face=flipped?B:A;
             float3 referenceHalf=flipped?eb:ea;
-            float3 facePosition=flipped?pb:pa;
+            // Clip in the pair frame before storing shape-local witnesses.
+            float3 facePosition=flipped?pairB:pairA;
             incident=flipped?A:B;
-            float3 incidentPosition=flipped?pa:pb;
+            float3 incidentPosition=flipped?pairA:pairB;
             float3 incidentHalf=flipped?ea:eb;
             Frame f;
             float3 normal;
@@ -693,10 +695,10 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             if(status==0u && count!=0u) {
                 const float3 normalB=local(B,float3(0.f,0.f,0.f),normal);
                 if(count>4u)
-                    selection=selectBatch(lane.x,count,f,B,pb,normalB,flipped);
+                    selection=selectBatch(lane.x,count,f,B,pairB,normalB,flipped);
                 for(uint j=0u;j<min(count,4u);++j)
                     storeSelectedContact(edgeBase,j,clipPoint(lane.x,selection[j]),
-                                         f,A,pa,B,pb,normalB,flipped);
+                                         f,A,pairA,B,pairB,normalB,flipped);
             }
         }
         // Box clipping owns SAT contacts. A clip without witnesses

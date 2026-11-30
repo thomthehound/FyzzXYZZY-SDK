@@ -98,7 +98,7 @@ void publishScContacts(uint i,uint first,uint second,uint edge,uint result,
                     float depth=asfloat(edgeCaches.Load(contact+36u));
                     if(regenerated==0u && depth>distance)continue;
                     float3 b=asfloat(edgeCaches.Load3(contact+12u));
-                    float3 world=rotateSource(qb,b)+pb;
+                    precise float3 world=rotateSource(qb,b)+pb;
                     if(!all(isfinite(world)) || !isfinite(depth)) {
                         status=4u;
                         break;

@@ -303,9 +303,11 @@ bool source_pcm_box_box_candidates(
     Vec3 half1,Vec3 position1,Quat rotation1,
     float contact_distance,std::span<PcmContactCandidate> candidates,
     std::size_t& count) {
-    const Box a{half0,position0,rotation0},b{half1,position1,rotation1};
+    // Clip and reduce in a translated pair frame; persistent witnesses
+    // must not round through absolute world coordinates.
+    const Vec3 delta=sub(position1,position0);
+    const Box a{half0,{},rotation0},b{half1,delta,rotation1};
     Generation gen{a,b,candidates,0};
-    const Vec3 delta=sub(b.position,a.position);
     std::array<float,6> sign{},overlap{};
     constexpr float sat_epsilon=1.0e-6f;
     const auto radius=[&](const Box& box,Vec3 axis) {

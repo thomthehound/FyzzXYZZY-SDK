@@ -86,7 +86,7 @@ void verify(Context& context,const char* transform_shader,
             "Packed PCM counters hid an invalid Sc source manager");
     constexpr float z=0.3826834323650898f;
     constexpr float w=0.9238795325112867f;
-    std::array<SourceScBoxTransformInputNative,8> boxes{{
+    std::array<SourceScBoxTransformInputNative,12> boxes{{
         {1u,{0.f,0.f,0.f},{0.f,0.f,0.f,1.f},{1.f,2.f,3.f},0.2f},
         {6u,{1.25f,0.1f,0.f},{0.f,0.f,z,w},{1.f,1.5f,2.5f},0.3f},
         {31u,{30.f,0.f,0.f},{0.f,0.f,0.f,1.f},{1.f,2.f,2.f},0.1f},
@@ -97,7 +97,7 @@ void verify(Context& context,const char* transform_shader,
         {}
     }};
     constexpr std::size_t base_pairs=6u*5u;
-    std::array<SourcePcmBoxPairNative,base_pairs+5u> pairs{};
+    std::array<SourcePcmBoxPairNative,base_pairs+7u> pairs{};
     constexpr std::array<std::uint32_t,6> ids{1u,6u,31u,12u,9u,20u};
     std::size_t index=0u;
     for(const auto a:ids)
@@ -175,6 +175,18 @@ void verify(Context& context,const char* transform_shader,
     boxes[7]=gjk_box;
     pairs[index++]={1u,2u,504u};
     pairs[index++]={1u,3u,506u};
+    // The same support contact must retain its local witnesses after
+    // translation across the FP32 exponent boundary.
+    boxes[8]={4u,{0.f,-0.25f,0.f},{0.f,0.f,0.f,1.f},{0.55f,0.25f,0.55f},0.02f};
+    boxes[9]={5u,{0.f,0.48f,0.f},{0.f,0.f,0.f,1.f},{0.4f,0.5f,0.4f},0.02f};
+    boxes[10]=boxes[8];
+    boxes[10].element_index=7u;
+    boxes[10].position[0]=4096.25f;
+    boxes[11]=boxes[9];
+    boxes[11].element_index=8u;
+    boxes[11].position[0]=4096.25f;
+    pairs[index++]={4u,5u,507u};
+    pairs[index++]={7u,8u,508u};
     pairs[index++]={31u,31u,505u};
     pairs[index++]={1u,6u,0xffffffffu};
     pairs[index++]={1u,6u,710u};
@@ -655,6 +667,52 @@ void verify(Context& context,const char* transform_shader,
     }
     require(generated>=4u && reduced_batches>0u,
             "Source PCM GPU fixture did not execute batch reduction");
+    {
+        const auto& near_cache=edge_caches[507u];
+        const auto& far_cache=edge_caches[508u];
+        require(near_cache.count==4u && far_cache.count==4u,
+                "Translated support contact lost its four witnesses");
+        std::array<fyzz::native::PcmContactCandidate,64> origin{},translated{};
+        std::size_t origin_count=0u,translated_count=0u;
+        const auto generate=[&](std::size_t i,auto& points,std::size_t& n) {
+            const auto& a=boxes[i];
+            const auto& b=boxes[i+1u];
+            return fyzz::native::source_pcm_box_box_candidates(
+                vec(a.half_extents),vec(a.position),quat(a.orientation),
+                vec(b.half_extents),vec(b.position),quat(b.orientation),
+                a.contact_distance+b.contact_distance,points,n);
+        };
+        require(generate(8u,origin,origin_count) &&
+                generate(10u,translated,translated_count) &&
+                origin_count==4u && translated_count==4u,
+                "Translated CPU support contact lost its four witnesses");
+        const auto equal=[](float a,float b) {return std::abs(a-b)<1e-6f;};
+        for(std::size_t i=0u;i<4u;++i) {
+            const auto& a=near_cache.contacts[i];
+            const auto& b=far_cache.contacts[i];
+            const auto& x=origin[i];
+            const auto& y=translated[i];
+            require(equal(x.local_a.x,y.local_a.x) &&
+                    equal(x.local_a.y,y.local_a.y) &&
+                    equal(x.local_a.z,y.local_a.z) &&
+                    equal(x.local_b.x,y.local_b.x) &&
+                    equal(x.local_b.y,y.local_b.y) &&
+                    equal(x.local_b.z,y.local_b.z) &&
+                    equal(x.separation,y.separation),
+                    "CPU box clipping depends on absolute position");
+            require(equal(b.local_b[0],y.local_b.x) &&
+                    equal(b.local_b[1],y.local_b.y) &&
+                    equal(b.local_b[2],y.local_b.z),
+                    "Translated GPU support witness differs from CPU");
+            for(std::size_t axis=0u;axis<3u;++axis)
+                require(equal(a.local_a[axis],b.local_a[axis]) &&
+                        equal(a.local_b[axis],b.local_b[axis]) &&
+                        equal(a.normal_b[axis],b.normal_b[axis]),
+                        "GPU box clipping depends on absolute position");
+            require(equal(a.separation,b.separation),
+                    "GPU translated contact separation changed");
+        }
+    }
     // An overflowing regeneration must not turn into a cached quiet
     // frame. Retry the same pose, then enlarge only the candidate window.
     const auto overflow_edge=pairs.back().edge_handle;
