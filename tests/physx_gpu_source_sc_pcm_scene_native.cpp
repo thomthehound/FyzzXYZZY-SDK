@@ -8563,6 +8563,38 @@ void verify_gpu_distance_solver(
             growth.device_joint_metadata_upload_bytes==0u &&
             growth.device_joint_metadata_reuses==3u,
         "PCM friction-history growth reuploaded unchanged joint sources");
+
+    // Long axial joints have no positional residual at rest. A small
+    // transverse offset retains its sub-ULP length error in the bias.
+    const auto long_joints=[&](native::Scene& scene) {
+        std::array<BodyId,2> bodies{};
+        for(unsigned i=0u;i<bodies.size();++i) {
+            const float length=i==0u?4239.f:8192.f;
+            const float y=25.f+5.f*float(i);
+            const auto fixed=scene.add_static_box(
+                {0.3f,0.3f,0.3f},{length,y+(i==0u?0.f:2.f),0.f});
+            bodies[i]=scene.add_dynamic_box(
+                {0.3f,0.3f,0.3f},{0.f,y,0.f},1.f);
+            scene.set_dynamics(bodies[i],anchored_dynamics);
+            scene.create_center_distance_constraint(fixed,bodies[i],length);
+        }
+        return bodies;
+    };
+    const auto long_cpu=long_joints(cpu),long_gpu=long_joints(gpu);
+    cpu.step(dt);
+    gpu.step(dt);
+    const float expected_shift=4.f/(std::sqrt(8192.f*8192.f+4.f)+8192.f);
+    for(auto* scene:{&cpu,&gpu}) {
+        const auto& ids=scene==&cpu?long_cpu:long_gpu;
+        const auto axial=scene->body_state(ids[0]);
+        const auto transverse=scene->body_state(ids[1]);
+        require(std::abs(axial.position.x)<1e-6f &&
+                std::abs(axial.velocity.x)<1e-6f,
+            "Long distance joint generated motion at its exact rest length");
+        require(std::abs(transverse.position.x-expected_shift)<2e-5f &&
+                std::abs(transverse.velocity.x)<1e-5f,
+            "Long distance joint lost its sub-ULP positional correction");
+    }
 }
 } // namespace
 

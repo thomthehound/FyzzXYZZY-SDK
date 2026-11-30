@@ -10032,14 +10032,23 @@ void Scene::prepare_constraints(float seconds) {
             const Vec3 offset{center0.x+ra.x-center1.x-rb.x,
                               center0.y+ra.y-center1.y-rb.y,
                               center0.z+ra.z-center1.z-rb.z};
-            const float distance=std::sqrt(dot(offset,offset));
-            if(!std::isfinite(distance))
+            const float norm=std::sqrt(dot(offset,offset));
+            if(!std::isfinite(norm))
                 throw std::overflow_error("Source 1D distance overflow");
+            // Rationalize the transverse contribution before subtracting
+            // the rest length to preserve small errors on long joints.
+            const float x=std::abs(offset.x),y=std::abs(offset.y),z=std::abs(offset.z);
+            const float major=std::max(x,std::max(y,z));
+            const float transverse=x>=y && x>=z?y*y+z*z:
+                y>=z?x*x+z*z:x*x+y*y;
+            const float correction=major>0.f?transverse/(norm+major):0.f;
+            const float distance=major+correction;
+            const float error=(major-joint.distance_length)+correction;
             const Vec3 axis=distance<1.192092896e-07f?Vec3{1,0,0}:
                 Vec3{offset.x/distance,offset.y/distance,offset.z/distance};
             const auto angular0=cross(ra,axis),angular1=cross(rb,axis);
             const auto ja=response_angular(id0,angular0),jb=response_angular(id1,angular1);
-            emit(axis,angular0,angular1,ja,jb,distance-joint.distance_length,
+            emit(axis,angular0,angular1,ja,jb,error,
                 mass0+mass1+dot(ja,ja)+dot(jb,jb));
             continue;
         }

@@ -1715,16 +1715,25 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
         float error=0.0f;
         if(kind==0u) {
             precise float3 offset=((cA+rA)-cB)-rB;
-            const float distance=sqrt(sourceDyDot3(offset,offset));
-            if(!isfinite(distance)) {
+            const float norm=sqrt(sourceDyDot3(offset,offset));
+            if(!isfinite(norm)) {
                 sourceDyTaskErrorOr(endError,8192u);
                 return false;
             }
+            // Preserve the transverse correction separately from the
+            // dominant component when forming the positional residual.
+            const float3 a=abs(offset);
+            const float major=max(a.x,max(a.y,a.z));
+            precise float transverse=a.x>=a.y && a.x>=a.z?a.y*a.y+a.z*a.z:
+                a.y>=a.z?a.x*a.x+a.z*a.z:a.x*a.x+a.y*a.y;
+            precise float correction=major>0.0f?transverse/(norm+major):0.0f;
+            precise float distance=major+correction;
+            precise float residual=(major-requiredDistance)+correction;
             axis=distance<1.192092896e-07f
                 ?float3(1.0f,0.0f,0.0f):offset/distance;
             angA=cross(rA,axis);
             angB=cross(rB,axis);
-            error=distance-requiredDistance;
+            error=residual;
         }else {
             const uint component=i+(kind==4u?1u:0u)+
                 (kind==3u && i>=3u?1u:0u);
