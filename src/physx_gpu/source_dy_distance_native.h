@@ -2894,6 +2894,7 @@ public:
         const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u) {
             if(!range.count)return;
             const auto mode=phase==Launch::Fused?NativeGpuDyStage::Fused:
+                phase==Launch::Color?NativeGpuDyStage::Color:
                 (phase==Launch::Prepare || phase==Launch::Partition || phase==Launch::Motion)
                     ?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
             launch_command.pipeline=execution_pipeline(mode,convex);
@@ -2977,7 +2978,7 @@ public:
             launch_command.resources=phase_resources(Launch::Fused,true);
             launch_command.indirect.reset();
             const auto maximum=std::min<std::size_t>(
-                std::size_t(max_groups)*128u,0x00ffffffu);
+                std::size_t(max_groups)*128u,0x003fffffu);
             for(std::size_t offset=0u;offset<count;) {
                 const auto task_count=std::min(maximum,count-offset);
                 params[8]=narrow(first+offset);
@@ -3025,7 +3026,7 @@ public:
         if(partition_dispatch_count_) {
             // Color ends now own the exact cross-workgroup tile ranges.
             auto build=dispatch;
-            build.pipeline=execution_pipeline(NativeGpuDyStage::Auxiliary,convex);
+            build.pipeline=execution_pipeline(NativeGpuDyStage::TileSchedule,convex);
             build.accesses.clear();
             const auto slot=convex_vertex_count?9u:8u;
             build.buffers[slot]={slot,partition_dispatch_buffer_,0u,
@@ -4445,10 +4446,11 @@ private:
         auto& id=(convex?convex_pipelines_:pipelines_)[index];
         if(id)return id;
         auto& shader=(convex?*convex_shaders_:shaders_)[index];
-        constexpr std::array<const char*,4> names{
-            "dy.fused","dy.packed","dy.wide","dy.auxiliary"};
-        constexpr std::array<const char*,4> convex_names{
-            "dy.convex.fused","dy.convex.packed","dy.convex.wide","dy.convex.auxiliary"};
+        constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> names{
+            "dy.fused","dy.packed","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule"};
+        constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> convex_names{
+            "dy.convex.fused","dy.convex.packed","dy.convex.wide","dy.convex.auxiliary",
+            "dy.convex.color","dy.convex.tile_schedule"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
         desc.storage_buffer_binding_count=convex?11u:10u;
