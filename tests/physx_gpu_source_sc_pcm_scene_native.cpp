@@ -287,13 +287,17 @@ struct SourceScDeviceIslandFixture {
         const auto launch=owner.pcm_->device_island_indirect_args();
         if(!launch)
             throw std::runtime_error("Device Sc indirect task launch unavailable");
-        std::array<std::uint32_t,3> groups{};
-        owner.context_.download(launch->buffer,launch->offset,
-                                groups.data(),sizeof(groups));
-        if(groups!=std::array<std::uint32_t,3>{
-                header.dispatch_x,header.dispatch_y,header.dispatch_z})
+        SourceScDeviceIslandDispatch groups{};
+        owner.context_.download(launch->buffer,launch->offset,&groups,sizeof(groups));
+        const bool packed=header.runnable_components>1u &&
+                          header.has_non_singleton_task==0u;
+        const auto& active=packed?groups.packed:groups.cooperative;
+        const auto& inactive=packed?groups.cooperative:groups.packed;
+        if(active.x!=header.dispatch_x || active.y!=header.dispatch_y ||
+           active.z!=header.dispatch_z || inactive.x!=0u ||
+           inactive.y!=1u || inactive.z!=1u)
             throw std::runtime_error(
-                "Device Sc indirect launch differs from resident task header");
+                "Device Sc numerical launch classes differ from resident task header");
         return header;
     }
 };
