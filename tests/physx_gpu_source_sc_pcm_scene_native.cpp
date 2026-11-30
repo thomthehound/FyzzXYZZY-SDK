@@ -9898,6 +9898,9 @@ void verify_gpu_wide_island_solver(
             }
             std::cout<<"FYZZXYZZY_METRIC suite=sc_pcm"
                      <<" case=wide_islands_diagnose frame="<<frame
+                     <<" connected_bodies="<<connected_bodies
+                     <<" disable_friction="<<disable_friction
+                     <<" disable_strong_friction="<<disable_strong_friction
                      <<" cpu_vs_pcm_position="<<contact_position
                      <<" cpu_vs_pcm_linear="<<contact_linear
                      <<" cpu_vs_pcm_angular="<<contact_angular
@@ -9963,6 +9966,20 @@ void verify_gpu_wide_island_solver(
                          <<" cpu_normal_rows="<<expected_forces.size()
                          <<" max_normal_force_error="
                          <<max_force_difference<<'\n';
+                if(pcm_cpu_dy) {
+                    const auto intermediate=pcm_cpu_dy->body_state(diagnostic->bodies[i]);
+                    std::cout<<"FYZZXYZZY_METRIC suite=sc_pcm case=wide_islands_diagnose"
+                             <<" phase=state_mismatch frame="<<frame
+                             <<" body_index="<<i
+                             <<" pcm_linear=("
+                             <<intermediate.velocity.x<<","
+                             <<intermediate.velocity.y<<","
+                             <<intermediate.velocity.z<<")"
+                             <<" pcm_angular=("
+                             <<intermediate.angular_velocity.x<<","
+                             <<intermediate.angular_velocity.y<<","
+                             <<intermediate.angular_velocity.z<<")\n";
+                }
                 throw;
             }
         }
@@ -10775,7 +10792,10 @@ int main(int argc,char** argv) {
                 scenario=="hardware_scene_10k" ||
                 scenario=="wide_islands_diagnose" ||
                 scenario=="wide_islands_diagnose_no_friction" ||
-                scenario=="wide_islands_diagnose_no_strong_friction",
+                scenario=="wide_islands_diagnose_no_strong_friction" ||
+                scenario=="wide_islands_diagnose_10k" ||
+                scenario=="wide_islands_diagnose_10k_no_friction" ||
+                scenario=="wide_islands_diagnose_10k_no_strong_friction",
                 "Unknown GPU scene regression scenario");
 #ifdef FYZZXYZZY_TEST_D3D12
         constexpr auto backend=fyzz::compute::Backend::D3D12;
@@ -11017,12 +11037,16 @@ int main(int argc,char** argv) {
            scenario=="wide_islands_10k" ||
            scenario=="wide_islands_diagnose" ||
            scenario=="wide_islands_diagnose_no_friction" ||
-           scenario=="wide_islands_diagnose_no_strong_friction") {
-            const bool large=scenario=="wide_islands_10k";
+           scenario=="wide_islands_diagnose_no_strong_friction" ||
+           scenario=="wide_islands_diagnose_10k" ||
+           scenario=="wide_islands_diagnose_10k_no_friction" ||
+           scenario=="wide_islands_diagnose_10k_no_strong_friction") {
+            const bool large=scenario=="wide_islands_10k" ||
+                scenario.starts_with("wide_islands_diagnose_10k");
             const bool diagnose=scenario.starts_with("wide_islands_diagnose");
-            const bool no_friction=scenario=="wide_islands_diagnose_no_friction";
+            const bool no_friction=diagnose && scenario.ends_with("_no_friction");
             const bool no_strong_friction=
-                scenario=="wide_islands_diagnose_no_strong_friction";
+                diagnose && scenario.ends_with("_no_strong_friction");
             fyzz::tests::measure_gpu_case("sc_pcm",scenario=="all" ?
                 "wide_islands" : scenario,
                 [&]{verify_gpu_wide_island_solver(

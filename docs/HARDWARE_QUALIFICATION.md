@@ -78,6 +78,10 @@ friction rows from retained strong-friction anchors, repeat it with
 `-Scenario wide_islands_diagnose_no_strong_friction`. Each diagnostic
 records body-state, contact-geometry, normal-impulse, friction-impulse,
 and anchor differences.
+The corresponding 10,240-body connected-island diagnostics are
+`wide_islands_diagnose_10k`, `wide_islands_diagnose_10k_no_friction`,
+and `wide_islands_diagnose_10k_no_strong_friction`. They retain the scale
+fixture's numerical and scheduling assertions.
 A targeted run preserves its raw log and trace records without sampling
 summaries.
 
