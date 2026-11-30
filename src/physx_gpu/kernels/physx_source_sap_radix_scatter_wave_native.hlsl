@@ -98,11 +98,10 @@ uint load_count(uint axis,uint byteOffset) {if(axis==0u)return countX.Load(byteO
 void store_key(uint axis,uint byteOffset,uint value) {if(axis==0u)outKeyX.Store(byteOffset,value);else if(axis==1u)outKeyY.Store(byteOffset,value);else outKeyZ.Store(byteOffset,value);}
 void store_rank(uint axis,uint byteOffset,uint value) {if(axis==0u)outRankX.Store(byteOffset,value);else if(axis==1u)outRankY.Store(byteOffset,value);else outRankZ.Store(byteOffset,value);}
 groupshared uint bucketBase[16];
-groupshared uint carriedCount[16];
+groupshared uint chunkBase[16];
 groupshared uint claimedWaves;
-groupshared uint waveCounts[64];
-groupshared uint waveBases[64];
-groupshared uint chunkPackedTotal;
+// Eight independent packed digit pairs, with up to 64 waves per group.
+groupshared uint wavePrefixes[8u * 64u];
 
 [numthreads(256, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
@@ -127,7 +126,6 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         for (uint b = 0u; b < block; ++b)
             start += load_count(axis,radixCounts + (thread.x * 32u + b) * 4u);
         bucketBase[thread.x] = start;
-        carriedCount[thread.x] = 0u;
     }
     if (thread.x == 0u) claimedWaves = 0u;
     GroupMemoryBarrierWithGroupSync();
@@ -158,8 +156,10 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
         }
         const uint4 digits = (keys >> p.startBit) & 15u;
 
+        uint4 localRanks = uint4(0u, 0u, 0u, 0u);
         [loop]
-        for (uint firstDigit = 0u; firstDigit < 16u; firstDigit += 2u) {
+        for (uint pair = 0u; pair < 8u; ++pair) {
+            const uint firstDigit = pair * 2u;
             uint firstCount = 0u, secondCount = 0u;
             if (hasVector) {
                 [unroll]
@@ -171,54 +171,56 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
             const uint packed = firstCount | (secondCount << 16u);
             const uint wavePrefix = WavePrefixSum(packed);
             const uint waveTotal = WaveActiveSum(packed);
-            if (WaveIsFirstLane()) waveCounts[waveId] = waveTotal;
-            GroupMemoryBarrierWithGroupSync();
+            if (WaveIsFirstLane()) wavePrefixes[pair * 64u + waveId] = waveTotal;
 
-            if (thread.x == 0u) {
-                uint total = 0u;
-                for (uint wave = 0u; wave < waveCount; ++wave) {
-                    const uint count = waveCounts[wave];
-                    waveBases[wave] = total;
-                    total += count;
-                }
-                chunkPackedTotal = total;
-            }
-            GroupMemoryBarrierWithGroupSync();
-
-            const uint prefix = waveBases[waveId] + wavePrefix;
-            const uint firstBase =
-                bucketBase[firstDigit] + carriedCount[firstDigit] + (prefix & 0xffffu);
-            const uint secondBase =
-                bucketBase[firstDigit + 1u] + carriedCount[firstDigit + 1u] +
-                (prefix >> 16u);
-            uint precedingFirst = 0u, precedingSecond = 0u;
+            uint precedingFirst = wavePrefix & 0xffffu;
+            uint precedingSecond = wavePrefix >> 16u;
             if (hasVector) {
                 [unroll]
                 for (uint lane = 0u; lane < 4u; ++lane) {
-                    const uint scalar = vectorIndex * 4u + lane;
-                    if (digits[lane] == firstDigit) {
-                        if (scalar < p.numKeys) {
-                            const uint destination = firstBase + precedingFirst;
-                            store_key(axis,outputKeys + destination * 4u, keys[lane]);
-                            store_rank(axis,outputRanks + destination * 4u, ranks[lane]);
-                        }
-                        ++precedingFirst;
-                    } else if (digits[lane] == firstDigit + 1u) {
-                        if (scalar < p.numKeys) {
-                            const uint destination = secondBase + precedingSecond;
-                            store_key(axis,outputKeys + destination * 4u, keys[lane]);
-                            store_rank(axis,outputRanks + destination * 4u, ranks[lane]);
-                        }
-                        ++precedingSecond;
-                    }
+                    if (digits[lane] == firstDigit)
+                        localRanks[lane] = precedingFirst++;
+                    else if (digits[lane] == firstDigit + 1u)
+                        localRanks[lane] = precedingSecond++;
                 }
             }
-            GroupMemoryBarrierWithGroupSync();
-            if (thread.x == 0u) {
-                carriedCount[firstDigit] += chunkPackedTotal & 0xffffu;
-                carriedCount[firstDigit + 1u] += chunkPackedTotal >> 16u;
-            }
-            GroupMemoryBarrierWithGroupSync();
         }
+        GroupMemoryBarrierWithGroupSync();
+
+        // Each digit pair has one owner for the inter-wave prefix and
+        // advances its two buckets by the exact number of keys in this chunk.
+        if (thread.x < 8u) {
+            const uint firstDigit = thread.x * 2u;
+            const uint offset = thread.x * 64u;
+            uint total = 0u;
+            for (uint wave = 0u; wave < waveCount; ++wave) {
+                const uint count = wavePrefixes[offset + wave];
+                wavePrefixes[offset + wave] = total;
+                total += count;
+            }
+            chunkBase[firstDigit] = bucketBase[firstDigit];
+            chunkBase[firstDigit + 1u] = bucketBase[firstDigit + 1u];
+            bucketBase[firstDigit] += total & 0xffffu;
+            bucketBase[firstDigit + 1u] += total >> 16u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+
+        if (hasVector) {
+            [unroll]
+            for (uint lane = 0u; lane < 4u; ++lane) {
+                const uint scalar = vectorIndex * 4u + lane;
+                if (scalar < p.numKeys) {
+                    const uint digit = digits[lane];
+                    const uint prefix = wavePrefixes[(digit >> 1u) * 64u + waveId];
+                    const uint preceding = (digit & 1u) == 0u ?
+                        (prefix & 0xffffu) : (prefix >> 16u);
+                    const uint destination = chunkBase[digit] + preceding + localRanks[lane];
+                    store_key(axis,outputKeys + destination * 4u, keys[lane]);
+                    store_rank(axis,outputRanks + destination * 4u, ranks[lane]);
+                }
+            }
+        }
+        // No wave may reuse the prefix table before the chunk's scatter.
+        GroupMemoryBarrierWithGroupSync();
     }
 }
