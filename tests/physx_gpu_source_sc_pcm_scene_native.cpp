@@ -6316,6 +6316,7 @@ void verify_resident_wide_device_response(
             schedule.wide_tasks==1u &&
             schedule.device_admitted_tasks==3u+extra_singletons &&
             schedule.resident_fused_workgroups==3u &&
+            schedule.device_packed_indirect_dispatches==1u &&
             schedule.motion_capture_dispatches==0u &&
             schedule.device_admitted_bodies==b.size() &&
             schedule.device_admitted_descriptors==3u*count+spokes+extra_singletons &&
@@ -6398,6 +6399,8 @@ void verify_resident_wide_device_response(
         require(next.resident_wide_schedule &&
                 next.device_admitted_tasks==schedule.device_admitted_tasks &&
                 next.resident_fused_workgroups==schedule.resident_fused_workgroups &&
+                next.device_packed_indirect_dispatches==
+                    schedule.device_packed_indirect_dispatches &&
                 next.motion_capture_dispatches==0u &&
                 next.constraint_preparation_dispatches==0u &&
                 next.device_admitted_descriptors==schedule.device_admitted_descriptors,

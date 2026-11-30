@@ -2891,9 +2891,11 @@ public:
             return entry;
         };
         compute::DispatchCommand launch_command{};
-        const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u) {
+        const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u,
+                              bool resident_packed=false) {
             if(!range.count)return;
-            const auto mode=phase==Launch::Fused?NativeGpuDyStage::Fused:
+            const auto mode=resident_packed?NativeGpuDyStage::Packed:
+                phase==Launch::Fused?NativeGpuDyStage::Fused:
                 phase==Launch::Color?NativeGpuDyStage::Color:
                 (phase==Launch::Prepare || phase==Launch::Partition || phase==Launch::Motion)
                     ?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
@@ -2944,7 +2946,8 @@ public:
                             range.begin*sizeof(WorkTile));
                         params[23]=narrow(group*sizeof(WorkTile));
                     }else params[8]=narrow(std::size_t(partition_output_bias)+
-                        (range.begin+group)*sizeof(WorkTile));
+                        (resident_packed?range.begin-group:range.begin+group)*
+                            sizeof(WorkTile));
                     launch_command.groups={1u,1u,1u};
                     launch_command.indirect=compute::DispatchIndirectArgs{
                         partition_dispatch_buffer_,
@@ -2954,7 +2957,9 @@ public:
                     ++last_schedule_.dispatches;
                     if(phase==Launch::Partition)
                         ++last_schedule_.device_partition_indirect_dispatches;
-                    if(phase==Launch::Fused)
+                    if(resident_packed)
+                        ++last_schedule_.device_packed_indirect_dispatches;
+                    else if(phase==Launch::Fused)
                         ++last_schedule_.device_island_indirect_dispatches;
                 }
                 launch_command.indirect.reset();
@@ -3108,7 +3113,9 @@ public:
             if(device_partitions && wide_tasks_.empty() && !resident_wide)
                 launch(Launch::Color,fused_tiles_);
             launch(Launch::Fused,fused_tiles_);
-            if(device_admission && wide_tasks_.empty() && !resident_wide)
+            if(resident_wide)
+                launch(Launch::Fused,packed_tiles_,0u,true);
+            else if(device_admission && wide_tasks_.empty())
                 launch_device_packed();
         }
         if(!wide_tasks_.empty() || resident_wide) {
@@ -4240,6 +4247,15 @@ private:
         tiles_.push_back({narrow(partition_output_count_),narrow(pool_capacity),
                           0u,0u});
         partition_output_count_+=pool_capacity;
+        // Compact cooperative and packed tiles share opposite ends of the
+        // same reservation. Only their indirect argument ranges are distinct.
+        const auto packed_capacity=(task_capacity-1u)/128u+1u;
+        const auto packed_chunks=(packed_capacity-1u)/max_groups+1u;
+        packed_tiles_={fused_tiles_.begin+fused_tiles_.count-1u,
+                       packed_capacity,bounds.iterations,partition_dispatch_count_};
+        tiles_.push_back({narrow(packed_tiles_.begin),narrow(packed_capacity),
+                          narrow(packed_tiles_.dispatch_begin),narrow(packed_chunks)});
+        partition_dispatch_count_+=packed_chunks;
         wide_iterations_=bounds.iterations;
         last_schedule_.resident_wide_schedule=true;
         last_schedule_.max_partition_groups=body_groups;
@@ -4569,7 +4585,7 @@ private:
     std::vector<std::uint32_t> partition_endpoint_counts_;
     std::vector<WorkTile> tiles_;
     std::vector<TileRange> partition_tiles_;
-    TileRange fused_tiles_,prep_tiles_,body_tiles_;
+    TileRange fused_tiles_,packed_tiles_,prep_tiles_,body_tiles_;
     std::size_t partition_output_count_=0u,partition_dispatch_count_=0u;
     std::size_t partition_header_begin_=0u,partition_task_begin_=0u;
     compute::BufferId partition_dispatch_buffer_=0u;

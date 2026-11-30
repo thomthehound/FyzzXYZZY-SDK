@@ -759,7 +759,7 @@ groupshared uint dyNextWave,dySerial;
 groupshared uint dyReuseColors,dyRetainedPartitionEnd;
 groupshared uint dySingletonPartitions,dyPreparationError;
 groupshared uint dyPartitionTileCount,dyPartitionTileBase;
-groupshared uint dyPackedTaskCount,dyCompactTaskCount;
+groupshared uint dyPackedTaskCount,dyPackedTileCount,dyCompactTaskCount;
 groupshared uint dyHubA,dyHubB,dyHubMask,dyOwnedCandidates;
 groupshared uint dyCapacityScan[128];
 
@@ -2919,9 +2919,11 @@ bool sourceDyResidentPackedTask(uint task) {
                                   sourceDyTaskLoad2(address+16u));
 }
 
-void sourceDyBuildResidentFusedTiles(uint4 reservation,uint taskCount,uint lane) {
+void sourceDyBuildResidentFusedTiles(uint4 reservation,uint4 packedReservation,
+                                    uint taskCount,uint lane) {
     if(lane==0u) {
         dyPartitionTileCount=0u;
+        dyPackedTileCount=0u;
         dyCompactTaskCount=0u;
     }
     GroupMemoryBarrierWithGroupSync();
@@ -2949,26 +2951,41 @@ void sourceDyBuildResidentFusedTiles(uint4 reservation,uint taskCount,uint lane)
         GroupMemoryBarrierWithGroupSync();
         if(lane==0u && dyPackedTaskCount!=0u) {
             uint offset;
-            InterlockedAdd(dyPartitionTileCount,1u,offset);
-            if(offset<reservation.y)
-                arena.Store4(p.rowCount+(reservation.x+offset)*16u,
-                            uint4(first,first,first+min(128u,taskCount-first),
-                                  0x80000000u));
+            InterlockedAdd(dyPackedTileCount,1u,offset);
+            if(offset<packedReservation.y)
+                arena.Store4(p.rowCount+(packedReservation.x-offset)*16u,
+                            uint4(first,first,first+min(128u,taskCount-first),0u));
             else sourceDyTaskErrorOr(p.taskBias+first*36u+32u,0x02000000u);
         }
     }
     if(compact!=0u)InterlockedAdd(dyCompactTaskCount,compact);
     AllMemoryBarrierWithGroupSync();
-    const uint count=dyPartitionTileCount<=reservation.y?dyPartitionTileCount:0u;
+    // Each emitted tile owns at least one distinct compact task.
+    const bool valid=dyPartitionTileCount<=reservation.y &&
+        dyPackedTileCount<=packedReservation.y &&
+        dyPackedTileCount<=reservation.y-dyPartitionTileCount;
+    const uint count=valid?dyPartitionTileCount:0u;
+    const uint packedCount=valid?dyPackedTileCount:0u;
     for(uint chunk=lane;chunk<reservation.w;chunk+=128u) {
         const uint begin=chunk*p.partitionCount;
         const uint groups=begin<count?min(p.partitionCount,count-begin):0u;
         retainedSources.Store3((reservation.z+chunk)*16u,uint3(groups,1u,1u));
     }
+    for(uint chunk=lane;chunk<packedReservation.w;chunk+=128u) {
+        const uint begin=chunk*p.partitionCount;
+        const uint groups=begin<packedCount?min(p.partitionCount,packedCount-begin):0u;
+        retainedSources.Store3((packedReservation.z+chunk)*16u,uint3(groups,1u,1u));
+    }
     if(lane==0u) {
+        if(!valid) {
+            const uint scratch=arena.Load(p.integrationBias+28u);
+            uint unused;
+            arena.InterlockedOr(scratch+36u,0x02000000u,unused);
+            arena.InterlockedMin(scratch+40u,0u,unused);
+        }
         const uint wide=taskCount-dyCompactTaskCount;
         retainedSources.Store(reservation.z*16u+12u,wide);
-        arena.Store2(p.writebackBias+p.resultContactOffset,uint2(wide,count));
+        arena.Store2(p.writebackBias+p.resultContactOffset,uint2(wide,count+packedCount));
     }
 }
 
@@ -2977,6 +2994,8 @@ void sourceDyBuildResidentTiles(uint kind,uint lane) {
     const uint scratch=arena.Load(p.integrationBias+28u);
     const uint metadata=p.writebackBias+arena.Load(scratch+16u);
     const uint4 reservation=arena.Load4(metadata+(p.contactCount+kind)*16u);
+    const uint4 packedReservation=kind==0u
+        ?arena.Load4(metadata+(p.contactCount+3u+p.frictionCount)*16u):uint4(0u,0u,0u,0u);
     const uint sourceHeader=p.taskBias-arena.Load(scratch+24u);
     const uint4 header=scIslandWork.Load4(sourceHeader);
     const bool valid=header.x==0u && header.y<=p.patchCount &&
@@ -2990,6 +3009,8 @@ void sourceDyBuildResidentTiles(uint kind,uint lane) {
                 uint count=0u;
                 for(uint chunk=0u;chunk<reservation.w;++chunk)
                     count+=retainedSources.Load((reservation.z+chunk)*16u);
+                for(uint chunk=0u;chunk<packedReservation.w;++chunk)
+                    count+=retainedSources.Load((packedReservation.z+chunk)*16u);
                 arena.Store2(p.writebackBias+p.resultContactOffset,
                     uint2(0x80000000u|retainedSources.Load(reservation.z*16u+12u),count));
             }
@@ -2998,7 +3019,7 @@ void sourceDyBuildResidentTiles(uint kind,uint lane) {
     }
     const uint taskCount=valid?header.y:0u;
     if(kind==0u) {
-        sourceDyBuildResidentFusedTiles(reservation,taskCount,lane);
+        sourceDyBuildResidentFusedTiles(reservation,packedReservation,taskCount,lane);
         return;
     }
     if(lane==0u)dyPartitionTileCount=0u;
@@ -3099,8 +3120,16 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         const uint headerAddress=p.taskBias-arena.Load(schedule.w+24u);
         const uint4 header=scIslandWork.Load4(headerAddress);
         if(header.x!=0u || header.y>schedule.z || header.z>schedule.x ||
-           header.w>schedule.y || header.y<=1u ||
-           scIslandWork.Load(headerAddress+32u)!=0u)return;
+           header.w>schedule.y)return;
+        if((p.launchControl&0x04000000u)!=0u) {
+            const uint4 tile=arena.Load4(p.launchBegin-group.x*16u);
+            const uint task=tile.y+lane.x;
+            if(tile.y<=tile.z && tile.z<=header.y && task<tile.z &&
+               sourceDyResidentPackedTask(task))
+                sourceDySolvePackedTask(task,true);
+            return;
+        }
+        if(header.y<=1u || scIslandWork.Load(headerAddress+32u)!=0u)return;
         const uint index=group.x+group.y*scIslandWork.Load(headerAddress+16u);
         const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
         if(index>=groups)return;
@@ -3270,21 +3299,8 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     }
     if(dyFused && !residentWide && admittedTasks!=0xffffffffu)
         index+=group.y*admittedDispatchX;
-    // All lane-owned task launches enter one numerical call site.
-    uint4 residentFusedTile=uint4(0u,0u,0u,0u);
     bool packed=false,eligible=false;
     uint packedTask=0u;
-    if(dyFused && devicePartitions) {
-        if(residentWide) {
-            residentFusedTile=arena.Load4(p.launchBegin+group.x*16u);
-            packed=(residentFusedTile.w&0x80000000u)!=0u;
-            if(packed) {
-                packedTask=residentFusedTile.y+lane.x;
-                eligible=packedTask<residentFusedTile.z &&
-                    sourceDyResidentPackedTask(packedTask);
-            }
-        }
-    }
     if(dyAuxiliary && phase==initializeBodiesTile) {
         // Device Sc has already selected the responding body ordinals.
         // Joint graphs retain their nonresponding kinematic row inputs.
@@ -3342,8 +3358,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 if(residentWide && indirectPartition)
                     tile=arena.Load4(arena.Load(p.launchBegin)+
                                      p.resultTaskOffset+group.x*16u);
-                else if(residentTile && fused)
-                    tile=residentFusedTile;
                 else if(indirectPartition || residentTile)
                     tile=arena.Load4(p.launchBegin+group.x*16u);
                 else if(tileOffset!=0u)
