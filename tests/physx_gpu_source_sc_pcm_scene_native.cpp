@@ -4108,9 +4108,10 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         // or publish pairs and one EPA dispatch. Fused GJK emits the
         // EPA worklist directly.
         const std::size_t expected=software?71u:2u;
-        require(continuation==expected,
-            "D3D12 PCM GJK continuation count: actual="+
-            std::to_string(continuation)+" expected="+std::to_string(expected));
+        if(continuation!=expected)
+            throw std::runtime_error(
+                "D3D12 PCM GJK continuation count: actual="+
+                std::to_string(continuation)+" expected="+std::to_string(expected));
     }
     const auto queued=producer->stream_submission_stats();
     require(producer->has_queued_gpu_dy_distance() &&
