@@ -110,9 +110,10 @@ public:
         // D3D12 indirect arguments require their own physical resource.
         // Separate source buddy-heap allocations can share one root UAV.
         indirect_buffer_=context_.create_buffer(
-            16u,compute::MemoryPlacement::DeviceLocal);
+            sizeof(SourceScDeviceIslandDispatch),compute::MemoryPlacement::DeviceLocal);
         try {
-            indirect_address_=addresses_.register_slice(indirect_buffer_,0u,12u);
+            indirect_address_=addresses_.register_slice(
+                indirect_buffer_,0u,sizeof(SourceScDeviceIslandDispatch));
         } catch (...) {
             context_.destroy_buffer(indirect_buffer_);
             indirect_buffer_=0u;

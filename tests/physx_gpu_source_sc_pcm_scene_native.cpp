@@ -8863,6 +8863,8 @@ void verify_exclusive_resident_normals(
         const auto schedule=producer->dy_launch_stats();
         if(device_admission)
             require(schedule.device_island_indirect_dispatches==1u &&
+                    schedule.device_packed_indirect_dispatches==1u &&
+                    schedule.compact_color_dispatches==1u &&
                     schedule.device_admitted_tasks==count &&
                     schedule.device_admitted_descriptors==count,
                 "Exclusive resident normal solve lost device admission");
@@ -9523,7 +9525,8 @@ void verify_gpu_free_integration(
             "Contact-only native Dy skipped resident world-inertia preparation");
         if(contacts) {
             require(!released &&
-                    schedule.dispatches==2u &&
+                    schedule.dispatches==2u+schedule.compact_color_dispatches+
+                        schedule.device_packed_indirect_dispatches &&
                     schedule.device_initialization_dispatches==0u &&
                     schedule.device_initialized_bodies>0u &&
                     schedule.device_world_motion_bodies>0u &&
@@ -10367,7 +10370,9 @@ void verify_gpu_high_degree_coloring(
                 schedule.device_partition_indirect_dispatches==0u &&
                 schedule.dispatches==
                     (b.size()<=128u?1u:2u)+
-                        schedule.device_island_indirect_dispatches &&
+                        schedule.device_island_indirect_dispatches+
+                        schedule.device_packed_indirect_dispatches+
+                        schedule.compact_color_dispatches &&
                 schedule.device_initialization_dispatches==
                     (b.size()<=128u?0u:1u) &&
                 producer->dy_gpu_integrated_body_count()==b.size() &&
@@ -10658,6 +10663,8 @@ void verify_host_lane_packed_islands(
             ?cpu_bodies.size()+2u:cpu_bodies.size();
         const bool valid=device_admission
             ?schedule.device_island_indirect_dispatches==1u &&
+             schedule.device_packed_indirect_dispatches==1u &&
+             schedule.compact_color_dispatches==1u &&
              schedule.device_admitted_tasks>=expected &&
              schedule.device_admitted_descriptors>=expected &&
              producer->sc_island_dispatch_count()==1u &&

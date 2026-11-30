@@ -36,6 +36,16 @@ inline std::uint32_t source_sc_indirect_task_limit(
     const auto groups=source_sc_indirect_group_limits(device);
     return static_cast<std::uint32_t>(std::uint64_t(groups[0])*groups[1]);
 }
+// Separate indirect records select cooperative and lane-owned compact work.
+struct SourceScDeviceIslandDispatch {
+    compute::DispatchSize cooperative{0u,1u,1u};
+    std::uint32_t cooperative_pad=0u;
+    compute::DispatchSize packed{0u,1u,1u};
+    std::uint32_t packed_pad=0u;
+};
+static_assert(sizeof(SourceScDeviceIslandDispatch)==32u &&
+              offsetof(SourceScDeviceIslandDispatch,packed)==16u);
+
 // Typed numerical table ordinals are distinct from graph-edge identities.
 // Every source index is validated against its own resident Dy table.
 inline constexpr std::uint32_t source_sc_device_island_joint_bit=1u;
@@ -86,9 +96,8 @@ static_assert(sizeof(SourceScDeviceIslandTask)==36u);
 struct SourceScDeviceIslandHeader {
     std::uint32_t errors=0,runnable_components=0;
     std::uint32_t responding_nodes=0,admitted_edges=0;
-    // This triple is directly consumable as DispatchIndirectArgs at +16.
-    // Device admission uses both dispatch axes for large compact task
-    // sets, retaining device-authored tasks without host re-admission.
+    // Dimensions of the selected numerical launch; the separate
+    // indirect records activate only its execution class.
     std::uint32_t dispatch_x=0,dispatch_y=1,dispatch_z=1;
     // Number of source admissions, including dormant and nonresponding edges.
     std::uint32_t source_edges=0u;
@@ -531,7 +540,7 @@ private:
             const CudaDeviceAddressMap& addresses,
             CudaDeviceAddressMap::Address address) const {
         std::uint32_t bias=0u;
-        auto view=source_native_view(addresses,address,sizeof(compute::DispatchSize),
+        auto view=source_native_view(addresses,address,sizeof(SourceScDeviceIslandDispatch),
             alignment_,4u,compute::BufferAccess::Write,bias,max_view_);
         if(bias!=0u)
             throw std::invalid_argument("Sc indirect arguments require an aligned view");

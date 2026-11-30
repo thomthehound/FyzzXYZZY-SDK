@@ -114,7 +114,7 @@ void verify(Context& context,const char* filename) {
         const auto output_buffer=context.create_buffer(
             layout.bytes,MemoryPlacement::DeviceLocal);
         const auto dispatch_buffer=context.create_buffer(
-            sizeof(DispatchSize),MemoryPlacement::DeviceLocal);
+            sizeof(SourceScDeviceIslandDispatch),MemoryPlacement::DeviceLocal);
         CudaDeviceAddressMap addresses{};
         const auto edge_addr=addresses.register_slice(
             edge_buffer,0u,input_bytes);
@@ -125,7 +125,7 @@ void verify(Context& context,const char* filename) {
         const auto output_addr=addresses.register_slice(
             output_buffer,0u,layout.bytes);
         const auto dispatch_addr=addresses.register_slice(
-            dispatch_buffer,0u,sizeof(DispatchSize));
+            dispatch_buffer,0u,sizeof(SourceScDeviceIslandDispatch));
         if(!edges.empty())
             context.upload(edge_buffer,0u,edges.data(),
                            edges.size()*sizeof(edges[0]));
@@ -248,12 +248,18 @@ void verify(Context& context,const char* filename) {
         stream.wait_at_fetch();
         std::vector<std::byte> bytes(layout.bytes);
         context.download(output_buffer,0u,bytes.data(),bytes.size());
-        std::array<std::uint32_t,3> dispatch_args{};
-        context.download(dispatch_buffer,0u,dispatch_args.data(),sizeof(dispatch_args));
-        require(std::memcmp(dispatch_args.data(),
-                    bytes.data()+offsetof(SourceScDeviceIslandHeader,dispatch_x),
-                    sizeof(dispatch_args))==0,
-                "Sc indirect arguments disagree with the admission header");
+        SourceScDeviceIslandDispatch dispatch_args{};
+        context.download(dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args));
+        SourceScDeviceIslandHeader header{};
+        std::memcpy(&header,bytes.data(),sizeof(header));
+        const bool packed=header.runnable_components>1u &&
+                          header.has_non_singleton_task==0u;
+        const auto& active=packed?dispatch_args.packed:dispatch_args.cooperative;
+        const auto& inactive=packed?dispatch_args.cooperative:dispatch_args.packed;
+        require(active.x==header.dispatch_x && active.y==header.dispatch_y &&
+                active.z==header.dispatch_z && inactive.x==0u &&
+                inactive.y==1u && inactive.z==1u,
+                "Sc numerical launch classes disagree with the admission header");
         addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
         addresses.unregister_slice(node_addr);

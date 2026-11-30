@@ -3093,9 +3093,24 @@ static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
 #if FYZZXYZZY_DY_STAGE == 1
-    const uint within=group.x*128u+lane.x;
-    const uint count=(p.launchControl&0x0ffffff0u)>>4u;
-    if(within<count)sourceDySolvePackedTask(p.launchBegin+within,false);
+    if((p.launchControl&0x08000000u)!=0u) {
+        const uint4 schedule=arena.Load4(p.integrationBias+16u);
+        if(schedule.w==0u || arena.Load(schedule.w)!=64u)return;
+        const uint headerAddress=p.taskBias-arena.Load(schedule.w+24u);
+        const uint4 header=scIslandWork.Load4(headerAddress);
+        if(header.x!=0u || header.y>schedule.z || header.z>schedule.x ||
+           header.w>schedule.y || header.y<=1u ||
+           scIslandWork.Load(headerAddress+32u)!=0u)return;
+        const uint index=group.x+group.y*scIslandWork.Load(headerAddress+16u);
+        const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
+        if(index>=groups)return;
+        const uint task=index*128u+lane.x;
+        if(task<header.y)sourceDySolvePackedTask(task,false);
+    }else {
+        const uint within=group.x*128u+lane.x;
+        const uint count=(p.launchControl&0x0ffffff0u)>>4u;
+        if(within<count)sourceDySolvePackedTask(p.launchBegin+within,false);
+    }
 #else
     uint phase=dyFused?fusedTask:p.launchControl&15u;
     uint index=p.launchBegin+group.x;
@@ -3119,7 +3134,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         return;
     }
     const bool devicePartitions=(p.launchControl&0x80000000u)!=0u;
-    const bool precolored=(p.launchControl&0x40000000u)!=0u;
     const bool indirectPartition=phase==partitionTile &&
         (p.launchControl&0x10000000u)!=0u;
     const uint iter=phase==partitionTile || phase==motionTile
@@ -3127,7 +3141,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     uint admittedTasks=0xffffffffu;
     uint admittedBodies=0xffffffffu;
     bool deviceBodyOrder=false;
-    uint admittedDispatch=0u;
     uint admittedDispatchX=0u;
     uint sourceCounts=0u,sourceHeaderBias=0u;
     // A submitted Sc island graph can differ from CPU-predicted counts
@@ -3157,11 +3170,10 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             sourceHeaderBias=sourceHeader;
             deviceBodyOrder=arena.Load(schedule.w+56u)==0u;
             admittedDispatchX=scIslandWork.Load(sourceHeader+16u);
-            admittedDispatch=admittedDispatchX*
-                scIslandWork.Load(sourceHeader+20u);
         }
     }
-    if(dyFused && admittedTasks!=0xffffffffu)
+    if((dyFused || (dyAuxiliary && phase==colorTile)) &&
+       !residentWide && admittedTasks!=0xffffffffu)
         index+=group.y*admittedDispatchX;
     // All lane-owned task launches enter one numerical call site.
     uint4 residentFusedTile=uint4(0u,0u,0u,0u);
@@ -3177,11 +3189,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 eligible=packedTask<residentFusedTile.z &&
                     sourceDyResidentPackedTask(packedTask);
             }
-        }else if(!precolored && admittedTasks!=0xffffffffu &&
-                 admittedTasks>1u && admittedDispatch<admittedTasks) {
-            packed=true;
-            packedTask=index*128u+lane.x;
-            eligible=packedTask<admittedTasks;
         }
     }
     if(dyAuxiliary && phase==initializeBodiesTile) {
@@ -3228,11 +3235,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 }
                 return;
             }
-            // Compact single-task scenes can initialize up to one workgroup
-            // of bodies before their fused PGS. Larger or independent tasks
-            // use a separate initialization dispatch for global ordering.
-            if(fused && !precolored && schedule.z==1u &&
-               p.bodyCount<=128u) {
+            // A single compact color group also owns small body initialization.
+            if(dyAuxiliary && phase==colorTile && !residentWide &&
+               index==0u && schedule.z==1u && p.bodyCount<=128u) {
                 const uint source=arena.Load(p.integrationBias+36u);
                 if(source!=0u) {
                     const uint flags=lane.x<p.bodyCount
@@ -3280,8 +3285,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             const uint t=p.taskBias+tile.x*36u;
             taskId=tile.x;
             endError=t+32u;
-            if(devicePartitions && ((dyAuxiliary && phase==colorTile) ||
-                                    (fused && !precolored))) {
+            if(devicePartitions && dyAuxiliary && phase==colorTile) {
                 sourceDyPartitionTask(taskId,schedule.w,endError,lane.x);
                 AllMemoryBarrierWithGroupSync();
                 if(sourceDyTaskLoad(endError)!=0u) {
@@ -3294,7 +3298,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     }
                     return;
                 }
-                if(dyAuxiliary && phase==colorTile) {
+                {
                     // A retained task already owns its exact partition ends,
                     // compact stage list and execution mode, even if another
                     // task requires the global tile pool to be rebuilt.
@@ -3349,6 +3353,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     return;
                 }
             }
+            if(fused && sourceDyTaskLoad(endError)!=0u)return;
             iters=sourceDyTaskLoad2(t+24u);
             descriptors=tile.yz;
             bodies=tile.yz;

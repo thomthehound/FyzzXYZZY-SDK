@@ -121,7 +121,10 @@ struct SourceDyLaunchStats {
     std::size_t dispatches=0u;
     std::size_t constraint_preparation_dispatches=0u;
     std::size_t motion_capture_dispatches=0u;
+    // Cooperative numerical launches and packed launches are counted separately.
     std::size_t device_island_indirect_dispatches=0u;
+    std::size_t device_packed_indirect_dispatches=0u;
+    std::size_t compact_color_dispatches=0u;
     std::size_t host_lane_packed_tasks=0u;
     std::size_t device_admitted_tasks=0u;
     std::size_t device_admitted_bodies=0u;
@@ -2696,16 +2699,12 @@ public:
             const bool solves=fused || phase==Launch::Partition;
             const bool snapshots=fused || phase==Launch::Motion;
             const bool prepares=fused || phase==Launch::Prepare || prepare_partition;
-            const bool colors=phase==Launch::Color ||
-                (fused && !packed && device_partitions &&
-                 wide_tasks_.empty() && !resident_wide);
+            const bool colors=phase==Launch::Color;
             const bool expands=source_descriptors && (colors || packed);
             const bool admits_extents=expands || (prepares && !source_descriptors);
             const bool initializes=(fused && packed && local_body_preparation) ||
                 phase==Launch::InitializeBodies ||
-                (phase==Launch::Color && device_initial_bodies && !resident_wide) ||
-                (colors && fused && device_initial_bodies &&
-                 task_capacity==1u && bodies.size()<=128u);
+                (phase==Launch::Color && device_initial_bodies && !resident_wide);
             const bool publishes=fused || phase==Launch::Color ||
                 phase==Launch::PublishErrors || terminal;
             const auto region=[&](std::uint32_t slot,std::size_t offset,
@@ -2907,14 +2906,12 @@ public:
                 (compact_friction?0x20000000u:0u)|
                 (device_partitions?0x80000000u:0u)|
                 (device_admission && !free?0x08000000u:0u)|
-                (device_partitions && (!wide_tasks_.empty() || resident_wide) &&
-                 phase!=Launch::Color ?0x40000000u:0u)|
                 (resident_wide && !free?0x04000000u:0u);
             // Compact tasks have no cross-workgroup dependencies. Their
             // workgroup count is published by the Sc device prefix, so
             // dispatch directly from that result instead of recopying a
             // host task count into the launch command.
-            if(device_admission && phase==Launch::Fused &&
+            if(device_admission && (phase==Launch::Fused || phase==Launch::Color) &&
                wide_tasks_.empty() && !resident_wide) {
                 if(range.begin!=0u || range.count!=task_capacity ||
                    range.count>source_sc_indirect_task_limit(context_.device_info()))
@@ -2927,7 +2924,10 @@ public:
                 stream_.commands().emplace_back(launch_command);
                 launch_command.indirect.reset();
                 ++last_schedule_.dispatches;
-                ++last_schedule_.device_island_indirect_dispatches;
+                if(phase==Launch::Fused)
+                    ++last_schedule_.device_island_indirect_dispatches;
+                else
+                    ++last_schedule_.compact_color_dispatches;
                 return;
             }
             const bool resident_tiles=resident_wide &&
@@ -2967,6 +2967,8 @@ public:
                 launch_command.append_parameters(parameter_storage,params);
                 stream_.commands().emplace_back(launch_command);
                 ++last_schedule_.dispatches;
+                if(phase==Launch::Color && wide_tasks_.empty() && !resident_wide)
+                    ++last_schedule_.compact_color_dispatches;
                 group+=count;
             }
         };
@@ -2990,11 +2992,23 @@ public:
                 offset+=task_count;
             }
         };
-        // The coloring dispatch reserves additional workgroups for
-        // parallel body initialization, without another submission.
-        // Small single-task scenes initialize within their fused group.
-        // Large compact tasks and independent compact islands use a
-        // separate ordered dispatch rather than serializing body writes.
+        const auto launch_device_packed=[&]() {
+            launch_command.pipeline=execution_pipeline(NativeGpuDyStage::Packed,convex);
+            launch_command.resources=phase_resources(Launch::Fused,true);
+            params[8]=0u;
+            params[10]=static_cast<std::uint32_t>(Launch::Fused)|
+                0x80000000u|0x08000000u|(compact_friction?0x20000000u:0u);
+            launch_command.groups={1u,1u,1u};
+            launch_command.indirect=device_admission->task_dispatch;
+            launch_command.indirect->offset+=offsetof(SourceScDeviceIslandDispatch,packed);
+            launch_command.append_parameters(parameter_storage,params);
+            stream_.commands().emplace_back(launch_command);
+            launch_command.indirect.reset();
+            ++last_schedule_.dispatches;
+            ++last_schedule_.device_packed_indirect_dispatches;
+        };
+        // Small single-task scenes initialize within their color group.
+        // Other compact tasks use globally ordered body preparation.
         if(device_initial_bodies && !bodies.empty() && !local_body_preparation &&
            wide_tasks_.empty() &&
            (task_capacity!=1u || bodies.size()>128u)) {
@@ -3083,10 +3097,19 @@ public:
                 while(end<task_capacity && lane_task(tasks[end])==packed)
                     ++end;
                 if(packed)launch_packed(first,end-first);
-                else launch(Launch::Fused,{first,end-first});
+                else {
+                    launch(Launch::Color,{first,end-first});
+                    launch(Launch::Fused,{first,end-first});
+                }
                 first=end;
             }
-        }else launch(Launch::Fused,fused_tiles_);
+        }else {
+            if(device_partitions && wide_tasks_.empty() && !resident_wide)
+                launch(Launch::Color,fused_tiles_);
+            launch(Launch::Fused,fused_tiles_);
+            if(device_admission && wide_tasks_.empty() && !resident_wide)
+                launch_device_packed();
+        }
         if(!wide_tasks_.empty() || resident_wide) {
             // The existing arena write dependencies order each dispatch
             // across workgroups. A relative partition from every wide
