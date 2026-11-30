@@ -855,10 +855,12 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_OWNED_COUNT_SECOND_SPV}"
       "${FYZZXYZZY_OWNED_INCREMENTAL_PAIRS_SPV}"
       "${FYZZXYZZY_OWNED_CLEAR_NEW_SPV}"
-      "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}")
+      "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}"
+      "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}"
+      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}")
     list(LENGTH FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES _sap_shader_count)
-    if(NOT _sap_shader_count EQUAL 35)
-      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 35 stages")
+    if(NOT _sap_shader_count EQUAL 37)
+      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 37 stages")
     endif()
     set(_sap_names
       TranslateAabbs
@@ -896,9 +898,11 @@ if(FYZZXYZZY_BUILD_VULKAN)
       IncrementalPairs
       ClearNewFlags
       BoxTransformBounds
+      RadixCountWave
+      RadixScatterWave
     )
     set(_sap_manifest "FYZZXYZZY_SOURCE_SAP_1 SPIRV\n")
-    foreach(_idx RANGE 0 34)
+    foreach(_idx RANGE 0 36)
       list(GET _sap_names ${_idx} _stage)
       list(GET FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES ${_idx} _binary)
       get_filename_component(_filename "${_binary}" NAME)

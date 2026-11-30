@@ -99,7 +99,8 @@ SourceSapRadixNativeStage::SourceSapRadixNativeStage(
         desc.push_constant_bytes=sizeof(CountParams);
         count_pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
-        context_.set_pipeline_profile_label(count_pipeline_,"sap.radix_count");
+        context_.set_pipeline_profile_label(count_pipeline_,
+            using_wave_count_?"sap.radix_count_wave":"sap.radix_count");
 #endif
         desc.shader=using_wave_scatter_?std::move(scatter_wave):std::move(scatter);
         desc.storage_buffer_binding_count=15u;
@@ -107,7 +108,8 @@ SourceSapRadixNativeStage::SourceSapRadixNativeStage(
         desc.push_constant_bytes=sizeof(ScatterParams);
         scatter_pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
-        context_.set_pipeline_profile_label(scatter_pipeline_,"sap.radix_scatter");
+        context_.set_pipeline_profile_label(scatter_pipeline_,
+            using_wave_scatter_?"sap.radix_scatter_wave":"sap.radix_scatter");
 #endif
         desc.shader=std::move(gather);
         desc.storage_buffer_binding_count=9u;

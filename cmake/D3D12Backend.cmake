@@ -1035,10 +1035,12 @@ if(FYZZXYZZY_BUILD_D3D12)
       "${FYZZXYZZY_OWNED_COUNT_SECOND_DXIL}"
       "${FYZZXYZZY_OWNED_INCREMENTAL_PAIRS_DXIL}"
       "${FYZZXYZZY_OWNED_CLEAR_NEW_DXIL}"
-      "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}")
+      "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
+      "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_DXIL}"
+      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_DXIL}")
     list(LENGTH FYZZXYZZY_NATIVE_GPU_SAP_DXIL_BINARIES _sap_shader_count)
-    if(NOT _sap_shader_count EQUAL 35)
-      message(FATAL_ERROR "Native DXIL SAP shader bundle does not contain 35 stages")
+    if(NOT _sap_shader_count EQUAL 37)
+      message(FATAL_ERROR "Native DXIL SAP shader bundle does not contain 37 stages")
     endif()
     set(_sap_names
       TranslateAabbs
@@ -1076,9 +1078,11 @@ if(FYZZXYZZY_BUILD_D3D12)
       IncrementalPairs
       ClearNewFlags
       BoxTransformBounds
+      RadixCountWave
+      RadixScatterWave
     )
     set(_sap_manifest "FYZZXYZZY_SOURCE_SAP_1 DXIL\n")
-    foreach(_idx RANGE 0 34)
+    foreach(_idx RANGE 0 36)
       list(GET _sap_names ${_idx} _stage)
       list(GET FYZZXYZZY_NATIVE_GPU_SAP_DXIL_BINARIES ${_idx} _binary)
       get_filename_component(_filename "${_binary}" NAME)

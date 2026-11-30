@@ -1699,8 +1699,11 @@ void verify_source_shutdown_after_failed_submission(Backend backend) {
     context.destroy_buffer(buffer);
 }
 
+using SapShaderPaths=std::array<const char*,
+    static_cast<std::size_t>(fyzz::NativeGpuSapStage::Count)>;
+
 void verify_owned_source_world(
-    Backend backend,const std::array<const char*,35>& filenames,
+    Backend backend,const SapShaderPaths& filenames,
     const char* manifest) {
     bool rejected_missing_stages=false;
     try {
@@ -1860,7 +1863,8 @@ void verify_owned_source_world(
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 37)
+        SapShaderPaths filenames{};
+        if (argc != static_cast<int>(filenames.size()+2u))
             throw std::invalid_argument("Expected source AABB, created, radix, indices, endpoint and region shader paths");
         Context context(
 #if defined(FYZZXYZZY_TEST_D3D12)
@@ -1897,7 +1901,6 @@ int main(int argc, char** argv) {
 #endif
         );
         });
-        std::array<const char*,35> filenames{};
         for(std::size_t i=0;i<filenames.size();++i)
             filenames[i]=argv[i+1u];
         fyzz::tests::measure_gpu_case("sap_lifecycle","scene_pair_lifetime", [&] {
@@ -1907,7 +1910,7 @@ int main(int argc, char** argv) {
 #else
             Backend::Vulkan,
 #endif
-            filenames,argv[36]);
+            filenames,argv[filenames.size()+1u]);
         });
         std::cout << "Original PhysX SAP native GPU AABB owner four-frame lifecycle PASS\n";
         return 0;
