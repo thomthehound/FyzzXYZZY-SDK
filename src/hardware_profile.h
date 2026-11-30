@@ -207,8 +207,8 @@ inline void begin_frame() noexcept {
 struct Scope {
     const char* label;
     std::uint64_t begin;
-    explicit Scope(const char* name) noexcept
-        :label(name),begin(current.active?now_ns():0u){}
+    explicit Scope(const char* name,bool enabled=true) noexcept
+        :label(name),begin(enabled && current.active?now_ns():0u){}
     ~Scope() noexcept {
         if(!begin || !current.active)return;
         const auto end=now_ns();
@@ -271,6 +271,8 @@ inline void flush() noexcept {
 #define FYZZ_PROFILE_JOIN(a,b) FYZZ_PROFILE_JOIN_(a,b)
 #define FYZZ_PROFILE_SCOPE(name) \
     ::fyzz::hardware_profile::Scope FYZZ_PROFILE_JOIN(fyzz_profile_scope_,__LINE__){name}
+#define FYZZ_PROFILE_SCOPE_IF(name,enabled) \
+    ::fyzz::hardware_profile::Scope FYZZ_PROFILE_JOIN(fyzz_profile_scope_,__LINE__){name,enabled}
 #define FYZZ_PROFILE_BEGIN_FRAME() ::fyzz::hardware_profile::begin_frame()
 #define FYZZ_PROFILE_END_FRAME(frame,gpu,success) \
     ::fyzz::hardware_profile::end_frame(frame,gpu,success)
@@ -278,6 +280,7 @@ inline void flush() noexcept {
     ::fyzz::hardware_profile::counter(label,static_cast<std::uint64_t>(value))
 #else
 #define FYZZ_PROFILE_SCOPE(name)
+#define FYZZ_PROFILE_SCOPE_IF(name,enabled)
 #define FYZZ_PROFILE_BEGIN_FRAME()
 #define FYZZ_PROFILE_END_FRAME(frame,gpu,success)
 #define FYZZ_PROFILE_COUNTER(label,value)

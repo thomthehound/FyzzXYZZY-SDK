@@ -13038,7 +13038,7 @@ void Scene::integrate_solver_task(
 }
 void Scene::complete_solver_end_task(
     std::size_t task_index,float seconds,std::vector<BodyId>& ready_nodes) {
-    FYZZ_PROFILE_SCOPE("dy.integrate_sleep");
+    FYZZ_PROFILE_SCOPE_IF("dy.integrate_sleep",!gpu_dy_active());
     // PxsSolverEndTask owns the contiguous source task chain through
     // writeback, final-velocity publication, integrateCore and
     // sleepCheck. Task boundaries already reflect accurate island
@@ -13265,6 +13265,7 @@ void Scene::step(float seconds) {
         ++concurrent_solver_dispatches_;
         ++concurrent_integration_dispatches_;
     } else {
+        FYZZ_PROFILE_SCOPE_IF("dy.integrate_sleep",gpu_dy_distance);
         for(std::size_t i=0;i<solver_tasks_.size();++i) {
             if(!gpu_dy_distance)solve_constraint_task(i);
             complete_solver_end_task(i,seconds,speculative_ready_nodes_);

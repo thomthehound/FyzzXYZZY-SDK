@@ -510,6 +510,10 @@ jobs:
           @(
             @{ kind = 'pipeline'; context = 1; pipeline = 7; label = 'dy.distance_pgs' },
             @{ kind = 'frame'; trace_id = 1; frame = 7; gpu_dy = 1; success = 1 },
+            @{ kind = 'counter'; trace_id = 1; frame = 7; name = 'sc.device_island_early'; value = 1 },
+            @{ kind = 'frame'; trace_id = 2; frame = 7; gpu_dy = 1; success = 1 },
+            @{ kind = 'counter'; trace_id = 2; frame = 7; name = 'sc.device_island_early'; value = 0 },
+            @{ kind = 'gpu'; context = 1; pipeline = 7; trace_id = 2; type = 'compute'; duration_ns = 300000 },
             @{ kind = 'gpu'; context = 1; pipeline = 7; trace_id = 1; type = 'compute'; duration_ns = 150000 },
             @{ kind = 'cpu'; trace_id = 1; stage = 'dy.prep'; duration_ns = 100000 }
           ) | ForEach-Object {
@@ -529,9 +533,13 @@ jobs:
               $summary[0].gpu_device_frame_p50_ms -ne 1.0 -or
               $summary[0].gpu_host_frame_samples -ne 1 -or
               $summary[0].gpu_device_frame_samples -ne 1 -or
-              $stages.Count -ne 2 -or
+              $stages.Count -ne 3 -or
               @($stages | Where-Object { $_.stage -eq 'dy.distance_pgs' -and
-                $_.segment_p50_ms -eq 0.15 }).Count -ne 1) {
+                $_.executor -eq 'gpu-device-admission' -and
+                $_.segment_p50_ms -eq 0.15 }).Count -ne 1 -or
+              @($stages | Where-Object { $_.stage -eq 'dy.distance_pgs' -and
+                $_.executor -eq 'gpu-host-admission' -and
+                $_.segment_p50_ms -eq 0.3 }).Count -ne 1) {
             throw 'Qualification evidence reporting regression'
           }
           $releaseEvidence = Join-Path $env:RUNNER_TEMP 'qualify-release-report-regression'

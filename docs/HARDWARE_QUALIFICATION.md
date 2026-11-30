@@ -83,7 +83,13 @@ The corresponding 10,240-body connected-island diagnostics are
 and `wide_islands_diagnose_10k_no_strong_friction`. They retain the scale
 fixture's numerical and scheduling assertions.
 A targeted run preserves its raw log and trace records without sampling
-summaries.
+summaries. Add `-Benchmark` to run correctness, warm-ups and samples for
+one qualification workload and generate the same reports as the full suite:
+
+```powershell
+pwsh -NoProfile -File tools/hardware/qualify.ps1 -Backend Vulkan `
+  -Scenario hardware_scene_10k -Benchmark -Samples 7 -WarmupRuns 2
+```
 
 Omit `-Scale` for the core suite only. Each backend executes correctness cases
 once, then separate warm-up and sampled repetitions of selected execution
@@ -145,7 +151,8 @@ Results are written beneath `build-hardware-evidence/<UTC timestamp>/`:
   plus separate whole-scene frame percentiles for CPU Dy, GPU Dy with
   host admission, and GPU Dy with device admission at 1K/10K bodies.
 - `stages.json`: sampled per-stage CPU-scope and GPU-command-segment
-  p50/p95/p99, grouped by API, workload and explicitly selected Dy executor.
+  p50/p95/p99, grouped by API, workload and Dy executor. Hardware-scene
+  traces distinguish early device admission from host admission.
   CPU scopes can nest and GPU segments include dependencies; their totals
   must not be added as independent portions of a frame.
 - Individual logs: full correctness diagnostics and native scene metrics.

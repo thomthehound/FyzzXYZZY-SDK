@@ -1094,7 +1094,7 @@ struct Context::Impl {
             FYZZ_PROFILE_SCOPE("compute.readback_publish");
             const auto& buffer=get(pending.staging);
             FYZZ_PROFILE_COUNTER("vulkan.readback_memory_flags",buffer.memory_flags);
-            FYZZ_PROFILE_COUNTER("vulkan.readback_host_cached_bytes",
+            FYZZ_PROFILE_COUNTER("vulkan.readback_cached_capacity_bytes",
                 (buffer.memory_flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
                     ?pending.bytes:0u);
             void* mapped=nullptr;

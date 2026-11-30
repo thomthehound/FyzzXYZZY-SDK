@@ -13,6 +13,7 @@ param(
     [ValidateRange(0, 10)]
     [int]$WarmupRuns = 2,
     [string]$Scenario,
+    [switch]$Benchmark,
     [switch]$Scale,
     [switch]$Uninstrumented,
     [switch]$ValidateArtifactsOnly,
@@ -162,6 +163,10 @@ function Get-BackendConfig([string]$Api, [string]$Build) {
         Arguments = $shaderArguments
         Aggregate = $aggregate
     }
+}
+
+if ($Benchmark -and (-not $Scenario -or $Scale -or $ValidateArtifactsOnly -or $SummarizeEvidence)) {
+    throw 'Benchmark requires a single scenario and no scale, validation, or report-only flags.'
 }
 
 if ($SummarizeEvidence) {
@@ -344,7 +349,7 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
         $Config.Api, $Case, $Phase, $clock.Elapsed.TotalMilliseconds)
 }
 
-if ($Scenario) {
+if ($Scenario -and -not $Benchmark) {
     foreach ($config in $configs) {
         Invoke-Scenario $config $Scenario 'correctness' 0
     }
@@ -368,6 +373,14 @@ $profiles = @('hardware_scene_1k', 'coupled_solver', 'mixed_solver',
 if ($Scale) {
     $correctness += @('hardware_scene_10k', 'star_island_10k', 'wide_islands_10k')
     $profiles += @('hardware_scene_10k', 'star_island_10k')
+}
+if ($Benchmark) {
+    if ($Scenario -notin $correctness -and
+        $Scenario -notin @('hardware_scene_10k', 'star_island_10k', 'wide_islands_10k')) {
+        throw "Scenario is not a qualification benchmark: $Scenario"
+    }
+    $correctness = @($Scenario)
+    $profiles = @($Scenario)
 }
 foreach ($config in $configs) {
     foreach ($case in $correctness) {
@@ -439,6 +452,7 @@ if (-not (Test-Path -LiteralPath $traces -PathType Leaf)) {
 }
 $pipelineLabels = @{}
 $frameModes = @{}
+$earlyAdmission = @{}
 foreach ($line in [System.IO.File]::ReadLines($traces)) {
     $record = ConvertFrom-Json -InputObject $line
     if ($record.phase -ne 'sample') { continue }
@@ -452,6 +466,11 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
             mode = if ($event.gpu_dy -eq 1) { 'gpu-dy' } else { 'cpu-dy' }
             frame = [long]$event.frame
         }
+    } elseif ($event.kind -eq 'counter' -and
+              $event.name -eq 'sc.device_island_early' -and
+              $record.case.StartsWith('hardware_scene_')) {
+        $key = "$($record.log)|$($event.trace_id)"
+        $earlyAdmission[$key] = [long]$event.value
     }
 }
 $stages = [System.Collections.Generic.Dictionary[string,System.Collections.Generic.List[double]]]::new()
@@ -480,7 +499,16 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
             'gpu.unlabeled'
         }
     }
-    $key = "$($record.backend)|$($record.case)|$($frame.mode)|$($event.kind)|$stage"
+    $mode = $frame.mode
+    if ($mode -eq 'gpu-dy' -and $record.case.StartsWith('hardware_scene_')) {
+        if (-not $earlyAdmission.ContainsKey($frameKey)) {
+            throw "Missing hardware scene admission counter: $frameKey"
+        }
+        $mode = if ($earlyAdmission[$frameKey] -ne 0) {
+            'gpu-device-admission'
+        } else { 'gpu-host-admission' }
+    }
+    $key = "$($record.backend)|$($record.case)|$mode|$($event.kind)|$stage"
     [System.Collections.Generic.List[double]]$bucket = $null
     if (-not $stages.TryGetValue($key, [ref]$bucket)) {
         $bucket = [System.Collections.Generic.List[double]]::new()
