@@ -728,10 +728,10 @@ struct Context::Impl {
                         : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
             std::uint32_t type_index = properties.memoryTypeCount;
-            const bool readback=placement==MemoryPlacement::HostVisible &&
-                                !storage_eligible;
-            // CPU-read staging prefers cached memory; write-only upload
-            // and shader storage retain their own placement policy.
+            // HostVisible storage includes CPU-read staging and mapped
+            // read/write scene data. Upload and SharedLocal have separate
+            // placement contracts.
+            const bool prefer_cached=placement==MemoryPlacement::HostVisible;
             for (std::uint32_t pass = 0; pass < 2; ++pass) {
                 for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
                     const VkMemoryPropertyFlags flags = properties.memoryTypes[i].propertyFlags;
@@ -744,7 +744,7 @@ struct Context::Impl {
                         (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
                         continue;
                     }
-                    if(readback && pass==0 &&
+                    if(prefer_cached && pass==0 &&
                        (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)==0)
                         continue;
                     type_index = i;
