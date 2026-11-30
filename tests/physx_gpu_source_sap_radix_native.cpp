@@ -41,7 +41,9 @@ void require(bool condition,const char* message) {
     if(!condition)throw std::runtime_error(message);
 }
 void run(Context& context,const SourceSapRadixNativeStage& stage,
-         bool wr,bool shared,std::uint32_t boxes=3u) {
+         bool wr,bool shared,std::uint32_t boxes=3u,
+         bool order_retained=false) {
+    require(wr || !order_retained,"Retained order requires WR");
     const std::uint32_t live=boxes*2u,keys=(live+3u)&~3u;
     constexpr std::uint32_t perAxis=7u;
     constexpr std::uint32_t hist=512u;
@@ -59,7 +61,8 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
         auto& current=initial[base+6u];
         for(std::uint32_t i=0u;i<live;++i) {
             // Deliberate equal projections to verify stable ordering.
-            projection[i]=100u+16u*((7u*i+3u*axis)%4u);
+            projection[i]=100u+16u*(order_retained?
+                (4u*i)/live:((7u*i+3u*axis)%4u));
             rank[i]=0xf0000000u;
             old[i]=0x1000u+axis*256u+i;
             current[i]=0x2000u+axis*256u+i;
@@ -140,14 +143,16 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
     }catch(const std::exception&){rejected=true;}
     require(rejected && commands.empty(),
             "Invalid late original radix descriptor partially appended GPU work");
-    if(wr)stage.append_wr(commands,source,radix,map,boxes);
+    if(wr)stage.append_wr(commands,source,radix,map,boxes,order_retained);
     else stage.append_wor(commands,radix,map,boxes-1u,1u);
-    require(commands.size()==(wr?18u:16u),
-            "Source sort did not enqueue all eight count/scatter passes");
-    const auto& sorted=std::get<DispatchCommand>(commands[wr?1u:0u]);
-    require(sorted.groups.x==32u && sorted.groups.y==3u &&
-            sorted.buffers.size()==6u,
-            "Original source radix count dispatch shape changed");
+    require(commands.size()==(order_retained?2u:(wr?18u:16u)),
+            "Source radix dispatch count disagrees with retained order");
+    if(!order_retained) {
+        const auto& sorted=std::get<DispatchCommand>(commands[wr?1u:0u]);
+        require(sorted.groups.x==32u && sorted.groups.y==3u &&
+                sorted.buffers.size()==6u,
+                "Source radix count dispatch shape changed");
+    }
     // No artificial per-pass synchronization: the existing GPU source
     // stream submits and reaps once at the actual fetch boundary.
     stream.wait_at_fetch();
@@ -173,7 +178,8 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
                 const auto ordinary=std::min(last,live)-std::min(first,live);
                 const auto count=digit==0u?ordinary:
                     (digit==15u?last-first-ordinary:0u);
-                require(histogram[digit*partitions+block]==count,
+                require(histogram[digit*partitions+block]==
+                    (order_retained?0xcdcdcdcdu:count),
                     "Source radix partition histogram differs from stable input");
             }
         for(std::uint32_t i=0u;i<keys;++i) {
@@ -414,6 +420,7 @@ int main(int argc,char** argv) {
         run(context,stage,true,false);
         run(context,portable,false,true);
         run(context,stage,true,true,16385u);
+        run(context,stage,true,true,513u,true);
         std::cout<<"Source WR/WOR stable radix, ranks and original handles PASS\n";
         if(benchmark || benchmark_alternating) {
             for(const auto boxes:{256u,4096u,10000u,100000u}) {

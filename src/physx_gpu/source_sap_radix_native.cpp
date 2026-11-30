@@ -210,11 +210,11 @@ void SourceSapRadixNativeStage::append_wr(
     const physx::PxgBroadPhaseDesc& source,
     std::span<const physx::PxgRadixSortDesc,6> radix,
     const CudaDeviceAddressMap& addresses,
-    std::uint32_t previous_boxes) const {
+    std::uint32_t previous_boxes,bool order_retained) const {
     if(!previous_boxes)return;
     const auto keys=padded_keys(previous_boxes);
     std::vector<compute::BatchCommand> staged;
-    staged.reserve(18u);
+    staged.reserve(order_retained?2u:18u);
     RankParams init{};
     init.boxes=previous_boxes;
     compute::DispatchCommand initialize;
@@ -229,7 +229,8 @@ void SourceSapRadixNativeStage::append_wr(
     initialize.push_constants.resize(sizeof(init));
     std::memcpy(initialize.push_constants.data(),&init,sizeof(init));
     staged.emplace_back(std::move(initialize));
-    append_sort(staged,radix,addresses,keys);
+    if(!order_retained)
+        append_sort(staged,radix,addresses,keys);
     GatherParams gather{};
     gather.boxes=previous_boxes;
     compute::DispatchCommand update;

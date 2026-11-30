@@ -34,14 +34,14 @@ public:
     SourceSapRadixNativeStage(const SourceSapRadixNativeStage&)=delete;
     SourceSapRadixNativeStage& operator=(const SourceSapRadixNativeStage&)=delete;
 
-    // Original source sortProjectionAndHandlesWRKernel. Initializes
-    // current projection ranks, runs eight stable 4-bit radix passes,
-    // then gathers previous-frame handles through the final rank array.
+    // Initialize ranks and gather current handles. Retained ordered
+    // projections need no radix passes.
     void append_wr(std::vector<compute::BatchCommand>& commands,
                    const physx::PxgBroadPhaseDesc& source,
                    std::span<const physx::PxgRadixSortDesc,6> radix,
                    const CudaDeviceAddressMap& addresses,
-                   std::uint32_t previous_boxes) const;
+                   std::uint32_t previous_boxes,
+                   bool order_retained=false) const;
 
     // Original sortProjectionAndHandlesWORKernel: sort current
     // projections and CURRENT handle payloads (not previous-frame ranks).
