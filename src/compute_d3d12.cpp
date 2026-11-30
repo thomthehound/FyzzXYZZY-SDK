@@ -611,6 +611,7 @@ struct Context::Impl {
             observe_completion(completed);
             return;
         }
+        FYZZ_PROFILE_SCOPE("compute.fence_wait");
         check(fence->SetEventOnCompletion(value, completion_event),
               "SetEventOnCompletion");
         for (;;) {
@@ -718,6 +719,7 @@ struct Context::Impl {
         }
         const auto last_fence=submissions.at(ordered.back()).fence_value;
         wait_value(last_fence);
+        FYZZ_PROFILE_SCOPE("compute.retire_submissions");
         for(const auto id:ordered) {
             auto it=submissions.find(id);
 #if defined(FYZZXYZZY_PROFILE_GPU)
@@ -1053,19 +1055,29 @@ struct Context::Impl {
             wait_submission(id);
         auto& pending=it->second;
         if(publish) {
+            FYZZ_PROFILE_SCOPE("compute.readback_publish");
             void* mapped=nullptr;
             D3D12_RANGE read{0,pending.bytes};
-            check(pending.staging->Map(0,&read,&mapped),
-                  "Map asynchronous GPU readback");
-            std::size_t offset=0;
-            for(const auto& item:pending.outputs) {
-                std::memcpy(item.data,
-                    static_cast<const std::uint8_t*>(mapped)+offset,
-                    item.bytes);
-                offset+=item.bytes;
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_map");
+                check(pending.staging->Map(0,&read,&mapped),
+                      "Map asynchronous GPU readback");
             }
-            D3D12_RANGE written{0,0};
-            pending.staging->Unmap(0,&written);
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_copy");
+                std::size_t offset=0;
+                for(const auto& item:pending.outputs) {
+                    std::memcpy(item.data,
+                        static_cast<const std::uint8_t*>(mapped)+offset,
+                        item.bytes);
+                    offset+=item.bytes;
+                }
+            }
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_unmap");
+                D3D12_RANGE written{0,0};
+                pending.staging->Unmap(0,&written);
+            }
         }
         auto staging=std::move(pending.staging);
         pending_readbacks_.erase(it);

@@ -225,6 +225,9 @@ struct Context::Impl {
         // constrains a bound shader descriptor, not a transfer source.
         bool storage_eligible = true;
         bool cpu_mapped = false;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        VkMemoryPropertyFlags memory_flags=0u;
+#endif
         BufferRangeHazards queue_hazards;
         SubmissionId last_reference=0u;
     };
@@ -592,10 +595,14 @@ struct Context::Impl {
     void wait_for_completion(SubmissionId id) {
         if(id<=completed_submission)return;
         const VkFence fence=submissions.at(id).fence;
-        const VkResult result=vkWaitForFences(
-            device,1,&fence,VK_TRUE,UINT64_MAX);
-        if(result==VK_ERROR_DEVICE_LOST)device_lost=true;
-        require(result,"vkWaitForFences");
+        {
+            FYZZ_PROFILE_SCOPE("compute.fence_wait");
+            const VkResult result=vkWaitForFences(
+                device,1,&fence,VK_TRUE,UINT64_MAX);
+            if(result==VK_ERROR_DEVICE_LOST)device_lost=true;
+            require(result,"vkWaitForFences");
+        }
+        FYZZ_PROFILE_SCOPE("compute.completion_reclaim");
         observe_completion(id);
     }
 
@@ -623,6 +630,7 @@ struct Context::Impl {
             previous=id;
         }
         wait_for_completion(ordered.back());
+        FYZZ_PROFILE_SCOPE("compute.retire_submissions");
         // One ordered queue: the newest completed fence covers every
         // earlier source upload and kernel allocation.
         for(const auto id:ordered) {
@@ -720,7 +728,10 @@ struct Context::Impl {
                         : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
             std::uint32_t type_index = properties.memoryTypeCount;
-            // Prefer non-mappable device-local memory when available.
+            const bool readback=placement==MemoryPlacement::HostVisible &&
+                                !storage_eligible;
+            // CPU-read staging prefers cached memory; write-only upload
+            // and shader storage retain their own placement policy.
             for (std::uint32_t pass = 0; pass < 2; ++pass) {
                 for (std::uint32_t i = 0; i < properties.memoryTypeCount; ++i) {
                     const VkMemoryPropertyFlags flags = properties.memoryTypes[i].propertyFlags;
@@ -733,6 +744,9 @@ struct Context::Impl {
                         (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0) {
                         continue;
                     }
+                    if(readback && pass==0 &&
+                       (flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)==0)
+                        continue;
                     type_index = i;
                     break;
                 }
@@ -753,6 +767,9 @@ struct Context::Impl {
             require(vkBindBufferMemory(device, resource.buffer, resource.memory, 0),
                     "vkBindBufferMemory");
             resource.bytes = bytes;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+            resource.memory_flags=properties.memoryTypes[type_index].propertyFlags;
+#endif
             return resource;
         } catch (...) {
             release_buffer(resource);
@@ -1074,18 +1091,32 @@ struct Context::Impl {
             wait_submission(id);
         const auto& pending=it->second;
         if(publish) {
+            FYZZ_PROFILE_SCOPE("compute.readback_publish");
             const auto& buffer=get(pending.staging);
+            FYZZ_PROFILE_COUNTER("vulkan.readback_memory_flags",buffer.memory_flags);
+            FYZZ_PROFILE_COUNTER("vulkan.readback_host_cached_bytes",
+                (buffer.memory_flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
+                    ?pending.bytes:0u);
             void* mapped=nullptr;
-            require(vkMapMemory(device,buffer.memory,0,VK_WHOLE_SIZE,0,&mapped),
-                    "vkMapMemory asynchronous GPU readback");
-            std::size_t offset=0;
-            for(const auto& item:pending.outputs) {
-                std::memcpy(item.data,
-                    static_cast<const std::uint8_t*>(mapped)+offset,
-                    item.bytes);
-                offset+=item.bytes;
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_map");
+                require(vkMapMemory(device,buffer.memory,0,VK_WHOLE_SIZE,0,&mapped),
+                        "vkMapMemory asynchronous GPU readback");
             }
-            vkUnmapMemory(device,buffer.memory);
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_copy");
+                std::size_t offset=0;
+                for(const auto& item:pending.outputs) {
+                    std::memcpy(item.data,
+                        static_cast<const std::uint8_t*>(mapped)+offset,
+                        item.bytes);
+                    offset+=item.bytes;
+                }
+            }
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_unmap");
+                vkUnmapMemory(device,buffer.memory);
+            }
         }
         const ReadbackStaging staging{pending.staging,pending.bytes};
         pending_readbacks_.erase(it);
