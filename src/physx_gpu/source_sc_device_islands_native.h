@@ -96,21 +96,24 @@ static_assert(sizeof(SourceScDeviceIslandTask)==36u);
 struct SourceScDeviceIslandHeader {
     std::uint32_t errors=0,runnable_components=0;
     std::uint32_t responding_nodes=0,admitted_edges=0;
-    // Dimensions of the selected numerical launch; the separate
-    // indirect records activate only its execution class.
+    // Primary launch dimensions: cooperative unless the batch is packed-only.
     std::uint32_t dispatch_x=0,dispatch_y=1,dispatch_z=1;
     // Number of source admissions, including dormant and nonresponding edges.
     std::uint32_t source_edges=0u;
-    // Sc owns the decision to pack all one-body/one-constraint tasks.
-    std::uint32_t has_non_singleton_task=0u;
+    std::uint32_t task_classes=0u;
     std::uint32_t connectivity_reused=0u;
     std::uint32_t connectivity_dirty=0u,reuse_flags=0u;
+    bool has_non_singleton_task() const noexcept {return (task_classes&1u)!=0u;}
+    bool has_packed_task() const noexcept {return (task_classes&2u)!=0u;}
+    bool packed_only() const noexcept {
+        return runnable_components>1u && !has_non_singleton_task();
+    }
     bool ordering_reused() const noexcept {return (reuse_flags&1u)!=0u;}
     bool task_ranges_reused() const noexcept {return (reuse_flags&2u)!=0u;}
 };
 static_assert(sizeof(SourceScDeviceIslandHeader)==48u &&
               offsetof(SourceScDeviceIslandHeader,dispatch_x)==16u &&
-              offsetof(SourceScDeviceIslandHeader,has_non_singleton_task)==32u);
+              offsetof(SourceScDeviceIslandHeader,task_classes)==32u);
 
 // Canonical roots, source admissions, ordering and task ranges survive
 // committed frames when validated. Counts and numerical tokens are current

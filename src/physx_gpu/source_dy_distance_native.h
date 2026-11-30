@@ -2781,6 +2781,7 @@ public:
             else if(prepares || (integrates && !free))table(0u,A::Read);
             if(prepares || solves)table(1u,A::ReadWrite);
             else if(colors && !compact_joint_rows)table(1u,A::Read);
+            if(packed && device_admission)table(2u,A::Read);
             if(!packed) {
                 if(colors) {
                     table(2u,A::ReadWrite);
@@ -3001,7 +3002,7 @@ public:
         const auto launch_device_packed=[&]() {
             launch_command.pipeline=execution_pipeline(NativeGpuDyStage::Packed,convex);
             launch_command.resources=phase_resources(Launch::Fused,true);
-            params[8]=0u;
+            params[8]=source_sc_indirect_group_limits(context_.device_info())[0];
             params[10]=static_cast<std::uint32_t>(Launch::Fused)|
                 0x80000000u|0x08000000u|(compact_friction?0x20000000u:0u);
             launch_command.groups={1u,1u,1u};

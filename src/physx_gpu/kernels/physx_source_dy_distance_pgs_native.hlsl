@@ -3129,12 +3129,23 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 sourceDySolvePackedTask(task,true);
             return;
         }
-        if(header.y<=1u || scIslandWork.Load(headerAddress+32u)!=0u)return;
-        const uint index=group.x+group.y*scIslandWork.Load(headerAddress+16u);
+        const uint classes=scIslandWork.Load(headerAddress+32u);
+        if((classes&2u)==0u)return;
+        const bool packedOnly=header.y>1u && (classes&1u)==0u;
         const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
+        if(groups==0u || p.launchBegin==0u)return;
+        const uint rows=1u+(groups-1u)/p.launchBegin;
+        const uint columns=1u+(groups-1u)/rows;
+        const uint index=group.x+group.y*columns;
         if(index>=groups)return;
         const uint task=index*128u+lane.x;
-        if(task<header.y)sourceDySolvePackedTask(task,false);
+        if(task>=header.y)return;
+        const uint address=p.taskBias+task*36u;
+        if(!packedOnly &&
+           (sourceDyTaskLoad(address+32u)!=0u ||
+            !sourceDyPackedTaskShape(sourceDyTaskLoad4(address),
+                                     sourceDyTaskLoad2(address+16u))))return;
+        sourceDySolvePackedTask(task,!packedOnly);
     }else {
         const uint within=group.x*128u+lane.x;
         const uint count=(p.launchControl&0x03fffff0u)>>4u;
@@ -3299,8 +3310,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     }
     if(dyFused && !residentWide && admittedTasks!=0xffffffffu)
         index+=group.y*admittedDispatchX;
-    bool packed=false,eligible=false;
-    uint packedTask=0u;
     if(dyAuxiliary && phase==initializeBodiesTile) {
         // Device Sc has already selected the responding body ordinals.
         // Joint graphs retain their nonresponding kinematic row inputs.
@@ -3331,8 +3340,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         uint2 iters=uint2(0u,0u),descriptors=uint2(0u,0u);
         uint2 partitions=uint2(0u,1u);
         bool localRun=false;
-        [branch]
-        if(!packed) {
+        {
             const uint4 schedule=arena.Load4(p.integrationBias+16u);
             if(dyAuxiliary && phase==publishErrors) {
                 const uint task=index*128u+lane.x;
@@ -3410,23 +3418,12 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     return;
                 }
             }
-            if(fused && devicePartitions && (p.launchControl&0x08000000u)!=0u &&
-               sourceDyPackedTaskShape(sourceDyTaskLoad4(t),bodies)) {
-                const uint4 desc=sourceDyNumericalDescriptor(descriptors.x);
-                if(desc.w==0u && desc.x<p.manifoldCount &&
-                   arena.Load(p.manifoldBias+desc.x*24u+8u)==sourceDyLocalNormalRow) {
-                    packed=true;
-                    packedTask=taskId;
-                    eligible=lane.x==0u;
-                }
-            }
+            // Device-admitted single-constraint tasks have a packed owner.
+            if(fused && !residentWide && devicePartitions &&
+               (p.launchControl&0x08000000u)!=0u &&
+               sourceDyPackedTaskShape(sourceDyTaskLoad4(t),bodies))return;
         }
 #if FYZZXYZZY_DY_STAGE == 0 || FYZZXYZZY_DY_STAGE == 2
-        [branch]
-        if(packed) {
-            if(eligible)sourceDySolvePackedTask(packedTask,true);
-            return;
-        }
         // Resident tiles prepare their own rows on the first visit.
         // Preparation reads base motion, not accumulated solver deltas.
         const bool residentPrepare=dyWide && residentWide && phase==partitionTile && iter==0u;

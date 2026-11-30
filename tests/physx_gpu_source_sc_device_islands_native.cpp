@@ -252,13 +252,20 @@ void verify(Context& context,const char* filename) {
         context.download(dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args));
         SourceScDeviceIslandHeader header{};
         std::memcpy(&header,bytes.data(),sizeof(header));
-        const bool packed=header.runnable_components>1u &&
-                          header.has_non_singleton_task==0u;
-        const auto& active=packed?dispatch_args.packed:dispatch_args.cooperative;
-        const auto& inactive=packed?dispatch_args.cooperative:dispatch_args.packed;
-        require(active.x==header.dispatch_x && active.y==header.dispatch_y &&
-                active.z==header.dispatch_z && inactive.x==0u &&
-                inactive.y==1u && inactive.z==1u,
+        const auto limits=source_sc_indirect_group_limits(context.device_info());
+        const auto packed_count=header.dispatch_x && header.has_packed_task()
+            ?(header.runnable_components/128u+
+              std::uint32_t(header.runnable_components%128u!=0u)):0u;
+        const auto packed_y=packed_count?1u+(packed_count-1u)/limits[0]:1u;
+        const auto packed_x=packed_count?1u+(packed_count-1u)/packed_y:0u;
+        const auto& cooperative=dispatch_args.cooperative;
+        const auto& packed=dispatch_args.packed;
+        require(cooperative.x==(header.packed_only()?0u:header.dispatch_x) &&
+                cooperative.y==(header.packed_only()?1u:header.dispatch_y) &&
+                cooperative.z==1u && packed.x==packed_x &&
+                packed.y==packed_y && packed.z==1u &&
+                (!header.packed_only() ||
+                 (header.dispatch_x==packed.x && header.dispatch_y==packed.y)),
                 "Sc numerical launch classes disagree with the admission header");
         addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
@@ -1403,7 +1410,7 @@ void verify(Context& context,const char* filename) {
     require(header(compact).runnable_components==compact_nodes &&
             header(compact).admitted_edges==compact_nodes &&
             header(compact).dispatch_x==2u &&
-            header(compact).has_non_singleton_task==0u,
+            header(compact).packed_only() && header(compact).has_packed_task(),
         "Compact 256-node Sc graph bypassed packed GPU task admission");
     for(std::uint32_t i=0u;i<compact_nodes;++i)
         require(load<std::uint32_t>(compact.second,
@@ -1424,7 +1431,7 @@ void verify(Context& context,const char* filename) {
     no_errors(packed);
     check_task_mapping(packed);
     require(header(packed).runnable_components==packed_nodes &&
-            header(packed).has_non_singleton_task==0u &&
+            header(packed).packed_only() && header(packed).has_packed_task() &&
             header(packed).dispatch_x==3u,
             "Device Sc failed to pack independent singleton tasks");
     // Parallel numerical remap covers both typed response and body streams.
@@ -1457,7 +1464,8 @@ void verify(Context& context,const char* filename) {
     no_errors(mixed);
     check_task_mapping(mixed);
     require(header(mixed).runnable_components==packed_nodes &&
-            header(mixed).has_non_singleton_task!=0u &&
+            header(mixed).has_non_singleton_task() &&
+            header(mixed).has_packed_task() &&
             header(mixed).dispatch_x==packed_nodes,
             "Device Sc incorrectly packed a dependent task");
 

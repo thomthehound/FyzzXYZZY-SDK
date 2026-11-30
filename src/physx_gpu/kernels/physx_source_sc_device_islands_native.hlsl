@@ -77,21 +77,31 @@ void resetDispatch() {
     work.Store4(p.workBias+16u,uint4(0u,1u,1u,p.edgeCount));
     clearNumericalDispatches();
 }
-void publishDispatch(uint taskCount,bool nonSingleton) {
-    const bool packed=taskCount>1u && !nonSingleton;
-    const uint groups=packed?(taskCount>>7u)+uint((taskCount&127u)!=0u):taskCount;
+uint taskClasses(uint bodies,uint edges) {
+    return uint(bodies!=1u || edges!=1u) |
+           (uint(edges==1u && bodies>=1u && bodies<=2u)<<1u);
+}
+
+uint3 numericalGrid(uint groups) {
     const uint y=groups==0u?1u:1u+(groups-1u)/p.maxGroups;
-    if(y>p.maxGroupsY) {
+    const uint x=groups==0u?0u:1u+(groups-1u)/y;
+    return uint3(x,y,1u);
+}
+
+void publishDispatch(uint taskCount,uint classes) {
+    const bool packedOnly=taskCount>1u && (classes&1u)==0u;
+    const uint packedGroups=(classes&2u)!=0u
+        ?(taskCount>>7u)+uint((taskCount&127u)!=0u):0u;
+    const uint3 cooperative=numericalGrid(packedOnly?0u:taskCount);
+    const uint3 packed=numericalGrid(packedGroups);
+    if(cooperative.y>p.maxGroupsY || packed.y>p.maxGroupsY) {
         reject(128u);
         invalidateDispatch();
         return;
     }
-    const uint x=groups==0u?0u:1u+(groups-1u)/y;
-    work.Store2(p.workBias+16u,uint2(x,y));
-    const uint3 active=uint3(x,y,1u);
-    const uint3 inactive=uint3(0u,1u,1u);
-    taskDispatch.Store3(0u,packed?inactive:active);
-    taskDispatch.Store3(16u,packed?active:inactive);
+    work.Store3(p.workBias+16u,packedOnly?packed:cooperative);
+    taskDispatch.Store3(0u,cooperative);
+    taskDispatch.Store3(16u,packed);
 }
 bool validNode(uint node) {
     if(node==invalid)return true;
@@ -392,7 +402,7 @@ bool retainedTaskRangeValid(uint root,bool runnable,uint nodes,uint edges) {
 }
 void publishRetainedTaskDispatch() {
     const uint count=work.Load(p.workBias+4u);
-    publishDispatch(count,work.Load(p.workBias+32u)!=0u);
+    publishDispatch(count,work.Load(p.workBias+32u));
 }
 void publishResponse(uint position,uint edge) {
     work.Store(p.tokenBias+position*4u,responseToken(edge));
@@ -598,7 +608,7 @@ void admitCompact(uint lane,bool speculativeWake) {
         if(lane==0u)publishRetainedTaskDispatch();
     }else if(lane==0u) {
         uint taskCount=0u,bodyCount=0u,responseCount=0u;
-        uint nonSingleton=0u;
+        uint classes=0u;
         for(uint root=0u;root<p.nodeCount;++root) {
             const uint count=p.countBias+root*24u;
             if(!runnableRoot(root)) {
@@ -607,7 +617,7 @@ void admitCompact(uint lane,bool speculativeWake) {
             }
             const uint bodies=work.Load(count);
             const uint edges=work.Load(count+4u);
-            nonSingleton|=(bodies!=1u || edges!=1u)?1u:0u;
+            classes|=taskClasses(bodies,edges);
             work.Store(count+20u,taskCount);
             const uint task=p.taskBias+taskCount*36u;
             work.Store4(task,uint4(responseCount,responseCount+edges,
@@ -623,8 +633,8 @@ void admitCompact(uint lane,bool speculativeWake) {
         work.Store(p.workBias+4u,taskCount);
         work.Store(p.workBias+8u,bodyCount);
         work.Store(p.workBias+12u,responseCount);
-        work.Store(p.workBias+32u,nonSingleton);
-        publishDispatch(taskCount,nonSingleton!=0u);
+        work.Store(p.workBias+32u,classes);
+        publishDispatch(taskCount,classes);
     }
     AllMemoryBarrierWithGroupSync();
     if(work.Load(p.workBias)!=0u)return;
@@ -1098,10 +1108,10 @@ void main(uint3 thread:SV_DispatchThreadID,
             uint unused;
             work.InterlockedAnd(p.workBias+44u,~reuseTaskRanges,unused);
         }
-        if(active!=0u &&
-           (responseScan[lane.x]!=1u || bodyScan[lane.x]!=1u)) {
+        if(active!=0u) {
             uint previous;
-            work.InterlockedOr(p.workBias+32u,1u,previous);
+            work.InterlockedOr(p.workBias+32u,
+                taskClasses(bodyScan[lane.x],responseScan[lane.x]),previous);
         }
         GroupMemoryBarrierWithGroupSync();
         for(uint stride=64u;stride!=0u;stride>>=1u) {
@@ -1157,7 +1167,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 work.Store(p.workBias+4u,taskCarry);
                 work.Store(p.workBias+8u,bodyCarry);
                 work.Store(p.workBias+12u,responseCarry);
-                publishDispatch(taskCarry,work.Load(p.workBias+32u)!=0u);
+                publishDispatch(taskCarry,work.Load(p.workBias+32u));
             }
             return;
         }
@@ -1220,7 +1230,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             work.Store(p.workBias+4u,taskCarry);
             work.Store(p.workBias+8u,bodyCarry);
             work.Store(p.workBias+12u,responseCarry);
-            publishDispatch(taskCarry,work.Load(p.workBias+32u)!=0u);
+            publishDispatch(taskCarry,work.Load(p.workBias+32u));
         }
         return;
     }
