@@ -500,8 +500,9 @@ jobs:
             instrumentation = 'FYZZXYZZY_PROFILE_GPU'
             process_wall_ms = 16.0
             metrics = @(
-              @{ suite = 'hardware_step'; gpu_dy = 0.0; step_ms = 1.25 },
-              @{ suite = 'hardware_step'; gpu_dy = 1.0; step_ms = 1.5 }
+              @{ suite = 'hardware_step'; gpu_dy = 0.0; device_admission = 0.0; step_ms = 1.25 },
+              @{ suite = 'hardware_step'; gpu_dy = 1.0; device_admission = 0.0; step_ms = 1.5 },
+              @{ suite = 'hardware_step'; gpu_dy = 1.0; device_admission = 1.0; step_ms = 1.0 }
             )
           }
           $record | ConvertTo-Json -Compress -Depth 8 |
@@ -524,7 +525,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $summary = @(Get-Content -LiteralPath (Join-Path $evidence 'summary.json') -Raw | ConvertFrom-Json)
           $stages = @(Get-Content -LiteralPath (Join-Path $evidence 'stages.json') -Raw | ConvertFrom-Json)
-          if ($summary.Count -ne 1 -or $summary[0].gpu_frame_p50_ms -ne 1.5 -or
+          if ($summary.Count -ne 1 -or $summary[0].gpu_host_frame_p50_ms -ne 1.5 -or
+              $summary[0].gpu_device_frame_p50_ms -ne 1.0 -or
+              $summary[0].gpu_host_frame_samples -ne 1 -or
+              $summary[0].gpu_device_frame_samples -ne 1 -or
               $stages.Count -ne 2 -or
               @($stages | Where-Object { $_.stage -eq 'dy.distance_pgs' -and
                 $_.segment_p50_ms -eq 0.15 }).Count -ne 1) {
@@ -539,7 +543,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $release = @(Get-Content -LiteralPath (Join-Path $releaseEvidence 'summary.json') -Raw | ConvertFrom-Json)
           if ($release.Count -ne 1 -or $release[0].instrumentation -ne 'none' -or
-              $release[0].gpu_frame_p50_ms -ne 1.5 -or
+              $release[0].gpu_host_frame_p50_ms -ne 1.5 -or
+              $release[0].gpu_device_frame_p50_ms -ne 1.0 -or
               (Test-Path (Join-Path $releaseEvidence 'stages.json'))) {
             throw 'Release qualification evidence reporting regression'
           }

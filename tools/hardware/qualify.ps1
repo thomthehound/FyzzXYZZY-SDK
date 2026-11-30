@@ -405,12 +405,14 @@ foreach ($config in $configs) {
                 $_.backend -eq $config.Api -and
                 $_.case -eq $case -and $_.phase -eq 'sample'
             })
-            foreach ($executor in @('cpu', 'gpu')) {
-                $gpuValue = if ($executor -eq 'gpu') { 1.0 } else { 0.0 }
+            foreach ($executor in @('cpu', 'gpu_host', 'gpu_device')) {
+                $gpuValue = if ($executor -eq 'cpu') { 0.0 } else { 1.0 }
+                $admissionValue = if ($executor -eq 'gpu_device') { 1.0 } else { 0.0 }
                 $frames = @($selected | ForEach-Object {
                     $_.metrics | Where-Object {
                         $_.suite -eq 'hardware_step' -and
-                        $_.gpu_dy -eq $gpuValue
+                        $_.gpu_dy -eq $gpuValue -and
+                        $_.device_admission -eq $admissionValue
                     } | ForEach-Object { [double]$_.step_ms }
                 })
                 if ($frames.Count -eq 0) {

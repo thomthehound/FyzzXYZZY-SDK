@@ -138,16 +138,18 @@ Results are written beneath `build-hardware-evidence/<UTC timestamp>/`:
   standalone transfers have GPU command timestamps. Every record identifies its
   scenario and run; frame-owned records carry a trace ID.
 - `summary.json`: sampled whole-process p50/p95/p99 for each profiled case,
-  plus pooled CPU/GPU whole-scene frame percentiles for 1K/10K workloads.
+  plus separate whole-scene frame percentiles for CPU Dy, GPU Dy with
+  host admission, and GPU Dy with device admission at 1K/10K bodies.
 - `stages.json`: sampled per-stage CPU-scope and GPU-command-segment
   p50/p95/p99, grouped by API, workload and explicitly selected Dy executor.
   CPU scopes can nest and GPU segments include dependencies; their totals
   must not be added as independent portions of a frame.
 - Individual logs: full correctness diagnostics and native scene metrics.
 
-The hardware-scene fixture creates two equivalent production Worlds
-sequentially, with the same GPU broadphase and PCM stages but different
-explicit numerical executors. Each World owns only its own context. It
+The hardware-scene fixture creates equivalent production Worlds
+sequentially, with the same GPU broadphase and PCM stages: CPU Dy,
+GPU Dy with host admission, and GPU Dy with device admission. Each World
+owns only its own context. It
 measures 48 completed frames at 1K bodies or 16 at 10K, after four warm-up
 frames, and checks all final body positions and velocities. Its p50/p95/p99
 are **whole-scene step** durations inclusive of host work, transfers and

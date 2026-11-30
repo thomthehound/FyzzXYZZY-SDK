@@ -4104,8 +4104,13 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         const auto continuation=producer->pcm_continuation_commands();
         const bool software=physx_gpu::SourceScDeviceIslandFixture::
             software_adapter(*producer);
-        require(software?continuation>32u:continuation==4u,
-            "D3D12 PCM GJK did not select its adapter's numerical dispatch");
+        // Staged GJK uses two compact/reset pairs, 33 advance/reduce
+        // or publish pairs and one EPA dispatch. Fused GJK emits the
+        // EPA worklist directly.
+        const std::size_t expected=software?71u:2u;
+        require(continuation==expected,
+            "D3D12 PCM GJK continuation count: actual="+
+            std::to_string(continuation)+" expected="+std::to_string(expected));
     }
     const auto queued=producer->stream_submission_stats();
     require(producer->has_queued_gpu_dy_distance() &&
