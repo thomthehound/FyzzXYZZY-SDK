@@ -42,8 +42,9 @@ void require(bool condition,const char* message) {
 }
 void run(Context& context,const SourceSapRadixNativeStage& stage,
          bool wr,bool shared,std::uint32_t boxes=3u,
-         bool order_retained=false) {
+         bool order_retained=false,bool varied_digits=false) {
     require(wr || !order_retained,"Retained order requires WR");
+    require(!order_retained || !varied_digits,"Retained order requires ordered input");
     const std::uint32_t live=boxes*2u,keys=(live+3u)&~3u;
     constexpr std::uint32_t perAxis=7u;
     constexpr std::uint32_t hist=512u;
@@ -61,8 +62,9 @@ void run(Context& context,const SourceSapRadixNativeStage& stage,
         auto& current=initial[base+6u];
         for(std::uint32_t i=0u;i<live;++i) {
             // Deliberate equal projections to verify stable ordering.
-            projection[i]=100u+16u*(order_retained?
-                (4u*i)/live:((7u*i+3u*axis)%4u));
+            projection[i]=varied_digits?
+                (((i%257u)*0x09e3779bu+axis*0x061c8865u)&0x0fffffffu):
+                100u+16u*(order_retained?(4u*i)/live:((7u*i+3u*axis)%4u));
             rank[i]=0xf0000000u;
             old[i]=0x1000u+axis*256u+i;
             current[i]=0x2000u+axis*256u+i;
@@ -420,6 +422,8 @@ int main(int argc,char** argv) {
         run(context,stage,true,false);
         run(context,portable,false,true);
         run(context,stage,true,true,16385u);
+        run(context,stage,true,true,16385u,false,true);
+        run(context,stage,false,true,4097u,false,true);
         run(context,stage,true,true,513u,true);
         std::cout<<"Source WR/WOR stable radix, ranks and original handles PASS\n";
         if(benchmark || benchmark_alternating) {
