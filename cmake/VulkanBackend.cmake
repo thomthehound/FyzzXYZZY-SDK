@@ -252,6 +252,18 @@ if(FYZZXYZZY_BUILD_VULKAN)
       LIBRARIES fyzzxyzzy_source_gpu_primitives
       DEPENDS fyzzxyzzy_owned_sap_sort_shaders
       ARGS "${FYZZXYZZY_OWNED_RADIX_INIT_SPV}" "${FYZZXYZZY_OWNED_RADIX_COUNT_SPV}" "${FYZZXYZZY_OWNED_RADIX_SCATTER_SPV}" "${FYZZXYZZY_OWNED_RADIX_GATHER_SPV}" "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}" "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}")
+    add_custom_target(fyzzxyzzy_owned_sap_radix_profile
+      COMMAND "${CMAKE_COMMAND}" -E env FYZZXYZZY_VULKAN_REQUIRE_HARDWARE=1
+        "$<TARGET_FILE:fyzzxyzzy_owned_sap_radix>"
+        "${FYZZXYZZY_OWNED_RADIX_INIT_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_COUNT_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_SCATTER_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_GATHER_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}"
+        --benchmark-alternating
+      DEPENDS fyzzxyzzy_owned_sap_radix
+      USES_TERMINAL VERBATIM)
     # Original source GPU region create and histogram kernels.
     set(FYZZXYZZY_OWNED_REGION_CREATE_SPV "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_region_create_native.spv")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_OWNED_REGION_CREATE_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_region_create_native.hlsl" cs_6_0 main)

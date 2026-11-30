@@ -410,16 +410,13 @@ int main(int argc,char** argv) {
         run(context,stage,true,false);
         run(context,portable,false,true);
         std::cout<<"Source WR/WOR stable radix, ranks and original handles PASS\n";
-        if(benchmark) {
-            profile_wr_radix(context,stage,256u);
-            profile_wr_radix(context,portable,256u);
-            profile_wr_radix(context,stage,4096u);
-            profile_wr_radix(context,portable,4096u);
-        } else if(benchmark_alternating) {
-            profile_wr_radix(context,stage,256u,&portable);
-            profile_wr_radix(context,portable,256u,&stage);
-            profile_wr_radix(context,stage,4096u,&portable);
-            profile_wr_radix(context,portable,4096u,&stage);
+        if(benchmark || benchmark_alternating) {
+            for(const auto boxes:{256u,4096u,10000u}) {
+                profile_wr_radix(context,stage,boxes,
+                    benchmark_alternating?&portable:nullptr);
+                profile_wr_radix(context,portable,boxes,
+                    benchmark_alternating?&stage:nullptr);
+            }
         }
     }catch(const std::exception& e) {
         std::cerr<<"Source WR/WOR radix GPU FAILED: "<<e.what()<<'\n';

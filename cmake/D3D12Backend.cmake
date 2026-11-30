@@ -235,6 +235,18 @@ if(FYZZXYZZY_BUILD_D3D12)
       LIBRARIES fyzzxyzzy_source_gpu_primitives_d3d12
       DEPENDS fyzzxyzzy_owned_sap_sort_shaders_d3d12
       ARGS "${FYZZXYZZY_OWNED_RADIX_INIT_DXIL}" "${FYZZXYZZY_OWNED_RADIX_COUNT_DXIL}" "${FYZZXYZZY_OWNED_RADIX_SCATTER_DXIL}" "${FYZZXYZZY_OWNED_RADIX_GATHER_DXIL}" "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_DXIL}" "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_DXIL}")
+    add_custom_target(fyzzxyzzy_owned_sap_radix_d3d12_profile
+      COMMAND "${CMAKE_COMMAND}" -E env FYZZXYZZY_D3D12_REQUIRE_HARDWARE=1
+        "$<TARGET_FILE:fyzzxyzzy_owned_sap_radix_d3d12>"
+        "${FYZZXYZZY_OWNED_RADIX_INIT_DXIL}"
+        "${FYZZXYZZY_OWNED_RADIX_COUNT_DXIL}"
+        "${FYZZXYZZY_OWNED_RADIX_SCATTER_DXIL}"
+        "${FYZZXYZZY_OWNED_RADIX_GATHER_DXIL}"
+        "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_DXIL}"
+        "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_DXIL}"
+        --benchmark-alternating
+      DEPENDS fyzzxyzzy_owned_sap_radix_d3d12
+      USES_TERMINAL VERBATIM)
     set_tests_properties(fyzzxyzzy_owned_sap_radix_d3d12 PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1")
     # Original source GPU region create and histogram kernels.
     set(FYZZXYZZY_OWNED_REGION_CREATE_DXIL "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_region_create_native.dxil")
