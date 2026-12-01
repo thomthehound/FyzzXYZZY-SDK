@@ -175,9 +175,14 @@ void exercise(Context& context) {
             const std::array<DownloadSpan,1> probe_readback{{
                 {probe,0u,read_values.data(),sizeof(read_values)}
             }};
-            stream.queue_uploads({{
-                probe_address,first_values.data(),sizeof(first_values)
-            }});
+            stream.queue_uploads({
+                {probe_address,first_values.data(),16u},
+                {probe_address+16u,first_values.data()+4u,16u}
+            });
+            require(stream.commands().size()==1u &&
+                    std::get<CopyCommand>(stream.commands().front()).bytes==
+                        sizeof(first_values),
+                    "Adjacent source uploads did not share one transfer");
             first_values.fill(0u);
             // Another group in the same submission must occupy a distinct
             // range of the same page, without replacing the first snapshot.

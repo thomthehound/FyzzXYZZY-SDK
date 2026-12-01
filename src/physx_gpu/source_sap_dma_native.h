@@ -134,9 +134,16 @@ public:
                 context_.unmap_buffer(page->buffer);
                 cursor=previous_used;
                 for(const auto& span:resolved_uploads_) {
-                    pending_.emplace_back(compute::CopyCommand{
-                        page->buffer,cursor,span.destination,
-                        span.destination_offset,span.bytes});
+                    auto* previous=pending_.size()>original_size
+                        ?std::get_if<compute::CopyCommand>(&pending_.back()):nullptr;
+                    // Adjacent destinations share the contiguous upload snapshot.
+                    if(previous && previous->destination==span.destination &&
+                       previous->destination_offset+previous->bytes==span.destination_offset)
+                        previous->bytes+=span.bytes;
+                    else
+                        pending_.emplace_back(compute::CopyCommand{
+                            page->buffer,cursor,span.destination,
+                            span.destination_offset,span.bytes});
                     cursor+=span.bytes;
                 }
                 page->used=cursor;
