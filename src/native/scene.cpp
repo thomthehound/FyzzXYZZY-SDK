@@ -4355,17 +4355,21 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         ?first.inverse_mass:0.0f;
     prep.inverse_mass1=second.motion==Motion::Dynamic
         ?second.inverse_mass:0.0f;
-    prep.rest_distance=material.rest_distance;
-    prep.pair_slop=material.pair_slop;
-    prep.restitution=material.restitution;
-    prep.damping=material.damping;
-    prep.max_penetration_bias=material.max_penetration_bias;
-    prep.inv_dt=1.0f/seconds;
-    prep.seconds=seconds;
-    prep.rigid_contact_bias=0.8f;
-    prep.bounce_threshold=-2.0f;
-    prep.acceleration_spring=material.acceleration_spring?1u:0u;
-    prep.max_contact_impulse=material.max_contact_impulse;
+    if(recomputed || prep.seconds==0.f) {
+        prep.rest_distance=material.rest_distance;
+        prep.pair_slop=material.pair_slop;
+        prep.restitution=material.restitution;
+        prep.damping=material.damping;
+        prep.max_penetration_bias=material.max_penetration_bias;
+        prep.rigid_contact_bias=0.8f;
+        prep.bounce_threshold=-2.0f;
+        prep.acceleration_spring=material.acceleration_spring?1u:0u;
+        prep.max_contact_impulse=material.max_contact_impulse;
+    }
+    if(prep.seconds!=seconds) {
+        prep.inv_dt=1.0f/seconds;
+        prep.seconds=seconds;
+    }
     return recomputed;
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
@@ -4394,21 +4398,23 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_contact_prep_pairs_.resize(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_sources_.resize(gpu_pcm_pairs_.size());
     if(collect_immovable)begin_gpu_dy_actor_staging();
-    gpu_dy_contact_prep_indices_.assign(
-        previous_pairs_.size(),0xffffffffu);
-    std::uint32_t last_source=0u;
+    gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
+    std::uint32_t next_source=0u;
     [[maybe_unused]] std::size_t recomputed=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
         const auto& request=gpu_pcm_pairs_[pcm];
         const auto source=request.candidate_ordinal;
         if(source>=previous_pairs_.size() ||
-           (pcm!=0u && source<=last_source) ||
+           source<next_source ||
            request.edge!=active_edge_handles_[source] ||
            request.edge>=island_edges_.size() ||
            !(island_edges_[request.edge].shapes==previous_pairs_[source]))
             throw std::logic_error(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
-        last_source=source;
+        if(next_source<source)
+            std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
+                      gpu_dy_contact_prep_indices_.begin()+source,0xffffffffu);
+        next_source=source+1u;
         const auto dense=static_cast<std::uint32_t>(pcm);
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
         prep.pcm_pair_index=dense;
@@ -4430,6 +4436,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 append_gpu_dy_actor_source(prep.source_body1,true);
         }
     }
+    if(next_source<gpu_dy_contact_prep_indices_.size())
+        std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
+                  gpu_dy_contact_prep_indices_.end(),0xffffffffu);
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
 }

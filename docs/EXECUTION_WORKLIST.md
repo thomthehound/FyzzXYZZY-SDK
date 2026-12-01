@@ -293,6 +293,13 @@ These are implementation milestones, not hardware-performance acceptance.
   Committed source revisions authorize reuse without a producer-side
   graph snapshot or comparison.
 
+- [x] Retain canonical candidate ordinals during wake projection when
+  every required member is already admitted. Validate dormant
+  unprojected endpoints against fresh device touch sources.
+- [x] Publish sparse PCM preparation indices in source order, clearing
+  only absent slots. Reuse unchanged combined coefficients and timestep
+  fields in the paired numerical preparation records.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
