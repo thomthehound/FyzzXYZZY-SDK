@@ -281,7 +281,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyDot3(n,va)-sourceDyDot3(n,vb)+
                 sourceDyDot3(aa,ja)-sourceDyDot3(ab,jb);
             float oldForce;
-            if(localCount!=0u)oldForce=impulses[k-patch.x];
+            if(localCount!=0u)oldForce=sourceDyCachedImpulse(impulses,k-patch.x);
             else oldForce=asfloat(arena.Load(fo+48u));
             float bias=biased?coefficients.y:0.0;
             precise float candidate=oldForce+
@@ -302,7 +302,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             if(!contactImpulse(a,b,n,ja,jb,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
-            if(localCount!=0u)impulses[k-patch.x]=nextForce;
+            if(localCount!=0u)sourceDySetCachedImpulse(impulses,k-patch.x,nextForce);
             else if(!finalPass)arena.Store(fo+48u,asuint(nextForce));
             broken=broken||saturated;
             if(publishAnchors) {
@@ -698,22 +698,13 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     // The source PCM manager has one contiguous correlated contact run.
     // Reuse this resident geometry for both source patch extent and
     // anchor selection, rather than uploading the host-computed diagonal.
-    float3 contacts[4];
-    float separations[4];
-    float3 lower=float3(0.f,0.f,0.f);
-    float3 upper=float3(0.f,0.f,0.f);
+    float3 lower=asfloat(pcmContacts.Load3(stream+20u));
+    float3 upper=lower;
     [loop]
-    for(uint j=0u;j<patch.y;++j) {
-        const uint src=stream+20u+j*16u;
-        contacts[j]=asfloat(pcmContacts.Load3(src));
-        separations[j]=asfloat(pcmContacts.Load(src+12u));
-        if(j==0u) {
-            lower=contacts[j];
-            upper=contacts[j];
-        } else {
-            lower=min(lower,contacts[j]);
-            upper=max(upper,contacts[j]);
-        }
+    for(uint j=1u;j<patch.y;++j) {
+        const float3 point=asfloat(pcmContacts.Load3(stream+20u+j*16u));
+        lower=min(lower,point);
+        upper=max(upper,point);
     }
     const float3 extent=upper-lower;
     precise float diagonal=(extent.x*extent.x+extent.y*extent.y)+
@@ -834,9 +825,9 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         keepPair=distance*4.0f>=diagonal;
         if(!keepPair)count=0u;
     }
-    float3 anchors[2];
-    uint selected[2]={0u,0u};
-    bool changed[2]={false,false};
+    float3 anchor0=0.0f,anchor1=0.0f;
+    uint selected0=0u,selected1=0u;
+    bool changed0=false,changed1=false;
     float pointDistance=0.0f;
     if(!keepPair) {
         float3 position0,position1;
@@ -847,49 +838,50 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
             return;
         }
         if(count==1u)
-            anchors[0]=sourceRigidRotate(orientation0,local0)+position0;
+            anchor0=sourceRigidRotate(orientation0,local0)+position0;
         float limit=asfloat(arena.Load(pair+8u))+0.04f;
         [loop]
         for(uint j=0u;j<patch.y;++j) {
-            if(separations[j]>=limit)continue;
-            float3 world=contacts[j];
+            const float4 point=asfloat(pcmContacts.Load4(stream+20u+j*16u));
+            if(point.w>=limit)continue;
+            const float3 world=point.xyz;
             if(count==0u) {
-                anchors[0]=world;
-                selected[0]=j;
-                changed[0]=true;
+                anchor0=world;
+                selected0=j;
+                changed0=true;
                 ++count;
             }else if(count==1u) {
-                float3 v=world-anchors[0];
+                float3 v=world-anchor0;
                 float distance=v.x*v.x+v.y*v.y+v.z*v.z;
                 if(distance>1.0e-8f) {
-                    anchors[1]=world;
-                    selected[1]=j;
-                    changed[1]=true;
+                    anchor1=world;
+                    selected1=j;
+                    changed1=true;
                     pointDistance=distance;
                     ++count;
                 }
             }else {
-                float3 v0=world-anchors[0];
-                float3 v1=world-anchors[1];
+                float3 v0=world-anchor0;
+                float3 v1=world-anchor1;
                 float d0=v0.x*v0.x+v0.y*v0.y+v0.z*v0.z;
                 float d1=v1.x*v1.x+v1.y*v1.y+v1.z*v1.z;
                 if(d0>d1 && d0>pointDistance) {
-                    anchors[1]=world;
-                    selected[1]=j;
-                    changed[1]=true;
+                    anchor1=world;
+                    selected1=j;
+                    changed1=true;
                     pointDistance=d0;
                 } else if(d1>=d0 && d1>pointDistance) {
-                    anchors[0]=world;
-                    selected[0]=j;
-                    changed[0]=true;
+                    anchor0=world;
+                    selected0=j;
+                    changed0=true;
                     pointDistance=d1;
                 }
             }
         }
         [unroll]
         for(uint k=0u;k<2u;++k) {
-            if(k>=count || !changed[k])continue;
-            float3 w=anchors[k];
+            if(k>=count || !(k==0u?changed0:changed1))continue;
+            float3 w=k==0u?anchor0:anchor1;
             float3 a=position0,b=position1;
             float4 qa=orientation0,qb=orientation1;
             float3 da=w-a,db=w-b;
@@ -908,8 +900,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     frictionHistory.Store(history,count);
     arena.Store(po+8u,count);
     uint report=(count<<1u) |
-        ((changed[0]?(selected[0]+1u):0u)<<3u) |
-        ((changed[1]?(selected[1]+1u):0u)<<6u) |
+        ((changed0?(selected0+1u):0u)<<3u) |
+        ((changed1?(selected1+1u):0u)<<6u) |
         (normalChanged?0x200u:0u) |
         (retainedOrdinal<<19u);
     const uint reportAddress=p.writebackBias+p.resultPatchOffset+

@@ -363,14 +363,30 @@ static const uint dyLocalImpulseCapacity=4u;
 
 float4 sourceDyLoadImpulses(uint base,uint stride,uint count) {
     float4 impulses=0.0f;
-    for(uint i=0u;i<count;++i)
-        impulses[i]=loadScalar(base+i*stride);
+    if(count>0u)impulses.x=loadScalar(base);
+    if(count>1u)impulses.y=loadScalar(base+stride);
+    if(count>2u)impulses.z=loadScalar(base+2u*stride);
+    if(count>3u)impulses.w=loadScalar(base+3u*stride);
     return impulses;
 }
 
 void sourceDyFlushImpulses(uint base,uint stride,uint count,float4 impulses) {
-    for(uint i=0u;i<count;++i)
-        arena.Store(base+i*stride,asuint(impulses[i]));
+    if(count>0u)arena.Store(base,asuint(impulses.x));
+    if(count>1u)arena.Store(base+stride,asuint(impulses.y));
+    if(count>2u)arena.Store(base+2u*stride,asuint(impulses.z));
+    if(count>3u)arena.Store(base+3u*stride,asuint(impulses.w));
+}
+
+float sourceDyCachedImpulse(float4 impulses,uint row) {
+    return row<2u?(row==0u?impulses.x:impulses.y):
+                   (row==2u?impulses.z:impulses.w);
+}
+
+void sourceDySetCachedImpulse(inout float4 impulses,uint row,float value) {
+    if(row==0u)impulses.x=value;
+    else if(row==1u)impulses.y=value;
+    else if(row==2u)impulses.z=value;
+    else impulses.w=value;
 }
 
 bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
@@ -396,12 +412,12 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
         }else {
             data=sourceDyLoadJointRow(offset);
             coefficient=arena.Load(offset+(biased?48u:52u));
-            previous=localCount!=0u?impulses[row]:loadScalar(offset+60u);
+            previous=localCount!=0u?sourceDyCachedImpulse(impulses,row):loadScalar(offset+60u);
         }
         if(!sourceDySolveJointRow(data,coefficient,errorAddress,local,previous))
             return false;
         if(localJoint)prepared.impulses[row]=previous;
-        else if(localCount!=0u)impulses[row]=previous;
+        else if(localCount!=0u)sourceDySetCachedImpulse(impulses,row,previous);
         else arena.Store(offset+60u,asuint(previous));
     }
     sourceDyCommitJointPair(desc,local,state);
