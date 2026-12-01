@@ -686,7 +686,8 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
     const uint prepIndex=arena.Load(manager+16u);
     if(prepIndex>=p.prepCount ||
        patchFirst>p.patchCount ||
-       patchCount>p.patchCount-patchFirst) {
+       patchCount>p.patchCount-patchFirst ||
+       (dyPackedLocalContact && patchCount!=1u)) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
@@ -1934,6 +1935,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     if(pairIndex>=p.prepCount ||
        manager.x>p.patchCount ||
        manager.y>p.patchCount-manager.x ||
+       (dyPackedLocalContact && manager.y!=1u) ||
        manager.z>logicalCount ||
        manager.w>logicalCount-manager.z ||
        !sourceDyNormalStorageValid(normalBegin,manager.w) ||
@@ -1945,21 +1947,27 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     SourceDyContactFrame frame=(SourceDyContactFrame)0;
     bool ready=false;
     uint covered=0u;
+#if FYZZXYZZY_DY_STAGE == 10
+    {
+        const uint patchIndex=manager.x;
+#else
     for(uint patchIndex=manager.x;patchIndex<manager.x+manager.y;
         ++patchIndex) {
+#endif
         const uint po=p.patchBias+patchIndex*32u;
         const uint count=arena.Load(po+4u);
         const uint order=arena.Load(po+24u);
         if(covered>manager.w || count>manager.w-covered ||
            !sourceDyContactOrderValid(order,count)) {
             sourceDyTaskErrorOr(endError,4096u);
-            break;
+            return;
         }
         if(lane<count) {
             if(!sourceDyEnsureContactFrame(pair,manager.w,endError,frame,ready))return;
             for(uint c=lane;c<count;c+=lanes) {
                 const uint index=sourceDyContactOrderPoint(order,c);
-                const bool retainNormal=retainSingle && manager.y==1u &&
+                const bool retainNormal=retainSingle &&
+                    (dyPackedLocalContact || manager.y==1u) &&
                     manager.w==1u && count==1u;
                 prepareContactRow(index,manager.z,manager.w,normalBegin,
                                   frame,endError,retainNormal,normal);
@@ -2553,7 +2561,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
        !sourceDyLoadSolverPair(desc,errorAddress,span.manager.y!=0u,state))return;
     // The normal impulse is private to an exclusive one-point manifold.
     // Friction still consumes the current iteration's normal force.
-    const bool localNormal= span.manager.y==1u &&
+    const bool localNormal=(dyPackedLocalContact || span.manager.y==1u) &&
         span.manager.w==1u && span.singlePatch.y==1u;
     SourceDyNormalRow normal=(SourceDyNormalRow)0;
     uint normalAddress=0u;
@@ -2571,7 +2579,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
         else normal=sourceDyLoadNormalRow(normalAddress,span,pointIndex);
     }
     uint localCount=0u,impulseBase=0u,impulseStride=0u;
-    if(span.manager.y==1u) {
+    if(dyPackedLocalContact || span.manager.y==1u) {
         const uint4 patch=span.singlePatch;
         const uint physical=span.singleFrictionBase;
         if(patch.z<=dyLocalImpulseCapacity/2u) {
@@ -2749,7 +2757,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         }
         [loop]
         for(uint body=0u;body<bodies.y-bodies.x;++body)
-            sourceDyPrepareSolverBody(ordinals[body],invalidBody);
+            sourceDyPrepareSolverBody(body==0u?ordinals.x:ordinals.y,invalidBody);
     }
     const uint total=iters.x+max(iters.y,1u);
     SourceDySolverPair state,biasedState;
@@ -2786,7 +2794,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     }else sourceDyStoreSolverPair(remaining,state,false);
     [loop]
     for(uint body=0u;body<bodies.y-bodies.x;++body)
-        sourceDyIntegrateOwnedBody(ordinals[body],desc,state,biasedState);
+        sourceDyIntegrateOwnedBody(body==0u?ordinals.x:ordinals.y,desc,state,biasedState);
     publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
 }
 #endif

@@ -940,8 +940,10 @@ public:
         retained_patch_inputs_.clear();
         packed_retained_candidates_.clear();
         std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
+        bool single_patch_managers=true;
         for(const auto& manager:manifolds) {
             if(!manager.patch_count)continue;
+            single_patch_managers &= manager.patch_count==1u;
             if(manager.prep_index>=prep_count ||
                manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
@@ -2942,7 +2944,8 @@ public:
             // Both programs inspect the same immutable task identities in a mixed batch.
             if(contacts && joints)params[10]|=0x40000000u;
             else params[10]&=~0x40000000u;
-            if(contacts)emit(indirect && device_packed_only && local_body_preparation
+            if(contacts)emit(indirect && device_packed_only &&
+                local_body_preparation && single_patch_managers
                 ?NativeGpuDyStage::PackedLocalContact:NativeGpuDyStage::PackedContact);
             if(joints)emit(NativeGpuDyStage::PackedJoint);
         };

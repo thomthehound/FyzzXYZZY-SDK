@@ -98,6 +98,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     const uint4 manager=span.manager;
     const uint logicalCount=sourceDyContactLogicalCount();
     if(manager.x>p.patchCount || manager.y>p.patchCount-manager.x ||
+       (dyPackedLocalContact && manager.y!=1u) ||
        manager.z>logicalCount || manager.w>logicalCount-manager.z ||
        span.sourceBegin>logicalCount || manager.w>logicalCount-span.sourceBegin ||
        !sourceDyNormalStorageValid(span.normalBegin,manager.w)) {
@@ -124,7 +125,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     }
     span.impulseLimit=asfloat(arena.Load(pair+40u));
     // Patch ranges and coefficients are immutable during PGS.
-    if(manager.y==1u) {
+    if(dyPackedLocalContact || manager.y==1u) {
         const uint po=p.patchBias+manager.x*32u;
         span.singlePatch=arena.Load4(po);
         span.singleSettings=arena.Load4(po+16u);
@@ -208,11 +209,16 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
     float3 va=state.va,vb=state.vb;
     float3 aa=state.aa,ab=state.ab;
     uint contactCursor=0u;
-    for(uint patchIndex=manager.x;patchIndex<manager.x+manager.y;++patchIndex) {
+#if FYZZXYZZY_DY_STAGE == 10
+    [unroll]
+#endif
+    for(uint patchOrdinal=0u;patchOrdinal<(dyPackedLocalContact?1u:manager.y);
+        ++patchOrdinal) {
+        const uint patchIndex=manager.x+patchOrdinal;
         uint po=p.patchBias+patchIndex*32u;
         uint4 patch,settings;
         uint frictionBase;
-        if(manager.y==1u) {
+        if(dyPackedLocalContact || manager.y==1u) {
             patch=span.singlePatch;
             settings=span.singleSettings;
             frictionBase=span.singleFrictionBase;
@@ -227,14 +233,15 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             }
         }
         if(patch.z!=0u && frictionBase==sourceDyLocalFrictionRow &&
-           (!preparedFriction.local || manager.y!=1u || localCount!=2u)) {
+           (!preparedFriction.local ||
+            (!dyPackedLocalContact && manager.y!=1u) || localCount!=2u)) {
             sourceDyTaskErrorOr(errorAddress,128u);
             return false;
         }
         precise float normalImpulse=0.0;
         for(uint i=0;i<patch.y;++i) {
             uint pointIndex=sourceDyContactOrderPoint(settings.z,i);
-            if((manager.y!=1u && (pointIndex<manager.z ||
+            if((!dyPackedLocalContact && manager.y!=1u && (pointIndex<manager.z ||
                 pointIndex-manager.z>=manager.w)) ||
                (!retainNormal && span.normalBegin==sourceDyLocalNormalRow)) {
                 sourceDyTaskErrorOr(errorAddress,256u);
