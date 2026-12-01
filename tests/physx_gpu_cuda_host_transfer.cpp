@@ -1039,14 +1039,18 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
         mark_source_sap_single_volume_changed_native(manager,2u,0.02f);
         const std::array<Box,2u> sorted_boxes{live_boxes[1],live_boxes[0]};
         const std::array<physx::Bp::ShapeHandle,2u> sorted_handles{2u,36u};
+        std::array<std::uint32_t,40u> live_handle_slots{};
+        live_handle_slots.fill(0xffffffffu);
+        live_handle_slots[2u]=0u;
+        live_handle_slots[36u]=1u;
         (void)prepare_source_sap_single_volume_scene_native(
             manager,{created,retired,updated},sorted_boxes,sorted_handles,
             sourceActorIds,sceneBounds,filter,true,sceneScratch,
-            nullptr,nullptr,true);
-        if(sceneScratch.selected_boxes.size()!=1u ||
-           sceneScratch.selected_handles.size()!=1u ||
-           sceneScratch.selected_boxes[0].id!=2u ||
-           sceneScratch.selected_handles[0]!=2u)
+            nullptr,nullptr,live_handle_slots);
+        if(sceneScratch.dirty_indices.size()!=1u ||
+           sceneScratch.dirty_indices[0]!=0u ||
+           sorted_boxes[sceneScratch.dirty_indices[0]].id!=2u ||
+           sorted_handles[sceneScratch.dirty_indices[0]]!=2u)
             throw std::runtime_error(
                 "Sparse source SAP recomputed an unchanged Sc volume");
         const auto original_bounds=bounds[2u];
@@ -1057,7 +1061,7 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
             (void)prepare_source_sap_single_volume_scene_native(
                 manager,{created,retired,updated},malformed,sorted_handles,
                 sourceActorIds,sceneBounds,filter,true,sceneScratch,
-                nullptr,nullptr,true);
+                nullptr,nullptr,live_handle_slots);
         }catch(const std::invalid_argument&){bad_geometry=true;}
         if(!bad_geometry ||
            bounds[2u].minimum.x!=original_bounds.minimum.x ||
@@ -1070,7 +1074,7 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
             (void)prepare_source_sap_single_volume_scene_native(
                 manager,{created,retired,updated},sorted_boxes,mismatched,
                 sourceActorIds,sceneBounds,filter,true,sceneScratch,
-                nullptr,nullptr,true);
+                nullptr,nullptr,live_handle_slots);
         }catch(const std::invalid_argument&){bad_handle=true;}
         if(!bad_handle)
             throw std::runtime_error(
