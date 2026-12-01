@@ -4420,21 +4420,26 @@ static std::uint32_t pcm_friction_row_capacity(
 }
 void Scene::reserve_gpu_dy_pcm_source_rows() {
     FYZZ_PROFILE_SCOPE("dy.prewitness_pcm_row_capacity");
-    std::size_t contacts=0u,friction=0u;
-    gpu_dy_friction_anchors_.clear();
+    std::size_t contacts=0u,friction=0u,manager_end=0u;
     // Patch slots follow the PCM producer; manager slots follow Sc candidates.
-    gpu_dy_patches_.clear();
-    gpu_dy_patches_.reserve(gpu_pcm_pairs_.size());
-    gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
+    gpu_dy_patches_.resize(gpu_pcm_pairs_.size());
+    gpu_dy_manifolds_.resize(previous_pairs_.size());
     for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
         auto& source=gpu_dy_candidate_sources_[i];
         source.contact_begin=0xffffffffu;
         source.friction_begin=0xffffffffu;
+        const auto& request=gpu_pcm_pairs_[i];
+        const auto ordinal=request.candidate_ordinal;
+        if(ordinal<manager_end || ordinal>=gpu_dy_manifolds_.size())
+            throw std::logic_error("PCM patch lost its candidate order");
+        std::fill(gpu_dy_manifolds_.begin()+manager_end,
+                  gpu_dy_manifolds_.begin()+ordinal,GpuDyContactManifold{});
+        manager_end=std::size_t(ordinal)+1u;
         if(source.material.max_contact_impulse==0.f) {
-            gpu_dy_patches_.emplace_back();
+            gpu_dy_patches_[i]={};
+            gpu_dy_manifolds_[ordinal]={};
             continue;
         }
-        const auto& request=gpu_pcm_pairs_[i];
         const auto capacity=request.candidate_capacity==1u?1u:4u;
         const auto friction_capacity=pcm_friction_row_capacity(request,source);
         if(contacts>=0x80000000u-capacity || friction>=0x80000000u-4u)
@@ -4443,7 +4448,6 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
         source.friction_begin=static_cast<std::uint32_t>(friction);
         contacts+=capacity;
         friction+=friction_capacity;
-        const auto ordinal=request.candidate_ordinal;
         const auto prep=gpu_dy_contact_prep_indices_[ordinal]&~unadmitted_dy_prep;
         if(prep!=i || prep>=gpu_dy_contact_prep_pairs_.size())
             throw std::logic_error("PCM patch lacks its numerical source");
@@ -4461,14 +4465,20 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
         if(anchors>2u || anchors>friction_capacity/2u ||
            source.retained_count>32u)
             throw std::logic_error("PCM retained patch exceeds source capacity");
+        const auto anchor_begin=source.friction_begin/2u;
+        const auto anchor_end=friction/2u;
+        if(gpu_dy_friction_anchors_.size()<anchor_end)
+            gpu_dy_friction_anchors_.resize(anchor_end);
         for(std::size_t k=0u;k<anchors;++k) {
             const auto a=retained->body0_anchors[k];
             const auto b=retained->body1_anchors[k];
-            gpu_dy_friction_anchors_.push_back({
-                {a.x,a.y,a.z},{b.x,b.y,b.z}});
+            gpu_dy_friction_anchors_[anchor_begin+k]={
+                {a.x,a.y,a.z},{b.x,b.y,b.z}};
         }
-        gpu_dy_friction_anchors_.resize(friction/2u);
-        gpu_dy_patches_.push_back({
+        std::fill(gpu_dy_friction_anchors_.begin()+anchor_begin+anchors,
+                  gpu_dy_friction_anchors_.begin()+anchor_end,
+                  GpuDyFrictionAnchorInput{});
+        gpu_dy_patches_[i]={
             source.friction_begin,capacity,anchors,
             (grow?0x80000000u:0u)|
                 (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
@@ -4477,11 +4487,14 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
                     (source.retained_full?0x04000000u:0u):0u),
             material.static_friction,material.dynamic_friction,0u,
             select?source.retained_first:
-                anchors?encode_dy_cached_normal(retained->body0_normal):0u});
+                anchors?encode_dy_cached_normal(retained->body0_normal):0u};
         gpu_dy_manifolds_[ordinal]={
             static_cast<std::uint32_t>(i),1u,0xffffffffu,0u,
             prep,source.contact_begin};
     }
+    std::fill(gpu_dy_manifolds_.begin()+manager_end,
+              gpu_dy_manifolds_.end(),GpuDyContactManifold{});
+    gpu_dy_friction_anchors_.resize(friction/2u);
     gpu_dy_prewitness_contact_rows_=contacts;
     gpu_dy_prewitness_friction_rows_=friction;
     gpu_dy_contact_forces_.assign(contacts,0.f);
