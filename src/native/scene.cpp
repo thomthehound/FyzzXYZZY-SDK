@@ -1111,6 +1111,7 @@ void Scene::set_attached_shape_offsets(ShapeId id, float contact_offset,
                 edge.pcm_cache={};
             }
         }
+    if(actor.rest_offset!=rest_offset)gpu_dy_materials_valid_=false;
     actor.contact_offset=contact_offset;
     actor.rest_offset=rest_offset;
     actor.cached_bounds_current=false;
@@ -1135,6 +1136,7 @@ void Scene::set_attached_shape_material(ShapeId id, Material material) {
         throw std::invalid_argument(
             "Native PhysX contact material coefficients/modes invalid");
     require_shape(id).material=material;
+    gpu_dy_materials_valid_=false;
 }
 void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
     auto& actor=require(id);
@@ -1162,6 +1164,10 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
        d.position_iterations==0 ||
        (d.lock_flags & ~rigid_body_lock_mask)!=0)
         throw std::invalid_argument("Native PxsBodyCore dynamics invalid");
+    if(actor.dynamics.contact_slop_coefficient!=d.contact_slop_coefficient ||
+       actor.dynamics.max_contact_impulse!=d.max_contact_impulse ||
+       actor.dynamics.max_depenetration_velocity!=d.max_depenetration_velocity)
+        gpu_dy_materials_valid_=false;
     actor.dynamics=d;
 }
 
@@ -4293,18 +4299,19 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
     }
     prepare_gpu_dy_contact_source(pair,edge,seconds,
         gpu_dy_contact_prep_pairs_[dense],
-        gpu_dy_candidate_sources_[dense].material);
+        gpu_dy_candidate_sources_[dense]);
 }
-void Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
-    float seconds,GpuDyCompactContactPrep& prep,GpuDyPairMaterial& material) const {
+bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
+    float seconds,GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const {
     const bool reversed=island_edges_[edge].gu_order_reversed;
     const auto first_shape=reversed?pair.b:pair.a;
     const auto second_shape=reversed?pair.a:pair.b;
-    if(!material.prepared) {
-        if(prep.pcm_pair_index!=0xffffffffu)
-            throw std::logic_error(
-                "Resident PCM has no pre-witness numerical material");
+    const Pair material_shapes{first_shape,second_shape};
+    auto& material=source.material;
+    const bool recomputed=!material.prepared || source.material_shapes!=material_shapes;
+    if(recomputed) {
         material=prepare_contact_material(first_shape,second_shape);
+        source.material_shapes=material_shapes;
     }
     const BodyId id0=shapes_[first_shape].body;
     const BodyId id1=shapes_[second_shape].body;
@@ -4337,6 +4344,7 @@ void Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
     prep.bounce_threshold=-2.0f;
     prep.acceleration_spring=material.acceleration_spring?1u:0u;
     prep.max_contact_impulse=material.max_contact_impulse;
+    return recomputed;
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable) {
@@ -4346,22 +4354,26 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_contact_prep_indices_.clear();
     gpu_dy_history_candidates_.clear();
     if(!gpu_dy_active() || seconds<=0.0f)return;
-    if((!gpu_dy_candidate_sources_.empty() &&
-        gpu_dy_candidate_sources_.size()!=gpu_pcm_pairs_.size()) ||
-       active_edge_handles_.size()!=previous_pairs_.size() ||
+    if(active_edge_handles_.size()!=previous_pairs_.size() ||
        previous_pairs_.size()>=std::numeric_limits<std::uint32_t>::max())
         throw std::logic_error(
             "Pre-witness numerical input lacks its source Sc candidates");
     // PCM sources lead the sparse arena; Gu contacts append only on touch.
     if(gpu_pcm_pairs_.size()>unadmitted_dy_prep)
         throw std::overflow_error("PCM numerical preparation exceeds sparse slot range");
+    if(!gpu_dy_materials_valid_) {
+        gpu_dy_candidate_sources_.clear();
+        gpu_dy_materials_valid_=true;
+    }
     gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
+    gpu_dy_candidate_sources_compacted_=false;
     gpu_dy_contact_prep_pairs_.reserve(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_sources_.reserve(gpu_pcm_pairs_.size());
     if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.assign(
         previous_pairs_.size(),0xffffffffu);
     std::uint32_t last_source=0u;
+    [[maybe_unused]] std::size_t recomputed=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
         const auto& request=gpu_pcm_pairs_[pcm];
         const auto source=request.candidate_ordinal;
@@ -4375,9 +4387,12 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         last_source=source;
         const auto dense=static_cast<std::uint32_t>(pcm);
         auto& prep=gpu_dy_contact_prep_pairs_.emplace_back();
-        auto& material=gpu_dy_candidate_sources_[dense].material;
-        prepare_gpu_dy_contact_source(previous_pairs_[source],
-            request.edge,seconds,prep,material);
+        auto& candidate=gpu_dy_candidate_sources_[dense];
+        candidate.contact_begin=0xffffffffu;
+        candidate.friction_begin=0xffffffffu;
+        recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
+            request.edge,seconds,prep,candidate);
+        const auto& material=candidate.material;
         prep.pcm_pair_index=dense;
         prep.pcm_edge=request.edge;
         gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
@@ -4391,6 +4406,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         }
     }
     if(collect_immovable)submit_gpu_dy_actor_staging();
+    FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
 }
 static std::uint32_t pcm_friction_row_capacity(
     const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
@@ -4795,11 +4811,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     // Numerical sources cover the original Sc candidate sequence, not
     // only managers whose PCM witnesses eventually touch. Mixed CPU Gu
     // and GPU PCM consume these same authored coefficients.
-    gpu_dy_candidate_sources_.clear();
-    gpu_dy_candidate_sources_compacted_=false;
-    gpu_dy_history_candidates_.clear();
     const bool early_device_materials=gpu_dy_active() &&
         step_seconds>0.0f;
+    if(!early_device_materials) {
+        gpu_dy_candidate_sources_.clear();
+        gpu_dy_candidate_sources_compacted_=false;
+    }
+    gpu_dy_history_candidates_.clear();
     // PCM depends only on geometry and the Sc contact identity.
     // Numerical materials and retained friction are CPU work concurrent
     // with the executing GPU contact producer.
@@ -12660,6 +12678,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     // Rollback restores authoritative actor motion; no scratch view
     // from the rejected Sc/Dy frame is allowed to stand in for it.
     scene.gpu_broadphase_snapshot_current_=false;
+    scene.gpu_dy_materials_valid_=false;
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
     scene.authored_activation_pending_=authored_activation_pending;
     // GPU source histories already rotate at successful fetch, before
@@ -13599,47 +13618,6 @@ void Scene::advance_collision_internal(
         lost_contacts_.swap(next_lost_contacts_);
         ++quiet_event_epoch_;
         if(defer_device_points && step_seconds>0.0f && gpu_dy_active()) {
-            if(gpu_dy_candidate_sources_compacted_) {
-                // Restore the PCM prefix from the last admitted compact
-                // source table; sparse Gu entries do not occupy PCM slots.
-                gpu_dy_candidate_source_scratch_.clear();
-                gpu_dy_candidate_source_scratch_.reserve(
-                    gpu_pcm_pairs_.size());
-                for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
-                    const auto& request=gpu_pcm_pairs_[pcm];
-                    const auto source=request.candidate_ordinal;
-                    if(source>=previous_pairs_.size() ||
-                       source>=active_edge_handles_.size() ||
-                       request.edge!=active_edge_handles_[source])
-                        throw std::logic_error(
-                            "Quiet PCM numerical source lost its Sc identity");
-                    const auto slot=source<gpu_dy_contact_prep_indices_.size()
-                        ?gpu_dy_contact_prep_indices_[source]:0xffffffffu;
-                    if(slot<gpu_dy_candidate_sources_.size() &&
-                       slot<gpu_dy_contact_prep_pairs_.size() &&
-                       slot<gpu_dy_contact_prep_sources_.size() &&
-                       gpu_dy_contact_prep_sources_[slot]==source &&
-                       gpu_dy_contact_prep_pairs_[slot].pcm_pair_index==pcm) {
-                        gpu_dy_candidate_source_scratch_.push_back(
-                            gpu_dy_candidate_sources_[slot]);
-                    }else {
-                        const auto pair=previous_pairs_[source];
-                        const bool reversed=
-                            island_edges_[request.edge].gu_order_reversed;
-                        auto& material=gpu_dy_candidate_source_scratch_.
-                            emplace_back().material;
-                        material=prepare_contact_material(
-                            reversed?pair.b:pair.a,reversed?pair.a:pair.b);
-                    }
-                }
-                gpu_dy_candidate_sources_.swap(
-                    gpu_dy_candidate_source_scratch_);
-                gpu_dy_candidate_sources_compacted_=false;
-            }else {
-                // The PCM prefix keeps its producer order; drop only
-                // the previous frame's appended CPU Gu inputs.
-                gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
-            }
             prepare_gpu_dy_candidate_contact_preps(step_seconds);
             // Retained physical contacts supply numerical inputs without
             // a new geometry publication. Stage their immovable sources

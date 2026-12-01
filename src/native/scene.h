@@ -101,6 +101,7 @@ struct GpuDyPairMaterial {
 };
 struct GpuDyCandidateSource {
     GpuDyPairMaterial material{};
+    Pair material_shapes{};
     std::uint32_t retained_first=0u,retained_count=0u;
     std::uint32_t retained_single_patch=0xffffffffu;
     bool retained_full=false;
@@ -1537,8 +1538,8 @@ private:
     void update_contacts(bool defer_device_points=false,
                          float step_seconds=0.0f);
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
-    void prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
-        float seconds,GpuDyCompactContactPrep& prep,GpuDyPairMaterial& material) const;
+    bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
+        float seconds,GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false);
     void reserve_gpu_dy_pcm_source_rows();
@@ -2497,11 +2498,10 @@ private:
     bool broadphase_pair_membership_changed_=true;
     std::vector<Pair> sap_created_pairs_,sap_deleted_pairs_;
     std::vector<Pair> previous_pairs_;
-    // Numerical coefficients and ordered actor endpoints are fixed by
-    // Sparse numerical material and retained friction follow the same
-    // compact Sc source slots as device contact preparation.
+    // Authored coefficients survive PCM refreshes in matching compact
+    // source slots. Friction history and numerical ranges are frame-local.
     std::vector<GpuDyCandidateSource> gpu_dy_candidate_sources_;
-    std::vector<GpuDyCandidateSource> gpu_dy_candidate_source_scratch_;
+    bool gpu_dy_materials_valid_=true;
     bool gpu_dy_candidate_sources_compacted_=false;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
