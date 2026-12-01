@@ -3002,7 +3002,8 @@ public:
                 group+=count;
             }
         };
-        const auto launch_packed=[&](std::size_t first,std::size_t count,bool joint) {
+        const auto launch_packed=[&](std::size_t first,std::size_t count,
+                                     bool contacts,bool joints) {
             launch_command.resources=phase_resources(Launch::Fused,true);
             launch_command.indirect.reset();
             const auto maximum=std::min<std::size_t>(
@@ -3015,7 +3016,7 @@ public:
                     0x10000000u|0x80000000u|
                     (compact_friction?0x20000000u:0u);
                 launch_command.groups={narrow((task_count+127u)/128u),1u,1u};
-                emit_packed(!joint,joint,false);
+                emit_packed(contacts,joints,false);
                 offset+=task_count;
             }
         };
@@ -3116,15 +3117,18 @@ public:
         if(last_schedule_.host_lane_packed_tasks) {
             for(std::size_t first=0u;first<task_capacity;) {
                 const bool packed=lane_task(tasks[first]);
-                const auto is_joint=[&](std::size_t task) {
-                    return (descriptors[tasks[task].descriptor_begin].row_count&255u)!=0u;
-                };
-                const bool joint=packed && is_joint(first);
-                std::size_t end=first+1u;
-                while(end<task_capacity && lane_task(tasks[end])==packed &&
-                      (!packed || is_joint(end)==joint))
+                bool contacts=false,joints=false;
+                std::size_t end=first;
+                do {
+                    if(packed) {
+                        const bool joint=(descriptors[tasks[end].descriptor_begin].
+                                          row_count&255u)!=0u;
+                        joints|=joint;
+                        contacts|=!joint;
+                    }
                     ++end;
-                if(packed)launch_packed(first,end-first,joint);
+                }while(end<task_capacity && lane_task(tasks[end])==packed);
+                if(packed)launch_packed(first,end-first,contacts,joints);
                 else {
                     launch(Launch::Color,{first,end-first});
                     launch(Launch::Fused,{first,end-first});
