@@ -1870,14 +1870,13 @@ public:
         // only remapped or diagnostic consumers need the ordinal list.
         const bool readback_body_ordinals=device_admission &&
             (!source_indexed_integration || readback_device_task_records);
-        const std::size_t device_task_offset=output_bytes;
+        const std::size_t device_error_offset=output_bytes;
+        const std::size_t readback_bytes=output_bytes+(device_admission?8u:0u);
+        const std::size_t device_task_offset=readback_bytes;
         const std::size_t device_task_bytes=
             device_admission && readback_device_task_records
                 ?task_bytes:0u;
-        const std::size_t device_error_offset=device_task_offset+
-            device_task_bytes;
-        const std::size_t host_result_bytes=device_error_offset+
-            (device_admission?8u:0u);
+        const std::size_t host_result_bytes=device_task_offset+device_task_bytes;
         if(device_admission &&
            (host_result_bytes<device_task_offset ||
             host_result_bytes>std::numeric_limits<std::uint32_t>::max() ||
@@ -1940,9 +1939,11 @@ public:
         const auto align_table=[](std::size_t bytes) {
             return (bytes+table_alignment-1u)&~(table_alignment-1u);
         };
-        const std::size_t upload_begin=align_table(output_bytes);
-        std::size_t padding_bytes=upload_begin-output_bytes;
-        std::size_t total=upload_begin;
+        // Epoch errors share the result tail and the input upload prefix.
+        const std::size_t upload_begin=device_admission
+            ?device_error_offset:align_table(output_bytes);
+        std::size_t total=align_table(readback_bytes);
+        std::size_t padding_bytes=total-readback_bytes;
         std::size_t color_alias_offset=0u;
         for(const auto i:order) {
             if((i==14u || i==15u || i==17u) && !bytes[i])continue;
@@ -2214,8 +2215,12 @@ public:
                                 &counts,sizeof(counts));
                     const std::array<std::uint32_t,2> epoch_errors{
                         0u,std::numeric_limits<std::uint32_t>::max()};
-                    write_input(offsets[15]+36u,
+                    const std::array<std::uint32_t,2> error_view{
+                        narrow(device_error_offset),0u};
+                    write_input(device_error_offset,
                                 epoch_errors.data(),sizeof(epoch_errors));
+                    write_input(offsets[15]+36u,
+                                error_view.data(),sizeof(error_view));
                 }
                 if(n && !device_admission)
                     write_input(offsets[15]+scratch_header[1],
@@ -2769,14 +2774,13 @@ public:
                              static_cast<std::size_t>(joint_table_bytes),A::Read);
             if(device_partitions) {
                 if(colors)table(15u,A::ReadWrite);
-                else {
+                else
                     arena_region(offsets[15],
                         packed?bytes[15]:partition_header_bytes,A::Read);
-                    if(publishes && device_admission)
-                        arena_region(offsets[15]+36u,8u,A::ReadWrite);
-                }
             }
             if(device_admission) {
+                if(publishes)
+                    arena_region(device_error_offset,8u,A::ReadWrite);
                 const auto& layout=device_admission->layout;
                 sc_region(0u,sizeof(SourceScDeviceIslandHeader),A::Read);
                 if(initializes || free) {
@@ -3161,6 +3165,7 @@ public:
                     resident_stage_words*sizeof(std::uint32_t));
                 build_region(0u,offsets[17]+bytes[17]-stage_bytes,stage_bytes,A::Read);
                 build_region(0u,output_bytes-8u,8u,A::Write);
+                build_region(0u,device_error_offset,8u,A::ReadWrite);
             }else
                 build_region(0u,offsets[5],bytes[5],A::ReadWrite);
             auto arguments=params;
@@ -3263,7 +3268,7 @@ public:
                 launch(Launch::PublishErrors,{0u,error_groups});
             launch(Launch::FreeBodies,{0u,free_groups},narrow(integration.size()));
         }
-        const auto mapped=addresses_.resolve(address,output_bytes);
+        const auto mapped=addresses_.resolve(address,readback_bytes);
         compute::BufferId device_task_buffer=0u,device_ordinal_buffer=0u;
         std::size_t device_task_source=0u,device_ordinal_source=0u;
         compute::BufferId device_response_buffer=0u;
@@ -3344,10 +3349,10 @@ public:
             .compact_friction=compact_friction,
             .device_unconstrained_preparation=device_unconstrained_preparation,
             .device_world_motion=device_world_motion});
-        std::array<compute::DownloadSpan,5u> downloads{};
+        std::array<compute::DownloadSpan,4u> downloads{};
         std::size_t download_count=0u;
         downloads[download_count++]={
-            mapped.buffer,mapped.offset,host_.get(),output_bytes};
+            mapped.buffer,mapped.offset,host_.get(),readback_bytes};
         if(device_admission) {
             if(device_task_bytes)
                 downloads[download_count++]={
@@ -3357,12 +3362,7 @@ public:
                 downloads[download_count++]={
                     device_ordinal_buffer,device_ordinal_source,
                     admitted_body_ordinals_.data(),ordinal_bytes};
-            const auto errors=addresses_.resolve(
-                address+offsets[15]+36u,8u);
-            downloads[download_count++]={
-                errors.buffer,errors.offset,
-                host_.get()+device_error_offset,8u};
-        }
+         }
         if(!admitted_contact_sources_.empty())
             downloads[download_count++]={
                 device_response_buffer,device_response_source,

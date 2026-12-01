@@ -2480,8 +2480,9 @@ void sourceDyPrepareSolverBody(uint ordinal,uint source) {
 void publishResidentTaskError(uint task,uint error) {
     if(error!=0u) {
         const uint scratch=arena.Load(p.integrationBias+28u);
-        arena.InterlockedOr(scratch+36u,error);
-        arena.InterlockedMin(scratch+40u,task);
+        const uint report=p.writebackBias+arena.Load(scratch+36u);
+        arena.InterlockedOr(report,error);
+        arena.InterlockedMin(report+4u,task);
     }
 }
 void publishTaskError(uint task,uint error) {
@@ -3002,10 +3003,7 @@ void sourceDyBuildResidentFusedTiles(uint4 reservation,uint4 packedReservation,
     }
     if(lane==0u) {
         if(!valid) {
-            const uint scratch=arena.Load(p.integrationBias+28u);
-            uint unused;
-            arena.InterlockedOr(scratch+36u,0x02000000u,unused);
-            arena.InterlockedMin(scratch+40u,0u,unused);
+            publishResidentTaskError(0u,0x02000000u);
         }
         const uint wide=taskCount-dyCompactTaskCount;
         retainedSources.Store(reservation.z*16u+12u,wide);
@@ -3082,9 +3080,7 @@ void sourceDyBuildResidentTiles(uint kind,uint lane) {
             uint offset=0u;
             arena.InterlockedAdd(poolAddress+8u,count,offset);
             if(count>reservation.y || offset>pool.y || count>pool.y-offset) {
-                uint unused;
-                arena.InterlockedOr(scratch+36u,0x02000000u,unused);
-                arena.InterlockedMin(scratch+40u,0u,unused);
+                publishResidentTaskError(0u,0x02000000u);
                 dyPartitionTileCount=0u;
                 dyPartitionTileBase=0u;
             }else {
