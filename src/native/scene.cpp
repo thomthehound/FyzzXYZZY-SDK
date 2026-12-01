@@ -4303,7 +4303,8 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
     prep.acceleration_spring=material.acceleration_spring?1u:0u;
     prep.max_contact_impulse=material.max_contact_impulse;
 }
-void Scene::prepare_gpu_dy_candidate_contact_preps(float seconds) {
+void Scene::prepare_gpu_dy_candidate_contact_preps(
+    float seconds,bool collect_immovable) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_contact_prep_pairs_.clear();
     gpu_dy_contact_prep_sources_.clear();
@@ -4318,6 +4319,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(float seconds) {
     // PCM sources lead the sparse arena; Gu contacts append only on touch.
     // Materials have no GPU PCM consumer and are prepared after its enqueue.
     gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
+    gpu_dy_contact_prep_pairs_.reserve(gpu_pcm_pairs_.size());
+    gpu_dy_contact_prep_sources_.reserve(gpu_pcm_pairs_.size());
+    if(collect_immovable)gpu_dy_immovable_source_ids_.clear();
     gpu_dy_contact_prep_indices_.assign(
         previous_pairs_.size(),0xffffffffu);
     std::uint32_t last_source=0u;
@@ -4336,6 +4340,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(float seconds) {
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
         prep.pcm_pair_index=static_cast<std::uint32_t>(pcm);
         prep.pcm_edge=request.edge;
+        if(collect_immovable &&
+           gpu_dy_candidate_sources_[dense].material.max_contact_impulse!=0.f) {
+            if(prep.solver_ordinal0==invalid_solver_row)
+                gpu_dy_immovable_source_ids_.push_back(prep.source_body0);
+            if(prep.solver_ordinal1==invalid_solver_row)
+                gpu_dy_immovable_source_ids_.push_back(prep.source_body1);
+        }
     }
 }
 static std::uint32_t pcm_friction_row_capacity(
@@ -4781,7 +4792,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials)
-        prepare_gpu_dy_candidate_contact_preps(step_seconds);
+        prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points);
     else if(gpu_dy_active() && gpu_results_pending &&
             !friction_patches_.empty())
         gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
@@ -5060,24 +5071,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     // PCM candidates require stable actor-local inputs before their
     // resident witnesses are known. Gu immovable endpoints are staged
     // only after CPU narrowphase produces a physical contact.
-    if(defer_device_points && inverse_step>0.0f && gpu_dy_active()) {
-        gpu_dy_immovable_source_ids_.clear();
-        for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
-            if(i>=gpu_dy_candidate_sources_.size() ||
-               !gpu_dy_candidate_sources_[i].material.prepared)
-                throw std::logic_error(
-                    "Pre-witness PCM immovable source has no numerical material");
-            if(gpu_dy_candidate_sources_[i].material.max_contact_impulse==0.f)
-                continue;
-            const auto& request=gpu_pcm_pairs_[i];
-            for(const ShapeId shape:{request.first,request.second}) {
-                const BodyId id=shapes_[shape].body;
-                if(actors_[id].motion!=Motion::Dynamic)
-                    gpu_dy_immovable_source_ids_.push_back(id);
-            }
-        }
+    if(defer_device_points && inverse_step>0.0f && gpu_dy_active())
         stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
-    }
     // The speculative IslandSim consumes SAP membership, never Gu
     // witness geometry. Admit its first/second-pass topology on the CPU
     // while the same scene stream executes general GPU PCM. Accurate
@@ -10793,9 +10788,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         pack(input.linear_velocity,row.data.linear_velocity);
         if(row.device_world_inertia)input.active|=32u;
         if(early_device_admission)input.active|=gpu_dy_source_indexed_integration;
-        // GPU preintegration clamps and applies gyroscopic correction
-        // before masking angular axes, just like CPU source preintegration.
-        pack(input.angular_velocity,actor.angular_velocity);
+        // GPU preintegration applies gyroscopic correction before angular locks.
         if(!row.device_world_inertia)
             for(std::size_t axis=0;axis<3u;++axis) {
                 const auto& inertia=row.data.sqrt_inverse_inertia[axis];
@@ -10822,14 +10815,11 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         }
     }
     for(std::size_t i=0;i<gpu_dy_free_ids_.size();++i) {
-        const auto& actor=actors_[gpu_dy_free_ids_[i]];
         const auto ordinal=gpu_dy_free_ordinals_[i];
         admit_input(gpu_dy_free_ids_[i],ordinal);
         auto& input=gpu_dy_integration_inputs_[ordinal];
         if(ordinal<gpu_dy_bodies_.size())
             input.active|=32u|gpu_dy_source_indexed_integration;
-        pack(input.linear_velocity,actor.velocity);
-        pack(input.angular_velocity,actor.angular_velocity);
     }
     if(!joint_rows_.empty() ||
        gpu_dy_joint_sources_.size()!=gpu_dy_joint_inputs_.size())

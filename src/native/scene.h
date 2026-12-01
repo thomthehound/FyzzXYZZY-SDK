@@ -1535,7 +1535,8 @@ private:
     void update_contacts(bool defer_device_points=false,
                          float step_seconds=0.0f);
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
-    void prepare_gpu_dy_candidate_contact_preps(float seconds);
+    void prepare_gpu_dy_candidate_contact_preps(float seconds,
+                                               bool collect_immovable=false);
     void reserve_gpu_dy_pcm_source_rows();
     void prepare_gpu_dy_pcm_friction_history();
     void materialize_gpu_pcm_points();

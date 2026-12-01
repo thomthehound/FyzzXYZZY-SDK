@@ -1318,6 +1318,7 @@ public:
                 auto& state=actor_state_[id];
                 const bool resident_valid=(state&actor_metadata_valid)!=0u;
                 const bool resident_velocity_valid=(state&actor_velocity_valid)!=0u;
+                std::uint8_t dirty=0u;
                 if(input.active&native::gpu_dy_staged_actor_local) {
                     if((state&actor_prewitness_metadata)==0u)
                         ++last_schedule_.reused_actor_local_poses;
@@ -1345,7 +1346,7 @@ public:
                        std::memcmp(&actor_local_host_[id],&local,metadata_bytes)!=0) {
                         std::memcpy(&actor_local_host_[id],&local,metadata_bytes);
                         state&=~actor_metadata_valid;
-                        pending_actor_locals_.push_back({id,1u});
+                        dirty|=1u;
                     }else if((state&actor_prewitness_metadata)==0u)
                         ++last_schedule_.reused_actor_local_poses;
                     // Authored and restored poses re-seed only their actor slot.
@@ -1369,7 +1370,7 @@ public:
                                         input.actor_orientation,
                                         sizeof(local.world_orientation));
                             state&=~actor_metadata_valid;
-                            pending_actor_locals_.push_back({id,8u});
+                            dirty|=8u;
                         }
                     }
                 }
@@ -1377,27 +1378,26 @@ public:
                 const bool prior=device_world_motion &&
                     (state&actor_velocity_valid);
                 const auto& resident=actor_local_host_[id];
-                for(unsigned axis=0u;axis<6u;++axis) {
-                    const float* prepared=axis<3u
-                        ?input.linear_velocity+axis
-                        :input.angular_velocity+(axis-3u);
-                    const float* previous=axis<3u
-                        ?resident.linear_velocity+axis
-                        :resident.angular_velocity+(axis-3u);
-                    if(!prior || std::memcmp(prepared,previous,sizeof(float))!=0)
-                        changed|=1u<<axis;
-                }
+                const auto velocity_begin=prepared_velocity_components_.size();
+                const auto append_velocity=[&](const float* prepared,
+                                               const float* previous,
+                                               unsigned first_bit) {
+                    if(prior && std::memcmp(prepared,previous,3u*sizeof(float))==0)
+                        return;
+                    for(unsigned axis=0u;axis<3u;++axis)
+                        if(!prior || std::memcmp(prepared+axis,previous+axis,
+                                                sizeof(float))!=0) {
+                            changed|=1u<<(first_bit+axis);
+                            prepared_velocity_components_.push_back(prepared[axis]);
+                        }
+                };
+                append_velocity(input.linear_velocity,resident.linear_velocity,0u);
+                append_velocity(input.angular_velocity,resident.angular_velocity,3u);
                 if(changed==0u) {
                     ++last_schedule_.resident_velocity_reuses;
                 }else {
                     record.active|=changed<<8u;
-                    record.velocity_offset=narrow(
-                        prepared_velocity_components_.size());
-                    for(unsigned axis=0u;axis<6u;++axis)
-                        if(changed&(1u<<axis))
-                            prepared_velocity_components_.push_back(
-                                axis<3u?input.linear_velocity[axis]:
-                                         input.angular_velocity[axis-3u]);
+                    record.velocity_offset=narrow(velocity_begin);
                     ++last_schedule_.prepared_velocity_updated_bodies;
                 }
                 // Dy retains sleep accumulators; Sc may also edit wake
@@ -1410,13 +1410,13 @@ public:
                     std::memcpy(&cached.wake_counter,
                                 &input.wake_counter,sleep_bytes);
                     state&=~actor_metadata_valid;
-                    pending_actor_locals_.push_back({id,4u});
+                    dirty|=4u;
                 }
                 // Every published body must explicitly reestablish its
                 // committed velocity after a successful device solve.
                 state&=~actor_velocity_valid;
-                if(!resident_valid && !resident_velocity_valid)
-                    pending_actor_locals_.push_back({id,15u});
+                if(!resident_valid && !resident_velocity_valid)dirty=15u;
+                if(dirty)pending_actor_locals_.push_back({id,dirty});
                 if(device_unconstrained_preparation) {
                     record.active|=32u;
                     const float* streams[4]{
@@ -1425,17 +1425,16 @@ public:
                         input.pending_angular_velocity_delta,
                         input.pending_angular_acceleration};
                     std::uint32_t mask=0u;
-                    for(unsigned j=0u;j<12u;++j)
-                        if(std::bit_cast<std::uint32_t>(streams[j/3u][j%3u])!=0u)
+                    const auto force_begin=force_mod_components_.size();
+                    for(unsigned j=0u;j<12u;++j) {
+                        const auto value=streams[j/3u][j%3u];
+                        if(std::bit_cast<std::uint32_t>(value)!=0u) {
                             mask|=1u<<j;
-                    record.active|=mask<<16u;
-                    if(mask) {
-                        record.force_offset=narrow(force_mod_components_.size());
-                        for(unsigned j=0u;j<12u;++j)
-                            if(mask&(1u<<j))
-                                force_mod_components_.push_back(
-                                    streams[j/3u][j%3u]);
+                            force_mod_components_.push_back(value);
+                        }
                     }
+                    record.active|=mask<<16u;
+                    if(mask)record.force_offset=narrow(force_begin);
                 }
             }else if(input.active&16u) {
                 // Infinite-mass kinematic joints contribute current
@@ -3912,8 +3911,11 @@ public:
 private:
     // Host updates preserve the GPU-owned dynamic velocity interval.
     void build_actor_local_uploads() {
-        std::sort(pending_actor_locals_.begin(),pending_actor_locals_.end(),
-            [](const auto& a,const auto& b){return a.first<b.first;});
+        const auto by_actor=[](const auto& a,const auto& b){return a.first<b.first;};
+        if(!std::is_sorted(pending_actor_locals_.begin(),pending_actor_locals_.end(),
+                           by_actor))
+            std::sort(pending_actor_locals_.begin(),pending_actor_locals_.end(),
+                      by_actor);
         std::size_t packed=0u;
         for(const auto dirty:pending_actor_locals_) {
             if(packed && pending_actor_locals_[packed-1u].first==dirty.first)
