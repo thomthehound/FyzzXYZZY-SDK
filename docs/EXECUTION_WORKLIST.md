@@ -283,6 +283,10 @@ These are implementation milestones, not hardware-performance acceptance.
   Ascending staged inputs and descending numerical rows share the same
   source index; early admission resolves their mapping directly.
 
+- [x] Retain validated device island candidate edges independently of
+  per-frame node flags. Unchanged edge records reuse their device input
+  and degree analysis; response edits and retired storage republish it.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

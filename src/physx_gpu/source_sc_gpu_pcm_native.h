@@ -784,7 +784,9 @@ public:
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
-        const bool same_edges=island_roots_committed_ &&
+        const bool committed=island_roots_committed_;
+        island_roots_committed_=false;
+        const bool same_edges=committed &&
             node_count==island_node_count_ &&
             sources.contact_managers==island_contact_count_ &&
             edge_capacity==island_source_history_capacity_ &&
@@ -857,10 +859,9 @@ public:
         for(const auto group:node_flags.subspan(node_count))
             if(group!=invalid && group>=node_count)
                 throw std::invalid_argument("Device Sc wake group ordinal invalid");
-        bool retain_roots=island_roots_committed_ &&
+        bool retain_roots=committed &&
             node_count==island_node_count_ && edge_count==island_edge_count_ &&
             sources.contact_managers==island_contact_count_;
-        island_roots_committed_=false;
         island_layout_=SourceScDeviceIslandLayout::for_counts(
             node_count,edge_count,sources.contact_managers);
         island_deferred_body_remap_=false;

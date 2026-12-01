@@ -2015,6 +2015,32 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             repeated[0].count()>0u &&
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
             "Stable Sc PCM manager unexpectedly re-uploaded source pair input");
+    // A same-sized edge edit changes response admission independently of touch.
+    auto capped_edges=source_edges;
+    capped_edges[0].kind|=physx_gpu::source_sc_device_island_no_response_bit;
+    producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->enqueue_gpu_dy_island_admission(capped_edges,source_nodes,
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+    const auto capped_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(capped_graph.errors==0u &&
+            capped_graph.admitted_edges==0u &&
+            producer->sc_island_source_retained_bytes()==0u &&
+            producer->sc_island_source_direct_bytes()+
+                producer->sc_island_source_upload_bytes()==
+                    sizeof(source_edges)+sizeof(source_nodes),
+        "Same-sized candidate edit retained stale island response");
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
+    producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+    const auto restored_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(restored_graph.errors==0u &&
+            restored_graph.admitted_edges==graph.admitted_edges &&
+            producer->sc_island_source_retained_bytes()==0u,
+        "Restored candidate did not republish island response");
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
     const auto scratch_capacity=physx_gpu::SourceScDeviceIslandFixture::
         pcm_scratch_capacity(*producer);
     require(scratch_capacity>0u,"GPU PCM did not allocate working storage");
