@@ -93,8 +93,18 @@ uint sourceDyInertiaAddress(uint ordinal) {
 struct SourceDyWorldInertia {
     float3 c0,c1,c2;
 };
+struct SourceDySymmetricInertia {
+    float3 diagonal,offDiagonal;
+};
+SourceDyWorldInertia sourceDyExpandInertia(SourceDySymmetricInertia tensor) {
+    SourceDyWorldInertia result;
+    result.c0=float3(tensor.diagonal.x,tensor.offDiagonal.xy);
+    result.c1=float3(tensor.offDiagonal.x,tensor.diagonal.y,tensor.offDiagonal.z);
+    result.c2=float3(tensor.offDiagonal.yz,tensor.diagonal.z);
+    return result;
+}
 struct SourceDyPreparedBody {
-    SourceDyWorldInertia inertia;
+    SourceDySymmetricInertia inertia;
     float3 linearVelocity,angular;
 };
 struct SourceDyLaneBodies {
@@ -104,8 +114,9 @@ struct SourceDyLaneBodies {
 };
 SourceDyWorldInertia sourceDyReadWorldInertia(uint ordinal,SourceDyLaneBodies owned) {
     if(owned.enabled) {
-        if(ordinal==owned.ordinals.x)return owned.first.inertia;
-        if(ordinal!=invalidBody && ordinal==owned.ordinals.y)return owned.second.inertia;
+        if(ordinal==owned.ordinals.x)return sourceDyExpandInertia(owned.first.inertia);
+        if(ordinal!=invalidBody && ordinal==owned.ordinals.y)
+            return sourceDyExpandInertia(owned.second.inertia);
         SourceDyWorldInertia invalid;
         const float nan=asfloat(0x7fc00000u);
         invalid.c0=nan;invalid.c1=nan;invalid.c2=nan;
@@ -2208,13 +2219,22 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     const uint destination=p.writebackBias+p.resultPatchOffset+
         p.patchCount*4u+ordinal*32u;
     arena.Store(destination+28u,0u);
-    if(freeSource && (inputFlags&32u)!=0u &&
-       !sourceDyPreIntegrateBody(ordinal)) {
-        sourceDyInvalidatePreparedVelocity(ordinal);
-        return;
+    float3 baseLinear,baseAngular;
+    if(freeSource && (inputFlags&32u)!=0u) {
+        if(!sourceDyBuildPreparedVelocity(input,baseLinear,baseAngular)) {
+            sourceDyInvalidatePreparedVelocity(ordinal);
+            return;
+        }
+        // Standalone integration publishes prepared rather than final velocities.
+        if((inputFlags&8u)==0u) {
+            const uint actorLocal=arena.Load(input+24u);
+            scActorLocals.Store3(actorLocal+64u,asuint(baseLinear));
+            scActorLocals.Store3(actorLocal+76u,asuint(baseAngular));
+        }
+    }else {
+        baseLinear=sourceDyPreparedVelocity(input,false,owned);
+        baseAngular=sourceDyPreparedVelocity(input,true,owned);
     }
-    const float3 baseLinear=sourceDyPreparedVelocity(input,false,owned);
-    const float3 baseAngular=sourceDyPreparedVelocity(input,true,owned);
     if(!all(isfinite(baseLinear)) || !all(isfinite(baseAngular)))return;
     const uint locks=arena.Load(input+0u);
     const float dt=asfloat(arena.Load(input+4u));
@@ -2452,8 +2472,8 @@ float3 sourceDyRotateOrdered(float4 q,float3 v) {
     precise float z=(v.z+q.w*tz)+dz;
     return float3(x,y,z);
 }
-bool sourceDyBuildWorldInertia(uint ordinal,out SourceDyWorldInertia result) {
-    result=(SourceDyWorldInertia)0;
+bool sourceDyBuildWorldInertia(uint ordinal,out SourceDySymmetricInertia result) {
+    result=(SourceDySymmetricInertia)0;
     const uint input=p.integrationBias+44u+ordinal*40u;
     const uint local=arena.Load(input+24u);
     if(local==invalidBody)return false;
@@ -2464,11 +2484,9 @@ bool sourceDyBuildWorldInertia(uint ordinal,out SourceDyWorldInertia result) {
     const float4 massAxes=asfloat(scActorLocals.Load4(local+12u));
     const float4 q=sourceDyMassOrientationOrdered(actorAxes,massAxes);
     if(!all(isfinite(q)))return false;
-    float3 c0,c1,c2;
     if(q.x==0.0f && q.y==0.0f && q.z==0.0f && q.w==1.0f) {
-        c0=float3(lengths.x,0.0f,0.0f);
-        c1=float3(0.0f,lengths.y,0.0f);
-        c2=float3(0.0f,0.0f,lengths.z);
+        result.diagonal=lengths;
+        result.offDiagonal=0.0f;
     }else {
         const float3 rx=sourceDyRotateOrdered(q,float3(1.0f,0.0f,0.0f));
         const float3 ry=sourceDyRotateOrdered(q,float3(0.0f,1.0f,0.0f));
@@ -2479,23 +2497,20 @@ bool sourceDyBuildWorldInertia(uint ordinal,out SourceDyWorldInertia result) {
         precise float xy=(lengths.x*rx.x*rx.y+lengths.y*ry.x*ry.y)+lengths.z*rz.x*rz.y;
         precise float xz=(lengths.x*rx.x*rx.z+lengths.y*ry.x*ry.z)+lengths.z*rz.x*rz.z;
         precise float yz=(lengths.x*rx.y*rx.z+lengths.y*ry.y*ry.z)+lengths.z*rz.y*rz.z;
-        c0=float3(xx,xy,xz);
-        c1=float3(xy,yy,yz);
-        c2=float3(xz,yz,zz);
+        result.diagonal=float3(xx,yy,zz);
+        result.offDiagonal=float3(xy,xz,yz);
     }
-    if(!all(isfinite(c0)) || !all(isfinite(c1)) ||
-       !all(isfinite(c2)))return false;
-    result.c0=c0;result.c1=c1;result.c2=c2;
-    return true;
+    return all(isfinite(result.diagonal)) && all(isfinite(result.offDiagonal));
 }
 
 bool sourceDyPrepareWorldInertia(uint ordinal) {
     const uint input=p.integrationBias+44u+ordinal*40u;
     const uint flags=arena.Load(input+8u);
     if((flags&0x4000u)==0u && (flags&1u)!=0u)return true;
-    SourceDyWorldInertia result=(SourceDyWorldInertia)0;
-    if((flags&0x4000u)!=0u && !sourceDyBuildWorldInertia(ordinal,result))
+    SourceDySymmetricInertia tensor=(SourceDySymmetricInertia)0;
+    if((flags&0x4000u)!=0u && !sourceDyBuildWorldInertia(ordinal,tensor))
         return false;
+    const SourceDyWorldInertia result=sourceDyExpandInertia(tensor);
     const uint inertia=sourceDyInertiaAddress(ordinal);
     arena.Store3(inertia,asuint(result.c0));
     arena.Store3(inertia+12u,asuint(result.c1));

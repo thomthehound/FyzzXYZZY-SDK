@@ -9111,17 +9111,29 @@ void verify_exclusive_resident_normals(
         // Free bodies expand transient integration without creating
         // new EdgeIndex anchor history.
         if(count==1u) {
-            for(std::size_t i=0u;i<64u;++i) {
+            std::array<BodyId,64> free_cpu{},free_gpu{};
+            for(std::size_t i=0u;i<free_cpu.size();++i) {
                 const Vec3 position{32.f+4.f*float(i),20.f,0.f};
                 const auto ca=cpu.add_dynamic_sphere(0.25f,position,1.f);
                 const auto ga=gpu.add_dynamic_sphere(0.25f,position,1.f);
                 RigidBodyDynamics dynamics{};
-                dynamics.gravity_enabled=false;
+                dynamics.gravity_enabled=true;
                 cpu.set_dynamics(ca,dynamics);
                 gpu.set_dynamics(ga,dynamics);
+                const Vec3 velocity{0.25f,0.1f*float(i),-0.2f};
+                cpu.set_velocity(ca,velocity);
+                gpu.set_velocity(ga,velocity);
+                free_cpu[i]=ca;
+                free_gpu[i]=ga;
             }
-            cpu.step(1.f/120.f);
-            gpu.step(1.f/120.f);
+            for(std::size_t step=0u;step<2u;++step) {
+                cpu.step(1.f/120.f);
+                gpu.step(1.f/120.f);
+                for(std::size_t i=0u;i<free_cpu.size();++i)
+                    test::compound_compare_state(gpu.body_state(free_gpu[i]),
+                        cpu.body_state(free_cpu[i]),0.003f,
+                        "Free flight lost prepared or committed velocity");
+            }
             const auto grown=producer->dy_launch_stats();
             require(schedule.friction_history_bytes!=0u &&
                     grown.numerical_arena_capacity>schedule.numerical_arena_capacity &&

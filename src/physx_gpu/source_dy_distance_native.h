@@ -1645,6 +1645,11 @@ public:
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u;
+        // A contiguous local prefix needs no per-anchor address until a gap appears.
+        const auto materialize_friction_map=[&]() {
+            friction_row_map_.assign(anchors.size()+1u,0u);
+            std::fill_n(friction_row_map_.begin()+1u,local_friction_rows/2u,0xfffffffeu);
+        };
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(manager.patch_count!=1u)continue;
@@ -1664,14 +1669,20 @@ public:
             if(patch.row_offset%2u || patch.row_offset>=friction_count ||
                2u>friction_count-patch.row_offset)
                 throw std::logic_error("Exclusive Dy friction source range invalid");
-            if(friction_row_map_.empty())friction_row_map_.assign(anchors.size()+1u,0u);
-            auto& entry=friction_row_map_[1u+patch.row_offset/2u];
-            if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
-            entry=0xfffffffeu;
+            if(!friction_row_map_.empty() || patch.row_offset!=local_friction_rows) {
+                if(friction_row_map_.empty())materialize_friction_map();
+                auto& entry=friction_row_map_[1u+patch.row_offset/2u];
+                if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
+                entry=0xfffffffeu;
+            }
             local_friction_rows+=2u;
         }
         const auto materialized_friction_rows=friction_count-local_friction_rows;
-        if(!friction_row_map_.empty()) {
+        if(local_friction_rows && friction_row_map_.empty()) {
+            if(materialized_friction_rows==0u)friction_row_map_.push_back(0u);
+            else materialize_friction_map();
+        }
+        if(friction_row_map_.size()>1u) {
             std::uint32_t physical=0u;
             friction_row_map_[0]=narrow(materialized_friction_rows);
             for(std::size_t i=1u;i<friction_row_map_.size();++i)

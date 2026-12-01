@@ -324,6 +324,11 @@ These are implementation milestones, not hardware-performance acceptance.
   publication. All-local tangent rows use a zero-capacity map header
   without per-anchor physical row addresses.
 
+- [x] Keep free-flight unconstrained velocity private through integration,
+  retain six independent components of generated lane inertia, and defer
+  friction address-map materialization until a noncontiguous local range
+  or shared numerical row requires it.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
