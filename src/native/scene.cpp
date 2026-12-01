@@ -5859,6 +5859,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             gpu_broadphase_->finish_gpu_pcm_box_contacts();
         }
         FYZZ_PROFILE_SCOPE("sc.pcm_witness_publish");
+        std::size_t resident_points=0u;
         for(auto& manifold:next_manifolds_) {
             const auto index=manifold.pcm_result_index;
             if(index==std::numeric_limits<std::uint32_t>::max())continue;
@@ -5878,6 +5879,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 result,cache,contacts,deferred,request.early_host_normal);
             cache.device_history=true;
             gpu_pcm_points_deferred_|=deferred && manifold.count!=0u;
+            if(deferred) {
+                if(manifold.count>std::numeric_limits<std::size_t>::max()-
+                                      resident_points)
+                    throw std::overflow_error("GPU PCM public point range overflow");
+                resident_points+=manifold.count;
+            }
             const bool found=manifold.count>0u &&
                              !request.previously_touching;
             const bool persists=manifold.count>0u &&
@@ -5898,15 +5905,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         // published. Expand their exact point ranges backwards so Gu
         // geometry moves once without a provisional PCM point arena.
         if(defer_device_points) {
-            std::size_t resident_points=0u;
-            for(const auto& manifold:next_manifolds_) {
-                if(manifold.pcm_result_index==
-                   std::numeric_limits<std::uint32_t>::max())continue;
-                if(manifold.count>std::numeric_limits<std::size_t>::max()-
-                                      resident_points)
-                    throw std::overflow_error("GPU PCM public point range overflow");
-                resident_points+=manifold.count;
-            }
             const auto cpu_points=next_contact_points_.size();
             if(resident_points>std::numeric_limits<std::size_t>::max()-
                                cpu_points)
@@ -5935,8 +5933,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                             throw std::logic_error(
                                 "Sc host PCM point count changed at publication");
                     }else {
-                        std::fill_n(next_contact_points_.begin()+point_end,
-                                    manifold.count,ContactPoint{});
+                        // Only the original CPU Gu prefix can contain stale points.
+                        if(point_end<cpu_points)
+                            std::fill_n(next_contact_points_.begin()+point_end,
+                                std::min<std::size_t>(manifold.count,cpu_points-point_end),
+                                ContactPoint{});
                         if(request.early_host_normal)
                             next_contact_points_[point_end].normal=result.normal;
                     }
@@ -5946,11 +5947,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                        manifold.contact_offset>point_end)
                         throw std::logic_error(
                             "Sc CPU Gu point order cannot be compacted");
-                    std::move_backward(
-                        next_contact_points_.begin()+manifold.contact_offset,
-                        next_contact_points_.begin()+manifold.contact_offset+
-                            manifold.count,
-                        next_contact_points_.begin()+point_end+manifold.count);
+                    if(manifold.contact_offset!=point_end)
+                        std::move_backward(
+                            next_contact_points_.begin()+manifold.contact_offset,
+                            next_contact_points_.begin()+manifold.contact_offset+
+                                manifold.count,
+                            next_contact_points_.begin()+point_end+manifold.count);
                 }
                 manifold.contact_offset=point_end;
             }
@@ -5960,9 +5962,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             std::size_t point_end=0u;
             for(auto& manifold:next_manifolds_) {
                 if(!manifold.count)continue;
-                for(std::size_t j=0u;j<manifold.count;++j)
-                    next_contact_points_[point_end+j]=
-                        next_contact_points_[manifold.contact_offset+j];
+                if(manifold.contact_offset!=point_end)
+                    for(std::size_t j=0u;j<manifold.count;++j)
+                        next_contact_points_[point_end+j]=
+                            next_contact_points_[manifold.contact_offset+j];
                 manifold.contact_offset=point_end;
                 point_end+=manifold.count;
             }
@@ -5970,8 +5973,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         }
         std::size_t manager_end=0u;
         for(std::size_t i=0u;i<next_manifolds_.size();++i) {
-            const auto& manifold=next_manifolds_[i];
+            auto& manifold=next_manifolds_[i];
             if(!manifold.count)continue;
+            manifold.points={next_contact_points_.data()+manifold.contact_offset,
+                             manifold.count};
             next_manifold_by_edge_[manifold.edge_handle]={
                 manager_end,new_lookup_generation};
             if(i!=manager_end)next_manifolds_[manager_end]=manifold;
@@ -5986,10 +5991,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             "Source GPU PCM stream left an active Sc contact manager unconsumed");
     // Assign all pointers only after the arena has stopped growing.
     // Both old and new contact arenas swap together with their manifolds.
-    for (auto& manifold : next_manifolds_)
-        manifold.points = std::span<const ContactPoint>(
-            next_contact_points_.data() + manifold.contact_offset,
-            manifold.count);
+    if(!gpu_results_pending)
+        for(auto& manifold:next_manifolds_)
+            manifold.points={next_contact_points_.data()+manifold.contact_offset,
+                             manifold.count};
     // Source SimpleIslandManager::setEdgeConnected/Disconnected acts on
     // the persistent contact-manager handle. Physical touch loss must
     // NOT destroy its speculative overlap edge or allocate a new handle.
