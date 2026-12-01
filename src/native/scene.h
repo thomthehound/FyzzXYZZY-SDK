@@ -1540,7 +1540,7 @@ private:
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false);
     void reserve_gpu_dy_pcm_source_rows();
-    void prepare_gpu_dy_pcm_friction_history();
+    void prepare_pcm_friction_source(std::size_t index);
     void materialize_gpu_pcm_points();
     // Original contact-manager addEdge/setEdgeConnected/removeConnection
     // lifecycle, within the existing single scene-owned island pipeline.
