@@ -4348,36 +4348,32 @@ static std::uint32_t pcm_friction_row_capacity(
 void Scene::reserve_gpu_dy_pcm_source_rows() {
     FYZZ_PROFILE_SCOPE("dy.prewitness_pcm_row_capacity");
     std::size_t contacts=0u,friction=0u;
+    gpu_dy_friction_anchors_.clear();
+    // Patch slots follow the PCM producer; manager slots follow Sc candidates.
+    gpu_dy_patches_.clear();
+    gpu_dy_patches_.reserve(gpu_pcm_pairs_.size());
+    gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
     for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
         auto& source=gpu_dy_candidate_sources_[i];
         source.contact_begin=0xffffffffu;
         source.friction_begin=0xffffffffu;
-        if(source.material.max_contact_impulse==0.f)continue;
-        const std::size_t capacity=gpu_pcm_pairs_[i].candidate_capacity==1u?1u:4u;
+        if(source.material.max_contact_impulse==0.f) {
+            gpu_dy_patches_.emplace_back();
+            continue;
+        }
+        const auto& request=gpu_pcm_pairs_[i];
+        const auto capacity=request.candidate_capacity==1u?1u:4u;
+        const auto friction_capacity=pcm_friction_row_capacity(request,source);
         if(contacts>=0x80000000u-capacity || friction>=0x80000000u-4u)
             throw std::overflow_error("Source PCM numerical capacity exceeds row range");
         source.contact_begin=static_cast<std::uint32_t>(contacts);
         source.friction_begin=static_cast<std::uint32_t>(friction);
         contacts+=capacity;
-        friction+=pcm_friction_row_capacity(gpu_pcm_pairs_[i],source);
-    }
-    gpu_dy_prewitness_contact_rows_=contacts;
-    gpu_dy_prewitness_friction_rows_=friction;
-    gpu_dy_contact_forces_.assign(contacts,0.f);
-    gpu_dy_friction_anchors_.assign(friction/2u,{});
-    // PCM patch slots follow the original producer ordinal, not Sc's
-    // compact public friction cache. Unadmitted slots have no task.
-    gpu_dy_patches_.assign(gpu_pcm_pairs_.size(),{});
-    gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
-    for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
-        const auto& source=gpu_dy_candidate_sources_[i];
-        if(source.contact_begin==0xffffffffu)continue;
-        const auto& request=gpu_pcm_pairs_[i];
+        friction+=friction_capacity;
         const auto ordinal=request.candidate_ordinal;
         const auto prep=gpu_dy_contact_prep_indices_[ordinal]&~unadmitted_dy_prep;
         if(prep!=i || prep>=gpu_dy_contact_prep_pairs_.size())
             throw std::logic_error("PCM patch lacks its numerical source");
-        const auto capacity=request.candidate_capacity==1u?1u:4u;
         const auto& material=source.material;
         const bool grow=!material.disable_friction;
         const FrictionPatch* retained=nullptr;
@@ -4389,30 +4385,33 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
         }
         const auto anchors=retained?retained->anchor_count:0u;
         const bool select=grow && source.retained_count!=0u;
-        if(anchors>2u || source.retained_count>32u)
+        if(anchors>2u || anchors>friction_capacity/2u ||
+           source.retained_count>32u)
             throw std::logic_error("PCM retained patch exceeds source capacity");
         for(std::size_t k=0u;k<anchors;++k) {
-            auto& anchor=gpu_dy_friction_anchors_[source.friction_begin/2u+k];
             const auto a=retained->body0_anchors[k];
             const auto b=retained->body1_anchors[k];
-            anchor.local_a[0]=a.x;anchor.local_a[1]=a.y;anchor.local_a[2]=a.z;
-            anchor.local_b[0]=b.x;anchor.local_b[1]=b.y;anchor.local_b[2]=b.z;
+            gpu_dy_friction_anchors_.push_back({
+                {a.x,a.y,a.z},{b.x,b.y,b.z}});
         }
-        gpu_dy_patches_[i]={
+        gpu_dy_friction_anchors_.resize(friction/2u);
+        gpu_dy_patches_.push_back({
             source.friction_begin,capacity,anchors,
             (grow?0x80000000u:0u)|
-                (pcm_friction_row_capacity(request,source)==2u
-                    ?gpu_dy_pcm_single_anchor:0u)|
+                (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
                 (anchors?0x20000000u:0u)|
                 (select?0x10000000u|(source.retained_count<<8u)|
                     (source.retained_full?0x04000000u:0u):0u),
             material.static_friction,material.dynamic_friction,0u,
             select?source.retained_first:
-                anchors?encode_dy_cached_normal(retained->body0_normal):0u};
+                anchors?encode_dy_cached_normal(retained->body0_normal):0u});
         gpu_dy_manifolds_[ordinal]={
             static_cast<std::uint32_t>(i),1u,0xffffffffu,0u,
             prep,source.contact_begin};
     }
+    gpu_dy_prewitness_contact_rows_=contacts;
+    gpu_dy_prewitness_friction_rows_=friction;
+    gpu_dy_contact_forces_.assign(contacts,0.f);
 }
 void Scene::prepare_gpu_dy_pcm_friction_history() {
     gpu_dy_history_candidates_.clear();
