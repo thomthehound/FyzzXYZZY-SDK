@@ -5152,9 +5152,27 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             manifold.candidate_ordinal=
                 static_cast<std::uint32_t>(candidate_ordinal);
         manifold.contact_offset = next_contact_points_.size();
-        bool deferred_gpu_manifold=false;
         if(previously_touching)
             manifold.collision_axis=manifolds_[old_cursor].collision_axis;
+
+        // The submitted PCM stream owns admission and witness capacity.
+        if(gpu_pcm_index<gpu_pcm_pairs_.size() &&
+           gpu_pcm_pairs_[gpu_pcm_index].candidate_ordinal==candidate_ordinal) {
+            const auto& request=gpu_pcm_pairs_[gpu_pcm_index];
+            if(gpu_pcm_index>=gpu_pcm_results_.size() ||
+               request.edge!=edge || request.previously_touching!=previously_touching)
+                throw std::logic_error(
+                    "Source PCM admission differs from the Sc candidate");
+            step_checkpoint_.save_edge(*this,edge);
+            const auto reservation=request.candidate_capacity==1u?1u:4u;
+            manifold.pcm_result_index=static_cast<std::uint32_t>(gpu_pcm_index++);
+            manifold.count=static_cast<std::uint8_t>(reservation);
+            if(!defer_device_points)
+                next_contact_points_.resize(next_contact_points_.size()+reservation);
+            next_manifolds_.push_back(manifold);
+            if(previously_touching)++old_cursor;
+            continue;
+        }
 
         // PxcNpBatch::discreteNarrowPhase sorts geometry types (plane
         // before box) independently of ScShapeInteraction actor order.
@@ -5234,37 +5252,21 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 }
             }else {
                 step_checkpoint_.save_edge(*this,edge);
-                if(source_gpu_pcm) {
-                    if(gpu_pcm_index>=gpu_pcm_results_.size() ||
-                       gpu_pcm_pairs_[gpu_pcm_index].candidate_ordinal!=
-                           candidate_ordinal ||
-                       gpu_pcm_pairs_[gpu_pcm_index].edge!=edge)
-                        throw std::logic_error(
-                            "Source PCM admission differs from the Sc candidate");
-                    const auto reservation=
-                        gpu_pcm_pairs_[gpu_pcm_index].candidate_capacity==1u
-                            ?1u:4u;
-                    manifold.pcm_result_index=
-                        static_cast<std::uint32_t>(gpu_pcm_index++);
-                    manifold.count=static_cast<std::uint8_t>(reservation);
-                    if(!defer_device_points)
-                        next_contact_points_.resize(
-                            next_contact_points_.size()+reservation);
-                    deferred_gpu_manifold=true;
-                }else {
-                    manifold.count=convex_pair
-                        ?generate_pcm_convex_pair(
-                            first,second,contact_distance,
-                            island_edges_[edge].pcm_cache,
-                            std::span<ContactPoint>(box_contact_scratch_))
-                        :generate_pcm_box_box(
-                            first,second,contact_distance,
-                            island_edges_[edge].pcm_cache,
-                            std::span<ContactPoint>(box_contact_scratch_));
-                    next_contact_points_.insert(next_contact_points_.end(),
-                        box_contact_scratch_.begin(),
-                        box_contact_scratch_.begin()+manifold.count);
-                }
+                if(source_gpu_pcm)
+                    throw std::logic_error(
+                        "Source PCM admission differs from the Sc candidate");
+                manifold.count=convex_pair
+                    ?generate_pcm_convex_pair(
+                        first,second,contact_distance,
+                        island_edges_[edge].pcm_cache,
+                        std::span<ContactPoint>(box_contact_scratch_))
+                    :generate_pcm_box_box(
+                        first,second,contact_distance,
+                        island_edges_[edge].pcm_cache,
+                        std::span<ContactPoint>(box_contact_scratch_));
+                next_contact_points_.insert(next_contact_points_.end(),
+                    box_contact_scratch_.begin(),
+                    box_contact_scratch_.begin()+manifold.count);
             }
         }
         if(!pcm_plane && !pcm_box && !pcm_sphere && old &&
@@ -5504,9 +5506,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         }
         // CPU Gu prepares numerical inputs only for physical contacts,
         // while submitted PCM is still producing its device witnesses.
-        if(early_device_materials && step_seconds>0.0f &&
-           !deferred_gpu_manifold && manifold.count!=0u &&
-           manifold.pcm_result_index==0xffffffffu) {
+        if(early_device_materials && step_seconds>0.0f && manifold.count!=0u) {
             prepare_gpu_dy_contact_prep(candidate_ordinal,step_seconds);
             const auto slot=gpu_dy_contact_prep_indices_[candidate_ordinal]&
                 ~unadmitted_dy_prep;
@@ -5519,33 +5519,20 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 }
             ++gu_numerical_prepared;
         }
-        // Deferred GPU managers receive their actual contact counts
-        // after independent Gu geometry completes on the CPU.
-        if(deferred_gpu_manifold) {
+        if(manifold.count>0u && !previously_touching) {
+            next_found_contacts_.push_back(pair);
+        }else if(manifold.count==0u && previously_touching) {
+            next_lost_contacts_.push_back(pair);
+        }
+        if(manifold.count>0u) {
+            if(source_device_gu_history)
+                gpu_dy_gu_touches_.push_back({
+                    edge,0x20000u|
+                        (static_cast<std::uint32_t>(manifold.count)<<8u)|
+                        (previously_touching?3u:1u)});
+            next_manifold_by_edge_[edge]={
+                next_manifolds_.size(),new_lookup_generation};
             next_manifolds_.push_back(manifold);
-        } else {
-            // Sc's sorted Gu contact-manager traversal already compares
-            // this frame against the preceding physical-touch state. Emit
-            // each transition here, without a second manifold merge pass.
-            if(manifold.count>0u && !previously_touching) {
-                next_found_contacts_.push_back(pair);
-            } else if(manifold.count==0u && previously_touching) {
-                next_lost_contacts_.push_back(pair);
-            }
-            if(manifold.count>0u) {
-                if(source_device_gu_history &&
-                   manifold.pcm_result_index==
-                       std::numeric_limits<std::uint32_t>::max())
-                    {
-                        gpu_dy_gu_touches_.push_back({
-                            edge,0x20000u|
-                                (static_cast<std::uint32_t>(manifold.count)<<8u)|
-                                (previously_touching?3u:1u)});
-                    }
-                next_manifold_by_edge_[edge]={
-                    next_manifolds_.size(),new_lookup_generation};
-                next_manifolds_.push_back(manifold);
-            }
         }
         if(previously_touching)++old_cursor;
     }
