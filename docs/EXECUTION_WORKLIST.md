@@ -343,6 +343,11 @@ These are implementation milestones, not hardware-performance acceptance.
   row coefficients remain read-only. Record point and mixed single-patch
   dispatch counts alongside pipeline construction timings.
 
+- [x] Independent contact and joint programs own disjoint responding
+  endpoints. Preparation snapshots host-initialized body deltas; numerical
+  writers capture their biased motion directly. Point programs require
+  private normal and tangent rows and omit shared row operations.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

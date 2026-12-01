@@ -105,7 +105,8 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     const uint logicalCount=sourceDyContactLogicalCount();
     if(manager.x>p.patchCount || manager.y>p.patchCount-manager.x ||
        (dySinglePatchContact && manager.y!=1u) ||
-       (dyPointContact && manager.w>1u) ||
+       (dyPointContact && (manager.w>1u ||
+        (manager.w!=0u && span.normalBegin!=sourceDyLocalNormalRow))) ||
        manager.z>logicalCount || manager.w>logicalCount-manager.z ||
        span.sourceBegin>logicalCount || manager.w>logicalCount-span.sourceBegin ||
        !sourceDyNormalStorageValid(span.normalBegin,manager.w)) {
@@ -139,7 +140,9 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         const uint count=span.singlePatch.y,order=span.singleSettings.z;
         if(count>manager.w ||
            !sourceDyContactOrderValid(order,count) ||
-           !sourceDyFrictionStorage(span.singlePatch,span.singleFrictionBase)) {
+           !sourceDyFrictionStorage(span.singlePatch,span.singleFrictionBase) ||
+           (dyPointContact && span.singlePatch.z!=0u &&
+            span.singleFrictionBase!=sourceDyLocalFrictionRow)) {
             sourceDyTaskErrorOr(errorAddress,128u);
             return false;
         }
@@ -344,10 +347,10 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyTaskErrorOr(errorAddress,256u);
                 return false;
             }
-            uint co=span.normalBegin==sourceDyLocalNormalRow?0u:
+            uint co=dyPointContact || span.normalBegin==sourceDyLocalNormalRow?0u:
                 p.contactBias+(span.normalBegin+pointIndex-manager.z)*sourceDyNormalRowBytes;
             SourceDyNormalRow row;
-            if(retainNormal)row=sourceDyReadRetainedNormal(retainedNormal,normalImpulses,i);
+            if(dyPointContact || retainNormal)row=sourceDyReadRetainedNormal(retainedNormal,normalImpulses,i);
             else row=sourceDyLoadNormalRow(co,span,pointIndex);
             const float3 n=row.normal,ja=row.ja,jb=row.jb;
             precise float normalVelocity=
@@ -372,14 +375,14 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
             const uint outputIndex=finalPass?sourceBegin+(pointIndex-manager.z):pointIndex;
-            if(retainNormal) {
+            if(dyPointContact || retainNormal) {
 #if FYZZXYZZY_DY_MULTIPOINT_NORMAL
                 sourceDySetCachedImpulse(normalImpulses,i,nextForce);
 #else
                 normalImpulses.x=nextForce;
 #endif
             }
-            if(finalPass || !retainNormal)
+            if(finalPass || (!dyPointContact && !retainNormal))
                 storeContactScalar(co+sourceDyNormalImpulseOffset,nextForce,
                                    outputIndex,finalPass);
             normalImpulse+=nextForce;
@@ -394,7 +397,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             (p.launchControl&0x20000000u)!=0u;
         precise float3 firstImpulse=0.0f;
         for(uint k=patch.x;k<patch.x+patch.z*2u;++k) {
-            const bool localFriction=frictionBase==sourceDyLocalFrictionRow;
+            const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
             const uint fo=localFriction?0u:p.frictionBias+(frictionBase+k-patch.x)*52u;
             float3 n,ja,jb,coefficients;
             if(localFriction) {
@@ -411,7 +414,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyDot3(n,va)-sourceDyDot3(n,vb)+
                 sourceDyDot3(aa,ja)-sourceDyDot3(ab,jb);
             float oldForce;
-            if(localCount!=0u)oldForce=sourceDyCachedImpulse(impulses,k-patch.x);
+            if(dyPointContact || localCount!=0u)oldForce=sourceDyCachedImpulse(impulses,k-patch.x);
             else oldForce=asfloat(arena.Load(fo+48u));
             float bias=biased?coefficients.y:0.0;
             precise float candidate=oldForce+
@@ -432,7 +435,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             if(!contactImpulse(a,b,n,ja,jb,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
-            if(localCount!=0u)sourceDySetCachedImpulse(impulses,k-patch.x,nextForce);
+            if(dyPointContact || localCount!=0u)sourceDySetCachedImpulse(impulses,k-patch.x,nextForce);
             else if(!finalPass)arena.Store(fo+48u,asuint(nextForce));
             broken=broken||saturated;
             if(publishAnchors) {
@@ -733,7 +736,7 @@ void prepareContactRow(uint index,uint contactBegin,
     }
     const float4 coefficients=float4(multiplier,impulseMultiplier,
                                       biasedError,unbiasedError);
-    if(retainNormal) {
+    if(dyPointContact || retainNormal) {
         SourceDyNormalRow row;
         row.normal=n;row.ja=ja;row.jb=jb;
         row.coefficients=coefficients;row.impulse=0.0f;
@@ -776,7 +779,7 @@ SourceDyFrictionRow prepareFrictionRow(uint index,float3 tangent,float3 r0,float
     }
     row.tangent=tangent;row.ja=ja;row.jb=jb;
     row.coefficients=float3(velocityMultiplier,bias,targetVelocity);
-    if(!retain) {
+    if(!dyPointContact && !retain) {
         const uint fo=p.frictionBias+index*52u;
         arena.Store3(fo,asuint(row.tangent));
         arena.Store3(fo+12u,asuint(row.ja));
@@ -1068,6 +1071,7 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
     uint frictionBase;
     if(patch.y==0u || !sourceDyContactOrderValid(orderOffset,patch.y) ||
        !sourceDyFrictionStorage(patch,frictionBase) ||
+       (dyPointContact && frictionBase!=sourceDyLocalFrictionRow) ||
        (frictionBase==sourceDyLocalFrictionRow &&
         (!exclusive || (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u)))) {
         sourceDyTaskErrorOr(errorAddress,16384u);
@@ -1135,7 +1139,7 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
         const float3 r0=sourceRigidRotate(a.orientation,localA);
         const float3 r1=sourceRigidRotate(b.orientation,localB);
         const float3 error=prepSlop((r0+a.position)-(r1+b.position),slop);
-        const bool local=frictionBase==sourceDyLocalFrictionRow;
+        const bool local=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
         const uint row=local?0u:frictionBase+anchor*2u;
         const SourceDyFrictionRow first=prepareFrictionRow(row,tangent0,r0,r1,error,a,b,
             slop,invDt,rigidBias,errorAddress,local);

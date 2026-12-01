@@ -6472,7 +6472,7 @@ void verify_resident_wide_device_response(
             schedule.resident_fused_workgroups==3u &&
             schedule.compact_integration_dispatches==1u &&
             schedule.compact_preparation_dispatches==1u &&
-            schedule.independent_dispatches==1u &&
+            schedule.independent_dispatches==2u &&
             schedule.wide_initial_dispatches>0u &&
             schedule.device_packed_indirect_dispatches==2u &&
             schedule.packed_contact_dispatches==1u &&
@@ -10615,7 +10615,7 @@ void verify_gpu_high_degree_coloring(
                         schedule.compact_preparation_dispatches+schedule.independent_dispatches &&
                 schedule.compact_integration_dispatches==1u &&
                 schedule.compact_preparation_dispatches==1u &&
-                schedule.independent_dispatches==1u &&
+                schedule.independent_dispatches==(pure_hub?1u:2u) &&
                 schedule.device_initialization_dispatches==
                     (b.size()<=128u?0u:1u) &&
                 producer->dy_gpu_integrated_body_count()==b.size() &&

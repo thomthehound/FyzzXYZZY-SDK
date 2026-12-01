@@ -108,7 +108,7 @@ NativeGpuSapShaders load_native_gpu_sap_shaders(
 enum class NativeGpuDyStage : std::size_t {
     Fused,PackedContact,Wide,Auxiliary,Color,TileSchedule,PackedJoint,
     Independent,Prepare,WideInitial,PackedLocalContact,PackedHostContact,
-    PackedLocalPoint,PackedHostPoint,PackedSinglePatch,Count
+    PackedLocalPoint,PackedHostPoint,PackedSinglePatch,IndependentJoint,Count
 };
 struct NativeGpuDyShaders {
     using Storage = std::array<

@@ -2799,7 +2799,8 @@ public:
             const bool integrates=packed || free || phase==Launch::Integrate ||
                                   phase==Launch::CompactIntegrate;
             const bool solves=fused || phase==Launch::Independent || phase==Launch::Partition;
-            const bool snapshots=fused || phase==Launch::Independent || phase==Launch::Motion;
+            const bool snapshots=fused || phase==Launch::Independent || phase==Launch::Motion ||
+                (phase==Launch::CompactPrepare && device_partitions && !device_initial_bodies);
             const bool prepares=packed || phase==Launch::Independent ||
                 phase==Launch::CompactPrepare || phase==Launch::Prepare || prepare_partition;
             const bool colors=phase==Launch::Color;
@@ -3049,12 +3050,13 @@ public:
             if(joints)emit(NativeGpuDyStage::PackedJoint);
         };
         const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u,
-                              bool resident_packed=false) {
+                              bool resident_packed=false,bool independent_joint=false) {
             if(!range.count)return;
             const bool initial_partition=resident_wide && phase==Launch::Partition &&
                 iteration==0u;
             const auto mode=phase==Launch::Fused?NativeGpuDyStage::Fused:
-                phase==Launch::Independent?NativeGpuDyStage::Independent:
+                phase==Launch::Independent?(independent_joint?
+                    NativeGpuDyStage::IndependentJoint:NativeGpuDyStage::Independent):
                 phase==Launch::Color?NativeGpuDyStage::Color:
                 (phase==Launch::Prepare || phase==Launch::CompactPrepare)
                     ?NativeGpuDyStage::Prepare:
@@ -3275,7 +3277,10 @@ public:
         }
         const auto launch_compact=[&](TileRange range) {
             launch(Launch::CompactPrepare,range);
-            if(device_partitions)launch(Launch::Independent,range);
+            if(device_partitions) {
+                if(packed_contacts || !packed_joints)launch(Launch::Independent,range);
+                if(packed_joints)launch(Launch::Independent,range,0u,false,true);
+            }
             launch(Launch::Fused,range);
             launch(Launch::CompactIntegrate,range);
         };
@@ -4658,15 +4663,17 @@ private:
         auto& shader=(convex?*convex_shaders_:shaders_)[index];
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> names{
             "dy.fused","dy.packed.contact","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule",
-            "dy.packed.joint","dy.independent","dy.prepare","dy.wide.initial",
+            "dy.packed.joint","dy.independent.contact","dy.prepare","dy.wide.initial",
             "dy.packed.contact.local","dy.packed.contact.host",
-            "dy.packed.point.local","dy.packed.point.host","dy.packed.single_patch"};
+            "dy.packed.point.local","dy.packed.point.host","dy.packed.single_patch",
+            "dy.independent.joint"};
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> convex_names{
             "dy.convex.fused","dy.convex.packed.contact","dy.convex.wide","dy.convex.auxiliary",
             "dy.convex.color","dy.convex.tile_schedule","dy.convex.packed.joint",
-            "dy.convex.independent","dy.convex.prepare","dy.convex.wide.initial",
+            "dy.convex.independent.contact","dy.convex.prepare","dy.convex.wide.initial",
             "dy.convex.packed.contact.local","dy.convex.packed.contact.host",
-            "dy.convex.packed.point.local","dy.convex.packed.point.host","dy.convex.packed.single_patch"};
+            "dy.convex.packed.point.local","dy.convex.packed.point.host","dy.convex.packed.single_patch",
+            "dy.convex.independent.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
         desc.storage_buffer_binding_count=11u;
