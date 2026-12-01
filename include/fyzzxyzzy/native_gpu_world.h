@@ -124,6 +124,9 @@ struct NativeGpuDyShaders {
     }
     auto& front() noexcept { return stages.front(); }
     const auto& front() const noexcept { return stages.front(); }
+    auto& back() noexcept { return stages.back(); }
+    const auto& back() const noexcept { return stages.back(); }
+    void fill(const compute::ShaderBinary& shader) { stages.fill(shader); }
     constexpr std::size_t size() const noexcept { return stages.size(); }
     auto begin() noexcept { return stages.begin(); }
     auto end() noexcept { return stages.end(); }
