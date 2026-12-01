@@ -109,8 +109,27 @@ enum class NativeGpuDyStage : std::size_t {
     Fused,PackedContact,Wide,Auxiliary,Color,TileSchedule,PackedJoint,
     Independent,Prepare,WideInitial,PackedLocalContact,PackedHostContact,Count
 };
-using NativeGpuDyShaders = std::array<
-    compute::ShaderBinary,static_cast<std::size_t>(NativeGpuDyStage::Count)>;
+struct NativeGpuDyShaders {
+    using Storage = std::array<
+        compute::ShaderBinary,static_cast<std::size_t>(NativeGpuDyStage::Count)>;
+    Storage stages{};
+    NativeGpuDyShaders() = default;
+    explicit NativeGpuDyShaders(Storage binaries)
+        : stages(std::move(binaries)) {}
+    compute::ShaderBinary& operator[](std::size_t index) noexcept {
+        return stages[index];
+    }
+    const compute::ShaderBinary& operator[](std::size_t index) const noexcept {
+        return stages[index];
+    }
+    auto& front() noexcept { return stages.front(); }
+    const auto& front() const noexcept { return stages.front(); }
+    constexpr std::size_t size() const noexcept { return stages.size(); }
+    auto begin() noexcept { return stages.begin(); }
+    auto end() noexcept { return stages.end(); }
+    auto begin() const noexcept { return stages.begin(); }
+    auto end() const noexcept { return stages.end(); }
+};
 NativeGpuDyShaders load_native_gpu_dy_shaders(
     compute::Backend backend,const std::filesystem::path& manifest);
 

@@ -148,8 +148,8 @@ NativeGpuPcmShaders load_native_gpu_pcm_shaders(
 
 NativeGpuDyShaders load_native_gpu_dy_shaders(
     compute::Backend backend,const std::filesystem::path& manifest) {
-    return load_source_shader_bundle(
-        backend,manifest,"Dy","FYZZXYZZY_SOURCE_DY",dy_stage_names);
+    return NativeGpuDyShaders{load_source_shader_bundle(
+        backend,manifest,"Dy","FYZZXYZZY_SOURCE_DY",dy_stage_names)};
 }
 
 World create_native_gpu_world(
