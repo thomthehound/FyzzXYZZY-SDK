@@ -615,9 +615,6 @@ public:
             const auto first=i;
             while(i<pair_count && !requests[i].host_generated)++i;
             const auto stride=sizeof(native::GpuPcmBoxResult);
-            const auto bytes=(i-first)*stride;
-            const auto mapped=addresses_.resolve(
-                dense_contacts_.getDevicePtr()+first*stride,bytes);
             if(defer_points) {
                 const auto metadata_bytes=(i-first)*sizeof(PcmHeader);
                 const auto headers=addresses_.resolve(
@@ -627,8 +624,13 @@ public:
                 gpu_downloads_.push_back({
                     headers.buffer,headers.offset,
                     header_records_.data()+first,metadata_bytes});
-            }else gpu_downloads_.push_back({
-                mapped.buffer,mapped.offset,output.data()+first,bytes});
+            }else {
+                const auto bytes=(i-first)*stride;
+                const auto mapped=addresses_.resolve(
+                    dense_contacts_.getDevicePtr()+first*stride,bytes);
+                gpu_downloads_.push_back({
+                    mapped.buffer,mapped.offset,output.data()+first,bytes});
+            }
         }
         if(defer_points)
             for(std::size_t i=0u;i<pair_count;) {
@@ -992,21 +994,36 @@ public:
         // CPU-origin witnesses are already available to Sc. Their
         // device upload and touch journal remain ordered for Dy and commit.
         if(!gpu_downloads_.empty())stream_.finish_fetch();
-        if(deferred_points_pending_)
-            for(std::uint32_t i=0u;i<journal_pair_count_;++i)
-                if(!requests[i].host_generated) {
-                    std::memcpy(&output[i],&header_records_[i],
-                                sizeof(PcmHeader));
-                    if(!requests[i].early_host_normal)output[i].normal={};
-                }
         for(const auto& span:gpu_downloads_) {
             last_contact_download_bytes_+=span.bytes;
             if(deferred_points_pending_)
                 last_header_join_bytes_+=span.bytes;
         }
+        const auto defer=deferred_points_pending_;
+        std::size_t run_begin=journal_pair_count_;
+        const auto finish_run=[&](std::size_t end) {
+            if(run_begin==journal_pair_count_)return;
+            const auto touch_bytes=requests[run_begin].early_host_normal
+                ?offsetof(native::GpuPcmBoxResult,points)
+                :offsetof(native::GpuPcmBoxResult,normal);
+            const auto bytes=(end-run_begin)*sizeof(native::GpuPcmBoxResult)-
+                touch_bytes;
+            const auto mapped=addresses_.resolve(
+                dense_contacts_.getDevicePtr()+
+                    run_begin*sizeof(native::GpuPcmBoxResult)+touch_bytes,bytes);
+            deferred_point_downloads_.push_back({
+                mapped.buffer,mapped.offset,
+                reinterpret_cast<std::uint8_t*>(output.data()+run_begin)+
+                    touch_bytes,bytes});
+            run_begin=journal_pair_count_;
+        };
         for(std::uint32_t i=0u;i<journal_pair_count_;++i) {
-            const auto& stored=output[i];
+            auto& stored=output[i];
             const auto& request=requests[i];
+            if(defer && !request.host_generated) {
+                std::memcpy(&stored,&header_records_[i],sizeof(PcmHeader));
+                if(!request.early_host_normal)stored.normal={};
+            }
             const auto selected_count=
                 stored.selected_and_regenerated()&0x7fffffffu;
             const bool regenerated=
@@ -1031,36 +1048,19 @@ public:
                     " regenerated=" + std::to_string(regenerated) +
                     " transition=" + std::to_string(
                         static_cast<std::uint32_t>(stored.touch_transition())));
-        }
-        if(deferred_points_pending_) {
-            // Sc has admitted the contact counts. Only physically touching
-            // GPU managers own world points that need late public transfer.
-            // Contiguous touching runs stay one DMA span each.
-            for(std::size_t i=0u;i<journal_pair_count_;) {
-                if(requests[i].host_generated || output[i].count()==0u) {
-                    ++i;
-                    continue;
+            if(defer) {
+                if(request.host_generated || stored.count()==0u)
+                    finish_run(i);
+                else {
+                    if(run_begin!=journal_pair_count_ &&
+                       requests[run_begin].early_host_normal!=request.early_host_normal)
+                        finish_run(i);
+                    if(run_begin==journal_pair_count_)run_begin=i;
                 }
-                const auto first=i;
-                const bool early_normal=requests[first].early_host_normal;
-                do {++i;}while(i<journal_pair_count_ &&
-                    !requests[i].host_generated &&
-                    requests[i].early_host_normal==early_normal &&
-                    output[i].count()!=0u);
-                const auto touch_bytes=early_normal
-                    ?offsetof(native::GpuPcmBoxResult,points)
-                    :offsetof(native::GpuPcmBoxResult,normal);
-                const auto bytes=(i-first)*sizeof(native::GpuPcmBoxResult)-
-                    touch_bytes;
-                const auto mapped=addresses_.resolve(
-                    dense_contacts_.getDevicePtr()+
-                        first*sizeof(native::GpuPcmBoxResult)+touch_bytes,
-                    bytes);
-                deferred_point_downloads_.push_back({
-                    mapped.buffer,mapped.offset,
-                    reinterpret_cast<std::uint8_t*>(output.data()+first)+
-                        touch_bytes,bytes});
             }
+        }
+        if(defer) {
+            finish_run(journal_pair_count_);
             deferred_points_pending_=!deferred_point_downloads_.empty();
         }
         // CPU Gu is queued independently of the GPU witness readback.

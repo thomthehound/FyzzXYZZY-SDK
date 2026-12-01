@@ -6049,6 +6049,13 @@ void verify_early_pcm_island_pipeline(
     // Static actors separate stable ActorIDs from the dense Dy rows.
     // Only physically touching candidates acquire numerical task ranges.
     for(std::uint32_t frame=0u;frame<3u;++frame) {
+        if(frame==1u) {
+            Material material{};
+            material.static_friction=0.35f;
+            material.dynamic_friction=0.2f;
+            cpu.set_material(a[0],material);
+            gpu.set_material(b[0],material);
+        }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         native::GpuPcmFrictionAnchorFixture::
@@ -6070,6 +6077,8 @@ void verify_early_pcm_island_pipeline(
             "GPU PCM contact preparation uploaded repeated static body records");
         native::GpuPcmFrictionAnchorFixture::
             verify_gpu_source_candidate_descriptors(gpu);
+        native::GpuPcmFrictionAnchorFixture::
+            verify_early_pcm_numerical_materials(gpu);
         const auto responding=with_sphere?3u:2u;
         if(!enhanced_determinism) {
             const auto source_capacity=responding+
