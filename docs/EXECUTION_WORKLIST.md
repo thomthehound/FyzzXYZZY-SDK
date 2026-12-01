@@ -315,6 +315,11 @@ These are implementation milestones, not hardware-performance acceptance.
   backends. Preserve caller publication order and exclude unrequested
   gaps from staging capacity and native copies.
 
+- [x] Retain generated world inertia in exclusive packed numerical lanes
+  through normal, friction, joint preparation and integration. Omit the
+  shared matrix arena for entirely lane-owned preparation; retain shared
+  matrices for cooperative and authored-inertia schedules.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

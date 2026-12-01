@@ -6349,6 +6349,7 @@ void verify_sparse_large_device_response_graph(
             schedule.compact_integration_dispatches==0u &&
             schedule.omitted_partition_scratch_bytes==0u &&
             schedule.solver_body_numerical_bytes==0u &&
+            schedule.world_inertia_numerical_bytes==0u &&
             schedule.device_initialization_dispatches==0u &&
             schedule.wide_tasks==0u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
@@ -8586,6 +8587,7 @@ void verify_gpu_distance_solver(
                 admission.local_joint_rows==3u &&
                 admission.joint_numerical_bytes==0u &&
                 admission.solver_body_numerical_bytes==0u &&
+                admission.world_inertia_numerical_bytes==0u &&
                 admission.device_initialization_dispatches==0u,
             "Exclusive distance joints reserved unused numerical state");
         require(admission.device_island_indirect_dispatches==0u &&
@@ -9063,6 +9065,7 @@ void verify_exclusive_resident_normals(
                     (count==1u ||
                      (schedule.omitted_partition_scratch_bytes==0u &&
                       schedule.solver_body_numerical_bytes==0u &&
+                      schedule.world_inertia_numerical_bytes==0u &&
                       schedule.device_initialization_dispatches==0u)) &&
                     schedule.device_admitted_tasks==count &&
                     schedule.device_admitted_descriptors==count,
@@ -9072,6 +9075,7 @@ void verify_exclusive_resident_normals(
                     schedule.host_lane_packed_tasks==count &&
                     schedule.packed_host_contact_dispatches==1u &&
                     schedule.solver_body_numerical_bytes==0u &&
+                    schedule.world_inertia_numerical_bytes==0u &&
                     schedule.device_initialization_dispatches==0u,
                 "Exclusive host-admitted contacts retained global body preparation");
         require(schedule.local_normal_rows==count &&

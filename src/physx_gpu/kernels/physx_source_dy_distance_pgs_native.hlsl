@@ -90,6 +90,29 @@ uint sourceDyJointSource(uint index,uint table) {
 uint sourceDyInertiaAddress(uint ordinal) {
     return arena.Load(p.integrationBias+40u)+ordinal*36u;
 }
+struct SourceDyWorldInertia {
+    float3 c0,c1,c2;
+};
+struct SourceDyLaneInertia {
+    uint2 ordinals;
+    SourceDyWorldInertia first,second;
+    bool enabled;
+};
+SourceDyWorldInertia sourceDyReadWorldInertia(uint ordinal,SourceDyLaneInertia owned) {
+    if(owned.enabled) {
+        if(ordinal==owned.ordinals.x)return owned.first;
+        if(ordinal==owned.ordinals.y)return owned.second;
+        SourceDyWorldInertia invalid;
+        invalid.c0=invalid.c1=invalid.c2=asfloat(0x7fc00000u);
+        return invalid;
+    }
+    const uint address=sourceDyInertiaAddress(ordinal);
+    SourceDyWorldInertia result;
+    result.c0=asfloat(arena.Load3(address));
+    result.c1=asfloat(arena.Load3(address+12u));
+    result.c2=asfloat(arena.Load3(address+24u));
+    return result;
+}
 bool sourceDyLocalBodies() {
     return dySinglePatchContact || (p.bodyBias&1u)!=0u;
 }
@@ -1640,15 +1663,13 @@ bool sourceDyJointActorFrame(uint ordinal,uint fallback,uint centerFallback,
     return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
            all(isfinite(massCenter));
 }
-float3 sourceDyJointInertia(uint ordinal,float3 angular) {
+float3 sourceDyJointInertia(uint ordinal,float3 angular,SourceDyLaneInertia owned) {
     if(ordinal==invalidBody)return 0.0f;
-    const uint inertia=sourceDyInertiaAddress(ordinal);
-    return asfloat(arena.Load3(inertia))*angular.x+
-           asfloat(arena.Load3(inertia+12u))*angular.y+
-           asfloat(arena.Load3(inertia+24u))*angular.z;
+    const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
+    return inertia.c0*angular.x+inertia.c1*angular.y+inertia.c2*angular.z;
 }
 bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
-                                  bool retainSingle,
+                                  bool retainSingle,SourceDyLaneInertia owned,
                                   inout SourceDyPreparedJoint prepared) {
     const uint first=arena.Load(record+12u);
     const uint slot=arena.Load(record+24u);
@@ -1756,8 +1777,8 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                 angB=angA;
             }
         }
-        float3 ja=mass0>0.0f?sourceDyJointInertia(desc.y,angA):0.0f;
-        float3 jb=mass1>0.0f?sourceDyJointInertia(desc.z,angB):0.0f;
+        float3 ja=mass0>0.0f?sourceDyJointInertia(desc.y,angA,owned):0.0f;
+        float3 jb=mass1>0.0f?sourceDyJointInertia(desc.z,angB,owned):0.0f;
         for(uint j=0u;j<i;++j) {
             const SourceDyJointRow previous=prepared.rows[j];
             const float factor=((mass0+mass1)*sourceDyDot3(axis,previous.axis)+
@@ -1817,7 +1838,8 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
 // Host-geometry rows are retained for standalone conformance. Native Sc
 // joint rows instead use the source-authored frame payload above.
 void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
-                      bool retainSingle,inout SourceDyPreparedJoint prepared) {
+                      bool retainSingle,SourceDyLaneInertia owned,
+                      inout SourceDyPreparedJoint prepared) {
     if(desc.x>=p.rowCount || desc.w>p.rowCount-desc.x ||
        (desc.y!=invalidBody && desc.y>=p.bodyCount) ||
        (desc.z!=invalidBody && desc.z>=p.bodyCount)) {
@@ -1832,7 +1854,7 @@ void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
             if(record==invalidBody)
                 sourceDyTaskErrorOr(endError,8192u);
             else
-                sourceDyPrepareJointGeometry(desc,record,endError,retainSingle,prepared);
+                sourceDyPrepareJointGeometry(desc,record,endError,retainSingle,owned,prepared);
         }
         return;
     }
@@ -1856,18 +1878,10 @@ void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
         const float3 angularA=asfloat(arena.Load3(row+12u));
         const float3 angularB=asfloat(arena.Load3(row+24u));
         float3 ja=0.0f,jb=0.0f;
-        if(inverseMassA>0.0f) {
-            const uint inertia=sourceDyInertiaAddress(desc.y);
-            ja=asfloat(arena.Load3(inertia))*angularA.x+
-               asfloat(arena.Load3(inertia+12u))*angularA.y+
-               asfloat(arena.Load3(inertia+24u))*angularA.z;
-        }
-        if(inverseMassB>0.0f) {
-            const uint inertia=sourceDyInertiaAddress(desc.z);
-            jb=asfloat(arena.Load3(inertia))*angularB.x+
-               asfloat(arena.Load3(inertia+12u))*angularB.y+
-               asfloat(arena.Load3(inertia+24u))*angularB.z;
-        }
+        if(inverseMassA>0.0f)
+            ja=sourceDyJointInertia(desc.y,angularA,owned);
+        if(inverseMassB>0.0f)
+            jb=sourceDyJointInertia(desc.z,angularB,owned);
         precise float speed=sourceDyDot3(axis,va-vb)+
             sourceDyDot3(angularA,wa)-sourceDyDot3(angularB,wb);
         const float multiplier=asfloat(arena.Load(row+56u));
@@ -1919,7 +1933,8 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
 }
 
 void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
-                              bool retainSingle,out SourceDyPreparedNormal normal,
+                              bool retainSingle,SourceDyLaneInertia owned,
+                              out SourceDyPreparedNormal normal,
                               out SourceDyPreparedFriction friction) {
     normal=(SourceDyPreparedNormal)0;
     friction=(SourceDyPreparedFriction)0;
@@ -1966,7 +1981,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
             return;
         }
         if(lane<count) {
-            if(!sourceDyEnsureContactFrame(pair,manager.w,endError,frame,ready))return;
+            if(!sourceDyEnsureContactFrame(pair,manager.w,endError,owned,frame,ready))return;
             for(uint c=lane;c<count;c+=lanes) {
                 const uint index=sourceDyContactOrderPoint(order,c);
                 const bool retainNormal=retainSingle &&
@@ -1985,7 +2000,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
                 sourceDyTaskErrorOr(endError,16384u);
             else
                 prepareFrictionPatch(patchIndex,pairIndex,
-                                     manager.z,manager.w,endError,frame,ready,
+                                     manager.z,manager.w,endError,owned,frame,ready,
                                      retainSingle && normalBegin==sourceDyLocalNormalRow,friction);
         }
         covered+=count;
@@ -2002,9 +2017,9 @@ void prepareConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     if(desc.w!=0u) {
         normal=(SourceDyPreparedNormal)0;
         friction=(SourceDyPreparedFriction)0;
-        prepareJointRows(desc,lane,lanes,endError,retainSingle,prepared);
+        prepareJointRows(desc,lane,lanes,endError,retainSingle,(SourceDyLaneInertia)0,prepared);
     }else
-        prepareContactConstraint(desc,lane,lanes,endError,retainSingle,normal,friction);
+        prepareContactConstraint(desc,lane,lanes,endError,retainSingle,(SourceDyLaneInertia)0,normal,friction);
 }
 
 void prepareConstraints(uint begin,uint end,uint lane,uint endError) {
@@ -2148,7 +2163,8 @@ SourceDyBodyDeltas sourceDyLoadBodyDeltas(uint ordinal) {
 }
 
 // Both lane-owned and shared solver state use the same integration operation.
-void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas) {
+void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
+                        SourceDyLaneInertia owned) {
     float3 linearDelta=deltas.motionLinear;
     float3 angularState=deltas.motionAngular;
     const uint input=p.integrationBias+44u+ordinal*40u;
@@ -2197,10 +2213,10 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas) 
     if(locks&32u)angularState.z=0.0f;
     float3 inertiaX=0.0f,inertiaY=0.0f,inertiaZ=0.0f;
     if(ordinal<p.bodyCount && !freeSource) {
-        const uint inertia=sourceDyInertiaAddress(ordinal);
-        inertiaX=asfloat(arena.Load3(inertia));
-        inertiaY=asfloat(arena.Load3(inertia+12u));
-        inertiaZ=asfloat(arena.Load3(inertia+24u));
+        const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
+        inertiaX=inertia.c0;
+        inertiaY=inertia.c1;
+        inertiaZ=inertia.c2;
     }
     const float3 angular=baseAngular+float3(
         sourceDyDot3(inertiaX,angularState),
@@ -2375,7 +2391,7 @@ void integrateBody(uint ordinal,bool freeSource) {
     SourceDyBodyDeltas deltas=(SourceDyBodyDeltas)0;
     if(ordinal<p.bodyCount && !freeSource)
         deltas=sourceDyLoadBodyDeltas(ordinal);
-    integrateBodyState(ordinal,freeSource,deltas);
+    integrateBodyState(ordinal,freeSource,deltas,(SourceDyLaneInertia)0);
 }
 
 static const uint fusedTask=0u, prepareTile=1u;
@@ -2411,20 +2427,9 @@ float3 sourceDyRotateOrdered(float4 q,float3 v) {
     precise float z=(v.z+q.w*tz)+dz;
     return float3(x,y,z);
 }
-bool sourceDyPrepareWorldInertia(uint ordinal) {
+bool sourceDyBuildWorldInertia(uint ordinal,out SourceDyWorldInertia result) {
+    result=(SourceDyWorldInertia)0;
     const uint input=p.integrationBias+44u+ordinal*40u;
-    const uint inertia=sourceDyInertiaAddress(ordinal);
-    // Nonresponding kinematic rows have no numerical inertia.
-    const uint flags=arena.Load(input+8u);
-    if((flags&0x4000u)==0u) {
-        if((flags&1u)==0u) {
-            const uint3 zero=uint3(0u,0u,0u);
-            arena.Store3(inertia,zero);
-            arena.Store3(inertia+12u,zero);
-            arena.Store3(inertia+24u,zero);
-        }
-        return true;
-    }
     const uint local=arena.Load(input+24u);
     if(local==invalidBody)return false;
     const float3 inverseI=asfloat(scActorLocals.Load3(local+48u));
@@ -2455,10 +2460,30 @@ bool sourceDyPrepareWorldInertia(uint ordinal) {
     }
     if(!all(isfinite(c0)) || !all(isfinite(c1)) ||
        !all(isfinite(c2)))return false;
-    arena.Store3(inertia,asuint(c0));
-    arena.Store3(inertia+12u,asuint(c1));
-    arena.Store3(inertia+24u,asuint(c2));
+    result.c0=c0;result.c1=c1;result.c2=c2;
     return true;
+}
+
+bool sourceDyPrepareWorldInertia(uint ordinal) {
+    const uint input=p.integrationBias+44u+ordinal*40u;
+    const uint flags=arena.Load(input+8u);
+    if((flags&0x4000u)==0u && (flags&1u)!=0u)return true;
+    SourceDyWorldInertia result=(SourceDyWorldInertia)0;
+    if((flags&0x4000u)!=0u && !sourceDyBuildWorldInertia(ordinal,result))
+        return false;
+    const uint inertia=sourceDyInertiaAddress(ordinal);
+    arena.Store3(inertia,asuint(result.c0));
+    arena.Store3(inertia+12u,asuint(result.c1));
+    arena.Store3(inertia+24u,asuint(result.c2));
+    return true;
+}
+
+bool sourceDyPrepareLaneInertia(uint ordinal,out SourceDyWorldInertia result) {
+    result=(SourceDyWorldInertia)0;
+    const uint flags=arena.Load(p.integrationBias+52u+ordinal*40u);
+    return (flags&0x4001u)==0x4001u &&
+        sourceDyPreIntegrateBody(ordinal) &&
+        sourceDyBuildWorldInertia(ordinal,result);
 }
 
 void sourceDyPrepareSolverBody(uint ordinal,uint source) {
@@ -2634,7 +2659,7 @@ void sourceDySolveOwnedConstraint(uint4 desc,uint2 iters,uint2 iterations,
     if(desc.w!=0u) {
         SourceDyPreparedJoint prepared=(SourceDyPreparedJoint)0;
         if(prepareRows)
-            prepareJointRows(desc,0u,1u,errorAddress,true,prepared);
+            prepareJointRows(desc,0u,1u,errorAddress,true,(SourceDyLaneInertia)0,prepared);
         if(sourceDyTaskLoad(errorAddress)!=0u)return;
         sourceDySolveExclusiveJoint(desc,iters,iterations,integrateOwned,errorAddress,
                                     prepared,ownedMotion,state,biasedState);
@@ -2642,7 +2667,7 @@ void sourceDySolveOwnedConstraint(uint4 desc,uint2 iters,uint2 iterations,
         SourceDyPreparedNormal normal=(SourceDyPreparedNormal)0;
         SourceDyPreparedFriction friction=(SourceDyPreparedFriction)0;
         if(prepareRows)
-            prepareContactConstraint(desc,0u,1u,errorAddress,true,normal,friction);
+            prepareContactConstraint(desc,0u,1u,errorAddress,true,(SourceDyLaneInertia)0,normal,friction);
         if(sourceDyTaskLoad(errorAddress)!=0u)return;
         sourceDySolveExclusiveContact(desc,iters,iterations,integrateOwned,errorAddress,
                                       normal,friction,ownedMotion,state,biasedState);
@@ -2652,7 +2677,8 @@ void sourceDySolveOwnedConstraint(uint4 desc,uint2 iters,uint2 iterations,
 // The packed task owns its integration ordinals. Responding endpoints
 // consume the two retained solver phases without an arena round trip.
 void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
-                               SourceDySolverPair state,SourceDySolverPair biasedState) {
+                               SourceDySolverPair state,SourceDySolverPair biasedState,
+                               SourceDyLaneInertia owned) {
     SourceDyBodyDeltas deltas=(SourceDyBodyDeltas)0;
     if(ordinal==desc.z && state.mb>0.0f) {
         deltas.velocityLinear=state.vb;
@@ -2672,7 +2698,7 @@ void sourceDyIntegrateOwnedBody(uint ordinal,uint4 desc,
         deltas.motionLinear=deltas.velocityLinear;
         deltas.motionAngular=deltas.angular;
     }
-    integrateBodyState(ordinal,false,deltas);
+    integrateBodyState(ordinal,false,deltas,owned);
 }
 
 bool sourceDyPackedTaskShape(uint4 ranges,uint2 bodies) {
@@ -2751,6 +2777,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
     }
+    SourceDyLaneInertia owned=(SourceDyLaneInertia)0;
     if(sourceDyLocalBodyPreparation()) {
         if((desc.y!=invalidBody && !any(ordinals==desc.y)) ||
            (desc.z!=invalidBody && !any(ordinals==desc.z)) ||
@@ -2759,22 +2786,34 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
             return;
         }
-        [loop]
-        for(uint body=0u;body<bodies.y-bodies.x;++body)
-            sourceDyPrepareSolverBody(body==0u?ordinals.x:ordinals.y,invalidBody);
+        if(arena.Load(p.integrationBias+40u)==invalidBody) {
+            owned.enabled=true;
+            owned.ordinals=ordinals;
+            if(!sourceDyPrepareLaneInertia(ordinals.x,owned.first) ||
+               (ordinals.y!=invalidBody &&
+                !sourceDyPrepareLaneInertia(ordinals.y,owned.second))) {
+                sourceDyTaskErrorOr(errorAddress,1048576u);
+                publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
+                return;
+            }
+        }else {
+            [loop]
+            for(uint body=0u;body<bodies.y-bodies.x;++body)
+                sourceDyPrepareSolverBody(body==0u?ordinals.x:ordinals.y,invalidBody);
+        }
     }
     const uint total=iters.x+max(iters.y,1u);
     SourceDySolverPair state,biasedState;
 #if FYZZXYZZY_DY_STAGE == 6
     SourceDyPreparedJoint prepared=(SourceDyPreparedJoint)0;
-    prepareJointRows(desc,0u,1u,errorAddress,true,prepared);
+    prepareJointRows(desc,0u,1u,errorAddress,true,owned,prepared);
     if(sourceDyTaskLoad(errorAddress)==0u)
         sourceDySolveExclusiveJoint(desc,iters,uint2(0u,total),true,errorAddress,
                                     prepared,false,state,biasedState);
 #else
     SourceDyPreparedNormal normal=(SourceDyPreparedNormal)0;
     SourceDyPreparedFriction friction=(SourceDyPreparedFriction)0;
-    prepareContactConstraint(desc,0u,1u,errorAddress,true,normal,friction);
+    prepareContactConstraint(desc,0u,1u,errorAddress,true,owned,normal,friction);
     if(sourceDyTaskLoad(errorAddress)==0u)
         sourceDySolveExclusiveContact(desc,iters,uint2(0u,total),true,errorAddress,
                                       normal,friction,false,state,biasedState);
@@ -2798,7 +2837,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     }else sourceDyStoreSolverPair(remaining,state,false);
     [loop]
     for(uint body=0u;body<bodies.y-bodies.x;++body)
-        sourceDyIntegrateOwnedBody(body==0u?ordinals.x:ordinals.y,desc,state,biasedState);
+        sourceDyIntegrateOwnedBody(body==0u?ordinals.x:ordinals.y,desc,state,biasedState,owned);
     publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
 }
 #endif

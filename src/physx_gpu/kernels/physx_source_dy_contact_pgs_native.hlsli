@@ -397,8 +397,6 @@ uint prepBodyOffset(uint source,uint offset) {
     if((source&3u)==0u)return p.prepBias+source+offset;
     const uint ordinal=source>>2u;
     const uint base=p.integrationBias+44u+ordinal*40u;
-    if(offset>=36u && offset<=60u)
-        return sourceDyInertiaAddress(ordinal)+offset-36u;
     return base+offset;
 }
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
@@ -447,16 +445,25 @@ struct SourceDyContactBody {
     float3 inertia0,inertia1,inertia2;
     bool immovable;
 };
-bool sourceDyLoadContactBody(uint source,out SourceDyContactBody body) {
+bool sourceDyLoadContactBody(uint source,SourceDyLaneInertia owned,
+                             out SourceDyContactBody body) {
     if(!prepBodyPose(source,body.position,body.orientation))return false;
     body.velocity=prepBody3(source,12u);
     body.angular=prepBody3(source,24u);
     body.mass=prepBodyFloat(source,72u);
     body.immovable=(source&3u)==3u;
-    body.inertia0=prepBody3(source,36u);
-    body.inertia1=prepBody3(source,48u);
-    body.inertia2=prepBody3(source,60u);
-    return true;
+    if((source&3u)==1u) {
+        const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(source>>2u,owned);
+        body.inertia0=inertia.c0;
+        body.inertia1=inertia.c1;
+        body.inertia2=inertia.c2;
+    }else {
+        body.inertia0=prepBody3(source,36u);
+        body.inertia1=prepBody3(source,48u);
+        body.inertia2=prepBody3(source,60u);
+    }
+    return all(isfinite(body.inertia0)) && all(isfinite(body.inertia1)) &&
+        all(isfinite(body.inertia2));
 }
 float3 sourceDyContactInertia(SourceDyContactBody body,float3 v) {
     if(body.immovable)return 0.0f;
@@ -472,10 +479,11 @@ struct SourceDyContactFrame {
     float3 pcmNormal;
 };
 bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
+                                SourceDyLaneInertia owned,
                                 inout SourceDyContactFrame frame,inout bool ready) {
     if(ready)return true;
-    if(!sourceDyLoadContactBody(arena.Load(pair),frame.a) ||
-       !sourceDyLoadContactBody(arena.Load(pair+4u),frame.b)) {
+    if(!sourceDyLoadContactBody(arena.Load(pair),owned,frame.a) ||
+       !sourceDyLoadContactBody(arena.Load(pair+4u),owned,frame.b)) {
         sourceDyTaskErrorOr(errorAddress,524288u);
         return false;
     }
@@ -941,6 +949,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
 
 void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
                           uint contactCount,uint errorAddress,
+                          SourceDyLaneInertia owned,
                           inout SourceDyContactFrame frame,inout bool ready,
                           bool exclusive,inout SourceDyPreparedFriction prepared) {
     if(patchIndex>=p.patchCount || pairIndex>=p.prepCount) {
@@ -972,7 +981,7 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
     uint pair=sourceDyPrepAddress(pairIndex);
     float3 n,pos;
     float separation;
-    if(!sourceDyEnsureContactFrame(pair,contactCount,errorAddress,frame,ready))return;
+    if(!sourceDyEnsureContactFrame(pair,contactCount,errorAddress,owned,frame,ready))return;
     if(!sourceDyContactGeometry(first,contactBegin,contactCount,frame,
                                 errorAddress,n,pos,separation))return;
     const SourceDyContactBody a=frame.a,b=frame.b;

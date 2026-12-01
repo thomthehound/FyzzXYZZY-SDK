@@ -172,6 +172,7 @@ struct SourceDyLaunchStats {
     std::size_t device_world_inertia_bodies=0u;
     std::size_t host_inertia_upload_bytes=0u;
     std::size_t device_inertia_generated_bytes=0u;
+    std::size_t world_inertia_numerical_bytes=0u;
     std::size_t device_world_motion_bodies=0u;
     std::size_t actor_local_upload_bytes=0u;
     std::size_t host_contact_source_bytes=0u;
@@ -1555,9 +1556,9 @@ public:
         if(bodies.size()>
            std::numeric_limits<std::uint32_t>::max()/(9u*sizeof(float)))
             throw std::overflow_error("Source Dy inertia work exceeds address space");
-        const std::size_t inertia_bytes=bodies.size()*9u*sizeof(float);
+        const std::size_t full_inertia_bytes=bodies.size()*9u*sizeof(float);
         last_schedule_.host_inertia_upload_bytes=
-            device_generated_inertia?0u:inertia_bytes;
+            device_generated_inertia?0u:full_inertia_bytes;
         last_schedule_.device_inertia_generated_bytes=
             device_generated_inertia?bodies.size()*9u*sizeof(float):0u;
         last_host_pose_upload_bytes_=host_poses_.size()*sizeof(SourceDyHostPoseNative);
@@ -1590,6 +1591,9 @@ public:
             ordinal_capacity==bodies.size();
         const bool local_solver_bodies=packed_only ||
             (device_packed_only && local_body_preparation);
+        const bool local_world_inertia=local_body_preparation && device_generated_inertia;
+        const auto inertia_bytes=local_world_inertia?0u:full_inertia_bytes;
+        last_schedule_.world_inertia_numerical_bytes=inertia_bytes;
         // Packed native joints own their complete numerical row block.
         local_joint_rows_.clear();
         std::size_t local_joint_row_count=0u;
@@ -1974,6 +1978,7 @@ public:
         std::size_t color_alias_offset=0u;
         for(const auto i:order) {
             if((i==14u || i==15u || i==17u) && !bytes[i])continue;
+            if(i==16u && local_world_inertia)continue;
             if((local_solver_bodies && i==0u) ||
                (!needs_colors && (i==2u || i==3u)))continue;
             if(i==1u && compact_joint_rows && !bytes[i])continue;
@@ -2404,7 +2409,8 @@ public:
                 ? (device_world_motion?invalid
                     :narrow(std::size_t(params[28])+offsets[12]+mass_offset))
                 :0u,
-            narrow(std::size_t(params[28])+offsets[16])};
+            local_world_inertia?invalid:
+                narrow(std::size_t(params[28])+offsets[16])};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
