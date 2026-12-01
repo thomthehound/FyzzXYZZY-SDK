@@ -4324,7 +4324,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_pairs_.reserve(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_sources_.reserve(gpu_pcm_pairs_.size());
-    if(collect_immovable)gpu_dy_immovable_source_ids_.clear();
+    if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.assign(
         previous_pairs_.size(),0xffffffffu);
     std::uint32_t last_source=0u;
@@ -4351,11 +4351,12 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         prepare_pcm_friction_source(pcm);
         if(collect_immovable && material.max_contact_impulse!=0.f) {
             if(prep.solver_ordinal0==invalid_solver_row)
-                gpu_dy_immovable_source_ids_.push_back(prep.source_body0);
+                append_gpu_dy_actor_source(prep.source_body0,true);
             if(prep.solver_ordinal1==invalid_solver_row)
-                gpu_dy_immovable_source_ids_.push_back(prep.source_body1);
+                append_gpu_dy_actor_source(prep.source_body1,true);
         }
     }
+    if(collect_immovable)submit_gpu_dy_actor_staging();
 }
 static std::uint32_t pcm_friction_row_capacity(
     const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
@@ -5027,7 +5028,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             }
             // Queue authored actor-local inputs on Sc's early device
             // submission; final Dy admission validates any Sc changes.
-            stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_,false,true);
+            begin_gpu_dy_actor_staging();
+            for(const auto id:gpu_dy_early_actor_ids_)
+                append_gpu_dy_actor_source(id,false,true);
+            submit_gpu_dy_actor_staging();
             if(has_legacy_gu) {
                 // CPU Gu physical touch must enter the ordered queue
                 // before device connectivity consumes its EdgeIndex.
@@ -5052,11 +5056,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         }
     }
     FYZZ_PROFILE_COUNTER("pcm.legacy_gu_overlap",overlap_legacy_gu?1u:0u);
-    // PCM candidates require stable actor-local inputs before their
-    // resident witnesses are known. Gu immovable endpoints are staged
-    // only after CPU narrowphase produces a physical contact.
-    if(defer_device_points && inverse_step>0.0f && gpu_dy_active())
-        stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
     // The speculative IslandSim consumes SAP membership, never Gu
     // witness geometry. Admit its first/second-pass topology on the CPU
     // while the same scene stream executes general GPU PCM. Accurate
@@ -5071,11 +5070,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     if(gpu_results_pending && defer_device_points && gpu_dy_active() &&
        !gpu_dy_early_islands_ && !early_device_graph_awaits_gu &&
        inverse_step>0.0f) {
-        gpu_dy_early_actor_ids_.assign(
-            accurate_islands_.active_nodes.begin(),
-            accurate_islands_.active_nodes.end());
-        gpu_dy_early_actor_ids_.reserve(
-            gpu_dy_early_actor_ids_.size()+2u*gpu_pcm_pairs_.size());
+        begin_gpu_dy_actor_staging();
+        for(const auto id:accurate_islands_.active_nodes)
+            append_gpu_dy_actor_source(id);
         // Newly intersecting bodies may not yet belong to the accurate
         // graph's active prefix. Their source PCM pairs still identify
         // stable actor-local data before physical touch is known.
@@ -5086,12 +5083,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     "Pre-witness PCM actor source has no numerical material");
             if(gpu_dy_candidate_sources_[i].material.max_contact_impulse==0.f)
                 continue;
-            const auto& pair=gpu_pcm_pairs_[i];
-            gpu_dy_early_actor_ids_.push_back(shapes_[pair.first].body);
-            gpu_dy_early_actor_ids_.push_back(shapes_[pair.second].body);
+            const auto& prep=gpu_dy_contact_prep_pairs_[i];
+            if(prep.solver_ordinal0!=invalid_solver_row)
+                append_gpu_dy_actor_source(prep.source_body0);
+            if(prep.solver_ordinal1!=invalid_solver_row)
+                append_gpu_dy_actor_source(prep.source_body1);
         }
-        stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_);
-        gpu_dy_early_actor_ids_.clear();
+        submit_gpu_dy_actor_staging();
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_actor_sources",
         gpu_dy_staged_actor_count_);
@@ -5103,7 +5101,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_results_pending?1u:0u);
     std::size_t gpu_pcm_index=0u;
     std::size_t gu_numerical_prepared=0u;
-    gpu_dy_immovable_source_ids_.clear();
+    const bool stage_gu_actors=defer_device_points && early_device_materials;
+    if(stage_gu_actors)begin_gpu_dy_actor_staging();
     std::size_t old_cursor = 0;
     std::size_t old_cache_cursor=0;
     std::size_t pair_index = 0;
@@ -5491,13 +5490,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             prepare_gpu_dy_contact_prep(candidate_ordinal,step_seconds);
             const auto slot=gpu_dy_contact_prep_indices_[candidate_ordinal]&
                 ~unadmitted_dy_prep;
-            if(gpu_dy_candidate_sources_[slot].
-                   material.max_contact_impulse!=0.0f)
-                for(const ShapeId shape:{pair.a,pair.b}) {
-                    const BodyId id=shapes_[shape].body;
-                    if(actors_[id].motion!=Motion::Dynamic)
-                        gpu_dy_immovable_source_ids_.push_back(id);
-                }
+            if(stage_gu_actors && gpu_dy_candidate_sources_[slot].
+                   material.max_contact_impulse!=0.0f) {
+                const auto& prep=gpu_dy_contact_prep_pairs_[slot];
+                if(prep.solver_ordinal0==invalid_solver_row)
+                    append_gpu_dy_actor_source(prep.source_body0,true);
+                if(prep.solver_ordinal1==invalid_solver_row)
+                    append_gpu_dy_actor_source(prep.source_body1,true);
+            }
             ++gu_numerical_prepared;
         }
         if(manifold.count>0u && !previously_touching) {
@@ -5521,8 +5521,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gu_numerical_prepared);
     // Physically touching Gu endpoints enter the same ordered device
     // epoch before Sc observes the PCM witness headers.
-    if(defer_device_points && step_seconds>0.0f && gpu_dy_active())
-        stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
+    if(stage_gu_actors)submit_gpu_dy_actor_staging();
     // The old Gu arena also identifies physically lost, BP-retired
     // contacts before any GPU PCM result becomes visible to Sc.
     while(old_cursor<manifolds_.size())
@@ -10431,31 +10430,32 @@ bool Scene::gpu_dy_actor_source_staged(BodyId id) const {
         id<gpu_dy_actor_stage_epochs_.size() &&
         gpu_dy_actor_stage_epochs_[id]==gpu_dy_actor_stage_epoch_;
 }
-void Scene::stage_gpu_dy_actor_sources(
-    std::span<const BodyId> ids,bool immovable,bool include_dormant) {
+void Scene::begin_gpu_dy_actor_staging() {
     if(gpu_dy_actor_stage_epochs_.size()<actors_.size())
         gpu_dy_actor_stage_epochs_.resize(actors_.size(),0u);
     gpu_dy_integration_inputs_.clear();
-    gpu_dy_integration_inputs_.reserve(ids.size());
-    for(const BodyId id:ids) {
-        if(id>=actors_.size())
-            throw std::logic_error("Sc GPU actor source references an absent actor");
-        const auto& actor=actors_[id];
-        if(!actor.alive ||
-           (immovable ? actor.motion==Motion::Dynamic :
-                        actor.motion!=Motion::Dynamic ||
-                         (actor.sleeping && !include_dormant)) ||
-           gpu_dy_actor_source_staged(id))
-            continue;
-        gpu_dy_actor_stage_epochs_[id]=gpu_dy_actor_stage_epoch_;
-        ++gpu_dy_staged_actor_count_;
-        auto& input=gpu_dy_integration_inputs_.emplace_back();
-        pack_gpu_dy_actor_input(id,input,false);
-        if(immovable) {
-            input.active|=0x100u;
-            input.source_inverse_mass=0.0f;
-        }
+}
+void Scene::append_gpu_dy_actor_source(
+    BodyId id,bool immovable,bool include_dormant) {
+    if(id>=actors_.size())
+        throw std::logic_error("Sc GPU actor source references an absent actor");
+    if(gpu_dy_actor_source_staged(id))return;
+    const auto& actor=actors_[id];
+    if(!actor.alive ||
+       (immovable ? actor.motion==Motion::Dynamic :
+                    actor.motion!=Motion::Dynamic ||
+                     (actor.sleeping && !include_dormant)))
+        return;
+    auto& input=gpu_dy_integration_inputs_.emplace_back();
+    pack_gpu_dy_actor_input(id,input,false);
+    if(immovable) {
+        input.active|=0x100u;
+        input.source_inverse_mass=0.0f;
     }
+    gpu_dy_actor_stage_epochs_[id]=gpu_dy_actor_stage_epoch_;
+    ++gpu_dy_staged_actor_count_;
+}
+void Scene::submit_gpu_dy_actor_staging() {
     if(!gpu_dy_integration_inputs_.empty())
         gpu_broadphase_->enqueue_gpu_dy_actor_sources(
             gpu_dy_integration_inputs_);
@@ -13513,15 +13513,12 @@ void Scene::advance_collision_internal(
             gpu_broadphase_->begin_gpu_dy_actor_sources();
             // Sc activity streams own early rigid inputs. Current
             // PCM/Gu sources stage their immovable endpoints after SAP.
-            gpu_dy_early_actor_ids_.assign(
-                accurate_islands_.active_nodes.begin(),
-                accurate_islands_.active_nodes.end());
-            gpu_dy_early_actor_ids_.insert(
-                gpu_dy_early_actor_ids_.end(),
-                speculative_islands_.activating_nodes.begin(),
-                speculative_islands_.activating_nodes.end());
-            stage_gpu_dy_actor_sources(gpu_dy_early_actor_ids_);
-            gpu_dy_early_actor_ids_.clear();
+            begin_gpu_dy_actor_staging();
+            for(const auto id:accurate_islands_.active_nodes)
+                append_gpu_dy_actor_source(id);
+            for(const auto id:speculative_islands_.activating_nodes)
+                append_gpu_dy_actor_source(id);
+            submit_gpu_dy_actor_staging();
         }
         // Authored joint sources are independent of SAP and Gu results.
         // Queue them during the SAP fetch rather than after PCM begins.
@@ -13628,7 +13625,7 @@ void Scene::advance_collision_internal(
             // Retained physical contacts supply numerical inputs without
             // a new geometry publication. Stage their immovable sources
             // alongside the quiet Gu preparation.
-            gpu_dy_immovable_source_ids_.clear();
+            begin_gpu_dy_actor_staging();
             for(const auto& manifold:manifolds_) {
                 if(!manifold.count)continue;
                 const auto source=manifold.candidate_ordinal;
@@ -13646,13 +13643,13 @@ void Scene::advance_collision_internal(
                     throw std::logic_error("Quiet contact lacks a numerical source");
                 if(gpu_dy_candidate_sources_[slot].material.max_contact_impulse==0.f)
                     continue;
-                for(const auto shape:{manifold.pair.a,manifold.pair.b}) {
-                    const auto id=shapes_[shape].body;
-                    if(actors_[id].motion!=Motion::Dynamic)
-                        gpu_dy_immovable_source_ids_.push_back(id);
-                }
+                const auto& prep=gpu_dy_contact_prep_pairs_[slot];
+                if(prep.solver_ordinal0==invalid_solver_row)
+                    append_gpu_dy_actor_source(prep.source_body0,true);
+                if(prep.solver_ordinal1==invalid_solver_row)
+                    append_gpu_dy_actor_source(prep.source_body1,true);
             }
-            stage_gpu_dy_actor_sources(gpu_dy_immovable_source_ids_,true);
+            submit_gpu_dy_actor_staging();
         }
     }
     // Source first speculative and second accurate pass: edge insertion

@@ -1658,8 +1658,10 @@ private:
         BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local) const;
     void pack_gpu_dy_integration_input(
         BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const;
-    void stage_gpu_dy_actor_sources(std::span<const BodyId> ids,
-                                    bool immovable=false,bool include_dormant=false);
+    void begin_gpu_dy_actor_staging();
+    void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
+                                    bool include_dormant=false);
+    void submit_gpu_dy_actor_staging();
     static constexpr EdgeIndex invalid_edge=std::numeric_limits<EdgeIndex>::max();
     static constexpr std::size_t invalid_instance=
         std::numeric_limits<std::size_t>::max();
@@ -2355,7 +2357,6 @@ private:
     std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
     std::uint32_t gpu_dy_actor_stage_epoch_=0u;
     std::size_t gpu_dy_staged_actor_count_=0u;
-    std::vector<BodyId> gpu_dy_immovable_source_ids_;
     std::vector<EdgeIndex> gpu_dy_early_joint_edges_;
     bool gpu_dy_early_islands_=false;
     bool gpu_dy_prewitness_solve_=false;
