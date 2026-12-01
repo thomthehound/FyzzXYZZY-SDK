@@ -438,6 +438,30 @@ int main() {
            first[0]!=sentinel || first[2]!=sentinel)
             throw std::runtime_error("Cancelling reaped readback lost publication ownership");
 
+        // Adjacent source spans can share one device copy while retaining
+        // independent host destinations and the original publication order.
+        first.fill(sentinel);
+        second.fill(sentinel);
+        std::array<std::uint32_t,2u> repeated{};
+        repeated.fill(sentinel);
+        const std::array<DownloadSpan,3u> scattered{{
+            {gpu,0u,first.data(),sizeof(first)},
+            {gpu,sizeof(first),second.data(),sizeof(second)},
+            {gpu,4u,repeated.data(),sizeof(repeated)}
+        }};
+        const auto scatter_id=context.submit_download_batch(scattered);
+        if(first[0]!=sentinel || second[0]!=sentinel || repeated[0]!=sentinel)
+            throw std::runtime_error("Scattered readback published before completion");
+        context.finish_download_batch(scatter_id,true);
+        for(std::size_t i=0u;i<first.size();++i)
+            if(first[i]!=input[i])
+                throw std::runtime_error("Adjacent readback lost its first destination");
+        for(std::size_t i=0u;i<second.size();++i)
+            if(second[i]!=input[first.size()+i])
+                throw std::runtime_error("Adjacent readback lost its second destination");
+        if(repeated[0]!=input[1] || repeated[1]!=input[2])
+            throw std::runtime_error("Adjacent readback merged nonadjacent source ranges");
+
         std::array<std::uint32_t,64u> peak{};
         const std::array<DownloadSpan,1u> peak_download{{
             {gpu,0u,peak.data(),sizeof(peak)}

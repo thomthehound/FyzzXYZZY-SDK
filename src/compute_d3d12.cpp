@@ -996,6 +996,8 @@ struct Context::Impl {
         if(downloads.empty())
             throw std::invalid_argument("Empty D3D12 GPU readback batch");
         std::size_t bytes=0;
+        bool adjacent_sources=false;
+        const DownloadSpan* previous=nullptr;
         for(const auto& item:downloads) {
             const auto& source=get_buffer(item.source);
             if(source.upload_only && source.cpu_mapped)
@@ -1006,10 +1008,26 @@ struct Context::Impl {
                item.bytes>std::numeric_limits<std::size_t>::max()-bytes)
                 throw std::invalid_argument("Invalid D3D12 GPU readback span");
             bytes+=item.bytes;
+            adjacent_sources|=previous && previous->source==item.source &&
+                previous->source_offset+previous->bytes==item.source_offset;
+            previous=&item;
         }
         std::vector<DownloadSpan> outputs(downloads.begin(),downloads.end());
+        // Adjacent source bytes share one copy into the packed readback.
+        // Host publication still scatters to the original destinations.
+        std::vector<DownloadSpan> copies;
+        if(adjacent_sources) {
+            copies.reserve(downloads.size());
+            for(const auto& item:downloads) {
+                if(!copies.empty() && copies.back().source==item.source &&
+                   copies.back().source_offset+copies.back().bytes==item.source_offset)
+                    copies.back().bytes+=item.bytes;
+                else copies.push_back(item);
+            }
+        }
         auto staging=acquire_readback(bytes);
-        const ReadbackTail tail{staging.Get(),downloads};
+        const ReadbackTail tail{staging.Get(),adjacent_sources
+            ?std::span<const DownloadSpan>(copies):downloads};
         const auto id=next_submission;
         const auto [entry,inserted]=pending_readbacks_.emplace(
             id,PendingReadback{bytes,staging,std::move(outputs)});
