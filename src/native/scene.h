@@ -348,6 +348,7 @@ struct GpuDyIslandSources {
     bool speculative_wake_groups=false;
     // Nonzero revisions identify immutable Sc-owned edge records.
     std::uint64_t edge_revision=0u;
+    std::uint64_t node_revision=0u;
 };
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
 // Compact tasks never require host endpoint-degree analysis.
@@ -2364,6 +2365,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
     std::vector<std::size_t> gpu_dy_kinematic_graph_edges_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
+    std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     bool gpu_dy_early_graph_valid_=false;
     struct GpuDyCandidateWidth {

@@ -676,7 +676,9 @@ struct GpuPcmFrictionAnchorFixture {
         const auto retained=owner.sc_island_source_retained_bytes();
         const auto edge_bytes=scene.gpu_dy_island_edges_.size()*
             sizeof(GpuDyIslandEdge);
-        if((retained!=0u && retained!=edge_bytes) ||
+        const auto node_bytes=bytes-edge_bytes;
+        if((retained!=0u && retained!=edge_bytes &&
+            retained!=node_bytes && retained!=bytes) ||
            direct+staged+retained!=bytes ||
            (physx_gpu::SourceScDeviceIslandFixture::shared_frame_input(owner)
                 ?(direct!=bytes-retained || staged!=0u)
@@ -5482,6 +5484,13 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_dynamics(empty_gpu,no_gravity);
     std::uint64_t graph_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
+        if(frame==2u) {
+            RigidBodyDynamics iterations{};
+            iterations.gravity_enabled=false;
+            iterations.position_iterations=6u;
+            cpu.set_dynamics(joints_cpu[0],iterations);
+            gpu.set_dynamics(joints_gpu[0],iterations);
+        }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         native::GpuPcmFrictionAnchorFixture::
@@ -5490,10 +5499,12 @@ void verify_single_pcm_joint_island_admission(
             verify_device_numerical_response_ownership(gpu);
         const auto stats=producer->dy_launch_stats();
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
+        constexpr auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge);
+        constexpr auto node_bytes=6u*sizeof(std::uint32_t);
         require(revision!=0u && (frame==0u || revision==graph_revision) &&
-                (frame==0u || producer->sc_island_source_retained_bytes()==
-                    4u*sizeof(native::GpuDyIslandEdge)),
-            "Stable Sc candidate graph rebuilt its numerical identities");
+                producer->sc_island_source_retained_bytes()==
+                    (frame==0u?0u:frame==1u?edge_bytes+node_bytes:edge_bytes),
+            "Sc candidate graph did not retain unchanged numerical inputs");
         graph_revision=revision;
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&

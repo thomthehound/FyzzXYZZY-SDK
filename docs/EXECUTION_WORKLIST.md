@@ -287,6 +287,12 @@ These are implementation milestones, not hardware-performance acceptance.
   per-frame node flags. Unchanged edge records reuse their device input
   and degree analysis; response edits and retired storage republish it.
 
+- [x] Retain canonical Sc candidate edges and actor ordinals across
+  unchanged membership and awake admission. Refresh kinematic activity
+  on incident edges and node iteration/activity words independently.
+  Committed source revisions authorize reuse without a producer-side
+  graph snapshot or comparison.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

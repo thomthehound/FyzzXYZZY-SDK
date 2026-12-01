@@ -853,20 +853,30 @@ public:
             island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
         }
-        for(const auto word:node_flags.first(node_count)) {
-            if((word&0xfff80000u)!=0u ||
-               ((word&source_sc_device_island_nonresponding_bit)==0u &&
-                (word&0xffu)==0u))
-                throw std::invalid_argument("Device Sc node iterations invalid");
-            // Free nodes cannot produce numerical tasks in this graph.
-            singleton_contacts &=
-                (word&source_sc_device_island_contact_task_bit)!=0u &&
-                (word&source_sc_device_island_nonresponding_bit)==0u;
+        const bool same_nodes=committed && sources.node_revision!=0u &&
+            sources.node_revision==island_node_revision_ &&
+            node_count==island_node_count_ &&
+            node_flags.size()==island_node_words_;
+        if(!same_nodes) {
+            bool singleton_nodes=true;
+            for(const auto word:node_flags.first(node_count)) {
+                if((word&0xfff80000u)!=0u ||
+                   ((word&source_sc_device_island_nonresponding_bit)==0u &&
+                    (word&0xffu)==0u))
+                    throw std::invalid_argument("Device Sc node iterations invalid");
+                singleton_nodes &=
+                    (word&source_sc_device_island_contact_task_bit)!=0u &&
+                    (word&source_sc_device_island_nonresponding_bit)==0u;
+            }
+            for(const auto group:node_flags.subspan(node_count))
+                if(group!=invalid && group>=node_count)
+                    throw std::invalid_argument("Device Sc wake group ordinal invalid");
+            island_node_singleton_=singleton_nodes;
+            island_node_revision_=sources.node_revision;
+            island_node_words_=node_flags.size();
         }
-        island_singleton_contact_topology_=singleton_contacts && response_capacity!=0u;
-        for(const auto group:node_flags.subspan(node_count))
-            if(group!=invalid && group>=node_count)
-                throw std::invalid_argument("Device Sc wake group ordinal invalid");
+        island_singleton_contact_topology_=singleton_contacts &&
+            island_node_singleton_ && response_capacity!=0u;
         bool retain_roots=committed &&
             node_count==island_node_count_ && edge_count==island_edge_count_ &&
             sources.contact_managers==island_contact_count_;
@@ -899,14 +909,19 @@ public:
                 }
             }else island_edge_input_.observe_idle();
             if(node_count) {
-                source_nodes=island_node_input_.write(
-                    node_flags.data(),node_flags.size_bytes());
-                last_island_source_direct_bytes_+=node_flags.size_bytes();
+                if(same_nodes && island_node_input_.retain(node_flags.size_bytes())) {
+                    source_nodes=island_node_input_.address();
+                    last_island_source_retained_bytes_+=node_flags.size_bytes();
+                }else {
+                    source_nodes=island_node_input_.write(
+                        node_flags.data(),node_flags.size_bytes());
+                    last_island_source_direct_bytes_+=node_flags.size_bytes();
+                }
             }else island_node_input_.observe_idle();
         }else {
             const bool replaced=update_transient(
                 island_edges_,island_edges_working_set_,edges.size_bytes());
-            update_transient(
+            const bool nodes_replaced=update_transient(
                 island_nodes_,island_nodes_working_set_,node_flags.size_bytes());
             if(edge_count)source_edges=island_edges_.getDevicePtr();
             if(node_count)source_nodes=island_nodes_.getDevicePtr();
@@ -921,9 +936,13 @@ public:
                 }
             }
             if(node_count) {
-                uploads.push_back({
-                    source_nodes,node_flags.data(),node_flags.size_bytes()});
-                last_island_source_upload_bytes_+=node_flags.size_bytes();
+                if(same_nodes && !nodes_replaced)
+                    last_island_source_retained_bytes_+=node_flags.size_bytes();
+                else {
+                    uploads.push_back({
+                        source_nodes,node_flags.data(),node_flags.size_bytes()});
+                    last_island_source_upload_bytes_+=node_flags.size_bytes();
+                }
             }
             if(!uploads.empty())stream_.queue_uploads(uploads);
         }
@@ -1359,9 +1378,10 @@ private:
                   island_contact_count_=0u,island_response_capacity_=0u;
     std::uint32_t island_joint_count_=0u;
     std::vector<SourceScDeviceIslandEdge> island_edge_snapshot_;
-    std::uint64_t island_edge_revision_=0u;
+    std::uint64_t island_edge_revision_=0u,island_node_revision_=0u;
+    std::size_t island_node_words_=0u;
     std::uint32_t island_source_history_capacity_=0u;
-    bool island_edge_singleton_=false;
+    bool island_edge_singleton_=false,island_node_singleton_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;

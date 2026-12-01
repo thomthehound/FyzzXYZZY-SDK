@@ -5145,6 +5145,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         if(admitted) {
             // Projected dormant members are frame-local integration sources.
             gpu_dy_early_graph_valid_=projected_wake_groups.empty();
+            bool nodes_changed=!reuse_graph ||
+                gpu_dy_island_node_flags_.size()!=gpu_dy_early_actor_ids_.size();
             gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());
             begin_gpu_dy_actor_staging();
             for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
@@ -5153,9 +5155,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 const auto& dynamics=actor.dynamics;
                 const bool awake=(!actor.sleeping && !actor.ready_for_sleep) ||
                     speculative_wake(id);
-                gpu_dy_island_node_flags_[i]=(awake?active:0u)|require_contact|
+                const auto word=(awake?active:0u)|require_contact|
                     dynamics.position_iterations|
                     (std::uint32_t(dynamics.velocity_iterations)<<8u);
+                nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
+                gpu_dy_island_node_flags_[i]=word;
                 early_wake_groups|=actor.sleeping && possible_wake(id);
                 early_actor_inputs_valid&=actor.alive &&
                     actor.motion==Motion::Dynamic && actor.angular_inertia_available;
@@ -5184,6 +5188,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     gpu_dy_island_node_flags_[count+index]=representative;
                 }
             }
+            if(nodes_changed || early_wake_groups) {
+                if(gpu_dy_early_node_revision_==std::numeric_limits<std::uint64_t>::max())
+                    throw std::overflow_error("Sc candidate node revision exhausted");
+                ++gpu_dy_early_node_revision_;
+            }
             if(has_legacy_gu) {
                 // CPU Gu physical touch must enter the ordered queue
                 // before device connectivity consumes its EdgeIndex.
@@ -5192,7 +5201,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 gpu_broadphase_->enqueue_gpu_dy_island_admission(
                     gpu_dy_island_edges_,gpu_dy_island_node_flags_,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
-                 early_joint_rows,0u,early_wake_groups,gpu_dy_early_graph_revision_},
+                     early_joint_rows,0u,early_wake_groups,
+                     gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -5694,7 +5704,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_broadphase_->enqueue_gpu_dy_island_admission(
             gpu_dy_island_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
-             early_joint_rows,0u,early_wake_groups,gpu_dy_early_graph_revision_},
+             early_joint_rows,0u,early_wake_groups,
+             gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_},
             true);
         gpu_dy_early_islands_=true;
     }
