@@ -790,9 +790,13 @@ public:
             node_count==island_node_count_ &&
             sources.contact_managers==island_contact_count_ &&
             edge_capacity==island_source_history_capacity_ &&
-            edges.size()==island_edge_snapshot_.size() &&
-            (edges.empty() || std::memcmp(edges.data(),
-                island_edge_snapshot_.data(),edges.size_bytes())==0);
+            edge_count==island_edge_count_ &&
+            (sources.edge_revision!=0u
+                ?sources.edge_revision==island_edge_revision_
+                :island_edge_revision_==0u &&
+                    edges.size()==island_edge_snapshot_.size() &&
+                    (edges.empty() || std::memcmp(edges.data(),
+                        island_edge_snapshot_.data(),edges.size_bytes())==0));
         std::uint32_t response_capacity=island_response_capacity_;
         bool singleton_contacts=island_edge_singleton_;
         if(!same_edges) {
@@ -842,7 +846,11 @@ public:
                     island_exclusive_contacts_[edge.source_index]=1u;
             }
             island_edge_singleton_=singleton_contacts;
-            island_edge_snapshot_.assign(edges.begin(),edges.end());
+            if(sources.edge_revision==0u)
+                island_edge_snapshot_.assign(edges.begin(),edges.end());
+            else if(!island_edge_snapshot_.empty())
+                std::vector<SourceScDeviceIslandEdge>{}.swap(island_edge_snapshot_);
+            island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
         }
         for(const auto word:node_flags.first(node_count)) {
@@ -1351,6 +1359,7 @@ private:
                   island_contact_count_=0u,island_response_capacity_=0u;
     std::uint32_t island_joint_count_=0u;
     std::vector<SourceScDeviceIslandEdge> island_edge_snapshot_;
+    std::uint64_t island_edge_revision_=0u;
     std::uint32_t island_source_history_capacity_=0u;
     bool island_edge_singleton_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;

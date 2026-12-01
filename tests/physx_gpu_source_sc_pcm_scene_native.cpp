@@ -635,6 +635,9 @@ struct GpuPcmFrictionAnchorFixture {
                     "GPU Dy candidate and Sc contact preparation disagree");
         }
     }
+    static std::uint64_t early_graph_revision(const Scene& scene) noexcept {
+        return scene.gpu_dy_early_graph_revision_;
+    }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
@@ -5477,6 +5480,7 @@ void verify_single_pcm_joint_island_admission(
     no_gravity.gravity_enabled=false;
     cpu.set_dynamics(empty_cpu,no_gravity);
     gpu.set_dynamics(empty_gpu,no_gravity);
+    std::uint64_t graph_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
@@ -5485,6 +5489,12 @@ void verify_single_pcm_joint_island_admission(
         native::GpuPcmFrictionAnchorFixture::
             verify_device_numerical_response_ownership(gpu);
         const auto stats=producer->dy_launch_stats();
+        const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
+        require(revision!=0u && (frame==0u || revision==graph_revision) &&
+                (frame==0u || producer->sc_island_source_retained_bytes()==
+                    4u*sizeof(native::GpuDyIslandEdge)),
+            "Stable Sc candidate graph rebuilt its numerical identities");
+        graph_revision=revision;
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&
                 stats.device_island_indirect_dispatches==1u &&
