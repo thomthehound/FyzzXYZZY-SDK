@@ -6207,6 +6207,7 @@ void verify_sparse_large_device_response_graph(
             schedule.device_task_readback_bytes==0u &&
             schedule.device_epoch_error_readback_bytes==8u &&
             schedule.device_packed_only &&
+            schedule.packed_local_contact_dispatches==1u &&
             schedule.device_island_indirect_dispatches==0u &&
             schedule.device_packed_indirect_dispatches==1u &&
             schedule.compact_color_dispatches==0u &&
@@ -8899,6 +8900,7 @@ void verify_exclusive_resident_normals(
         const auto schedule=producer->dy_launch_stats();
         if(device_admission)
             require(schedule.device_packed_only==(count>1u) &&
+                    schedule.packed_local_contact_dispatches==(count>1u?1u:0u) &&
                     schedule.device_island_indirect_dispatches==(count>1u?0u:1u) &&
                     schedule.device_packed_indirect_dispatches==1u &&
                     schedule.packed_contact_dispatches==1u &&
@@ -10732,6 +10734,7 @@ void verify_host_lane_packed_islands(
             ?schedule.device_island_indirect_dispatches==1u &&
              schedule.device_packed_indirect_dispatches==2u &&
              schedule.packed_contact_dispatches==1u &&
+             schedule.packed_local_contact_dispatches==0u &&
              schedule.packed_joint_dispatches==1u &&
              schedule.compact_color_dispatches==1u &&
              schedule.device_admitted_tasks>=expected &&

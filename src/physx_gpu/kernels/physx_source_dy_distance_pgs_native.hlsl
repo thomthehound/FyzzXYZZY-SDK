@@ -71,6 +71,10 @@ struct Parameters {
 ConstantBuffer<Parameters> p : register(b0,space0);
 #endif
 static const uint invalidBody = 0xffffffffu;
+static const bool dyPackedLocalContact=FYZZXYZZY_DY_STAGE==10;
+bool sourceDyDeviceAdmission() {
+    return dyPackedLocalContact || (p.launchControl&0x08000000u)!=0u;
+}
 uint sourceDyHistoryAddress(uint edge) {
     return arena.Load(p.integrationBias-12u)+edge*64u;
 }
@@ -84,10 +88,10 @@ uint sourceDyInertiaAddress(uint ordinal) {
     return arena.Load(p.integrationBias+40u)+ordinal*36u;
 }
 bool sourceDyLocalBodies() {
-    return (p.bodyBias&1u)!=0u;
+    return dyPackedLocalContact || (p.bodyBias&1u)!=0u;
 }
 bool sourceDyLocalBodyPreparation() {
-    return (p.bodyBias&3u)==3u;
+    return dyPackedLocalContact || (p.bodyBias&3u)==3u;
 }
 uint sourceDyResidentMassBits(uint ordinal) {
     const uint input=p.integrationBias+44u+ordinal*40u;
@@ -119,7 +123,7 @@ float loadScalar(uint byteOffset) {
 }
 uint sourceDyBodyOrdinal(uint index) {
     const uint address=p.ordinalBias+index*4u;
-    if((p.launchControl&0x08000000u)==0u)
+    if(!sourceDyDeviceAdmission())
         return arena.Load(address);
     const uint source=scIslandWork.Load(address);
     const uint scratch=arena.Load(p.integrationBias+28u);
@@ -128,10 +132,10 @@ uint sourceDyBodyOrdinal(uint index) {
         ?scIslandWork.Load(p.ordinalBias+remap+source*4u):source;
 }
 uint sourceDyResponseToken(uint scratch,uint colors,uint index) {
-    if((p.launchControl&0x08000000u)!=0u) {
+    if(sourceDyDeviceAdmission()) {
         const uint offset=arena.Load(scratch+20u);
         const uint token=scIslandWork.Load(p.ordinalBias+offset+index*4u);
-        if((token&0xc0000000u)==0x80000000u) {
+        if(!dyPackedLocalContact && (token&0xc0000000u)==0x80000000u) {
             const uint remap=arena.Load(scratch+52u);
             if(remap!=0u) {
                 const uint ordinal=token&0x3fffffffu;
@@ -147,7 +151,7 @@ uint sourceDyResponseToken(uint scratch,uint colors,uint index) {
     return arena.Load(colors+index*4u);
 }
 uint sourceDyResponseExtent(uint scratch,uint index) {
-    if((p.launchControl&0x08000000u)==0u)return 0u;
+    if(!sourceDyDeviceAdmission())return 0u;
     const uint offset=arena.Load(scratch+28u);
     return scIslandWork.Load(p.ordinalBias+offset+index*4u);
 }
@@ -156,24 +160,24 @@ uint sourceDyContactPrefix(uint scratch,uint response) {
     return scIslandWork.Load(p.ordinalBias+offset+response*4u);
 }
 uint sourceDyTaskLoad(uint address) {
-    return (p.launchControl&0x08000000u)!=0u
+    return sourceDyDeviceAdmission()
         ?scIslandWork.Load(address):arena.Load(address);
 }
 uint2 sourceDyTaskLoad2(uint address) {
-    return (p.launchControl&0x08000000u)!=0u
+    return sourceDyDeviceAdmission()
         ?scIslandWork.Load2(address):arena.Load2(address);
 }
 uint4 sourceDyTaskLoad4(uint address) {
-    return (p.launchControl&0x08000000u)!=0u
+    return sourceDyDeviceAdmission()
         ?scIslandWork.Load4(address):arena.Load4(address);
 }
 void sourceDyTaskStore(uint address,uint value) {
-    if((p.launchControl&0x08000000u)!=0u)
+    if(sourceDyDeviceAdmission())
         scIslandWork.Store(address,value);
     else arena.Store(address,value);
 }
 void sourceDyTaskErrorOr(uint address,uint value) {
-    if((p.launchControl&0x08000000u)!=0u)
+    if(sourceDyDeviceAdmission())
         scIslandWork.InterlockedOr(address,value);
     else arena.InterlockedOr(address,value);
 }
@@ -212,7 +216,7 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                             uint2 retained,SourceDySolverPair prior,
                             out SourceDySolverPair state) {
     state=(SourceDySolverPair)0;
-    const bool joint=desc.w!=0u;
+    const bool joint=!dyPackedLocalContact && desc.w!=0u;
     if((desc.y!=invalidBody && desc.y>=p.bodyCount) ||
        (desc.z!=invalidBody && desc.z>=p.bodyCount) ||
        (joint && (desc.x>=p.rowCount || desc.w>p.rowCount-desc.x)) ||
@@ -801,13 +805,13 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 const uint publicationCount=sourceDyContactPublicationCount();
                 if(pcmContacts.Load(source)!=arena.Load(prep+36u) ||
                    ((packed>>3u)&7u)!=0u ||
-                   ((p.launchControl&0x08000000u)!=0u &&
+                   (sourceDyDeviceAdmission() &&
                     (extent&0x80000000u)==0u) ||
                    ((extent&0x80000000u)!=0u && (extent&7u)!=emitted) ||
                    emitted>capacity || emitted>4u ||
                    sourceBegin>publicationCount ||
                    capacity>publicationCount-sourceBegin ||
-                   ((p.launchControl&0x08000000u)!=0u &&
+                   (sourceDyDeviceAdmission() &&
                     numericalBegin!=invalidBody && numericalBegin!=sourceBegin) ||
                    (admitted!=0u && admitted!=emitted)) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
@@ -826,7 +830,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 arena.Store(p.writebackBias+p.resultPatchOffset+
                             patchIndex*4u,
                             sourceDyPcmExtentValid|(emitted<<sourceDyPcmExtentShift));
-            } else if((p.launchControl&0x08000000u)!=0u) {
+            } else if(sourceDyDeviceAdmission()) {
                 const uint first=arena.Load(manager);
                 const uint count=arena.Load(manager+4u);
                 const uint contacts=arena.Load(manager+12u);
@@ -855,7 +859,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                        (dynamicA?0x100u:0u)|
                        (dynamicB?0x200u:0u));
         }
-    }else if(kind==2u && FYZZXYZZY_DY_STAGE!=1) {
+    }else if(kind==2u && FYZZXYZZY_DY_STAGE!=1 && !dyPackedLocalContact) {
         if(index>=p.rowCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -868,7 +872,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
         }
         const uint4 source=arena.Load4(record);
         desc=uint4(index,source.xyz);
-    }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1) {
+    }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dyPackedLocalContact) {
         if(token>=sourceCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -1108,7 +1112,7 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
     const uint sourceCount=sourceDescriptors?arena.Load(sourceTable):0u;
     const bool compareEndpoints=dyReuseColors!=0u;
     if(residentColor)GroupMemoryBarrierWithGroupSync();
-    const bool deviceAdmission=(p.launchControl&0x08000000u)!=0u;
+    const bool deviceAdmission=sourceDyDeviceAdmission();
     uint needed=0u;
     for(uint i=first+lane;i<last;i+=128u) {
         uint4 desc;
@@ -1923,7 +1927,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     uint4 manager=arena.Load4(mo);
     if(manager.y==0u)return;
     const uint normalBegin=manager.z;
-    if((p.launchControl&0x08000000u)==0u || normalBegin==sourceDyLocalNormalRow)
+    if(!sourceDyDeviceAdmission() || normalBegin==sourceDyLocalNormalRow)
         manager.z=arena.Load(mo+20u);
     const uint logicalCount=sourceDyContactLogicalCount();
     uint pairIndex=arena.Load(mo+16u);
@@ -2470,7 +2474,7 @@ void publishResidentTaskError(uint task,uint error) {
     }
 }
 void publishTaskError(uint task,uint error) {
-    if((p.launchControl&0x08000000u)!=0u)
+    if(sourceDyDeviceAdmission())
         publishResidentTaskError(task,error);
     else
         arena.Store(p.writebackBias+p.resultTaskOffset+task*4u,error);
@@ -2664,7 +2668,7 @@ bool sourceDyPackedTaskShape(uint4 ranges,uint2 bodies) {
            bodies.y>bodies.x && bodies.y-bodies.x<=2u;
 }
 
-#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6
+#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6 || FYZZXYZZY_DY_STAGE == 10
 static const bool packedJoint=FYZZXYZZY_DY_STAGE==6;
 
 void sourceDySolvePackedTask(uint taskId,bool precolored) {
@@ -2693,9 +2697,9 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
     }
-    const bool mixed=(p.launchControl&0x40000000u)!=0u;
+    const bool mixed=!dyPackedLocalContact && (p.launchControl&0x40000000u)!=0u;
     uint4 desc;
-    if(precolored) {
+    if(!dyPackedLocalContact && precolored) {
         desc=arena.Load4(p.descriptorBias+ranges.x*16u);
         if(mixed && ((desc.w&255u)!=0u)!=packedJoint)return;
     }else {
@@ -2721,7 +2725,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
             return;
         }
-        if(!packedJoint && (p.launchControl&0x08000000u)!=0u &&
+        if(!packedJoint && sourceDyDeviceAdmission() &&
            !sourceDyRelocateContact(
                 desc,scratch,ranges.x,errorAddress,true)) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
@@ -3124,17 +3128,17 @@ static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
 
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
-#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6
+#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6 || FYZZXYZZY_DY_STAGE == 10
     uint task=0u;
     bool precolored=false;
-    if((p.launchControl&0x08000000u)!=0u) {
+    if(sourceDyDeviceAdmission()) {
         const uint4 schedule=arena.Load4(p.integrationBias+16u);
         if(schedule.w==0u || arena.Load(schedule.w)!=64u)return;
         const uint headerAddress=p.taskBias-arena.Load(schedule.w+24u);
         const uint4 header=scIslandWork.Load4(headerAddress);
         if(header.x!=0u || header.y>schedule.z || header.z>schedule.x ||
            header.w>schedule.y)return;
-        if((p.launchControl&0x04000000u)!=0u) {
+        if(!dyPackedLocalContact && (p.launchControl&0x04000000u)!=0u) {
             const uint4 tile=arena.Load4(p.launchBegin-group.x*16u);
             task=tile.y+lane.x;
             if(tile.y>tile.z || tile.z>header.y || task>=tile.z ||
@@ -3142,7 +3146,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             precolored=true;
         }else {
             const uint classes=scIslandWork.Load(headerAddress+32u);
-            const bool singletonGraph=(p.launchControl&0x10000000u)!=0u;
+            const bool singletonGraph=dyPackedLocalContact || (p.launchControl&0x10000000u)!=0u;
             if((classes&2u)==0u || (singletonGraph && (classes&1u)!=0u))return;
             const bool packedOnly=(header.y>1u || singletonGraph) && (classes&1u)==0u;
             const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
@@ -3154,7 +3158,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             task=index*128u+lane.x;
             if(task>=header.y)return;
             const uint address=p.taskBias+task*36u;
-            precolored=!packedOnly;
+            precolored=!dyPackedLocalContact && !packedOnly;
             if(precolored &&
                (sourceDyTaskLoad(address+32u)!=0u ||
                 !sourceDyPackedTaskShape(sourceDyTaskLoad4(address),
@@ -3444,7 +3448,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             }
             // Device-admitted single-constraint tasks have a packed owner.
             if(compactTask && !residentWide && devicePartitions &&
-               (p.launchControl&0x08000000u)!=0u &&
+               sourceDyDeviceAdmission() &&
                sourceDyPackedTaskShape(sourceDyTaskLoad4(t),bodies))return;
         }
         if(dyAuxiliary && phase==motionTile) {

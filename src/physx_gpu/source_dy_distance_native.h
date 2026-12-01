@@ -125,6 +125,7 @@ struct SourceDyLaunchStats {
     std::size_t device_island_indirect_dispatches=0u;
     std::size_t device_packed_indirect_dispatches=0u;
     std::size_t packed_contact_dispatches=0u,packed_joint_dispatches=0u;
+    std::size_t packed_local_contact_dispatches=0u;
     bool device_packed_only=false;
     std::size_t compact_color_dispatches=0u,compact_integration_dispatches=0u;
     std::size_t compact_preparation_dispatches=0u,independent_dispatches=0u;
@@ -2930,14 +2931,19 @@ public:
                 stream_.commands().emplace_back(launch_command);
                 ++last_schedule_.dispatches;
                 if(indirect)++last_schedule_.device_packed_indirect_dispatches;
-                if(stage==NativeGpuDyStage::PackedContact)
+                if(stage==NativeGpuDyStage::PackedJoint)
+                    ++last_schedule_.packed_joint_dispatches;
+                else {
                     ++last_schedule_.packed_contact_dispatches;
-                else ++last_schedule_.packed_joint_dispatches;
+                    if(stage==NativeGpuDyStage::PackedLocalContact)
+                        ++last_schedule_.packed_local_contact_dispatches;
+                }
             };
             // Both programs inspect the same immutable task identities in a mixed batch.
             if(contacts && joints)params[10]|=0x40000000u;
             else params[10]&=~0x40000000u;
-            if(contacts)emit(NativeGpuDyStage::PackedContact);
+            if(contacts)emit(indirect && device_packed_only && local_body_preparation
+                ?NativeGpuDyStage::PackedLocalContact:NativeGpuDyStage::PackedContact);
             if(joints)emit(NativeGpuDyStage::PackedJoint);
         };
         const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u,
@@ -4541,6 +4547,7 @@ private:
 
     static constexpr bool hull_integration(NativeGpuDyStage stage) noexcept {
         return stage==NativeGpuDyStage::PackedContact ||
+               stage==NativeGpuDyStage::PackedLocalContact ||
                stage==NativeGpuDyStage::PackedJoint ||
                stage==NativeGpuDyStage::Auxiliary;
     }
@@ -4553,11 +4560,13 @@ private:
         auto& shader=(convex?*convex_shaders_:shaders_)[index];
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> names{
             "dy.fused","dy.packed.contact","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule",
-            "dy.packed.joint","dy.independent","dy.prepare","dy.wide.initial"};
+            "dy.packed.joint","dy.independent","dy.prepare","dy.wide.initial",
+            "dy.packed.contact.local"};
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> convex_names{
             "dy.convex.fused","dy.convex.packed.contact","dy.convex.wide","dy.convex.auxiliary",
             "dy.convex.color","dy.convex.tile_schedule","dy.convex.packed.joint",
-            "dy.convex.independent","dy.convex.prepare","dy.convex.wide.initial"};
+            "dy.convex.independent","dy.convex.prepare","dy.convex.wide.initial",
+            "dy.convex.packed.contact.local"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
         desc.storage_buffer_binding_count=11u;

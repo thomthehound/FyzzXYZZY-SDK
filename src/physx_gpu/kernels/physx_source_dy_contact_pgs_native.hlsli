@@ -93,7 +93,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     if(span.manager.y==0u)return true;
     span.sourceBegin=arena.Load(managerAddress+20u);
     span.normalBegin=span.manager.z;
-    if((p.launchControl&0x08000000u)==0u || span.normalBegin==sourceDyLocalNormalRow)
+    if(!sourceDyDeviceAdmission() || span.normalBegin==sourceDyLocalNormalRow)
         span.manager.z=span.sourceBegin;
     const uint4 manager=span.manager;
     const uint logicalCount=sourceDyContactLogicalCount();
@@ -352,7 +352,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             uint reportAddress=p.writebackBias+p.resultPatchOffset+
                 patchIndex*4u;
             uint report=(gpuGrowth ||
-                (p.launchControl&0x08000000u)!=0u)
+                sourceDyDeviceAdmission())
                 ?arena.Load(reportAddress):0u;
             arena.Store(reportAddress,(report&~1u)|(broken?1u:0u));
         }
