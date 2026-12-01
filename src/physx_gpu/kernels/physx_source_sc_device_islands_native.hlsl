@@ -279,7 +279,8 @@ uint responseExtent(uint edgeIndex) {
     }
     const uint root=work.Load(address+16u);
     const uint2 counts=work.Load2(p.countBias+root*24u);
-    const bool local=emitted==1u && counts.x>0u && counts.x<=2u && counts.y==1u;
+    const bool local=(emitted==1u || (pcm && emitted>0u && emitted<=4u)) &&
+        counts.x>0u && counts.x<=2u && counts.y==1u;
     return numericalExtentValid|emitted|(local?numericalLocalNormal:0u);
 }
 uint itemRoot(uint item) {

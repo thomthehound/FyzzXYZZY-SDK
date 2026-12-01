@@ -728,7 +728,7 @@ uint sourceDyContactLogicalCount() {
 }
 bool sourceDyNormalStorageValid(uint begin,uint count) {
     return begin==sourceDyLocalNormalRow
-        ?count<=1u
+        ?count<=4u
         :begin<=p.contactCount && count<=p.contactCount-begin;
 }
 #include "physx_source_dy_contact_pgs_native.hlsli"
@@ -765,8 +765,9 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
     }
     const uint extent=sourceDyResponseExtent(scratch,responseIndex);
     if((extent&0x40000000u)!=0u) {
-        if(!exclusive || exact!=1u || patchCount!=1u ||
-           arena.Load(p.patchBias+patchFirst*32u+4u)!=1u) {
+        if(!exclusive || exact==0u || exact>4u || (!pcm && exact!=1u) ||
+           patchCount!=1u ||
+           arena.Load(p.patchBias+patchFirst*32u+4u)!=exact) {
             sourceDyTaskErrorOr(errorAddress,65536u);
             return false;
         }
@@ -2022,9 +2023,10 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
                 const uint index=sourceDyContactOrderPoint(order,c);
                 const bool retainNormal=retainSingle &&
                     (dySinglePatchContact || manager.y==1u) &&
-                    manager.w==1u && count==1u;
+                    ((normalBegin==sourceDyLocalNormalRow && count<=4u) ||
+                     (manager.w==1u && count==1u));
                 prepareContactRow(index,manager.z,manager.w,normalBegin,
-                                  frame,endError,retainNormal,normal);
+                                  frame,endError,retainNormal,c,normal);
             }
         }
         // Each patch has one friction writer. Its source geometry
@@ -2634,24 +2636,24 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
     biasedState=(SourceDySolverPair)0;
     if(!sourceDyLoadContactSpan(desc,errorAddress,span) ||
        !sourceDyLoadSolverPair(desc,errorAddress,span.manager.y!=0u,state))return;
-    // The normal impulse is private to an exclusive one-point manifold.
-    // Friction still consumes the current iteration's normal force.
+    const bool privateRows=span.normalBegin==sourceDyLocalNormalRow;
     const bool localNormal=(dySinglePatchContact || span.manager.y==1u) &&
-        span.manager.w==1u && span.singlePatch.y==1u;
-    SourceDyNormalRow normal=(SourceDyNormalRow)0;
+        span.manager.w>0u && span.singlePatch.y==span.manager.w &&
+        (privateRows?span.manager.w<=4u:span.manager.w==1u);
+    SourceDyPreparedNormal normal=preparedNormal;
     uint normalAddress=0u;
-    if(localNormal) {
+    if(privateRows && span.manager.w!=0u &&
+       (!localNormal || normal.count!=span.manager.w ||
+        iterations.x!=0u || iterations.y<iters.x+max(iters.y,1u))) {
+        sourceDyTaskErrorOr(errorAddress,256u);
+        return;
+    }
+    if(localNormal && !privateRows) {
         const uint order=span.singleSettings.z;
         const uint pointIndex=sourceDyContactOrderPoint(order,0u);
-        if(span.normalBegin==sourceDyLocalNormalRow &&
-           (!preparedNormal.local || iterations.y<iters.x+max(iters.y,1u))) {
-            sourceDyTaskErrorOr(errorAddress,256u);
-            return;
-        }
-        if(span.normalBegin!=sourceDyLocalNormalRow)
-            normalAddress=p.contactBias+(span.normalBegin+pointIndex-span.manager.z)*sourceDyNormalRowBytes;
-        if(preparedNormal.local)normal=preparedNormal.row;
-        else normal=sourceDyLoadNormalRow(normalAddress,span,pointIndex);
+        normalAddress=p.contactBias+(span.normalBegin+pointIndex-span.manager.z)*sourceDyNormalRowBytes;
+        if(normal.count==0u)
+            sourceDyRetainNormalRow(normal,0u,sourceDyLoadNormalRow(normalAddress,span,pointIndex));
     }
     uint localCount=0u,impulseBase=0u,impulseStride=0u;
     if(dySinglePatchContact || span.manager.y==1u) {
@@ -2687,7 +2689,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
     }
     if(iterations.y<total) {
         if(localNormal)
-            arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normal.impulse));
+            arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normal.impulses.x));
         sourceDyFlushImpulses(impulseBase,impulseStride,localCount,impulses);
     }
     if(!integrateOwned)sourceDyStoreSolverPair(desc,state,false);

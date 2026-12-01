@@ -329,6 +329,11 @@ These are implementation milestones, not hardware-performance acceptance.
   friction address-map materialization until a noncontiguous local range
   or shared numerical row requires it.
 
+- [x] Retain up to four PCM normal rows and four tangent rows in exclusive
+  single-patch numerical lanes. One patch normal and tangent basis serve
+  the compact row coefficients and independent impulse vectors. Device
+  contact prefixes omit lane-owned rows; source force windows remain intact.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

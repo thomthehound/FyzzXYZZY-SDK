@@ -998,8 +998,8 @@ public:
                 ?patches[manager.patch_offset].contact_count
                 :manager.contact_count;
             const auto manager_index=std::size_t(&manager-manifolds.data());
-            const bool exclusive=device_admission && capacity==1u &&
-                manager.patch_count==1u &&
+            const bool exclusive=device_admission && capacity!=0u &&
+                (pcm || capacity==1u) && manager.patch_count==1u &&
                 manager_index<device_admission->exclusive_contacts.size() &&
                 device_admission->exclusive_contacts[manager_index]!=0u;
             const auto source_begin=pcm
@@ -1014,7 +1014,7 @@ public:
                         "Source PCM pair unexpectedly owns CPU Gu geometry");
                 reused_pcm_rows+=capacity;
                 pcm_numerical_bound+=std::min<std::size_t>(capacity,4u);
-                exclusive_pcm_rows+=exclusive;
+                if(exclusive)exclusive_pcm_rows+=std::min<std::size_t>(capacity,4u);
             } else {
                 if(pair.cpu_gu_offset==0xffffffffu ||
                    pair.cpu_gu_offset>cpu_gu.size() ||
@@ -1619,6 +1619,7 @@ public:
                 throw std::logic_error("Packed Dy joint has multiple numerical owners");
         }
         local_normal_managers_.clear();
+        std::size_t host_local_normal_rows=0u;
         if(host_lane_packing) {
             for(const auto& task:tasks) {
                 if(!lane_task(task))continue;
@@ -1629,19 +1630,23 @@ public:
                 if(desc.index>=manifolds.size())
                     throw std::logic_error("Packed Dy contact manager is invalid");
                 const auto& manager=manifolds[desc.index];
-                if(manager.patch_count==1u &&
-                   patches[manager.patch_offset].contact_count==1u &&
-                   (contact_origin(manager.prep_index).pcm_pair_index!=invalid ||
-                    manager.contact_count==1u))
+                if(manager.patch_count!=1u)continue;
+                const auto& patch=patches[manager.patch_offset];
+                const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
+                const auto count=pcm?patch.contact_count:manager.contact_count;
+                if(count!=0u && count<=4u &&
+                   (pcm || (count==1u && patch.contact_count==1u))) {
                     local_normal_managers_.push_back(desc.index);
+                    host_local_normal_rows+=count;
+                }
             }
             std::sort(local_normal_managers_.begin(),local_normal_managers_.end());
             if(std::adjacent_find(local_normal_managers_.begin(),local_normal_managers_.end())!=
                    local_normal_managers_.end() ||
-               local_normal_managers_.size()>numerical_contact_rows)
+               host_local_normal_rows>numerical_contact_rows)
                 throw std::logic_error("Packed Dy contact has multiple numerical owners");
         }
-        const auto materialized_normal_rows=numerical_contact_rows-local_normal_managers_.size();
+        const auto materialized_normal_rows=numerical_contact_rows-host_local_normal_rows;
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u;
@@ -1658,24 +1663,26 @@ public:
             const bool resident_local=device_admission &&
                 i<device_admission->exclusive_contacts.size() &&
                 device_admission->exclusive_contacts[i]!=0u &&
-                (pcm?patch.contact_count:manager.contact_count)==1u;
+                (pcm?patch.contact_count!=0u:manager.contact_count==1u);
             const bool host_local=std::binary_search(local_normal_managers_.begin(),
                                                      local_normal_managers_.end(),narrow(i));
             if(!resident_local && !host_local)continue;
             const auto capacity=(patch.broken&0x80000000u)!=0u
                 ?((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u?2u:4u)
                 :patch.anchor_count*2u;
-            if(capacity!=2u)continue;
+            if(capacity!=2u && capacity!=4u)continue;
             if(patch.row_offset%2u || patch.row_offset>=friction_count ||
-               2u>friction_count-patch.row_offset)
+               capacity>friction_count-patch.row_offset)
                 throw std::logic_error("Exclusive Dy friction source range invalid");
             if(!friction_row_map_.empty() || patch.row_offset!=local_friction_rows) {
                 if(friction_row_map_.empty())materialize_friction_map();
-                auto& entry=friction_row_map_[1u+patch.row_offset/2u];
-                if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
-                entry=0xfffffffeu;
+                for(std::uint32_t row=0u;row<capacity;row+=2u) {
+                    auto& entry=friction_row_map_[1u+(patch.row_offset+row)/2u];
+                    if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
+                    entry=0xfffffffeu;
+                }
             }
-            local_friction_rows+=2u;
+            local_friction_rows+=capacity;
         }
         const auto materialized_friction_rows=friction_count-local_friction_rows;
         if(local_friction_rows && friction_row_map_.empty()) {
@@ -1703,7 +1710,7 @@ public:
             throw std::overflow_error("Source Dy contact row byte count overflow");
         const auto contact_bytes=materialized_normal_rows*normal_row_bytes;
         last_schedule_.normal_numerical_bytes=contact_bytes;
-        last_schedule_.local_normal_rows=local_normal_managers_.size()+
+        last_schedule_.local_normal_rows=host_local_normal_rows+
             exclusive_pcm_rows+exclusive_gu_rows;
         const auto materialized_joint_rows=logical_joint_rows-local_joint_row_count;
         last_schedule_.local_joint_rows=local_joint_row_count;

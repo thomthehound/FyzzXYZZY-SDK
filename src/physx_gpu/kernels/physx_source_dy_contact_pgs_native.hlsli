@@ -63,10 +63,12 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
     const uint capacity=arena.Load(map);
     if(capacity==0u) {
         physical=sourceDyLocalFrictionRow;
-        return rows==2u;
+        return true;
     }
     physical=arena.Load(map+4u+patch.x/2u*4u);
-    if(physical==sourceDyLocalFrictionRow)return rows==2u;
+    if(physical==sourceDyLocalFrictionRow)
+        return rows==2u || (rows==4u &&
+            arena.Load(map+8u+patch.x/2u*4u)==sourceDyLocalFrictionRow);
     if(physical>capacity || rows>capacity-physical)return false;
     if(rows==4u && arena.Load(map+8u+patch.x/2u*4u)!=physical+2u)return false;
     return true;
@@ -170,18 +172,75 @@ struct SourceDyNormalRow {
     float impulse;
 };
 
-struct SourceDyPreparedNormal {
-    SourceDyNormalRow row;
-    bool local;
+struct SourceDyNormalCoefficients {
+    float3 ja,jb;
+    float4 coefficients;
 };
+// A single PCM patch shares one normal; impulses remain separately indexed.
+struct SourceDyPreparedNormal {
+    float3 normal;
+    SourceDyNormalCoefficients first,second,third,fourth;
+    float4 impulses;
+    uint count;
+};
+void sourceDyRetainNormalRow(inout SourceDyPreparedNormal prepared,uint index,
+                             SourceDyNormalRow row) {
+    SourceDyNormalCoefficients coefficients;
+    coefficients.ja=row.ja;
+    coefficients.jb=row.jb;
+    coefficients.coefficients=row.coefficients;
+    if(index==0u) {
+        prepared.normal=row.normal;
+        prepared.first=coefficients;
+    }else if(index==1u)prepared.second=coefficients;
+    else if(index==2u)prepared.third=coefficients;
+    else prepared.fourth=coefficients;
+    sourceDySetCachedImpulse(prepared.impulses,index,row.impulse);
+    prepared.count=max(prepared.count,index+1u);
+}
+SourceDyNormalRow sourceDyReadRetainedNormal(SourceDyPreparedNormal prepared,uint index) {
+    SourceDyNormalCoefficients coefficients;
+    if(index==0u)coefficients=prepared.first;
+    else if(index==1u)coefficients=prepared.second;
+    else if(index==2u)coefficients=prepared.third;
+    else coefficients=prepared.fourth;
+    SourceDyNormalRow row;
+    row.normal=prepared.normal;
+    row.ja=coefficients.ja;
+    row.jb=coefficients.jb;
+    row.coefficients=coefficients.coefficients;
+    row.impulse=sourceDyCachedImpulse(prepared.impulses,index);
+    return row;
+}
 
 struct SourceDyFrictionRow {
     float3 tangent,ja,jb,coefficients;
 };
+struct SourceDyFrictionCoefficients {
+    float3 ja,jb,coefficients;
+};
 struct SourceDyPreparedFriction {
-    SourceDyFrictionRow first,second;
+    float3 tangent0,tangent1;
+    SourceDyFrictionCoefficients first,second,third,fourth;
     bool local;
 };
+SourceDyFrictionCoefficients sourceDyFrictionCoefficients(SourceDyFrictionRow row) {
+    SourceDyFrictionCoefficients result;
+    result.ja=row.ja;result.jb=row.jb;result.coefficients=row.coefficients;
+    return result;
+}
+SourceDyFrictionRow sourceDyReadRetainedFriction(SourceDyPreparedFriction prepared,uint index) {
+    SourceDyFrictionCoefficients coefficients;
+    if(index==0u)coefficients=prepared.first;
+    else if(index==1u)coefficients=prepared.second;
+    else if(index==2u)coefficients=prepared.third;
+    else coefficients=prepared.fourth;
+    SourceDyFrictionRow row;
+    row.tangent=(index&1u)==0u?prepared.tangent0:prepared.tangent1;
+    row.ja=coefficients.ja;row.jb=coefficients.jb;
+    row.coefficients=coefficients.coefficients;
+    return row;
+}
 static const uint sourceDyNormalRowBytes=44u;
 static const uint sourceDyNormalImpulseOffset=40u;
 
@@ -202,7 +261,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       uint errorAddress,bool biased,
                       bool frictionEnabled,bool finalPass,
                       inout SourceDySolverPair state,
-                      bool retainNormal,inout SourceDyNormalRow retainedNormal,
+                      bool retainNormal,inout SourceDyPreparedNormal retainedNormal,
                       uint localCount,inout float4 impulses,
                       SourceDyPreparedFriction preparedFriction) {
     const uint4 manager=span.manager;
@@ -238,7 +297,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         }
         if(patch.z!=0u && frictionBase==sourceDyLocalFrictionRow &&
            (!preparedFriction.local ||
-            (!dySinglePatchContact && manager.y!=1u) || localCount!=2u)) {
+            (!dySinglePatchContact && manager.y!=1u) || localCount!=patch.z*2u)) {
             sourceDyTaskErrorOr(errorAddress,128u);
             return false;
         }
@@ -247,14 +306,15 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             uint pointIndex=sourceDyContactOrderPoint(settings.z,i);
             if((!dySinglePatchContact && manager.y!=1u && (pointIndex<manager.z ||
                 pointIndex-manager.z>=manager.w)) ||
-               (!retainNormal && span.normalBegin==sourceDyLocalNormalRow)) {
+               (!retainNormal && span.normalBegin==sourceDyLocalNormalRow) ||
+               (retainNormal && i>=retainedNormal.count)) {
                 sourceDyTaskErrorOr(errorAddress,256u);
                 return false;
             }
             uint co=span.normalBegin==sourceDyLocalNormalRow?0u:
                 p.contactBias+(span.normalBegin+pointIndex-manager.z)*sourceDyNormalRowBytes;
             SourceDyNormalRow row;
-            if(retainNormal)row=retainedNormal;
+            if(retainNormal)row=sourceDyReadRetainedNormal(retainedNormal,i);
             else row=sourceDyLoadNormalRow(co,span,pointIndex);
             const float3 n=row.normal,ja=row.ja,jb=row.jb;
             precise float normalVelocity=
@@ -279,7 +339,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
             const uint outputIndex=finalPass?sourceBegin+(pointIndex-manager.z):pointIndex;
-            if(retainNormal)retainedNormal.impulse=nextForce;
+            if(retainNormal)sourceDySetCachedImpulse(retainedNormal.impulses,i,nextForce);
             if(finalPass || !retainNormal)
                 storeContactScalar(co+sourceDyNormalImpulseOffset,nextForce,
                                    outputIndex,finalPass);
@@ -299,9 +359,8 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             const uint fo=localFriction?0u:p.frictionBias+(frictionBase+k-patch.x)*52u;
             float3 n,ja,jb,coefficients;
             if(localFriction) {
-                SourceDyFrictionRow row;
-                if(k==patch.x)row=preparedFriction.first;
-                else row=preparedFriction.second;
+                const SourceDyFrictionRow row=sourceDyReadRetainedFriction(
+                    preparedFriction,k-patch.x);
                 n=row.tangent;ja=row.ja;jb=row.jb;coefficients=row.coefficients;
             }else {
                 n=asfloat(arena.Load3(fo));
@@ -383,7 +442,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       uint errorAddress,bool biased,
                       bool frictionEnabled,bool finalPass,
                       inout SourceDySolverPair state) {
-    SourceDyNormalRow unused=(SourceDyNormalRow)0;
+    SourceDyPreparedNormal unused=(SourceDyPreparedNormal)0;
     float4 impulses=0.0f;
     return solveContactRows(descriptor,span,errorAddress,biased,
                             frictionEnabled,finalPass,state,false,unused,0u,impulses,
@@ -560,7 +619,8 @@ bool sourceDyContactGeometry(uint index,uint contactBegin,uint contactCount,
 void prepareContactRow(uint index,uint contactBegin,
                        uint contactCount,uint normalBegin,
                        SourceDyContactFrame frame,uint errorAddress,
-                       bool retainNormal,inout SourceDyPreparedNormal prepared) {
+                       bool retainNormal,uint retainedIndex,
+                       inout SourceDyPreparedNormal prepared) {
     float3 n,pos;
     float separation;
     if(!sourceDyContactGeometry(index,contactBegin,contactCount,frame,
@@ -635,12 +695,10 @@ void prepareContactRow(uint index,uint contactBegin,
     const float4 coefficients=float4(multiplier,impulseMultiplier,
                                       biasedError,unbiasedError);
     if(retainNormal) {
-        prepared.row.normal=n;
-        prepared.row.ja=ja;
-        prepared.row.jb=jb;
-        prepared.row.coefficients=coefficients;
-        prepared.row.impulse=0.0f;
-        prepared.local=true;
+        SourceDyNormalRow row;
+        row.normal=n;row.ja=ja;row.jb=jb;
+        row.coefficients=coefficients;row.impulse=0.0f;
+        sourceDyRetainNormalRow(prepared,retainedIndex,row);
     }else {
         if(normalBegin==sourceDyLocalNormalRow) {
             sourceDyTaskErrorOr(errorAddress,8192u);
@@ -1044,7 +1102,15 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
         const SourceDyFrictionRow second=prepareFrictionRow(row+1u,tangent1,r0,r1,error,a,b,
             slop,invDt,rigidBias,errorAddress,local);
         if(local) {
-            prepared.first=first;prepared.second=second;prepared.local=true;
+            prepared.tangent0=tangent0;prepared.tangent1=tangent1;
+            if(anchor==0u) {
+                prepared.first=sourceDyFrictionCoefficients(first);
+                prepared.second=sourceDyFrictionCoefficients(second);
+            }else {
+                prepared.third=sourceDyFrictionCoefficients(first);
+                prepared.fourth=sourceDyFrictionCoefficients(second);
+            }
+            prepared.local=true;
         }
     }
 }

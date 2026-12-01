@@ -4095,7 +4095,8 @@ void verify_device_sc_dy_sparse_task_windows(
             schedule.device_admitted_descriptors==
                 (pack_singletons?2u:3u) &&
             schedule.device_colored_descriptors==(pack_singletons?2u:3u) &&
-            schedule.normal_numerical_bytes==(pack_singletons?2u:3u)*4u*44u &&
+            schedule.normal_numerical_bytes==2u*4u*44u &&
+            schedule.local_normal_rows==4u &&
             schedule.device_island_indirect_dispatches==1u &&
             fyzz::physx_gpu::SourceScDeviceIslandFixture::
                 contact_admissions(*producer)==
@@ -4115,7 +4116,7 @@ void verify_device_sc_dy_sparse_task_windows(
                         physx_gpu::source_dy_pcm_compacted_bit)!=0u &&
                     forces[2u*capacity]!=-17.f) &&
             (patches[1].reserved&
-                physx_gpu::source_dy_pcm_compacted_bit)!=0u &&
+                physx_gpu::source_dy_pcm_compacted_bit)==0u &&
             forces[0]!=-17.f && forces[capacity]!=-17.f &&
             forces[capacity-1u]==-17.f &&
             forces[2u*capacity-1u]==-17.f &&
@@ -10954,12 +10955,14 @@ void verify_host_lane_packed_islands(
         if(frame==0u) {
             std::size_t contacts=0u;
             for(const auto& manager:gpu.contacts())contacts+=manager.count;
-            require(schedule.local_normal_rows==1u &&
-                    (device_admission || schedule.normal_numerical_bytes==(contacts-1u)*44u) &&
-                    schedule.local_friction_rows==2u &&
+            require(schedule.local_normal_rows>=cpu_bodies.size()*4u+1u &&
+                    (device_admission ||
+                     schedule.normal_numerical_bytes+schedule.local_normal_rows*44u==contacts*44u) &&
+                    schedule.local_friction_rows>=cpu_bodies.size()*4u+2u &&
                     schedule.friction_numerical_bytes==
-                        (producer->dy_friction_prepared_rows()-2u)*sizeof(native::GpuDyFrictionRow),
-                "Packed single-point contact retained global numerical storage");
+                        (producer->dy_friction_prepared_rows()-schedule.local_friction_rows)*
+                            sizeof(native::GpuDyFrictionRow),
+                "Packed single-patch contacts retained global numerical storage");
         }
         test::compound_compare_state(gpu.body_state(contact_gpu),cpu.body_state(contact_cpu),
             0.03f,"Packed single-point normal changed rigid contact motion");
