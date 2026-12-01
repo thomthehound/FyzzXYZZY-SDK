@@ -39,6 +39,12 @@ public:
         return write_pair(data,bytes,nullptr,0u,0u);
     }
 
+    // Retained read-only input needs no mapping while its allocation fits.
+    bool retain(std::size_t bytes) noexcept {
+        return buffer_ && bytes && bytes<=capacity_ &&
+            !working_set_.should_contract(bytes,capacity_);
+    }
+
     CudaDeviceAddressMap::Address write_pair(
             const void* first,std::size_t first_bytes,
             const void* second,std::size_t second_bytes,

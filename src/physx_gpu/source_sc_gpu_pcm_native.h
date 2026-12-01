@@ -85,7 +85,8 @@ public:
           island_edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_nodes_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_work_(allocator,physx::PxsHeapStats::eNARROWPHASE),
-          island_frame_input_(context,addresses,stream) {
+          island_edge_input_(context,addresses,stream),
+          island_node_input_(context,addresses,stream) {
         if(!stream_.bound_to(context_,addresses_))
             throw std::invalid_argument("Source Sc GPU PCM has another device stream");
         if(staged_gjk_) {
@@ -182,7 +183,7 @@ public:
         island_roots_committed_=island_work_ready_;
         if(!island_work_ready_) {
             update_transient(island_work_,island_working_set_,0u);
-            update_island_inputs(0u,0u);
+            retire_idle_island_inputs();
         }
         if(!restore_pending_ && !gu_touch_count_)
             update_gu_touch_storage(0u);
@@ -783,50 +784,64 @@ public:
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
-        std::uint32_t response_capacity=0u;
-        bool singleton_contacts=true;
-        island_node_degree_.assign(node_count,0u);
-        island_exclusive_contacts_.assign(sources.contact_managers,0u);
-        for(const auto& edge:edges) {
-            if(edge.edge_index==invalid ||
-               (edge.kind&~(source_sc_device_island_joint_bit|
-                             source_sc_device_island_no_response_bit|
-                             source_sc_device_island_reverse_contact_bit|
-                             source_sc_device_island_device_joint_bit|
-                             source_sc_device_island_kinematic_awake_bit))!=0u ||
-               ((edge.kind&source_sc_device_island_kinematic_awake_bit)!=0u &&
-                ((edge.node_a==invalid)==(edge.node_b==invalid))) ||
-               ((edge.kind&source_sc_device_island_device_joint_bit)!=0u &&
-                (edge.kind&source_sc_device_island_joint_bit)==0u) ||
-               ((edge.kind&source_sc_device_island_reverse_contact_bit)!=0u &&
-                (edge.kind&source_sc_device_island_joint_bit)!=0u) ||
-               ((edge.kind&source_sc_device_island_joint_bit)==0u &&
-                edge.edge_index>=edge_capacity) ||
-               (edge.node_a!=invalid && edge.node_a>=node_count) ||
-               (edge.node_b!=invalid && edge.node_b>=node_count))
-                throw std::invalid_argument("Device Sc island edge is not admitted");
-            if((edge.kind&source_sc_device_island_no_response_bit)==0u)
-                ++response_capacity;
-            if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
-                ++island_node_degree_[edge.node_a];
-            if(edge.node_b!=invalid && edge.node_b!=edge.node_a &&
-               island_node_degree_[edge.node_b]<2u)
-                ++island_node_degree_[edge.node_b];
-            // The complete candidate graph bounds every admitted component.
-            const auto node=edge.node_a==invalid?edge.node_b:edge.node_a;
-            singleton_contacts &= (edge.kind&source_sc_device_island_joint_bit)==0u &&
-                (edge.node_a==invalid)!=(edge.node_b==invalid) &&
-                node<node_count && island_node_degree_[node]==1u;
-        }
-        // Even nonresponding edges can connect otherwise independent tasks.
-        for(const auto& edge:edges) {
-            if((edge.kind&(source_sc_device_island_joint_bit|
-                           source_sc_device_island_no_response_bit))!=0u ||
-               edge.source_index>=sources.contact_managers ||
-               (edge.node_a==invalid && edge.node_b==invalid))continue;
-            if((edge.node_a==invalid || island_node_degree_[edge.node_a]==1u) &&
-               (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u))
-                island_exclusive_contacts_[edge.source_index]=1u;
+        const bool same_edges=island_roots_committed_ &&
+            node_count==island_node_count_ &&
+            sources.contact_managers==island_contact_count_ &&
+            edge_capacity==island_source_history_capacity_ &&
+            edges.size()==island_edge_snapshot_.size() &&
+            (edges.empty() || std::memcmp(edges.data(),
+                island_edge_snapshot_.data(),edges.size_bytes())==0);
+        std::uint32_t response_capacity=island_response_capacity_;
+        bool singleton_contacts=island_edge_singleton_;
+        if(!same_edges) {
+            response_capacity=0u;
+            singleton_contacts=true;
+            island_node_degree_.assign(node_count,0u);
+            island_exclusive_contacts_.assign(sources.contact_managers,0u);
+            for(const auto& edge:edges) {
+                if(edge.edge_index==invalid ||
+                   (edge.kind&~(source_sc_device_island_joint_bit|
+                                 source_sc_device_island_no_response_bit|
+                                 source_sc_device_island_reverse_contact_bit|
+                                 source_sc_device_island_device_joint_bit|
+                                 source_sc_device_island_kinematic_awake_bit))!=0u ||
+                   ((edge.kind&source_sc_device_island_kinematic_awake_bit)!=0u &&
+                    ((edge.node_a==invalid)==(edge.node_b==invalid))) ||
+                   ((edge.kind&source_sc_device_island_device_joint_bit)!=0u &&
+                    (edge.kind&source_sc_device_island_joint_bit)==0u) ||
+                   ((edge.kind&source_sc_device_island_reverse_contact_bit)!=0u &&
+                    (edge.kind&source_sc_device_island_joint_bit)!=0u) ||
+                   ((edge.kind&source_sc_device_island_joint_bit)==0u &&
+                    edge.edge_index>=edge_capacity) ||
+                   (edge.node_a!=invalid && edge.node_a>=node_count) ||
+                   (edge.node_b!=invalid && edge.node_b>=node_count))
+                    throw std::invalid_argument("Device Sc island edge is not admitted");
+                if((edge.kind&source_sc_device_island_no_response_bit)==0u)
+                    ++response_capacity;
+                if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
+                    ++island_node_degree_[edge.node_a];
+                if(edge.node_b!=invalid && edge.node_b!=edge.node_a &&
+                   island_node_degree_[edge.node_b]<2u)
+                    ++island_node_degree_[edge.node_b];
+                // The complete candidate graph bounds every admitted component.
+                const auto node=edge.node_a==invalid?edge.node_b:edge.node_a;
+                singleton_contacts &= (edge.kind&source_sc_device_island_joint_bit)==0u &&
+                    (edge.node_a==invalid)!=(edge.node_b==invalid) &&
+                    node<node_count && island_node_degree_[node]==1u;
+            }
+            // Even nonresponding edges can connect otherwise independent tasks.
+            for(const auto& edge:edges) {
+                if((edge.kind&(source_sc_device_island_joint_bit|
+                               source_sc_device_island_no_response_bit))!=0u ||
+                   edge.source_index>=sources.contact_managers ||
+                   (edge.node_a==invalid && edge.node_b==invalid))continue;
+                if((edge.node_a==invalid || island_node_degree_[edge.node_a]==1u) &&
+                   (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u))
+                    island_exclusive_contacts_[edge.source_index]=1u;
+            }
+            island_edge_singleton_=singleton_contacts;
+            island_edge_snapshot_.assign(edges.begin(),edges.end());
+            island_source_history_capacity_=edge_capacity;
         }
         for(const auto word:node_flags.first(node_count)) {
             if((word&0xfff80000u)!=0u ||
@@ -863,34 +878,45 @@ public:
         CudaDeviceAddressMap::Address source_edges=0u,source_nodes=0u;
         last_island_source_direct_bytes_=0u;
         last_island_source_upload_bytes_=0u;
-        if(island_frame_input_.direct() && (edge_count || node_count)) {
-            const auto edge_bytes=edges.size_bytes();
-            const auto node_bytes=node_flags.size_bytes();
-            if(edge_bytes>std::numeric_limits<std::size_t>::max()-15u)
-                throw std::out_of_range("Device Sc island source alignment overflow");
-            const auto node_offset=(edge_bytes+15u)&~std::size_t{15u};
-            if(node_bytes>std::numeric_limits<std::size_t>::max()-node_offset)
-                throw std::out_of_range("Device Sc island source size overflow");
-            const auto source=island_frame_input_.write_pair(
-                edges.data(),edge_bytes,node_flags.data(),
-                node_bytes,node_offset);
-            if(edge_count)source_edges=source;
-            if(node_count)source_nodes=source+node_offset;
-            last_island_source_direct_bytes_=edge_bytes+node_bytes;
+        last_island_source_retained_bytes_=0u;
+        if(island_edge_input_.direct()) {
+            if(edge_count) {
+                if(same_edges && island_edge_input_.retain(edges.size_bytes())) {
+                    source_edges=island_edge_input_.address();
+                    last_island_source_retained_bytes_=edges.size_bytes();
+                }else {
+                    source_edges=island_edge_input_.write(edges.data(),edges.size_bytes());
+                    last_island_source_direct_bytes_+=edges.size_bytes();
+                }
+            }else island_edge_input_.observe_idle();
+            if(node_count) {
+                source_nodes=island_node_input_.write(
+                    node_flags.data(),node_flags.size_bytes());
+                last_island_source_direct_bytes_+=node_flags.size_bytes();
+            }else island_node_input_.observe_idle();
         }else {
-            update_island_inputs(edges.size_bytes(),node_flags.size_bytes());
+            const bool replaced=update_transient(
+                island_edges_,island_edges_working_set_,edges.size_bytes());
+            update_transient(
+                island_nodes_,island_nodes_working_set_,node_flags.size_bytes());
             if(edge_count)source_edges=island_edges_.getDevicePtr();
             if(node_count)source_nodes=island_nodes_.getDevicePtr();
             auto& uploads=stream_.upload_scratch();
-            if(edge_count)
-                uploads.push_back({
-                    source_edges,edges.data(),edges.size_bytes()});
-            if(node_count)
+            if(edge_count) {
+                if(same_edges && !replaced)
+                    last_island_source_retained_bytes_=edges.size_bytes();
+                else {
+                    uploads.push_back({
+                        source_edges,edges.data(),edges.size_bytes()});
+                    last_island_source_upload_bytes_+=edges.size_bytes();
+                }
+            }
+            if(node_count) {
                 uploads.push_back({
                     source_nodes,node_flags.data(),node_flags.size_bytes()});
+                last_island_source_upload_bytes_+=node_flags.size_bytes();
+            }
             if(!uploads.empty())stream_.queue_uploads(uploads);
-            last_island_source_upload_bytes_=
-                edges.size_bytes()+node_flags.size_bytes();
         }
         const auto before_islands=stream_.commands().size();
         island_stage_.append(stream_,addresses_,
@@ -1144,6 +1170,9 @@ public:
     std::size_t last_island_source_upload_bytes() const noexcept {
         return last_island_source_upload_bytes_;
     }
+    std::size_t last_island_source_retained_bytes() const noexcept {
+        return last_island_source_retained_bytes_;
+    }
     std::size_t last_remap_dispatches() const noexcept {
         return last_remap_dispatches_;
     }
@@ -1158,7 +1187,8 @@ public:
     }
     std::size_t island_storage_capacity() const noexcept {
         return island_work_.getSize()+island_edges_.getSize()+
-            island_nodes_.getSize()+island_frame_input_.capacity();
+            island_nodes_.getSize()+island_edge_input_.capacity()+
+            island_node_input_.capacity();
     }
 private:
     bool update_transient(physx::PxgCudaBuffer& buffer,
@@ -1186,13 +1216,19 @@ private:
         update_transient(work_,continuation_working_set_,work_bytes);
     }
 
-    void update_island_inputs(std::size_t edge_bytes,std::size_t node_bytes) {
-        if(island_frame_input_.direct()) {
-            if(!edge_bytes && !node_bytes)island_frame_input_.observe_idle();
-            return;
+    void retire_idle_island_inputs() {
+        if(island_edge_input_.direct()) {
+            island_edge_input_.observe_idle();
+            island_node_input_.observe_idle();
+        }else {
+            update_transient(island_edges_,island_edges_working_set_,0u);
+            update_transient(island_nodes_,island_nodes_working_set_,0u);
         }
-        update_transient(island_edges_,island_edges_working_set_,edge_bytes);
-        update_transient(island_nodes_,island_nodes_working_set_,node_bytes);
+        if(!island_edges_.getSize() && !island_edge_input_.capacity()) {
+            std::vector<SourceScDeviceIslandEdge>{}.swap(island_edge_snapshot_);
+            std::vector<std::uint8_t>{}.swap(island_node_degree_);
+            std::vector<std::uint8_t>{}.swap(island_exclusive_contacts_);
+        }
     }
 
     static void validate_host_contact(
@@ -1306,13 +1342,16 @@ private:
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
     FrameWorkingSet gu_records_working_set_,gu_journal_working_set_;
     physx::PxgCudaBuffer island_edges_,island_nodes_,island_work_;
-    SourceFrameInputArenaNative island_frame_input_;
+    SourceFrameInputArenaNative island_edge_input_,island_node_input_;
     FrameWorkingSet island_working_set_,island_edges_working_set_,
                     island_nodes_working_set_;
     SourceScDeviceIslandLayout island_layout_{};
     std::uint32_t island_node_count_=0u,island_edge_count_=0u,
                   island_contact_count_=0u,island_response_capacity_=0u;
     std::uint32_t island_joint_count_=0u;
+    std::vector<SourceScDeviceIslandEdge> island_edge_snapshot_;
+    std::uint32_t island_source_history_capacity_=0u;
+    bool island_edge_singleton_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
@@ -1359,6 +1398,7 @@ private:
     std::size_t last_island_dispatches_=0u,last_remap_dispatches_=0u;
     std::size_t last_island_source_direct_bytes_=0u;
     std::size_t last_island_source_upload_bytes_=0u;
+    std::size_t last_island_source_retained_bytes_=0u;
     std::size_t published_edge_span_bytes_=0u;
     std::size_t edge_relocation_generation_=0u;
     bool edge_relocation_pending_=false;

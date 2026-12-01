@@ -670,10 +670,14 @@ struct GpuPcmFrictionAnchorFixture {
             scene.gpu_dy_island_node_flags_.size()*sizeof(std::uint32_t);
         const auto direct=owner.sc_island_source_direct_bytes();
         const auto staged=owner.sc_island_source_upload_bytes();
-        if(direct+staged!=bytes ||
+        const auto retained=owner.sc_island_source_retained_bytes();
+        const auto edge_bytes=scene.gpu_dy_island_edges_.size()*
+            sizeof(GpuDyIslandEdge);
+        if((retained!=0u && retained!=edge_bytes) ||
+           direct+staged+retained!=bytes ||
            (physx_gpu::SourceScDeviceIslandFixture::shared_frame_input(owner)
-                ?(direct!=bytes || staged!=0u)
-                :(staged!=bytes || direct!=0u)))
+                ?(direct!=bytes-retained || staged!=0u)
+                :(staged!=bytes-retained || direct!=0u)))
             throw std::runtime_error(
                 "Pre-witness Sc numerical graph used an unexpected source transfer");
         std::size_t previous_row=0u;
@@ -1993,6 +1997,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
         physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
     const auto reused_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(producer->sc_island_source_retained_bytes()==sizeof(source_edges) &&
+            producer->sc_island_source_direct_bytes()+
+                producer->sc_island_source_upload_bytes()==sizeof(source_nodes),
+        "Stable island refreshed its immutable candidate edges");
     require(reused_graph.errors==0u && reused_graph.connectivity_reused==1u &&
             reused_graph.ordering_reused() && reused_graph.task_ranges_reused() &&
             reused_graph.runnable_components==graph.runnable_components &&
@@ -2051,6 +2059,11 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
         physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
     const auto rebuilt_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(producer->sc_island_source_retained_bytes()==0u &&
+            producer->sc_island_source_direct_bytes()+
+                producer->sc_island_source_upload_bytes()==
+                    sizeof(source_edges)+sizeof(source_nodes),
+        "Retired island input did not republish its complete source");
     require(rebuilt_graph.errors==0u && rebuilt_graph.connectivity_reused==0u &&
             !rebuilt_graph.ordering_reused() && !rebuilt_graph.task_ranges_reused() &&
             rebuilt_graph.runnable_components==1u &&
