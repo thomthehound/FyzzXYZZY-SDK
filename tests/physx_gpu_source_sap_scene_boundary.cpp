@@ -416,13 +416,13 @@ void test_gpu_box_records() {
 
     // A sparse indexed publication borrows the original geometry roster.
     // An unchanged peer is neither copied nor validated as dirty input.
-    const std::vector<std::size_t> selected{0u};
+    scratch.dirty_indices={0u};
     boxes[1].half_extents.x=-1.f;
     (void)prepare_source_sap_scene_update(
         boxes,handles,arrays,{{},{},{},changed},filter,true,true,
-        scratch,true,&records,nullptr,&selected);
+        scratch,true,&records,nullptr,true);
     require(records.size()==1u && records[0].element_index==36u &&
-            scratch.dirty_indices==selected,
+            scratch.dirty_indices==std::vector<std::size_t>{0u},
             "Indexed source SAP geometry admitted an unchanged peer");
     boxes[1].half_extents.x=1.f;
 

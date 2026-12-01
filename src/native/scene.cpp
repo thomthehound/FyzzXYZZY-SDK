@@ -4610,7 +4610,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     }
     const auto new_lookup_generation=indexed_manifold_generation_;
     gpu_pcm_pairs_.clear();
-    gpu_pcm_results_.clear();
     gpu_dy_gu_touches_.clear();
     const bool source_gpu_pcm =
         gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
@@ -4721,7 +4720,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             !possible_wake(shapes_[pair.b].body);
     };
     if(source_gpu_pcm) {
-        gpu_pcm_pairs_.reserve(previous_pairs_.size());
         for(std::size_t i=0;i<previous_pairs_.size();++i) {
             const Pair pair=previous_pairs_[i];
             const Shape& a=shapes_[pair.a];
@@ -4769,8 +4767,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             gpu_pcm_pairs_.back().candidate_ordinal=
                 static_cast<std::uint32_t>(i);
         }
-        gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     }
+    gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
         source_gpu_pcm && !gpu_pcm_pairs_.empty();
     const bool gu_only_device_epoch=!gpu_results_pending &&

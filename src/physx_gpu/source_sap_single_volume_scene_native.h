@@ -91,7 +91,7 @@ prepare_source_sap_single_volume_scene_native(
         // Sc has already validated and retained the sorted shape/handle roster.
         // Source created/changed bits select its actual dirty geometry without
         // scanning every unchanged actor for another SAP frame.
-        auto& indices=scratch.selected_indices;
+        auto& indices=scratch.dirty_indices;
         indices.clear();
         const auto select=[&](physx::Bp::ShapeHandle handle,bool required) {
             if(handle>=source_volume_actors.size() || handle>=arrays.bounds.size())
@@ -129,7 +129,7 @@ prepare_source_sap_single_volume_scene_native(
         return prepare_source_sap_scene_update(
             live_boxes,live_handles,arrays,changes,
             filter,manager.persistent_state_changed || bounds_changed,
-            manager.gpu_state_changed,scratch,true,gpu_records,cached_poses,&indices);
+            manager.gpu_state_changed,scratch,true,gpu_records,cached_poses,true);
     }
     return prepare_source_sap_scene_update(
         live_boxes,live_handles,arrays,changes,filter,

@@ -524,7 +524,8 @@ public:
     virtual bool has_gpu_pcm_box() const noexcept { return false; }
     // The existing scene stream submits GPU PCM without waiting for Sc.
     // Sc joins at its first GPU-owned contact consumer; input and result
-    // spans remain alive until that join. No second contact owner exists.
+    // spans remain alive until that join. The producer overwrites GPU
+    // result headers and every published point, irrespective of old contents.
     virtual void enqueue_gpu_pcm_box_contacts(
         std::span<const GpuPcmBoxPair>,
         std::span<GpuPcmBoxResult>,
