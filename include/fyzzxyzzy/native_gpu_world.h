@@ -106,7 +106,8 @@ NativeGpuSapShaders load_native_gpu_sap_shaders(
 
 // Dy execution modes share numerical code and compile only their reachable work.
 enum class NativeGpuDyStage : std::size_t {
-    Fused,PackedContact,Wide,Auxiliary,Color,TileSchedule,PackedJoint,Count
+    Fused,PackedContact,Wide,Auxiliary,Color,TileSchedule,PackedJoint,
+    Independent,Prepare,WideInitial,Count
 };
 using NativeGpuDyShaders = std::array<
     compute::ShaderBinary,static_cast<std::size_t>(NativeGpuDyStage::Count)>;

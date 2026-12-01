@@ -126,6 +126,8 @@ struct SourceDyLaunchStats {
     std::size_t device_packed_indirect_dispatches=0u;
     std::size_t packed_contact_dispatches=0u,packed_joint_dispatches=0u;
     std::size_t compact_color_dispatches=0u,compact_integration_dispatches=0u;
+    std::size_t compact_preparation_dispatches=0u,independent_dispatches=0u;
+    std::size_t wide_initial_dispatches=0u;
     std::size_t host_lane_packed_tasks=0u;
     std::size_t device_admitted_tasks=0u;
     std::size_t device_admitted_bodies=0u;
@@ -2698,16 +2700,18 @@ public:
             const bool free=phase==Launch::FreeBodies || terminal;
             const bool integrates=packed || free || phase==Launch::Integrate ||
                                   phase==Launch::CompactIntegrate;
-            const bool solves=fused || phase==Launch::Partition;
-            const bool snapshots=fused || phase==Launch::Motion;
-            const bool prepares=fused || phase==Launch::Prepare || prepare_partition;
+            const bool solves=fused || phase==Launch::Independent || phase==Launch::Partition;
+            const bool snapshots=fused || phase==Launch::Independent || phase==Launch::Motion;
+            const bool prepares=packed || phase==Launch::Independent ||
+                phase==Launch::CompactPrepare || phase==Launch::Prepare || prepare_partition;
             const bool colors=phase==Launch::Color;
             const bool expands=source_descriptors && (colors || packed);
             const bool admits_extents=expands || (prepares && !source_descriptors);
             const bool initializes=(fused && packed && local_body_preparation) ||
                 phase==Launch::InitializeBodies ||
                 (phase==Launch::Color && device_initial_bodies && !resident_wide);
-            const bool publishes=fused || phase==Launch::Color ||
+            const bool publishes=fused || phase==Launch::Independent ||
+                phase==Launch::Color || phase==Launch::CompactPrepare ||
                 phase==Launch::CompactIntegrate || phase==Launch::PublishErrors || terminal;
             const auto region=[&](std::uint32_t slot,std::size_t offset,
                                   std::size_t size,A access) {
@@ -2735,7 +2739,7 @@ public:
             const bool task_writes=task_access &&
                 phase!=Launch::PublishErrors && !terminal;
             arena_region(offsets[12]-3u*sizeof(std::uint32_t),
-                3u*sizeof(std::uint32_t)+(initializes || prepares || integrates
+                3u*sizeof(std::uint32_t)+(initializes || prepares || solves || integrates
                     ?bytes[12]:integration_header_bytes),A::Read);
             if(colors && compact_joint_rows && !prepares)
                 arena_region(offsets[12]+joint_table_begin,
@@ -2826,7 +2830,8 @@ public:
             else if(prepares || (integrates && !free))table(16u,A::Read);
             if(colors && resident_wide)
                 arena_region(mode_output_offset,task_capacity*24u,A::ReadWrite);
-            else if(fused && resident_wide)
+            else if((fused || phase==Launch::Independent ||
+                     phase==Launch::CompactPrepare) && resident_wide)
                 arena_region(mode_output_offset,task_capacity*4u,A::Read);
 
             // Solver impulse and integration results occupy disjoint
@@ -2870,7 +2875,7 @@ public:
             if(prepares && retained_source_count)binding(island_slot+2u,A::Read);
         };
         // Phase declarations are frame-local; launches own only their parameters.
-        constexpr auto packed_phase=static_cast<std::size_t>(Launch::CompactIntegrate)+1u;
+        constexpr auto packed_phase=static_cast<std::size_t>(Launch::Independent)+1u;
         constexpr auto initial_partition_phase=packed_phase+1u;
         std::array<std::shared_ptr<const compute::DispatchResources>,initial_partition_phase+1u> phases{};
         const auto phase_resources=[&](Launch phase,bool packed,bool prepare_partition=false) {
@@ -2922,14 +2927,18 @@ public:
         const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u,
                               bool resident_packed=false) {
             if(!range.count)return;
+            const bool initial_partition=resident_wide && phase==Launch::Partition &&
+                iteration==0u;
             const auto mode=phase==Launch::Fused?NativeGpuDyStage::Fused:
+                phase==Launch::Independent?NativeGpuDyStage::Independent:
                 phase==Launch::Color?NativeGpuDyStage::Color:
-                (phase==Launch::Prepare || phase==Launch::Partition || phase==Launch::Motion)
-                    ?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
+                (phase==Launch::Prepare || phase==Launch::CompactPrepare)
+                    ?NativeGpuDyStage::Prepare:
+                initial_partition?NativeGpuDyStage::WideInitial:
+                phase==Launch::Partition?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
             if(!resident_packed)launch_command.pipeline=execution_pipeline(mode,convex);
             if(resident_wide)params[23]=resident_mode_bias;
-            launch_command.resources=phase_resources(phase,resident_packed,
-                resident_wide && phase==Launch::Partition && iteration==0u);
+            launch_command.resources=phase_resources(phase,resident_packed,initial_partition);
             const bool free=phase==Launch::FreeBodies ||
                             phase==Launch::PublishAndFreeBodies;
             params[10]=(iteration<<4u)|static_cast<std::uint32_t>(phase)|
@@ -2941,8 +2950,17 @@ public:
             // workgroup count is published by the Sc device prefix, so
             // dispatch directly from that result instead of recopying a
             // host task count into the launch command.
-            if(device_admission && (phase==Launch::Fused || phase==Launch::Color ||
-                                   phase==Launch::CompactIntegrate) &&
+            const bool compact_phase=phase==Launch::Fused || phase==Launch::Independent ||
+                phase==Launch::CompactPrepare || phase==Launch::CompactIntegrate;
+            const auto count_compact=[&]() {
+                if(phase==Launch::CompactPrepare)
+                    ++last_schedule_.compact_preparation_dispatches;
+                if(phase==Launch::Independent)
+                    ++last_schedule_.independent_dispatches;
+                if(phase==Launch::CompactIntegrate)
+                    ++last_schedule_.compact_integration_dispatches;
+            };
+            if(device_admission && (compact_phase || phase==Launch::Color) &&
                wide_tasks_.empty() && !resident_wide) {
                 if(range.begin!=0u || range.count!=task_capacity ||
                    range.count>source_sc_indirect_task_limit(context_.device_info()))
@@ -2959,13 +2977,11 @@ public:
                     ++last_schedule_.device_island_indirect_dispatches;
                 else if(phase==Launch::Color)
                     ++last_schedule_.compact_color_dispatches;
-                else
-                    ++last_schedule_.compact_integration_dispatches;
+                else count_compact();
                 return;
             }
             const bool resident_tiles=resident_wide &&
-                (phase==Launch::Fused || phase==Launch::Integrate ||
-                 phase==Launch::CompactIntegrate);
+                (compact_phase || phase==Launch::Integrate);
             if(resident_tiles ||
                (phase==Launch::Partition && partition_dispatch_count_)) {
                 if(phase==Launch::Partition)params[10]|=0x10000000u;
@@ -2993,8 +3009,8 @@ public:
                             ++last_schedule_.device_partition_indirect_dispatches;
                         if(phase==Launch::Fused)
                             ++last_schedule_.device_island_indirect_dispatches;
-                        if(phase==Launch::CompactIntegrate)
-                            ++last_schedule_.compact_integration_dispatches;
+                        count_compact();
+                        if(initial_partition)++last_schedule_.wide_initial_dispatches;
                     }
                 }
                 launch_command.indirect.reset();
@@ -3010,8 +3026,7 @@ public:
                 ++last_schedule_.dispatches;
                 if(phase==Launch::Color && wide_tasks_.empty() && !resident_wide)
                     ++last_schedule_.compact_color_dispatches;
-                if(phase==Launch::CompactIntegrate)
-                    ++last_schedule_.compact_integration_dispatches;
+                count_compact();
                 group+=count;
             }
         };
@@ -3127,6 +3142,12 @@ public:
                 ++last_schedule_.dispatches;
             }
         }
+        const auto launch_compact=[&](TileRange range) {
+            launch(Launch::CompactPrepare,range);
+            if(device_partitions)launch(Launch::Independent,range);
+            launch(Launch::Fused,range);
+            launch(Launch::CompactIntegrate,range);
+        };
         if(last_schedule_.host_lane_packed_tasks) {
             for(std::size_t first=0u;first<task_capacity;) {
                 const bool packed=lane_task(tasks[first]);
@@ -3144,16 +3165,14 @@ public:
                 if(packed)launch_packed(first,end-first,contacts,joints);
                 else {
                     launch(Launch::Color,{first,end-first});
-                    launch(Launch::Fused,{first,end-first});
-                    launch(Launch::CompactIntegrate,{first,end-first});
+                    launch_compact({first,end-first});
                 }
                 first=end;
             }
         }else {
             if(device_partitions && wide_tasks_.empty() && !resident_wide)
                 launch(Launch::Color,fused_tiles_);
-            launch(Launch::Fused,fused_tiles_);
-            launch(Launch::CompactIntegrate,fused_tiles_);
+            launch_compact(fused_tiles_);
             if(resident_wide)
                 launch(Launch::Fused,packed_tiles_,0u,true);
             else if(device_admission && wide_tasks_.empty())
@@ -3955,7 +3974,7 @@ private:
     enum class Launch : std::uint32_t {
         Fused, Prepare, Partition=3u, Motion, Integrate, PublishErrors,
         FreeBodies, Color, InitializeBodies, BuildPartitionTiles,
-        PublishAndFreeBodies, CompactIntegrate
+        PublishAndFreeBodies, CompactIntegrate, CompactPrepare, Independent
     };
     struct WorkTile {
         std::uint32_t task,begin,end,reserved=0u;
@@ -4505,10 +4524,11 @@ private:
         auto& shader=(convex?*convex_shaders_:shaders_)[index];
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> names{
             "dy.fused","dy.packed.contact","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule",
-            "dy.packed.joint"};
+            "dy.packed.joint","dy.independent","dy.prepare","dy.wide.initial"};
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> convex_names{
             "dy.convex.fused","dy.convex.packed.contact","dy.convex.wide","dy.convex.auxiliary",
-            "dy.convex.color","dy.convex.tile_schedule","dy.convex.packed.joint"};
+            "dy.convex.color","dy.convex.tile_schedule","dy.convex.packed.joint",
+            "dy.convex.independent","dy.convex.prepare","dy.convex.wide.initial"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
         desc.storage_buffer_binding_count=convex?11u:10u;

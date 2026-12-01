@@ -2083,6 +2083,7 @@ void solveNumericalRun(uint begin,uint length,uint lane,uint laneBit,
                 index+=countbits(active&(laneBit-1u));
             }
             const uint4 desc=sourceDyNumericalDescriptor(index);
+#if FYZZXYZZY_DY_STAGE == 9
             if(prepareOwner) {
                 SourceDyPreparedJoint unusedJoint;
                 SourceDyPreparedNormal unusedNormal;
@@ -2091,6 +2092,7 @@ void solveNumericalRun(uint begin,uint length,uint lane,uint laneBit,
                                   unusedJoint,unusedNormal,unusedFriction);
                 if(sourceDyTaskLoad(endError)!=0u)return;
             }
+#endif
             SourceDySolverPair state;
             const bool solved=sourceDySolveDescriptor(desc,endError,biased,
                 friction,finalPass,retained,prior,state);
@@ -2370,7 +2372,7 @@ static const uint fusedTask=0u, prepareTile=1u;
 static const uint partitionTile=3u, motionTile=4u, integrationTile=5u;
 static const uint publishErrors=6u, freeBodyTile=7u, colorTile=8u;
 static const uint initializeBodiesTile=9u, buildPartitionTiles=10u;
-static const uint publishAndFreeBodies=11u, compactIntegration=12u;
+static const uint publishAndFreeBodies=11u, compactIntegration=12u, compactPreparation=13u;
 
 // Native Sc resolves inverse mass through the persistent actor-local
 // pool. Standalone Dy callers retain their explicit inverse-mass stream.
@@ -3132,8 +3134,10 @@ uint preparationError(uint errorAddress,uint lane) {
 #error Dy execution stage must be selected at compilation
 #endif
 
-static const bool dyFused=FYZZXYZZY_DY_STAGE==0;
-static const bool dyWide=FYZZXYZZY_DY_STAGE==2;
+static const bool dyFused=FYZZXYZZY_DY_STAGE==0 || FYZZXYZZY_DY_STAGE==7;
+static const bool dyIndependent=FYZZXYZZY_DY_STAGE==7;
+static const bool dyPrepare=FYZZXYZZY_DY_STAGE==8;
+static const bool dyWideInitial=FYZZXYZZY_DY_STAGE==9;
 static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
 
 [numthreads(128,1,1)]
@@ -3338,7 +3342,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         }
     }
     const bool compactIntegrate=dyAuxiliary && phase==compactIntegration;
-    if((dyFused || compactIntegrate) && !residentWide && admittedTasks!=0xffffffffu)
+    const bool compactPrepare=dyPrepare && phase==compactPreparation;
+    const bool compactTask=dyFused || compactIntegrate || compactPrepare;
+    if(compactTask && !residentWide && admittedTasks!=0xffffffffu)
         index+=group.y*admittedDispatchX;
     if(dyAuxiliary && phase==initializeBodiesTile) {
         // Device Sc has already selected the responding body ordinals.
@@ -3405,7 +3411,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             const uint t=p.taskBias+tile.x*36u;
             taskId=tile.x;
             endError=t+32u;
-            if((fused || compactIntegrate) && sourceDyTaskLoad(endError)!=0u)return;
+            if(compactTask && sourceDyTaskLoad(endError)!=0u)return;
             iters=sourceDyTaskLoad2(t+24u);
             descriptors=tile.yz;
             bodies=tile.yz;
@@ -3433,7 +3439,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                                   min(finish,start+tile.z));
                 if(descriptors.x>=descriptors.y)return;
             }
-            if(fused || compactIntegrate) {
+            if(compactTask) {
                 const uint4 ranges=sourceDyTaskLoad4(t);
                 descriptors=ranges.xy;
                 partitions=ranges.zw;
@@ -3449,20 +3455,20 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 }
             }
             // Device-admitted single-constraint tasks have a packed owner.
-            if((fused || compactIntegrate) && !residentWide && devicePartitions &&
+            if(compactTask && !residentWide && devicePartitions &&
                (p.launchControl&0x08000000u)!=0u &&
                sourceDyPackedTaskShape(sourceDyTaskLoad4(t),bodies))return;
         }
-#if FYZZXYZZY_DY_STAGE == 0 || FYZZXYZZY_DY_STAGE == 2
-        // Resident tiles prepare their own rows on the first visit.
-        // Preparation reads base motion, not accumulated solver deltas.
-        const bool residentPrepare=dyWide && residentWide && phase==partitionTile && iter==0u;
+        if(dyAuxiliary && phase==motionTile) {
+            if(iter+1u==iters.x && sourceDyTaskLoad(endError)==0u)
+                for(uint i=bodies.x+lane.x;i<bodies.y;i+=128u)
+                    saveMotion(i,endError);
+            return;
+        }
+#if FYZZXYZZY_DY_STAGE == 0 || FYZZXYZZY_DY_STAGE == 7 || FYZZXYZZY_DY_STAGE == 8 || FYZZXYZZY_DY_STAGE == 2 || FYZZXYZZY_DY_STAGE == 9
         const bool initializedMotion=arena.Load(p.integrationBias+36u)!=0u;
-        const bool independent=fused && devicePartitions &&
+        const bool independent=compactTask && devicePartitions &&
             partitions.y-partitions.x==1u && descriptors.y>descriptors.x;
-        // Conflict-free colors have no cross-lane preparation consumer.
-        const bool exclusivePrepare=independent && initializedMotion;
-        const bool wideOwnerPrepare=residentPrepare && !localRun;
         if(independent &&
            arena.Load(p.partitionBias+partitions.x*4u)!=descriptors.y) {
             if(lane.x==0u) {
@@ -3471,47 +3477,72 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             }
             return;
         }
-        if(!fused) {
-            if(phase==prepareTile || residentPrepare) {
-                if(preparationError(endError,lane.x)!=0u)return;
-            }else if(sourceDyTaskLoad(endError)!=0u)return;
-        }
-        if(fused || phase==prepareTile || residentPrepare) {
-            // Source response-token expansion already applies the PCM
-            // extent before coloring. Other Dy callers use this path.
-            const uint scratch=arena.Load(p.integrationBias+28u);
-            const uint recordBytes=devicePartitions && scratch!=0u
-                ?arena.Load(scratch):0u;
-            if(recordBytes!=24u && recordBytes!=64u) {
-                admitPcmContactExtents(
-                    descriptors.x,descriptors.y,lane.x,endError);
-                AllMemoryBarrierWithGroupSync();
-                const uint error=preparationError(endError,lane.x);
-                if(error!=0u) {
-                    if(fused && lane.x==0u)publishTaskError(taskId,error);
-                    return;
-                }
-            }
-            if(!exclusivePrepare && !wideOwnerPrepare) {
-                prepareConstraints(descriptors.x,descriptors.y,lane.x,endError);
-                if(!fused && !residentPrepare)return;
-                AllMemoryBarrierWithGroupSync();
+#if FYZZXYZZY_DY_STAGE == 8
+        // Packed tasks and initialized independent rows have local preparation.
+        // Other tasks publish materialized rows before numerical execution.
+        if(preparationError(endError,lane.x)!=0u)return;
+        const uint scratch=arena.Load(p.integrationBias+28u);
+        const uint recordBytes=devicePartitions && scratch!=0u
+            ?arena.Load(scratch):0u;
+        if(recordBytes!=24u && recordBytes!=64u) {
+            admitPcmContactExtents(descriptors.x,descriptors.y,lane.x,endError);
+            AllMemoryBarrierWithGroupSync();
+            const uint error=preparationError(endError,lane.x);
+            if(error!=0u) {
+                if(compactPrepare && lane.x==0u)publishTaskError(taskId,error);
+                return;
             }
         }
-        // Cooperative preparation must finish before any lane solves.
-        // Other workgroups may report a concurrent task error.
-        uint numericalError=0u;
+        if(!(independent && initializedMotion)) {
+            prepareConstraints(descriptors.x,descriptors.y,lane.x,endError);
+            if(compactPrepare) {
+                AllMemoryBarrierWithGroupSync();
+                if(lane.x==0u)publishTaskError(taskId,sourceDyTaskLoad(endError));
+            }
+        }
+        return;
+#elif FYZZXYZZY_DY_STAGE == 7
+        if(!independent || sourceDyTaskLoad(endError)!=0u)return;
+        const bool exclusivePrepare=initializedMotion;
+        // A fixed owner can retain both phases when untouched
+        // endpoints already have a zero motion snapshot.
+        const uint total=iters.x+max(iters.y,1u);
+        const uint passes=initializedMotion?1u:2u;
+        for(uint pass=0u;pass<passes;++pass) {
+            const uint2 iterations=initializedMotion?uint2(0u,total):
+                pass==0u?uint2(0u,iters.x):uint2(iters.x,total);
+            for(uint i=descriptors.x+lane.x;i<descriptors.y;i+=128u) {
+                const uint4 desc=sourceDyNumericalDescriptor(i);
+                if(sourceDyTaskLoad(endError)!=0u)break;
+                SourceDySolverPair unusedState,unusedBiasedState;
+                sourceDySolveOwnedConstraint(desc,iters,iterations,
+                    false,endError,exclusivePrepare,initializedMotion,
+                    unusedState,unusedBiasedState);
+            }
+            if(!initializedMotion && pass==0u) {
+                AllMemoryBarrierWithGroupSync();
+                for(uint i=bodies.x+lane.x;i<bodies.y;i+=128u)
+                    saveMotion(i,endError);
+                AllMemoryBarrierWithGroupSync();
+            }
+        }
+        AllMemoryBarrierWithGroupSync();
+        if(lane.x==0u)publishTaskError(taskId,sourceDyTaskLoad(endError));
+        return;
+#else
+        if(independent)return;
+        // Only the initial resident-wide numerical program owns row preparation.
+        const bool wideOwnerPrepare=dyWideInitial && !localRun;
+#if FYZZXYZZY_DY_STAGE == 9
+        if(preparationError(endError,lane.x)!=0u)return;
         if(!wideOwnerPrepare) {
-            if(residentPrepare)
-                numericalError=preparationError(endError,lane.x);
-            else numericalError=sourceDyTaskLoad(endError);
+            prepareConstraints(descriptors.x,descriptors.y,lane.x,endError);
+            AllMemoryBarrierWithGroupSync();
+            if(preparationError(endError,lane.x)!=0u)return;
         }
-        if(numericalError!=0u) {
-            if(fused && lane.x==0u)
-                publishTaskError(taskId,sourceDyTaskLoad(endError));
-            return;
-        }
-
+#else
+        if(sourceDyTaskLoad(endError)!=0u)return;
+#endif
         const bool singleLaneTask=fused &&
             descriptors.y-descriptors.x==1u &&
             partitions.y-partitions.x==1u &&
@@ -3538,35 +3569,12 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             serialPartitions=dySingletonPartitions!=0u;
         }
         const uint ownedTaskLength=fused && devicePartitions &&
-            !independent && !serialPartitions && descriptors.y>descriptors.x
+            !serialPartitions && descriptors.y>descriptors.x
             ?arena.Load(p.descriptorBias+descriptors.x*16u+12u)>>18u:0u;
         const bool ownedTask=ownedTaskLength>1u &&
             ownedTaskLength==partitions.y-partitions.x;
         const bool fixedRun=ownedTask || (fused && serialPartitions);
-        if(independent) {
-            // A fixed owner can retain both phases when untouched
-            // endpoints already have a zero motion snapshot.
-            const uint total=iters.x+max(iters.y,1u);
-            const uint passes=initializedMotion?1u:2u;
-            for(uint pass=0u;pass<passes;++pass) {
-                const uint2 iterations=initializedMotion?uint2(0u,total):
-                    pass==0u?uint2(0u,iters.x):uint2(iters.x,total);
-                for(uint i=descriptors.x+lane.x;i<descriptors.y;i+=128u) {
-                    const uint4 desc=sourceDyNumericalDescriptor(i);
-                    if(sourceDyTaskLoad(endError)!=0u)break;
-                    SourceDySolverPair unusedState,unusedBiasedState;
-                    sourceDySolveOwnedConstraint(desc,iters,iterations,
-                        false,endError,exclusivePrepare,initializedMotion,
-                        unusedState,unusedBiasedState);
-                }
-                if(!initializedMotion && pass==0u) {
-                    AllMemoryBarrierWithGroupSync();
-                    for(uint i=bodies.x+lane.x;i<bodies.y;i+=128u)
-                        saveMotion(i,endError);
-                    AllMemoryBarrierWithGroupSync();
-                }
-            }
-        } else if(fused || phase==partitionTile || phase==motionTile) {
+        if(fused || phase==partitionTile) {
             const uint total=iters.x+max(iters.y,1u);
             if(!fused && iter>=total)return;
             const uint endIteration=fused?total:min(iter+1u,total);
@@ -3646,7 +3654,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     }
                 }
                 if(!wideOwnerPrepare &&
-                   ((fused && !initializedMotion) || phase==motionTile) &&
+                   fused && !initializedMotion &&
                    iterations.y==iters.x) {
                     if(fixedRun)AllMemoryBarrierWithGroupSync();
                     if(singleLaneTask) {
@@ -3663,6 +3671,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             }
             if(!fused)return;
         }
+#endif
 #endif
     }
     if(fused) {
