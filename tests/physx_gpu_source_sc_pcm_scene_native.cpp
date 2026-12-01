@@ -4512,6 +4512,9 @@ void verify_sparse_contact_stream(
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==0u,
         "Stable PCM manager descriptors triggered a redundant upload");
+    require(gpu.edge_rollback_journal_size()==0u,
+        "Stable GPU PCM cache ownership journaled unchanged Sc edges");
+    check_transitions(0u,0u);
     check_ordinals();
     // Per-pair clip limits do not determine any other manager's storage.
     std::array<native::GpuPcmBoxPair,12> local_limits{};
