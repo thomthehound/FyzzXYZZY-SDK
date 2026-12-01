@@ -4796,6 +4796,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     // Each CPU Gu source must publish physical touch before admission.
     bool early_device_graph_awaits_gu=false;
     bool early_wake_groups=false;
+    bool early_host_pcm=false;
+    bool early_actor_inputs_valid=true;
     std::uint32_t early_joint_rows=0u;
     // A lone CPU-authored source needs no device island graph. GPU PCM
     // still admits its resident touch response before the host witness join.
@@ -4910,6 +4912,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 break;
             }
             if(!pcm_source)has_legacy_gu=true;
+            else early_host_pcm|=gpu_pcm_pairs_[pcm_index].host_generated;
             const BodyId id0=shapes_[pair.a].body;
             const BodyId id1=shapes_[pair.b].body;
             const bool responding=pcm_source
@@ -4974,6 +4977,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         }
         if(admitted) {
             const auto canonicalize=[&](std::vector<BodyId>& ids) {
+                if(std::is_sorted(ids.begin(),ids.end()))return;
                 std::sort(ids.begin(),ids.end());
                 for(std::size_t i=0u;i<ids.size();++i)
                     gpu_dy_source_ordinals_[ids[i]]=static_cast<std::uint32_t>(i);
@@ -4981,19 +4985,23 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             canonicalize(gpu_dy_early_actor_ids_);
             canonicalize(gpu_dy_joint_kinematic_ids_);
             gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());
+            begin_gpu_dy_actor_staging();
             for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
-                const auto& actor=actors_[gpu_dy_early_actor_ids_[i]];
+                const auto id=gpu_dy_early_actor_ids_[i];
+                const auto& actor=actors_[id];
                 const auto& dynamics=actor.dynamics;
                 const bool awake=(!actor.sleeping && !actor.ready_for_sleep) ||
-                    speculative_wake(gpu_dy_early_actor_ids_[i]);
+                    speculative_wake(id);
                 gpu_dy_island_node_flags_[i]=(awake?active:0u)|require_contact|
                     dynamics.position_iterations|
                     (std::uint32_t(dynamics.velocity_iterations)<<8u);
+                early_wake_groups|=actor.sleeping && possible_wake(id);
+                early_actor_inputs_valid&=actor.alive &&
+                    actor.motion==Motion::Dynamic && actor.angular_inertia_available;
+                append_gpu_dy_actor_source(id,false,true);
             }
+            submit_gpu_dy_actor_staging();
             // Label potentially waking groups independently of accurate roots.
-            early_wake_groups=std::any_of(
-                gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
-                [&](BodyId id){return actors_[id].sleeping && possible_wake(id);});
             if(early_wake_groups) {
                 const auto count=gpu_dy_early_actor_ids_.size();
                 gpu_dy_island_node_flags_.resize(count*2u,invalid);
@@ -5026,12 +5034,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 edge.node_a=ordinal(edge.node_a);
                 edge.node_b=ordinal(edge.node_b);
             }
-            // Queue authored actor-local inputs on Sc's early device
-            // submission; final Dy admission validates any Sc changes.
-            begin_gpu_dy_actor_staging();
-            for(const auto id:gpu_dy_early_actor_ids_)
-                append_gpu_dy_actor_source(id,false,true);
-            submit_gpu_dy_actor_staging();
             if(has_legacy_gu) {
                 // CPU Gu physical touch must enter the ordered queue
                 // before device connectivity consumes its EdgeIndex.
@@ -5548,13 +5550,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         if(gpu_dy_island_edges_.size()!=previous_pairs_.size()+joint_count)
             throw std::logic_error(
                 "Early device contact graph lost Sc candidate order");
-        for(std::size_t source=0u;source<previous_pairs_.size();++source) {
-            const auto slot=gpu_dy_contact_prep_indices_[source];
-            if(slot==0xffffffffu)continue;
-            const auto dense=slot&~unadmitted_dy_prep;
-            if(dense>=gpu_dy_contact_prep_pairs_.size() ||
-               dense>=gpu_dy_contact_prep_sources_.size() ||
-               gpu_dy_contact_prep_sources_[dense]!=source)
+        for(std::size_t dense=0u;dense<gpu_dy_contact_prep_sources_.size();++dense) {
+            const auto source=gpu_dy_contact_prep_sources_[dense];
+            if(source>=previous_pairs_.size() ||
+               source>=gpu_dy_contact_prep_indices_.size() ||
+               dense>=gpu_dy_contact_prep_pairs_.size() ||
+               (gpu_dy_contact_prep_indices_[source]&~unadmitted_dy_prep)!=dense)
                 throw std::logic_error(
                     "Early device contact preparation lost its source slot");
             const auto& edge=gpu_dy_island_edges_[joint_count+source];
@@ -5583,14 +5584,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     bool prewitness_ready=gpu_results_pending && gpu_dy_early_islands_ &&
        (gpu_dy_prewitness_contact_rows_ || !gpu_dy_joint_sources_.empty() ||
         gu_numerical_prepared) &&
-       std::none_of(gpu_pcm_pairs_.begin(),gpu_pcm_pairs_.end(),
-           [](const auto& pair){return pair.host_generated;}) &&
-       std::all_of(gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
-           [&](BodyId id) {
-               const auto& actor=actors_[id];
-               return actor.alive && actor.motion==Motion::Dynamic &&
-                   actor.angular_inertia_available;
-           });
+       !early_host_pcm && early_actor_inputs_valid;
     GpuDyWideScheduleBounds wide_bounds{};
     if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
