@@ -4349,11 +4349,13 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
-    gpu_dy_contact_prep_pairs_.clear();
-    gpu_dy_contact_prep_sources_.clear();
-    gpu_dy_contact_prep_indices_.clear();
     gpu_dy_history_candidates_.clear();
-    if(!gpu_dy_active() || seconds<=0.0f)return;
+    if(!gpu_dy_active() || seconds<=0.0f) {
+        gpu_dy_contact_prep_pairs_.clear();
+        gpu_dy_contact_prep_sources_.clear();
+        gpu_dy_contact_prep_indices_.clear();
+        return;
+    }
     if(active_edge_handles_.size()!=previous_pairs_.size() ||
        previous_pairs_.size()>=std::numeric_limits<std::uint32_t>::max())
         throw std::logic_error(
@@ -4367,8 +4369,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     }
     gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
     gpu_dy_candidate_sources_compacted_=false;
-    gpu_dy_contact_prep_pairs_.reserve(gpu_pcm_pairs_.size());
-    gpu_dy_contact_prep_sources_.reserve(gpu_pcm_pairs_.size());
+    gpu_dy_contact_prep_pairs_.resize(gpu_pcm_pairs_.size());
+    gpu_dy_contact_prep_sources_.resize(gpu_pcm_pairs_.size());
     if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.assign(
         previous_pairs_.size(),0xffffffffu);
@@ -4386,17 +4388,18 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
         last_source=source;
         const auto dense=static_cast<std::uint32_t>(pcm);
-        auto& prep=gpu_dy_contact_prep_pairs_.emplace_back();
+        auto& prep=gpu_dy_contact_prep_pairs_[dense];
+        prep.pcm_pair_index=dense;
+        prep.pcm_edge=request.edge;
+        prep.cpu_gu_offset=0xffffffffu;
         auto& candidate=gpu_dy_candidate_sources_[dense];
         candidate.contact_begin=0xffffffffu;
         candidate.friction_begin=0xffffffffu;
         recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
             request.edge,seconds,prep,candidate);
         const auto& material=candidate.material;
-        prep.pcm_pair_index=dense;
-        prep.pcm_edge=request.edge;
         gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
-        gpu_dy_contact_prep_sources_.push_back(source);
+        gpu_dy_contact_prep_sources_[dense]=source;
         prepare_pcm_friction_source(pcm);
         if(collect_immovable && material.max_contact_impulse!=0.f) {
             if(prep.solver_ordinal0==invalid_solver_row)
@@ -4507,27 +4510,31 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     if(history.count>32u)
         throw std::logic_error(
             "Source friction history exceeds patch correlation limit");
-    const bool reversed=island_edges_[edge].gu_order_reversed;
-    const Shape& shape0=shapes_[reversed?pair.b:pair.a];
-    const Shape& shape1=shapes_[reversed?pair.a:pair.b];
-    const auto& m0=shape0.material;
-    const auto& m1=shape1.material;
-    if(m0.disable_friction || m1.disable_friction ||
-       m0.disable_strong_friction || m1.disable_strong_friction)
-        return;
-    const Actor& actor0=actors_[shape0.body];
-    const Actor& actor1=actors_[shape1.body];
     const GpuDyPairMaterial empty{};
     const auto& material=i<gpu_dy_candidate_sources_.size()
         ?gpu_dy_candidate_sources_[i].material:empty;
+    if(material.prepared && material.disable_strong_friction)return;
+    const bool reversed=island_edges_[edge].gu_order_reversed;
+    const Shape& shape0=shapes_[reversed?pair.b:pair.a];
+    const Shape& shape1=shapes_[reversed?pair.a:pair.b];
+    // Zero-response material preparation omits the friction flags.
+    if(!material.prepared || material.max_contact_impulse==0.0f) {
+        const auto& m0=shape0.material;
+        const auto& m1=shape1.material;
+        if(m0.disable_friction || m1.disable_friction ||
+           m0.disable_strong_friction || m1.disable_strong_friction)
+            return;
+    }
+    const Actor& actor0=actors_[shape0.body];
+    const Actor& actor1=actors_[shape1.body];
+    const bool response_eligible=material.prepared &&
+        material.max_contact_impulse!=0.0f;
     std::uint32_t valid=0u,eligible=0u;
     for(std::size_t j=0u;j<history.count;++j) {
         const auto& old=friction_patches_[history.offset+j];
         if(!cached_friction_patch_valid(old,actor0,actor1))continue;
         valid|=1u<<j;
-        if(material.prepared &&
-           material.max_contact_impulse!=0.0f &&
-           !material.disable_strong_friction &&
+        if(response_eligible &&
            old.restitution==material.restitution &&
            old.damping==material.damping &&
            old.acceleration_spring==material.acceleration_spring &&
@@ -4954,17 +4961,35 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             }
             const auto slot=gpu_dy_contact_prep_indices_[i];
             const auto dense=slot&~unadmitted_dy_prep;
+            if(slot!=invalid &&
+               (dense>=gpu_dy_contact_prep_pairs_.size() ||
+                dense>=gpu_dy_contact_prep_sources_.size() ||
+                dense>=gpu_dy_candidate_sources_.size() ||
+                gpu_dy_contact_prep_sources_[dense]!=i))
+                throw std::logic_error("Early Sc graph lost its contact source");
             const auto pcm_index=slot==invalid?invalid:
                 gpu_dy_contact_prep_pairs_[dense].pcm_pair_index;
             const bool pcm_source=pcm_index!=invalid;
+            const bool reversed=island_edges_[edge].gu_order_reversed;
+            if(pcm_source &&
+               (pcm_index>=gpu_pcm_pairs_.size() ||
+                gpu_pcm_pairs_[pcm_index].edge!=edge ||
+                gpu_dy_contact_prep_pairs_[dense].pcm_edge!=edge))
+                throw std::logic_error("Early Sc graph lost its PCM EdgeIndex");
             if(!pcm_source && dormant_pcm(pair,edge)) {
                 admitted=false;
                 break;
             }
             if(!pcm_source)has_legacy_gu=true;
             else early_host_pcm|=gpu_pcm_pairs_[pcm_index].host_generated;
-            const BodyId id0=shapes_[pair.a].body;
-            const BodyId id1=shapes_[pair.b].body;
+            const BodyId id0=pcm_source
+                ?(reversed?gpu_dy_contact_prep_pairs_[dense].source_body1:
+                           gpu_dy_contact_prep_pairs_[dense].source_body0)
+                :shapes_[pair.a].body;
+            const BodyId id1=pcm_source
+                ?(reversed?gpu_dy_contact_prep_pairs_[dense].source_body0:
+                           gpu_dy_contact_prep_pairs_[dense].source_body1)
+                :shapes_[pair.b].body;
             const bool responding=pcm_source
                 ?gpu_dy_candidate_sources_[dense].material.max_contact_impulse!=0.f
                 :std::min(actors_[id0].dynamics.max_contact_impulse,
@@ -4998,7 +5023,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 edge,nodes[0],nodes[1],
                 static_cast<std::uint32_t>(i),
                 (responding?0u:2u)|
-                    (island_edges_[edge].gu_order_reversed?4u:0u)|
+                    (reversed?4u:0u)|
                     kinematic_veto(id0,id1)});
         }
         if(admitted) {
@@ -5600,7 +5625,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         if(gpu_dy_island_edges_.size()!=previous_pairs_.size()+joint_count)
             throw std::logic_error(
                 "Early device contact graph lost Sc candidate order");
-        for(std::size_t dense=0u;dense<gpu_dy_contact_prep_sources_.size();++dense) {
+        // The PCM prefix was validated during graph construction.
+        // Only the subsequently appended CPU Gu sources need this join.
+        for(std::size_t dense=gpu_pcm_pairs_.size();
+            dense<gpu_dy_contact_prep_sources_.size();++dense) {
             const auto source=gpu_dy_contact_prep_sources_[dense];
             if(source>=previous_pairs_.size() ||
                source>=gpu_dy_contact_prep_indices_.size() ||
