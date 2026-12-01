@@ -101,9 +101,10 @@ struct SourceDyLaneInertia {
 SourceDyWorldInertia sourceDyReadWorldInertia(uint ordinal,SourceDyLaneInertia owned) {
     if(owned.enabled) {
         if(ordinal==owned.ordinals.x)return owned.first;
-        if(ordinal==owned.ordinals.y)return owned.second;
+        if(ordinal!=invalidBody && ordinal==owned.ordinals.y)return owned.second;
         SourceDyWorldInertia invalid;
-        invalid.c0=invalid.c1=invalid.c2=asfloat(0x7fc00000u);
+        const float nan=asfloat(0x7fc00000u);
+        invalid.c0=nan;invalid.c1=nan;invalid.c2=nan;
         return invalid;
     }
     const uint address=sourceDyInertiaAddress(ordinal);
@@ -2481,9 +2482,9 @@ bool sourceDyPrepareWorldInertia(uint ordinal) {
 bool sourceDyPrepareLaneInertia(uint ordinal,out SourceDyWorldInertia result) {
     result=(SourceDyWorldInertia)0;
     const uint flags=arena.Load(p.integrationBias+52u+ordinal*40u);
-    return (flags&0x4001u)==0x4001u &&
-        sourceDyPreIntegrateBody(ordinal) &&
-        sourceDyBuildWorldInertia(ordinal,result);
+    if((flags&0x4001u)!=0x4001u)return false;
+    if(!sourceDyPreIntegrateBody(ordinal))return false;
+    return sourceDyBuildWorldInertia(ordinal,result);
 }
 
 void sourceDyPrepareSolverBody(uint ordinal,uint source) {
@@ -2789,9 +2790,10 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         if(arena.Load(p.integrationBias+40u)==invalidBody) {
             owned.enabled=true;
             owned.ordinals=ordinals;
-            if(!sourceDyPrepareLaneInertia(ordinals.x,owned.first) ||
-               (ordinals.y!=invalidBody &&
-                !sourceDyPrepareLaneInertia(ordinals.y,owned.second))) {
+            bool valid=sourceDyPrepareLaneInertia(ordinals.x,owned.first);
+            if(ordinals.y!=invalidBody)
+                if(!sourceDyPrepareLaneInertia(ordinals.y,owned.second))valid=false;
+            if(!valid) {
                 sourceDyTaskErrorOr(errorAddress,1048576u);
                 publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
                 return;
