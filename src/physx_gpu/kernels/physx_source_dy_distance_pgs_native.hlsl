@@ -35,6 +35,7 @@ RWByteAddressBuffer scActorLocals : register(u5,space0);
 [[vk::binding(6,0)]]
 #endif
 RWByteAddressBuffer scHullVertices : register(u6,space0);
+#endif
 #ifdef __spirv__
 [[vk::binding(7,0)]]
 #endif
@@ -51,24 +52,6 @@ RWByteAddressBuffer retainedSources : register(u9,space0);
 [[vk::binding(10,0)]]
 #endif
 RWByteAddressBuffer frictionHistory : register(u10,space0);
-#else
-#ifdef __spirv__
-[[vk::binding(6,0)]]
-#endif
-RWByteAddressBuffer scIslandWork : register(u6,space0);
-#ifdef __spirv__
-[[vk::binding(7,0)]]
-#endif
-RWByteAddressBuffer jointSources : register(u7,space0);
-#ifdef __spirv__
-[[vk::binding(8,0)]]
-#endif
-RWByteAddressBuffer retainedSources : register(u8,space0);
-#ifdef __spirv__
-[[vk::binding(9,0)]]
-#endif
-RWByteAddressBuffer frictionHistory : register(u9,space0);
-#endif
 
 struct Parameters {
     uint bodyBias, distanceBias, descriptorBias, partitionBias;
@@ -450,11 +433,7 @@ bool sourceDyMassPose(uint input,out float3 position,out float4 quaternion) {
         if(element>=views.w)return false;
         const uint geo=views.z+element*64u;
         const uint kind=scGeometry.Load(geo+28u);
-#ifdef FYZZXYZZY_CONVEX
         if(kind>2u)return false;
-#else
-        if(kind>1u)return false;
-#endif
         const float3 shapeLocal=asfloat(scGeometry.Load3(geo+16u));
         const float4 shapeLocalAxes=asfloat(scGeometry.Load4(geo+32u));
         const uint shape=views.x+element*32u;

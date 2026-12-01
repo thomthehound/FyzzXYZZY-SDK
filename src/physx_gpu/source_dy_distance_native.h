@@ -246,7 +246,12 @@ public:
                     throw std::invalid_argument("Incomplete or incompatible Dy execution shader bundle");
         };
         validate(shaders_);
-        if(convex_shaders_)validate(*convex_shaders_);
+        if(convex_shaders_) {
+            validate(*convex_shaders_);
+            for(std::size_t i=0u;i<convex_shaders_->size();++i)
+                if(!hull_integration(static_cast<NativeGpuDyStage>(i)))
+                    (*convex_shaders_)[i]=compute::ShaderBinary{};
+        }
         if(contact_endpoints_shader) {
             compute::ComputePipelineDesc refs{};
             refs.shader=std::move(*contact_endpoints_shader);
@@ -2400,12 +2405,12 @@ public:
             resolve(packed_[i].body0_source,0u);
             resolve(packed_[i].body1_source,4u);
         }
-        if(convex_vertex_count)
-            dispatch.buffers.push_back(source_native_view(
-                addresses_,convex_vertices,
-                source_allocation_bytes(convex_vertex_count,12u),
-                alignment_,6u,compute::BufferAccess::Read,
-                params[27],max_view_));
+        // Hull integration has a reserved slot in every Dy pipeline layout.
+        dispatch.buffers.push_back(source_native_view(
+            addresses_,convex_vertex_count?convex_vertices:address,
+            convex_vertex_count?source_allocation_bytes(convex_vertex_count,12u):total,
+            alignment_,6u,compute::BufferAccess::Read,
+            params[27],max_view_));
         // All Sc admission views share one device allocation. Dy writes
         // only transient task fields; Sc owns the input identities.
         std::uint32_t resident_ordinal_bias=0u;
@@ -2414,7 +2419,7 @@ public:
             addresses_,device_admission
                 ?device_admission->work:address,
             device_admission?device_admission->layout.bytes:total,
-            alignment_,convex_vertex_count?7u:6u,
+            alignment_,7u,
             compute::BufferAccess::ReadWrite,
             resident_task_bias,max_view_));
         if(device_admission) {
@@ -2430,14 +2435,14 @@ public:
                 ?joint_sources_.getDevicePtr():address,
             joint_source_capacity_
                 ?joint_source_capacity_*sizeof(native::GpuDyJointInput):total,
-            alignment_,convex_vertex_count?8u:7u,
+            alignment_,8u,
             compute::BufferAccess::Read,joint_source_bias,max_view_));
         std::uint32_t retained_bias=0u;
         if(retained_source_count) {
             const auto retained_view=source_native_view(
                 addresses_,retained_source_address_,
                 retained_source_count*sizeof(native::GpuDyRetainedFrictionCandidate),
-                alignment_,convex_vertex_count?9u:8u,
+                alignment_,9u,
                 compute::BufferAccess::Read,retained_bias,max_view_);
             dispatch.buffers.push_back(retained_view);
             for(const auto& input:retained_patch_inputs_) {
@@ -2460,11 +2465,11 @@ public:
             std::uint32_t dummy_bias=0u;
             dispatch.buffers.push_back(source_native_view(
                 addresses_,address,total,alignment_,
-                convex_vertex_count?9u:8u,compute::BufferAccess::Read,
+                9u,compute::BufferAccess::Read,
                 dummy_bias,max_view_));
         }
         std::uint32_t history_bias=0u;
-        const std::uint32_t history_slot=convex_vertex_count?10u:9u;
+        const std::uint32_t history_slot=10u;
         dispatch.buffers.push_back(source_native_view(
             addresses_,history_bytes?friction_history_.getDevicePtr():address,
             history_bytes?history_bytes:total,alignment_,history_slot,
@@ -2729,7 +2734,7 @@ public:
             const auto binding=[&](std::uint32_t slot,A access) {
                 accesses.push_back({slot,declaration.buffers[slot].accessed_extent(),access});
             };
-            const std::uint32_t island_slot=convex_vertex_count?7u:6u;
+            const std::uint32_t island_slot=7u;
             const auto sc_region=[&](std::size_t offset,std::size_t size,A access) {
                 region(island_slot,offset,size,access);
             };
@@ -2799,7 +2804,7 @@ public:
                     arena_region(color_alias_offset,color_alias_bytes,A::ReadWrite);
                 }else {
                     if(prepares || solves)table(2u,A::Read);
-                    if(solves)table(3u,A::Read);
+                    if(solves || phase==Launch::CompactPrepare)table(3u,A::Read);
                 }
                 if(prepares || solves || snapshots || (integrates && !free)) {
                     table(14u,A::Read);
@@ -3079,7 +3084,7 @@ public:
             auto build=dispatch;
             build.pipeline=execution_pipeline(NativeGpuDyStage::TileSchedule,convex);
             build.accesses.clear();
-            const auto slot=convex_vertex_count?9u:8u;
+            const auto slot=9u;
             build.buffers[slot]={slot,partition_dispatch_buffer_,0u,
                 partition_dispatch_count_*16u,compute::BufferAccess::ReadWrite};
             build.indirect.reset();
@@ -3107,7 +3112,7 @@ public:
                 resident_wide?A::ReadWrite:A::Write);
             if(resident_wide) {
                 const auto& layout=device_admission->layout;
-                const auto island_slot=convex_vertex_count?7u:6u;
+                const auto island_slot=7u;
                 build_region(island_slot,0u,sizeof(SourceScDeviceIslandHeader),A::Read);
                 build_region(island_slot,layout.tasks,task_bytes,A::ReadWrite);
                 build_region(0u,mode_output_offset,task_capacity*24u,A::Read);
@@ -4517,7 +4522,14 @@ private:
         pipelines_{},convex_pipelines_{};
     compute::PipelineId contact_endpoints_pipeline_=0;
 
+    static constexpr bool hull_integration(NativeGpuDyStage stage) noexcept {
+        return stage==NativeGpuDyStage::PackedContact ||
+               stage==NativeGpuDyStage::PackedJoint ||
+               stage==NativeGpuDyStage::Auxiliary;
+    }
+
     compute::PipelineId execution_pipeline(NativeGpuDyStage mode,bool convex) {
+        convex=convex && hull_integration(mode);
         const auto index=static_cast<std::size_t>(mode);
         auto& id=(convex?convex_pipelines_:pipelines_)[index];
         if(id)return id;
@@ -4531,7 +4543,7 @@ private:
             "dy.convex.independent","dy.convex.prepare","dy.convex.wide.initial"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
-        desc.storage_buffer_binding_count=convex?11u:10u;
+        desc.storage_buffer_binding_count=11u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=128u;
