@@ -2462,7 +2462,8 @@ private:
         void add(Pair pair);
         void remove(Pair pair);
         void begin_full();
-        void finish(std::vector<Pair>& created,std::vector<Pair>& deleted);
+        void finish(std::vector<Pair>* created=nullptr,
+                    std::vector<Pair>* deleted=nullptr);
         void remove_index(std::uint32_t index) noexcept;
         void reset() noexcept;
         void seed(std::span<const Pair> pairs);

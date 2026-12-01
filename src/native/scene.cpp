@@ -2254,23 +2254,23 @@ void Scene::SapPairManager::remove_index(std::uint32_t index) noexcept {
     next.pop_back();
 }
 void Scene::SapPairManager::finish(
-    std::vector<Pair>& created,std::vector<Pair>& deleted) {
-    created.clear();
-    deleted.clear();
+    std::vector<Pair>* created,std::vector<Pair>* deleted) {
+    if(created)created->clear();
+    if(deleted)deleted->clear();
     actual_deleted.clear();
     for(const auto index:touched) {
         const auto state=states[index];
         const Pair pair=active_pairs[index];
         if(state&removed) {
             // A pair born and retired in one BP update has no Sc Lost.
-            if(!(state&newly_created))deleted.push_back(pair);
+            if(deleted && !(state&newly_created))deleted->push_back(pair);
             actual_deleted.push_back(pair);
-        } else if(state&newly_created)
-            created.push_back(pair);
+        } else if(created && (state&newly_created))
+            created->push_back(pair);
         states[index]=0;
     }
-    std::sort(created.begin(),created.end());
-    std::sort(deleted.begin(),deleted.end());
+    if(created)std::sort(created->begin(),created->end());
+    if(deleted)std::sort(deleted->begin(),deleted->end());
     // Collect keys before swap-last compaction: indices change on removal.
     for(const Pair pair:actual_deleted) {
         const auto index=find(pair);
@@ -2345,7 +2345,6 @@ void Scene::update_gpu_pairs(
     // The source AABB validates admitted SAP frames; converged quiet
     // frames do not need another source GPU submission or fetch.
     if(!gpu_broadphase_snapshot_current_) {
-        gpu_broadphase_snapshot_current_=false;
         gpu_broadphase_boxes_.clear();
         gpu_broadphase_boxes_.reserve(live_shape_ids_.size());
         for(BodyId id:live_shape_ids_) {
@@ -2556,10 +2555,8 @@ void Scene::update_gpu_pairs(
                !a.simulation_shape_enabled || !b.simulation_shape_enabled)
                 sap_pairs_.remove(pair);
         }
-    // These are already-owned source BP scratch vectors. Sc's sorted
-    // delta vectors remain available for normal sparse publication.
-    sap_pairs_.finish(broadphase_candidate_deltas_,
-                      broadphase_crossed_pairs_);
+    // Sc consumes the original sorted GPU reports below.
+    sap_pairs_.finish();
 
     // PhysX ScShapeSim::updateBPGroup refilters existing overlap
     // interactions without requiring another endpoint crossing.
@@ -2703,7 +2700,7 @@ void Scene::update_pairs() {
             if(overlap)sap_pairs_.add(pair);
             else sap_pairs_.remove(pair);
         }
-        sap_pairs_.finish(sap_created_pairs_,sap_deleted_pairs_);
+        sap_pairs_.finish(&sap_created_pairs_,&sap_deleted_pairs_);
         if(sap_created_pairs_.empty() && sap_deleted_pairs_.empty())
             return;
         broadphase_pair_membership_changed_=true;
@@ -2788,7 +2785,7 @@ void Scene::update_pairs() {
         if(shapes_[pair.a].geometry!=Geometry::Plane &&
            shapes_[pair.b].geometry!=Geometry::Plane)
             sap_pairs_.add(pair);
-    sap_pairs_.finish(sap_created_pairs_,sap_deleted_pairs_);
+    sap_pairs_.finish(&sap_created_pairs_,&sap_deleted_pairs_);
     broadphase_pair_membership_changed_=
         !std::equal(pending_pairs_.begin(),pending_pairs_.end(),
                     previous_pairs_.begin(),previous_pairs_.end());
