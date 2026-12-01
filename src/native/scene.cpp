@@ -4416,19 +4416,22 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
 }
 void Scene::prepare_gpu_dy_pcm_friction_history() {
     gpu_dy_history_candidates_.clear();
-    for(auto& request:gpu_pcm_pairs_) {
+    if(!gpu_dy_candidate_sources_.empty() &&
+       gpu_dy_candidate_sources_.size()!=gpu_pcm_pairs_.size())
+        throw std::logic_error("PCM friction history lacks its source prefix");
+    for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
+        auto& request=gpu_pcm_pairs_[i];
         request.friction_history_mask=0u;
         request.friction_eligible_mask=0u;
-    }
-    for(auto& source:gpu_dy_candidate_sources_) {
-        source.retained_first=0u;
-        source.retained_count=0u;
-        source.retained_single_patch=0xffffffffu;
-        source.retained_full=false;
-    }
-    if(friction_patches_.empty())return;
-    for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
-        const EdgeIndex edge=gpu_pcm_pairs_[i].edge;
+        if(!gpu_dy_candidate_sources_.empty()) {
+            auto& source=gpu_dy_candidate_sources_[i];
+            source.retained_first=0u;
+            source.retained_count=0u;
+            source.retained_single_patch=0xffffffffu;
+            source.retained_full=false;
+        }
+        if(friction_patches_.empty())continue;
+        const EdgeIndex edge=request.edge;
         if(edge>=friction_by_edge_.size())continue;
         const Pair pair=island_edges_[edge].shapes;
         const auto& history=friction_by_edge_[edge];
@@ -4450,7 +4453,6 @@ void Scene::prepare_gpu_dy_pcm_friction_history() {
             continue;
         const Actor& actor0=actors_[shape0.body];
         const Actor& actor1=actors_[shape1.body];
-        auto& request=gpu_pcm_pairs_[i];
         if(gpu_dy_active() &&
            i<gpu_dy_candidate_sources_.size() &&
            !gpu_dy_candidate_sources_[i].material.prepared)
@@ -4481,9 +4483,7 @@ void Scene::prepare_gpu_dy_pcm_friction_history() {
         // Dy selects the first matching local normal from this
         // bounded stream using the resident GPU contact normal.
         if(eligible!=0u) {
-            const auto source_index=request.candidate_ordinal;
-            if(i>=gpu_dy_candidate_sources_.size() ||
-               gpu_pcm_pairs_[i].candidate_ordinal!=source_index)
+            if(i>=gpu_dy_candidate_sources_.size())
                 throw std::logic_error(
                     "Retained friction has no original Sc numerical source");
             auto& source=gpu_dy_candidate_sources_[i];
@@ -11105,19 +11105,20 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             {world.x-p.x,world.y-p.y,world.z-p.z});
     };
     for(const auto manager_index:indexed_managers_) {
-        if(!gpu_dy_admits_contact(manifolds_[manager_index]))continue;
         const auto& m=manifolds_[manager_index];
-        if(m.pcm_result_index==std::numeric_limits<std::uint32_t>::max())
-            continue;
-        const bool reversed=island_edges_[m.edge_handle].gu_order_reversed;
-        const Actor& a=actors_[shapes_[reversed?m.pair.b:m.pair.a].body];
-        const Actor& b=actors_[shapes_[reversed?m.pair.a:m.pair.b].body];
+        if(!m.friction_patch_count || !gpu_dy_admits_contact(m))continue;
+        const auto patch_begin=gpu_dy_manifolds_[m.candidate_ordinal].patch_offset;
+        const bool resident_pcm=m.pcm_result_index!=0xffffffffu;
         for(std::size_t i=m.friction_patch_offset;
             i<m.friction_patch_offset+m.friction_patch_count;++i) {
             auto& patch=friction_patches_[i];
             const auto& returned=gpu_dy_patches_[
-                gpu_dy_manifolds_[m.candidate_ordinal].patch_offset+
-                i-m.friction_patch_offset];
+                patch_begin+i-m.friction_patch_offset];
+            patch.broken=returned.broken!=0u;
+            if(!resident_pcm)continue;
+            const bool reversed=island_edges_[m.edge_handle].gu_order_reversed;
+            const Actor& a=actors_[shapes_[reversed?m.pair.b:m.pair.a].body];
+            const Actor& b=actors_[shapes_[reversed?m.pair.a:m.pair.b].body];
             const auto prep_index=gpu_dy_contact_prep_indices_[
                 m.candidate_ordinal];
             if(prep_index>=gpu_dy_candidate_sources_.size())
@@ -11182,15 +11183,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             }
             patch.anchor_count=static_cast<std::uint8_t>(count);
         }
-    }
-    for(const auto manager_index:indexed_managers_) {
-        const auto& m=manifolds_[manager_index];
-        if(!gpu_dy_admits_contact(m))continue;
-        for(std::size_t i=m.friction_patch_offset;
-            i<m.friction_patch_offset+m.friction_patch_count;++i)
-            friction_patches_[i].broken=gpu_dy_patches_[
-                gpu_dy_manifolds_[m.candidate_ordinal].patch_offset+
-                i-m.friction_patch_offset].broken!=0u;
     }
 }
 
@@ -11619,11 +11611,8 @@ void Scene::begin_contact_writeback() {
     // contact-manager inventory merely to clear each contact window.
     normal_impulse_writeback_.assign(contact_points_.size(),0.0);
     friction_impulse_writeback_.resize(friction_patches_.size());
-    // The checkpoint owns the prior successful Dy manager sequence.
-    // Only those managers could still carry exposed Dy offsets when an
-    // accurate island falls asleep without Gu republication. Source
-    // publication that rotated the Gu arena constructs fresh, zeroed
-    // metadata, so unrelated historical indices are skipped safely.
+    // Only an unchanged Gu arena can retain the prior frame's Dy offsets.
+    if(contact_epoch_!=step_checkpoint_.contact_epoch)return;
     for(std::size_t previous:step_checkpoint_.indexed_managers) {
         if(previous>=manifolds_.size())continue;
         auto& old=manifolds_[previous];
