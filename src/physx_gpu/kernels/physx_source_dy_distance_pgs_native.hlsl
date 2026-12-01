@@ -2370,7 +2370,7 @@ static const uint fusedTask=0u, prepareTile=1u;
 static const uint partitionTile=3u, motionTile=4u, integrationTile=5u;
 static const uint publishErrors=6u, freeBodyTile=7u, colorTile=8u;
 static const uint initializeBodiesTile=9u, buildPartitionTiles=10u;
-static const uint publishAndFreeBodies=11u;
+static const uint publishAndFreeBodies=11u, compactIntegration=12u;
 
 // Native Sc resolves inverse mass through the persistent actor-local
 // pool. Standalone Dy callers retain their explicit inverse-mass stream.
@@ -3337,7 +3337,8 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             admittedDispatchX=scIslandWork.Load(sourceHeader+16u);
         }
     }
-    if(dyFused && !residentWide && admittedTasks!=0xffffffffu)
+    const bool compactIntegrate=dyAuxiliary && phase==compactIntegration;
+    if((dyFused || compactIntegrate) && !residentWide && admittedTasks!=0xffffffffu)
         index+=group.y*admittedDispatchX;
     if(dyAuxiliary && phase==initializeBodiesTile) {
         // Device Sc has already selected the responding body ordinals.
@@ -3404,7 +3405,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             const uint t=p.taskBias+tile.x*36u;
             taskId=tile.x;
             endError=t+32u;
-            if(fused && sourceDyTaskLoad(endError)!=0u)return;
+            if((fused || compactIntegrate) && sourceDyTaskLoad(endError)!=0u)return;
             iters=sourceDyTaskLoad2(t+24u);
             descriptors=tile.yz;
             bodies=tile.yz;
@@ -3432,7 +3433,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                                   min(finish,start+tile.z));
                 if(descriptors.x>=descriptors.y)return;
             }
-            if(fused) {
+            if(fused || compactIntegrate) {
                 const uint4 ranges=sourceDyTaskLoad4(t);
                 descriptors=ranges.xy;
                 partitions=ranges.zw;
@@ -3448,7 +3449,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 }
             }
             // Device-admitted single-constraint tasks have a packed owner.
-            if(fused && !residentWide && devicePartitions &&
+            if((fused || compactIntegrate) && !residentWide && devicePartitions &&
                (p.launchControl&0x08000000u)!=0u &&
                sourceDyPackedTaskShape(sourceDyTaskLoad4(t),bodies))return;
         }
@@ -3666,13 +3667,10 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     }
     if(fused) {
         AllMemoryBarrierWithGroupSync();
-        if(sourceDyTaskLoad(endError)!=0u) {
-            if(lane.x==0u)
-                publishTaskError(taskId,sourceDyTaskLoad(endError));
-            return;
-        }
+        if(lane.x==0u)publishTaskError(taskId,sourceDyTaskLoad(endError));
+        return;
     }
-    if(fused || (dyAuxiliary && (phase==integrationTile || freeBody))) {
+    if(dyAuxiliary && (compactIntegrate || phase==integrationTile || freeBody)) {
         for(uint i=bodies.x+lane.x;i<bodies.y;i+=128u) {
             uint ordinal=i;
             [branch]
@@ -3705,7 +3703,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             integrateBody(ordinal,freeBody);
         }
     }
-    if(fused) {
+    if(compactIntegrate) {
         AllMemoryBarrierWithGroupSync();
         if(lane.x==0u)publishTaskError(taskId,sourceDyTaskLoad(endError));
     }

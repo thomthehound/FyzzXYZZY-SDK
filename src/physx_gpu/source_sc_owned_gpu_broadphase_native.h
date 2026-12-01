@@ -419,6 +419,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.packed_contact_dispatches",schedule.packed_contact_dispatches);
         FYZZ_PROFILE_COUNTER("dy.packed_joint_dispatches",schedule.packed_joint_dispatches);
         FYZZ_PROFILE_COUNTER("dy.compact_color_dispatches",schedule.compact_color_dispatches);
+        FYZZ_PROFILE_COUNTER("dy.compact_integration_dispatches",schedule.compact_integration_dispatches);
         FYZZ_PROFILE_COUNTER("dy.host_lane_packed_tasks",schedule.host_lane_packed_tasks);
         FYZZ_PROFILE_COUNTER("dy.wide_tasks",schedule.wide_tasks);
         FYZZ_PROFILE_COUNTER("dy.partition_groups",schedule.max_partition_groups);

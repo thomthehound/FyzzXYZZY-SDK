@@ -6321,6 +6321,7 @@ void verify_resident_wide_device_response(
             schedule.wide_tasks==1u &&
             schedule.device_admitted_tasks==3u+extra_singletons &&
             schedule.resident_fused_workgroups==3u &&
+            schedule.compact_integration_dispatches==1u &&
             schedule.device_packed_indirect_dispatches==2u &&
             schedule.packed_contact_dispatches==1u &&
             schedule.packed_joint_dispatches==1u &&
@@ -6406,6 +6407,7 @@ void verify_resident_wide_device_response(
         require(next.resident_wide_schedule &&
                 next.device_admitted_tasks==schedule.device_admitted_tasks &&
                 next.resident_fused_workgroups==schedule.resident_fused_workgroups &&
+                next.compact_integration_dispatches==schedule.compact_integration_dispatches &&
                 next.device_packed_indirect_dispatches==
                     schedule.device_packed_indirect_dispatches &&
                 next.motion_capture_dispatches==0u &&
@@ -9542,7 +9544,9 @@ void verify_gpu_free_integration(
         if(contacts) {
             require(!released &&
                     schedule.dispatches==2u+schedule.compact_color_dispatches+
-                        schedule.device_packed_indirect_dispatches &&
+                        schedule.device_packed_indirect_dispatches+
+                        schedule.compact_integration_dispatches &&
+                    schedule.compact_integration_dispatches==1u &&
                     schedule.device_initialization_dispatches==0u &&
                     schedule.device_initialized_bodies>0u &&
                     schedule.device_world_motion_bodies>0u &&
@@ -10388,7 +10392,9 @@ void verify_gpu_high_degree_coloring(
                     (b.size()<=128u?1u:2u)+
                         schedule.device_island_indirect_dispatches+
                         schedule.device_packed_indirect_dispatches+
-                        schedule.compact_color_dispatches &&
+                        schedule.compact_color_dispatches+
+                        schedule.compact_integration_dispatches &&
+                schedule.compact_integration_dispatches==1u &&
                 schedule.device_initialization_dispatches==
                     (b.size()<=128u?0u:1u) &&
                 producer->dy_gpu_integrated_body_count()==b.size() &&
