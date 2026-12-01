@@ -10475,7 +10475,7 @@ void qualify_hardware_scene(
             if(disable_friction) {
                 Material material{};
                 material.disable_friction=true;
-                world.set_material(id,material);
+                world.set_body_material(id,material);
             }
             ids.push_back(id);
         }
