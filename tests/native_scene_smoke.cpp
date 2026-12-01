@@ -940,7 +940,7 @@ struct SourceSapEndpointFixture {
                 "SAP hash-chain fixture did not find enough collisions");
         std::vector<Pair> created,deleted;
         for(Pair pair:collisions)manager.add(pair);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(created.size()!=collisions.size() || !deleted.empty())
             throw std::runtime_error(
                 "SAP new-pair publication did not preserve collisions");
@@ -953,7 +953,7 @@ struct SourceSapEndpointFixture {
         const Pair transient{1,19999};
         manager.add(transient);
         manager.remove(transient);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(!created.empty() || !deleted.empty() ||
            manager.find(transient)!=Scene::SapPairManager::invalid)
             throw std::runtime_error(
@@ -962,7 +962,7 @@ struct SourceSapEndpointFixture {
         // packed pair must relink at the moved index, not the old slot.
         for(std::size_t i=0;i<collisions.size();i+=2)
             manager.remove(collisions[i]);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(!created.empty() || deleted.size()!=collisions.size()/2)
             throw std::runtime_error(
                 "SAP collision-chain retirement lost deletion reports");
@@ -978,7 +978,7 @@ struct SourceSapEndpointFixture {
         const Pair novel{2,19998};
         manager.add(collisions[1]);
         manager.add(novel);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(created.size()!=1 || created[0]!=novel ||
            deleted.size()!=collisions.size()/2-1 ||
            manager.active_pairs.size()!=2 ||
@@ -1000,13 +1000,13 @@ struct SourceSapEndpointFixture {
                         "SAP full-width actor IDs collapsed into one hash");
             wide.add(high_ids[i]);
         }
-        wide.finish(created,deleted);
+        wide.finish(&created,&deleted);
         if(created.size()!=high_ids.size() || !deleted.empty())
             throw std::runtime_error(
                 "SAP full-width pair creation lost publication");
         wide.remove(high_ids[1]);
         wide.remove(high_ids[3]);
-        wide.finish(created,deleted);
+        wide.finish(&created,&deleted);
         if(!created.empty() || deleted.size()!=2 ||
            wide.find(high_ids[0])==Scene::SapPairManager::invalid ||
            wide.find(high_ids[2])==Scene::SapPairManager::invalid ||
@@ -1014,6 +1014,25 @@ struct SourceSapEndpointFixture {
            wide.find(high_ids[3])!=Scene::SapPairManager::invalid)
             throw std::runtime_error(
                 "SAP full-width pair retirement corrupted a hash chain");
+
+        // GPU reports already own the deltas; registry retirement needs
+        // neither another report stream nor a different state machine.
+        wide.remove(high_ids[0]);
+        wide.add(high_ids[1]);
+        wide.finish();
+        if(wide.active_pairs.size()!=2 ||
+           wide.find(high_ids[0])!=Scene::SapPairManager::invalid ||
+           wide.find(high_ids[1])==Scene::SapPairManager::invalid ||
+           wide.find(high_ids[2])==Scene::SapPairManager::invalid)
+            throw std::runtime_error(
+                "SAP registry-only retirement corrupted membership");
+        wide.remove(high_ids[1]);
+        wide.add(high_ids[0]);
+        wide.finish(&created,&deleted);
+        if(created.size()!=1 || created[0]!=high_ids[0] ||
+           deleted.size()!=1 || deleted[0]!=high_ids[1])
+            throw std::runtime_error(
+                "SAP registry-only retirement retained stale pair states");
     }
     static void check_pair_registry(const Scene& scene) {
         if(scene.sap_pair_registry_dirty_)
