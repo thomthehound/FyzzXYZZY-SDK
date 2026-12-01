@@ -954,7 +954,7 @@ public:
         retained_patch_inputs_.clear();
         packed_retained_candidates_.clear();
         std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
-        bool single_patch_managers=true;
+        bool single_patch_managers=true,has_cpu_gu_managers=false;
         for(const auto& manager:manifolds) {
             if(!manager.patch_count)continue;
             single_patch_managers &= manager.patch_count==1u;
@@ -998,6 +998,7 @@ public:
                    capacity>cpu_gu.size()-pair.cpu_gu_offset)
                     throw std::logic_error(
                         "Source CPU Gu contact inputs are incomplete");
+                has_cpu_gu_managers=true;
                 cpu_gu_rows+=capacity;
                 exclusive_gu_rows+=exclusive;
             }
@@ -1096,19 +1097,19 @@ public:
         }
         assigned_.assign(prep_count,0u);
         bool pending_device_contact_references=false;
-        const auto ref_body=[&](const native::GpuDyContactPrepBody& body,
-                                std::uint32_t ordinal,
-                                BodyId actor) -> std::uint32_t {
-            if(ordinal!=invalid && body.solver_ordinal!=invalid &&
-               ordinal!=body.solver_ordinal)
+        const auto ref_body=[&](float inverse_mass,std::uint32_t source_ordinal,
+                                std::uint32_t ordinal,BodyId actor,
+                                const native::GpuDyContactPrepBody* inline_body) -> std::uint32_t {
+            if(ordinal!=invalid && source_ordinal!=invalid &&
+               ordinal!=source_ordinal)
                 throw std::logic_error(
                     "Source Dy descriptor disagrees with prepared contact body");
-            if(ordinal==invalid)ordinal=body.solver_ordinal;
+            if(ordinal==invalid)ordinal=source_ordinal;
             if(ordinal==native::gpu_dy_unresolved_solver_ordinal) {
                 if(!device_admission || !device_world_motion ||
                    device_admission->deferred_body_remap ||
                    !contact_endpoints_pipeline_ || actor==invalid ||
-                   !std::isfinite(body.inverse_mass) || body.inverse_mass<0.f)
+                   !std::isfinite(inverse_mass) || inverse_mass<0.f)
                     throw std::logic_error(
                         "Device contact source cannot defer its numerical body");
                 // The device patches this tagged reference before PGS.
@@ -1123,7 +1124,7 @@ public:
                 (integration[ordinal].active&1u)!=0u;
             if(active_dynamic) {
                 if(ordinal>=bodies.size() || ordinal>=invalid/4u ||
-                   body.inverse_mass!=(device_world_motion
+                   inverse_mass!=(device_world_motion
                        ?integration[ordinal].source_inverse_mass
                        :bodies[ordinal].inverse_mass) ||
                    (device_world_motion && actor!=invalid &&
@@ -1132,7 +1133,7 @@ public:
                         "Active source Dy contact body has no matching solver row");
                 return (ordinal<<2u)|1u;
             }
-            if(body.inverse_mass>0.f)
+            if(inverse_mass>0.f)
                 throw std::logic_error(
                     "Responding source Dy contact body has no solver ordinal");
             // Fixed and kinematic actors use the staged actor-local pool.
@@ -1146,14 +1147,14 @@ public:
                 ++last_schedule_.resident_immovable_contact_bodies;
                 return (actor<<2u)|3u;
             }
-            if(!compact_contact_prep.empty())
+            if(!inline_body)
                 throw std::logic_error(
                     "Scene Dy contact source omitted its resident actor-local input");
             if(actor!=invalid && actor<inline_body_slots_.size()) {
                 const auto& slot=inline_body_slots_[actor];
                 if(slot.epoch==inline_body_epoch_) {
                     const auto& saved=inline_bodies_[slot.index];
-                    auto expected=body;
+                    auto expected=*inline_body;
                     expected.solver_ordinal=ordinal;
                     if(std::memcmp(&saved,&expected,sizeof(expected))!=0)
                         throw std::logic_error(
@@ -1168,7 +1169,7 @@ public:
                 throw std::overflow_error("Source Dy inline contact body overflow");
             const auto offset=static_begin+inline_bodies_.size()*
                 sizeof(native::GpuDyContactPrepBody);
-            inline_bodies_.push_back(body);
+            inline_bodies_.push_back(*inline_body);
             inline_bodies_.back().solver_ordinal=ordinal;
             if(actor!=invalid) {
                 if(actor>=inline_body_slots_.size())
@@ -1187,15 +1188,10 @@ public:
             auto& target=packed_[manager.prep_index];
             if(!compact_contact_prep.empty()) {
                 const auto& source=compact_contact_prep[manager.prep_index];
-                native::GpuDyContactPrepBody first{},second{};
-                first.inverse_mass=source.inverse_mass0;
-                second.inverse_mass=source.inverse_mass1;
-                first.solver_ordinal=source.solver_ordinal0;
-                second.solver_ordinal=source.solver_ordinal1;
-                target.body0_source=ref_body(
-                    first,row0,source.source_body0);
-                target.body1_source=ref_body(
-                    second,row1,source.source_body1);
+                target.body0_source=ref_body(source.inverse_mass0,
+                    source.solver_ordinal0,row0,source.source_body0,nullptr);
+                target.body1_source=ref_body(source.inverse_mass1,
+                    source.solver_ordinal1,row1,source.source_body1,nullptr);
                 const auto* coeffs=
                     reinterpret_cast<const std::uint8_t*>(&source)+
                     offsetof(native::GpuDyCompactContactPrep,rest_distance);
@@ -1203,10 +1199,10 @@ public:
                 std::memcpy(target.constants.data()+20u,coeffs+36u,20u);
             }else {
                 const auto& source=contact_prep[manager.prep_index];
-                target.body0_source=ref_body(
-                    source.body0,row0,source.source_body0);
-                target.body1_source=ref_body(
-                    source.body1,row1,source.source_body1);
+                target.body0_source=ref_body(source.body0.inverse_mass,
+                    source.body0.solver_ordinal,row0,source.source_body0,&source.body0);
+                target.body1_source=ref_body(source.body1.inverse_mass,
+                    source.body1.solver_ordinal,row1,source.source_body1,&source.body1);
                 const auto* coeffs=
                     reinterpret_cast<const std::uint8_t*>(&source)+
                     offsetof(native::GpuDyContactPrepPair,rest_distance);
@@ -2074,7 +2070,7 @@ public:
         // Pack only host-owned anchors directly into the mapped input.
         // Their backward offsets address the adjacent contact-row arena.
         std::size_t anchor_cursor=0u;
-        for(const auto& manager:manifolds) {
+        if(compact_anchor_count)for(const auto& manager:manifolds) {
             if(!manager.patch_count)continue;
             const auto pair=contact_origin(manager.prep_index);
             const bool pcm=pair.pcm_pair_index!=invalid;
@@ -2095,6 +2091,8 @@ public:
                 else patch.reserved=distance;
             }
         }
+        if(anchor_cursor!=compact_anchor_count)
+            throw std::logic_error("Dy compact anchor packing disagrees with allocation");
         for(std::size_t i=0;i<count;++i)
             if(i!=6u && i!=7u && i!=8u && i!=11u && i!=12u &&
                i!=13u && i!=15u && i!=16u && i!=17u && bytes[i] &&
@@ -2115,6 +2113,7 @@ public:
         }
         // Source order is independent of the physical normal row base.
         std::size_t local_normal_cursor=0u,physical_normal_row=0u;
+        if(has_cpu_gu_managers || !local_normal_managers_.empty())
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(!manager.patch_count)continue;
