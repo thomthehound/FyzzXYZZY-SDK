@@ -11079,11 +11079,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // GPU PCM selected changed anchors using the same Gu point ordinals;
     // reconstruct their local coordinates only after Dy's source task
     // completed and its compact patch report has been fetched.
-    const auto local_point=[this](const Actor& actor,Vec3 world) {
-        const auto q=mass_orientation(actor);
-        const auto p=mass_position(actor);
-        return rotate(Quat{-q.x,-q.y,-q.z,q.w},
-            {world.x-p.x,world.y-p.y,world.z-p.z});
+    const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
+        return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});
     };
     for(const auto manager_index:indexed_managers_) {
         const auto& m=manifolds_[manager_index];
@@ -11133,21 +11130,32 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             patch.contact_count=
                 static_cast<std::uint16_t>(returned.contact_count);
             const auto count=returned.anchor_count;
-            if(patch.anchor_count==0u ||
-               (returned.reserved&0x200u)!=0u) {
+            if(!patch.disable_friction && count>2u)
+                throw std::logic_error(
+                    "Source GPU PCM returned more than two friction anchors");
+            const std::uint32_t report=returned.reserved;
+            const bool update_normal=patch.anchor_count==0u ||
+                (report&0x200u)!=0u;
+            const bool update_anchors=!patch.disable_friction &&
+                ((count>0u && (report&0x38u)!=0u) ||
+                 (count>1u && (report&0x1c0u)!=0u));
+            Quat q0{},q1{};
+            if(update_normal || update_anchors) {
+                q0=mass_orientation(a);
+                q1=mass_orientation(b);
+            }
+            if(update_normal) {
                 const Vec3 normal=m.points.front().normal;
-                const auto local_normal=[&](const Actor& actor) {
-                    const Quat q=mass_orientation(actor);
-                    return rotate(Quat{-q.x,-q.y,-q.z,q.w},normal);
-                };
                 patch.normal=normal;
-                patch.body0_normal=local_normal(a);
-                patch.body1_normal=local_normal(b);
+                patch.body0_normal=rotate_inverse(q0,normal);
+                patch.body1_normal=rotate_inverse(q1,normal);
             }
             if(patch.disable_friction)continue;
-            if(count>2u)throw std::logic_error(
-                "Source GPU PCM returned more than two friction anchors");
-            const std::uint32_t report=returned.reserved;
+            Vec3 p0{},p1{};
+            if(update_anchors) {
+                p0=mass_position(a);
+                p1=mass_position(b);
+            }
             for(std::uint32_t k=0u;k<count;++k) {
                 const std::uint32_t source=(report>>(3u+3u*k))&7u;
                 if(!source)continue;
@@ -11155,8 +11163,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                 if(j>=m.count)throw std::logic_error(
                     "Source GPU friction selected an invalid Gu witness");
                 patch.contact_ids[k]=static_cast<std::uint16_t>(j);
-                patch.body0_anchors[k]=local_point(a,m.points[j].position);
-                patch.body1_anchors[k]=local_point(b,m.points[j].position);
+                patch.body0_anchors[k]=local_point(q0,p0,m.points[j].position);
+                patch.body1_anchors[k]=local_point(q1,p1,m.points[j].position);
             }
             if(count==0u) {
                 patch.body0_anchors[0]={};
@@ -12886,20 +12894,33 @@ void Scene::integrate_solver_task(
                 actor.solver_row_generation==solver_preparation_generation_ &&
                 prepared_solver_row(id).prepared_generation==
                     solver_preparation_generation_;
-            if(gpu_dy_pose_ready_ && !solved_contact) {
-                if(free_index>=task.gpu_free_end ||
-                   gpu_dy_free_ids_[free_index]!=id)
+            std::size_t pose_index=invalid_instance;
+            if(gpu_dy_pose_ready_) {
+                if(solved_contact) {
+                    pose_index=gpu_dy_body_index(id);
+                }else {
+                    if(free_index>=task.gpu_free_end ||
+                       gpu_dy_free_ids_[free_index]!=id)
+                        throw std::logic_error(
+                            "Source GPU free-body publication order invalid");
+                    pose_index=gpu_dy_free_ordinals_[free_index++];
+                }
+                if(pose_index>=gpu_dy_integrated_poses_.size() ||
+                   gpu_dy_integrated_poses_[pose_index].valid!=1u ||
+                   pose_index>=gpu_dy_sleep_states_.size() ||
+                   pose_index>=gpu_dy_integration_inputs_.size())
                     throw std::logic_error(
-                        "Source GPU free-body velocity publication order invalid");
-                const auto ordinal=gpu_dy_free_ordinals_[free_index];
-                if(ordinal<gpu_dy_bodies_.size()) {
-                    const auto& result=gpu_dy_bodies_[ordinal];
+                        "Source GPU Dy integrateCore result missing");
+            }
+            if(gpu_dy_pose_ready_ && !solved_contact) {
+                if(pose_index<gpu_dy_bodies_.size()) {
+                    const auto& result=gpu_dy_bodies_[pose_index];
                     actor.velocity={result.linear_delta[0],
                         result.linear_delta[1],result.linear_delta[2]};
                     actor.angular_velocity={result.angular_state[0],
                         result.angular_state[1],result.angular_state[2]};
                 }else {
-                    const auto& result=gpu_dy_integration_inputs_[ordinal];
+                    const auto& result=gpu_dy_integration_inputs_[pose_index];
                     actor.velocity={result.linear_velocity[0],
                         result.linear_velocity[1],result.linear_velocity[2]};
                     actor.angular_velocity={result.angular_velocity[0],
@@ -12938,15 +12959,6 @@ void Scene::integrate_solver_task(
             Vec3 p{};
             Quat q{};
             if(gpu_dy_pose_ready_) {
-                if(!solved_contact && (free_index>=task.gpu_free_end ||
-                   gpu_dy_free_ids_[free_index]!=id))
-                    throw std::logic_error("Source GPU free-body order mismatch");
-                const auto pose_index=solved_contact?gpu_dy_body_index(id):
-                    gpu_dy_free_ordinals_[free_index++];
-                if(pose_index>=gpu_dy_integrated_poses_.size() ||
-                   gpu_dy_integrated_poses_[pose_index].valid!=1u)
-                    throw std::logic_error(
-                        "Source GPU Dy integrateCore pose missing");
                 const auto& result=gpu_dy_integrated_poses_[pose_index];
                 p={result.position[0],result.position[1],result.position[2]};
                 q={result.orientation[0],result.orientation[1],
@@ -12975,13 +12987,7 @@ void Scene::integrate_solver_task(
             actor.position = p;
             actor.orientation = q;
             if(gpu_dy_pose_ready_) {
-                const auto result_index=solved_contact
-                    ? gpu_dy_body_index(id)
-                    : gpu_dy_free_ordinals_[free_index-1u];
-                if(result_index>=gpu_dy_sleep_states_.size())
-                    throw std::logic_error(
-                        "Native GPU sleep state ordinal is invalid");
-                const auto& result=gpu_dy_sleep_states_[result_index];
+                const auto& result=gpu_dy_sleep_states_[pose_index];
                 const Vec3 linear{result.linear_acc[0],
                     result.linear_acc[1],result.linear_acc[2]};
                 const Vec3 angular{result.angular_acc[0],
