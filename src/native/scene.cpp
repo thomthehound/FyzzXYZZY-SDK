@@ -1334,7 +1334,8 @@ void Scene::update_shape_bounds(Shape& actor) {
         actor.encoded_bounds=encoded;
         actor.cached_bounds_current=true;
 }
-void Scene::publish_integrated_shape_bounds(BodyId,Actor& actor) {
+void Scene::publish_integrated_shape_bounds(BodyId,Actor& actor,
+                                             bool device_pose) {
     for(ShapeId id=actor.first_shape;id!=invalid_shape;id=shapes_[id].next) {
         auto& shape=shapes_[id];
         refresh_shape_pose(shape);
@@ -1343,13 +1344,16 @@ void Scene::publish_integrated_shape_bounds(BodyId,Actor& actor) {
         if(shape.simulation_shape_enabled)
             gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
         if(shape.simulation_shape_enabled && gpu_broadphase_snapshot_current_) {
-            auto it=std::lower_bound(gpu_broadphase_boxes_.begin(),gpu_broadphase_boxes_.end(),id,
-                [](const GpuBroadphaseBox& box,ShapeId key){return box.id<key;});
-            if(it==gpu_broadphase_boxes_.end() || it->id!=id)
+            const auto slot=shape.gpu_broadphase_slot;
+            if(slot>=gpu_broadphase_boxes_.size() ||
+               gpu_broadphase_boxes_[slot].id!=id)
                 throw std::logic_error("Integrated shape missing from GPU SAP input");
-            it->position=shape.position;
-            it->orientation=shape.orientation;
+            auto& box=gpu_broadphase_boxes_[slot];
+            box.position=shape.position;
+            box.orientation=shape.orientation;
         }
+        if(device_pose && shape.simulation_shape_enabled)
+            gpu_broadphase_->authorize_device_integrated_pose(id);
         shape.cached_bounds_current=true;
     }
 }
@@ -2135,6 +2139,31 @@ void Scene::after_integration_cached_bounds() {
             publish_integrated_shape_bounds(id,actor);
         }
     }
+    if(gpu_dy_pose_ready_) {
+        const auto publish=[&](BodyId id,std::size_t index) {
+            auto& actor=actors_[id];
+            const auto& result=gpu_dy_integrated_poses_[index];
+            const bool device_pose=gpu_dy_integration_inputs_[index].source_shape_count &&
+                actor.position.x==result.position[0] &&
+                actor.position.y==result.position[1] &&
+                actor.position.z==result.position[2] &&
+                actor.orientation.x==result.orientation[0] &&
+                actor.orientation.y==result.orientation[1] &&
+                actor.orientation.z==result.orientation[2] &&
+                actor.orientation.w==result.orientation[3];
+            if(!actor.sleeping)
+                publish_integrated_shape_bounds(id,actor,device_pose);
+            else if(device_pose)
+                for(ShapeId shape=actor.first_simulation_shape;shape!=invalid_shape;
+                    shape=shapes_[shape].next_simulation_shape)
+                    gpu_broadphase_->authorize_device_integrated_pose(shape);
+        };
+        for(const auto id:solver_active_ids_)
+            publish(id,gpu_dy_body_index(id));
+        for(std::size_t i=0;i<gpu_dy_free_ids_.size();++i)
+            publish(gpu_dy_free_ids_[i],gpu_dy_free_ordinals_[i]);
+        return;
+    }
     for(const auto& task:solver_tasks_)
         for(std::size_t batch=task.first_batch;batch<task.batch_end;++batch) {
             const auto island=active_accurate_island_batches_[batch];
@@ -2142,9 +2171,8 @@ void Scene::after_integration_cached_bounds() {
                 index<accurate_island_offsets_[island+1];++index) {
                 const BodyId id=accurate_island_nodes_[index];
                 Actor& body=actors_[id];
-                if(!body.sleeping) {
+                if(!body.sleeping)
                     publish_integrated_shape_bounds(id,body);
-                }
             }
         }
 }
@@ -2348,7 +2376,7 @@ void Scene::update_gpu_pairs(
         gpu_broadphase_boxes_.clear();
         gpu_broadphase_boxes_.reserve(live_shape_ids_.size());
         for(BodyId id:live_shape_ids_) {
-            const Shape& actor=shapes_[id];
+            Shape& actor=shapes_[id];
             if(!actor.simulation_shape_enabled)continue;
             // Infinite planes are Sc contact managers, not finite SAP.
             if(actor.geometry==Geometry::Plane)continue;
@@ -2368,6 +2396,10 @@ void Scene::update_gpu_pairs(
                 convex_margin_extent=0.5f*std::min({
                     upper.x-lower.x,upper.y-lower.y,upper.z-lower.z});
             }
+            if(gpu_broadphase_boxes_.size()>=invalid_shape)
+                throw std::overflow_error("GPU SAP input exceeds shape slot range");
+            actor.gpu_broadphase_slot=
+                static_cast<std::uint32_t>(gpu_broadphase_boxes_.size());
             gpu_broadphase_boxes_.push_back({
                 id,actor.position,extents,basis,
                 actor.contact_offset,motion,actor.local_pose,actor.next_simulation_shape,
@@ -11019,16 +11051,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         if(static_cast<std::size_t>(integrated)!=
             solver_active_ids_.size()+gpu_dy_free_ids_.size())
             reject_integration();
-        const auto verify_integration=[&](BodyId id,std::size_t ordinal) {
-            if(ordinal>=gpu_dy_integration_inputs_.size() ||
-               gpu_dy_integration_inputs_[ordinal].source_actor!=id ||
-               gpu_dy_integrated_poses_[ordinal].valid!=1u)
-                reject_integration();
-        };
-        for(const BodyId id:solver_active_ids_)
-            verify_integration(id,gpu_dy_body_index(id));
-        for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i)
-            verify_integration(gpu_dy_free_ids_[i],gpu_dy_free_ordinals_[i]);
+
     }
     if(device_admission) {
         const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
@@ -11870,11 +11893,7 @@ void Scene::publish_solver_bodies(std::size_t first,std::size_t last) {
         auto& actor = actors_[id];
         if (!actor.alive || actor.motion != Motion::Dynamic) continue;
         Vec3 linear{},angular{};
-        if(gpu_dy_pose_ready_) {
-            const auto& result=gpu_dy_bodies_[gpu_dy_body_index(id)];
-            linear=result.final_linear_velocity();
-            angular=result.final_angular_velocity();
-        }else {
+        {
             const auto& row = prepared_solver_row(id);
             const Vec3& d = row.solver.linear_velocity_delta;
             linear={row.data.linear_velocity.x+d.x,
@@ -12870,6 +12889,7 @@ void Scene::integrate_solver_task(
     // has pre-recorded every active rigid actor before parallel entry.
     const auto& task=solver_tasks_[task_index];
     auto free_index=task_index?solver_tasks_[task_index-1].gpu_free_end:0u;
+    auto solved_index=task_index?solver_tasks_[task_index-1].solver_body_end:0u;
         for(std::size_t batch=task.first_batch;
             batch<task.batch_end;++batch) {
         const auto island=active_accurate_island_batches_[batch];
@@ -12891,6 +12911,9 @@ void Scene::integrate_solver_task(
             std::size_t pose_index=invalid_instance;
             if(gpu_dy_pose_ready_) {
                 if(solved_contact) {
+                    if(solved_index>=task.solver_body_end ||
+                       solver_active_ids_[solved_index++]!=id)
+                        throw std::logic_error("GPU Dy solver-body publication order invalid");
                     pose_index=gpu_dy_body_index(id);
                 }else {
                     if(free_index>=task.gpu_free_end ||
@@ -12902,11 +12925,13 @@ void Scene::integrate_solver_task(
                 if(pose_index>=gpu_dy_integrated_poses_.size() ||
                    gpu_dy_integrated_poses_[pose_index].valid!=1u ||
                    pose_index>=gpu_dy_sleep_states_.size() ||
-                   pose_index>=gpu_dy_integration_inputs_.size())
+                   pose_index>=gpu_dy_integration_inputs_.size() ||
+                   gpu_dy_integration_inputs_[pose_index].source_actor!=id)
                     throw std::logic_error(
                         "Source GPU Dy integrateCore result missing");
             }
-            if(gpu_dy_pose_ready_ && !solved_contact) {
+            if(gpu_dy_pose_ready_) {
+                step_checkpoint_.save_motion(*this,id);
                 if(pose_index<gpu_dy_bodies_.size()) {
                     const auto& result=gpu_dy_bodies_[pose_index];
                     actor.velocity={result.linear_delta[0],
@@ -12920,6 +12945,8 @@ void Scene::integrate_solver_task(
                     actor.angular_velocity={result.angular_velocity[0],
                         result.angular_velocity[1],result.angular_velocity[2]};
                 }
+                if(!finite(actor.velocity) || !finite(actor.angular_velocity))
+                    throw std::overflow_error("Native solver publication is not finite");
             }
             lock_linear_axes(actor.velocity,actor.dynamics.lock_flags);
             Vec3 motion_linear = actor.velocity;
@@ -12976,7 +13003,7 @@ void Scene::integrate_solver_task(
             }
             if(!finite(p) || !finite(q))
                 throw std::overflow_error("Source GPU Dy integrateCore pose overflow");
-            step_checkpoint_.save_motion(*this,id);
+            if(!gpu_dy_pose_ready_)step_checkpoint_.save_motion(*this,id);
             remember_pre_integration_pose(id);
             actor.position = p;
             actor.orientation = q;
@@ -13067,6 +13094,9 @@ void Scene::integrate_solver_task(
             }
         }
         }
+    if(gpu_dy_pose_ready_ &&
+       (solved_index!=task.solver_body_end || free_index!=task.gpu_free_end))
+        throw std::logic_error("GPU Dy integration omitted task body results");
 }
 void Scene::complete_solver_end_task(
     std::size_t task_index,float seconds,std::vector<BodyId>& ready_nodes) {
@@ -13083,7 +13113,8 @@ void Scene::complete_solver_end_task(
     const std::size_t first_body=task_index
         ? solver_tasks_[task_index-1].solver_body_end:0;
     write_back_contacts(first_manager,task.manager_end);
-    publish_solver_bodies(first_body,task.solver_body_end);
+    if(!gpu_dy_pose_ready_)
+        publish_solver_bodies(first_body,task.solver_body_end);
     integrate_solver_task(task_index,seconds,ready_nodes);
 }
 void Scene::step(float seconds) {
@@ -13326,30 +13357,6 @@ void Scene::step(float seconds) {
     // after the original Sc afterIntegration shape-cache publication.
     // Its bounds updates participate in the same motion undo journal.
     after_integration_cached_bounds();
-    if(gpu_dy_pose_ready_) {
-        // Only reconciled poses can authorize the next SAP to use Dy's
-        // cached device bounds. A restored pose stays dirty on the host.
-        const auto authorize=[&](BodyId id,std::size_t index) {
-            if(!gpu_dy_integration_inputs_[index].source_shape_count)return;
-            const auto& actor=actors_[id];
-            const auto& result=gpu_dy_integrated_poses_[index];
-            if(actor.position.x!=result.position[0] ||
-               actor.position.y!=result.position[1] ||
-               actor.position.z!=result.position[2] ||
-               actor.orientation.x!=result.orientation[0] ||
-               actor.orientation.y!=result.orientation[1] ||
-               actor.orientation.z!=result.orientation[2] ||
-               actor.orientation.w!=result.orientation[3])
-                return;
-            for(ShapeId shape=actor.first_simulation_shape;shape!=invalid_shape;
-                shape=shapes_[shape].next_simulation_shape)
-                gpu_broadphase_->authorize_device_integrated_pose(shape);
-        };
-        for(const auto id:solver_active_ids_)
-            authorize(id,gpu_dy_body_index(id));
-        for(std::size_t i=0;i<gpu_dy_free_ids_.size();++i)
-            authorize(gpu_dy_free_ids_[i],gpu_dy_free_ordinals_[i]);
-    }
     join.finish_after_integration();
     // Threshold checks consume current Dy forces after the
     // integration/cache phase, independently from task-local solve.

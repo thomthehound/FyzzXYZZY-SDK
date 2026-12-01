@@ -1377,6 +1377,7 @@ private:
         float contact_offset=0.02f,rest_offset=0.0f;
         ShapeId next=invalid_shape,previous=invalid_shape;
         ShapeId next_simulation_shape=invalid_shape;
+        std::uint32_t gpu_broadphase_slot=invalid_shape;
         bool device_cache_supported=true;
         std::optional<AggregateId> aggregate;
         std::array<std::uint32_t,6> encoded_bounds{};
@@ -1518,7 +1519,8 @@ private:
                                     bool defer_device_points=false,
                                     float step_seconds=0.0f);
     void update_shape_bounds(Shape& shape);
-    void publish_integrated_shape_bounds(BodyId id,Actor& actor);
+    void publish_integrated_shape_bounds(BodyId id,Actor& actor,
+                                         bool device_pose=false);
     void update_bounds();
     void after_integration_cached_bounds();
     void remember_pre_integration_pose(BodyId id) noexcept;
