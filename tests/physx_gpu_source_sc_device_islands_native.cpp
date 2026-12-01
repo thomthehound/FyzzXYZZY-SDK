@@ -625,7 +625,7 @@ void verify(Context& context,const char* filename) {
             const auto prefix=load<std::uint32_t>(
                 result.second,result.first.response_prefixes+i*4u);
             const auto contacts=count(source);
-            const bool local=contacts==1u;
+            const bool local=(source&1u)==0u || contacts==1u;
             const auto expected_extent=0x80000000u|contacts|
                 (local?0x40000000u:0u);
             if(source>=nodes || extent!=expected_extent || prefix!=expected_prefix)

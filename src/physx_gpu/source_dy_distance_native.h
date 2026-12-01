@@ -977,7 +977,7 @@ public:
         retained_patch_inputs_.clear();
         packed_retained_candidates_.clear();
         std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
-        bool single_patch_managers=true,has_cpu_gu_managers=false;
+        bool single_patch_managers=true,single_point_managers=true,has_cpu_gu_managers=false;
         for(const auto& manager:manifolds) {
             if(!manager.patch_count)continue;
             single_patch_managers &= manager.patch_count==1u;
@@ -997,6 +997,7 @@ public:
             const auto capacity=pcm
                 ?patches[manager.patch_offset].contact_count
                 :manager.contact_count;
+            single_point_managers &= capacity<=1u;
             const auto manager_index=std::size_t(&manager-manifolds.data());
             const bool exclusive=device_admission && capacity!=0u &&
                 (pcm || capacity==1u) && manager.patch_count==1u &&
@@ -3015,9 +3016,11 @@ public:
                     ++last_schedule_.packed_joint_dispatches;
                 else {
                     ++last_schedule_.packed_contact_dispatches;
-                    if(stage==NativeGpuDyStage::PackedLocalContact)
+                    if(stage==NativeGpuDyStage::PackedLocalContact ||
+                       stage==NativeGpuDyStage::PackedLocalPoint)
                         ++last_schedule_.packed_local_contact_dispatches;
-                    if(stage==NativeGpuDyStage::PackedHostContact)
+                    if(stage==NativeGpuDyStage::PackedHostContact ||
+                       stage==NativeGpuDyStage::PackedHostPoint)
                         ++last_schedule_.packed_host_contact_dispatches;
                 }
             };
@@ -3026,11 +3029,14 @@ public:
             else params[10]&=~0x40000000u;
             if(contacts) {
                 auto stage=NativeGpuDyStage::PackedContact;
-                if(single_patch_managers && !joints) {
-                    if(indirect && device_packed_only && local_body_preparation)
-                        stage=NativeGpuDyStage::PackedLocalContact;
-                    else if(!indirect && packed_only)
-                        stage=NativeGpuDyStage::PackedHostContact;
+                if(single_patch_managers) {
+                    stage=NativeGpuDyStage::PackedSinglePatch;
+                    if(!joints && indirect && device_packed_only && local_body_preparation)
+                        stage=single_point_managers?NativeGpuDyStage::PackedLocalPoint:
+                            NativeGpuDyStage::PackedLocalContact;
+                    else if(!joints && !indirect && packed_only)
+                        stage=single_point_managers?NativeGpuDyStage::PackedHostPoint:
+                            NativeGpuDyStage::PackedHostContact;
                 }
                 emit(stage);
             }
@@ -4631,6 +4637,9 @@ private:
         return stage==NativeGpuDyStage::PackedContact ||
                stage==NativeGpuDyStage::PackedLocalContact ||
                stage==NativeGpuDyStage::PackedHostContact ||
+               stage==NativeGpuDyStage::PackedLocalPoint ||
+               stage==NativeGpuDyStage::PackedHostPoint ||
+               stage==NativeGpuDyStage::PackedSinglePatch ||
                stage==NativeGpuDyStage::PackedJoint ||
                stage==NativeGpuDyStage::Auxiliary;
     }
@@ -4644,12 +4653,14 @@ private:
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> names{
             "dy.fused","dy.packed.contact","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule",
             "dy.packed.joint","dy.independent","dy.prepare","dy.wide.initial",
-            "dy.packed.contact.local","dy.packed.contact.host"};
+            "dy.packed.contact.local","dy.packed.contact.host",
+            "dy.packed.point.local","dy.packed.point.host","dy.packed.single_patch"};
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> convex_names{
             "dy.convex.fused","dy.convex.packed.contact","dy.convex.wide","dy.convex.auxiliary",
             "dy.convex.color","dy.convex.tile_schedule","dy.convex.packed.joint",
             "dy.convex.independent","dy.convex.prepare","dy.convex.wide.initial",
-            "dy.convex.packed.contact.local","dy.convex.packed.contact.host"};
+            "dy.convex.packed.contact.local","dy.convex.packed.contact.host",
+            "dy.convex.packed.point.local","dy.convex.packed.point.host","dy.convex.packed.single_patch"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
         desc.storage_buffer_binding_count=11u;

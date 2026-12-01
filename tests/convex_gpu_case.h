@@ -467,7 +467,8 @@ inline void verify_convex_plane_gpu_solver(
                 "Cooked hull contact managers lost tetrahedron, wedge, polygon or compound witnesses");
             check(producer->dy_cpu_gu_geometry_bytes()==0u &&
                   producer->dy_pcm_device_contact_rows()==17u &&
-                  producer->dy_launch_stats().normal_numerical_bytes==17u*44u,
+                  producer->dy_launch_stats().normal_numerical_bytes+
+                    producer->dy_launch_stats().local_normal_rows*44u==17u*44u,
                 "Convex plane bypassed device PCM and Dy contact geometry");
             constexpr auto header_bytes=5u*2u*sizeof(std::uint32_t);
             constexpr auto deferred_bytes=

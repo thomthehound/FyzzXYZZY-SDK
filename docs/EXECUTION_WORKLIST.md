@@ -334,6 +334,10 @@ These are implementation milestones, not hardware-performance acceptance.
   the compact row coefficients and independent impulse vectors. Device
   contact prefixes omit lane-owned rows; source force windows remain intact.
 
+- [x] Select one-point packed programs from contact source bounds and
+  single-patch programs for mixed task sets. Cooperative independent
+  execution retains one normal and at most two private tangent rows.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -179,7 +179,10 @@ struct SourceDyNormalCoefficients {
 // A single PCM patch shares one normal; impulses remain separately indexed.
 struct SourceDyPreparedNormal {
     float3 normal;
-    SourceDyNormalCoefficients first,second,third,fourth;
+    SourceDyNormalCoefficients first;
+#if FYZZXYZZY_DY_MULTIPOINT_NORMAL
+    SourceDyNormalCoefficients second,third,fourth;
+#endif
     float4 impulses;
     uint count;
 };
@@ -189,6 +192,7 @@ void sourceDyRetainNormalRow(inout SourceDyPreparedNormal prepared,uint index,
     coefficients.ja=row.ja;
     coefficients.jb=row.jb;
     coefficients.coefficients=row.coefficients;
+#if FYZZXYZZY_DY_MULTIPOINT_NORMAL
     if(index==0u) {
         prepared.normal=row.normal;
         prepared.first=coefficients;
@@ -196,20 +200,33 @@ void sourceDyRetainNormalRow(inout SourceDyPreparedNormal prepared,uint index,
     else if(index==2u)prepared.third=coefficients;
     else prepared.fourth=coefficients;
     sourceDySetCachedImpulse(prepared.impulses,index,row.impulse);
+#else
+    prepared.normal=row.normal;
+    prepared.first=coefficients;
+    prepared.impulses.x=row.impulse;
+#endif
     prepared.count=max(prepared.count,index+1u);
 }
 SourceDyNormalRow sourceDyReadRetainedNormal(SourceDyPreparedNormal prepared,uint index) {
     SourceDyNormalCoefficients coefficients;
+#if FYZZXYZZY_DY_MULTIPOINT_NORMAL
     if(index==0u)coefficients=prepared.first;
     else if(index==1u)coefficients=prepared.second;
     else if(index==2u)coefficients=prepared.third;
     else coefficients=prepared.fourth;
+#else
+    coefficients=prepared.first;
+#endif
     SourceDyNormalRow row;
     row.normal=prepared.normal;
     row.ja=coefficients.ja;
     row.jb=coefficients.jb;
     row.coefficients=coefficients.coefficients;
+#if FYZZXYZZY_DY_MULTIPOINT_NORMAL
     row.impulse=sourceDyCachedImpulse(prepared.impulses,index);
+#else
+    row.impulse=prepared.impulses.x;
+#endif
     return row;
 }
 
@@ -221,7 +238,10 @@ struct SourceDyFrictionCoefficients {
 };
 struct SourceDyPreparedFriction {
     float3 tangent0,tangent1;
-    SourceDyFrictionCoefficients first,second,third,fourth;
+    SourceDyFrictionCoefficients first,second;
+#if FYZZXYZZY_DY_TWO_ANCHOR_LOCAL
+    SourceDyFrictionCoefficients third,fourth;
+#endif
     bool local;
 };
 SourceDyFrictionCoefficients sourceDyFrictionCoefficients(SourceDyFrictionRow row) {
@@ -231,10 +251,15 @@ SourceDyFrictionCoefficients sourceDyFrictionCoefficients(SourceDyFrictionRow ro
 }
 SourceDyFrictionRow sourceDyReadRetainedFriction(SourceDyPreparedFriction prepared,uint index) {
     SourceDyFrictionCoefficients coefficients;
+#if FYZZXYZZY_DY_TWO_ANCHOR_LOCAL
     if(index==0u)coefficients=prepared.first;
     else if(index==1u)coefficients=prepared.second;
     else if(index==2u)coefficients=prepared.third;
     else coefficients=prepared.fourth;
+#else
+    if(index==0u)coefficients=prepared.first;
+    else coefficients=prepared.second;
+#endif
     SourceDyFrictionRow row;
     row.tangent=(index&1u)==0u?prepared.tangent0:prepared.tangent1;
     row.ja=coefficients.ja;row.jb=coefficients.jb;
@@ -272,7 +297,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
     float3 va=state.va,vb=state.vb;
     float3 aa=state.aa,ab=state.ab;
     uint contactCursor=0u;
-#if FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11
+#if FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11 || FYZZXYZZY_DY_STAGE == 12 || FYZZXYZZY_DY_STAGE == 13 || FYZZXYZZY_DY_STAGE == 14
     [unroll]
 #endif
     for(uint patchOrdinal=0u;patchOrdinal<(dySinglePatchContact?1u:manager.y);
@@ -297,7 +322,8 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         }
         if(patch.z!=0u && frictionBase==sourceDyLocalFrictionRow &&
            (!preparedFriction.local ||
-            (!dySinglePatchContact && manager.y!=1u) || localCount!=patch.z*2u)) {
+            (!dySinglePatchContact && manager.y!=1u) || localCount!=patch.z*2u ||
+            (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u))) {
             sourceDyTaskErrorOr(errorAddress,128u);
             return false;
         }
@@ -307,7 +333,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             if((!dySinglePatchContact && manager.y!=1u && (pointIndex<manager.z ||
                 pointIndex-manager.z>=manager.w)) ||
                (!retainNormal && span.normalBegin==sourceDyLocalNormalRow) ||
-               (retainNormal && i>=retainedNormal.count)) {
+               (retainNormal && (i>=retainedNormal.count || i>=dyPrivateNormalCapacity))) {
                 sourceDyTaskErrorOr(errorAddress,256u);
                 return false;
             }
@@ -339,7 +365,13 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
             const uint outputIndex=finalPass?sourceBegin+(pointIndex-manager.z):pointIndex;
-            if(retainNormal)sourceDySetCachedImpulse(retainedNormal.impulses,i,nextForce);
+            if(retainNormal) {
+#if FYZZXYZZY_DY_MULTIPOINT_NORMAL
+                sourceDySetCachedImpulse(retainedNormal.impulses,i,nextForce);
+#else
+                retainedNormal.impulses.x=nextForce;
+#endif
+            }
             if(finalPass || !retainNormal)
                 storeContactScalar(co+sourceDyNormalImpulseOffset,nextForce,
                                    outputIndex,finalPass);
@@ -1029,7 +1061,8 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
     uint frictionBase;
     if(patch.y==0u || !sourceDyContactOrderValid(orderOffset,patch.y) ||
        !sourceDyFrictionStorage(patch,frictionBase) ||
-       (frictionBase==sourceDyLocalFrictionRow && !exclusive)) {
+       (frictionBase==sourceDyLocalFrictionRow &&
+        (!exclusive || (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u)))) {
         sourceDyTaskErrorOr(errorAddress,16384u);
         return;
     }
@@ -1106,10 +1139,13 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
             if(anchor==0u) {
                 prepared.first=sourceDyFrictionCoefficients(first);
                 prepared.second=sourceDyFrictionCoefficients(second);
-            }else {
+            }
+#if FYZZXYZZY_DY_TWO_ANCHOR_LOCAL
+            else {
                 prepared.third=sourceDyFrictionCoefficients(first);
                 prepared.fourth=sourceDyFrictionCoefficients(second);
             }
+#endif
             prepared.local=true;
         }
     }

@@ -3473,7 +3473,7 @@ void verify_device_sc_dy_task_admission(
     std::array<native::GpuDyContactPatch,2> mixed_patches{{
         {0u,contact_capacity,0u,0x80000000u,0.f,0.f,
          0u,0u},
-        {0u,contact_capacity,1u,0x80000000u,0.5f,0.5f,
+        {4u,contact_capacity,1u,0x80000000u,0.5f,0.5f,
          0u,0u}
     }};
     std::array<native::GpuDyContactPrepPair,2> mixed_prep{{
@@ -3494,6 +3494,9 @@ void verify_device_sc_dy_task_admission(
     mixed_inputs[1].actor_position[0]=8.f;
     std::array<native::GpuDyIntegratedPose,2> mixed_poses{};
     std::array<native::GpuDySleepState,2> mixed_sleep{};
+    std::array<native::GpuDyFrictionAnchorInput,4> mixed_anchors{};
+    std::array<native::GpuDyFrictionAnchorImpulse,4> mixed_impulses{};
+    std::copy(cached_anchors.begin(),cached_anchors.end(),mixed_anchors.begin()+2u);
     std::vector<float> mixed_forces(2u*contact_capacity,-17.f);
     const std::array<physx_gpu::SourceScDeviceIslandEdge,2> mixed_edges{{
         {edge,0u,0xffffffffu,0u,0u},
@@ -3508,8 +3511,8 @@ void verify_device_sc_dy_task_admission(
         physx_gpu::SourceScDeviceIslandSources{2u,0u,0u});
     producer->enqueue_gpu_dy_distance(
         mixed_bodies,{},mixed_desc,{},mixed_ordinals,mixed_tasks,
-        mixed_forces,{},{},cached_anchors,mixed_patches,mixed_managers,{},
-        mixed_prep,mixed_inputs,mixed_poses,true,cached_impulses,
+        mixed_forces,{},{},mixed_anchors,mixed_patches,mixed_managers,{},
+        mixed_prep,mixed_inputs,mixed_poses,true,mixed_impulses,
         true,true,true,mixed_sleep);
     producer->finish_gpu_dy_distance();
     const auto mixed_schedule=producer->dy_launch_stats();
