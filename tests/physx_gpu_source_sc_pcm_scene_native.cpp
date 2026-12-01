@@ -4382,8 +4382,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         "Deferred PCM witness join fetched full numerical geometry");
     producer->finish_deferred_gpu_pcm_points();
     require(producer->pcm_deferred_point_bytes()==
-                sizeof(physx_gpu::SourcePcmGpuContactStreamNative)-
-                    2u*sizeof(std::uint32_t) &&
+                sizeof(deferred[0].normal)+
+                    deferred[0].count()*sizeof(native::GpuPcmBoxWorldPoint) &&
             deferred[0].count()>0u &&
             std::isfinite(deferred[0].points[0].separation) &&
             std::fabs(deferred[0].points[0].position.x)>0.01f &&
@@ -4448,7 +4448,6 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     std::array<native::GpuPcmBoxResult,2> selective{};
     producer->enqueue_gpu_pcm_box_contacts(selective_requests,selective,0u,true);
     producer->finish_gpu_pcm_box_contacts();
-    constexpr auto full_bytes=sizeof(native::GpuPcmBoxResult);
     constexpr auto header_bytes=2u*sizeof(std::uint32_t);
     require(selective[0].edge==edge && selective[1].edge==near_edge &&
             selective[0].status()==0u && selective[1].status()==0u &&
@@ -4467,7 +4466,9 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     const auto early_normal=selective[0].normal;
     producer->finish_deferred_gpu_pcm_points();
     require(producer->pcm_deferred_point_bytes()==
-                2u*full_bytes-2u*header_bytes-sizeof(early_normal) &&
+                sizeof(early_normal)+
+                    (selective[0].count()+selective[1].count())*
+                        sizeof(native::GpuPcmBoxWorldPoint) &&
             selective[0].normal.x==early_normal.x &&
             selective[0].normal.y==early_normal.y &&
             selective[0].normal.z==early_normal.z &&
@@ -7489,7 +7490,8 @@ void verify_pcm_friction_normal_revalidation(
         "PCM normal validation did not retain one device-validated patch");
     require(producer->pcm_header_join_bytes()==2u*sizeof(std::uint32_t) &&
             producer->pcm_deferred_point_bytes()==
-                sizeof(native::GpuPcmBoxResult)-2u*sizeof(std::uint32_t),
+                sizeof(Vec3)+gpu.contacts().front().count*
+                    sizeof(native::GpuPcmBoxWorldPoint),
         "Unique cached PCM patch still fetched an early contact normal");
     require(cpu.contacts().size()==1u &&
             normal.x*cpu.contacts().front().points.front().normal.x+
@@ -9152,11 +9154,14 @@ void verify_scene_normal_only_multi_patch(
     gpu.step(seconds);
     report_pcm_friction_progress("multipatch-end",friction_step++);
     constexpr auto metadata=2u*sizeof(std::uint32_t);
-    constexpr auto full=sizeof(native::GpuPcmBoxResult);
+    const auto full=[&] {
+        return offsetof(native::GpuPcmBoxResult,points)+
+            gpu.contacts().front().count*sizeof(native::GpuPcmBoxWorldPoint);
+    };
     require(gpu.contacts().size()==1u &&
             producer->pcm_header_join_bytes()==metadata &&
-            producer->pcm_deferred_point_bytes()==full-metadata &&
-            producer->pcm_contact_readback_bytes()==full &&
+            producer->pcm_deferred_point_bytes()==full()-metadata &&
+            producer->pcm_contact_readback_bytes()==full() &&
             producer->dy_pcm_device_contact_rows()>0u &&
             producer->dy_launch_stats().retained_friction_source_bytes==
                 2u*sizeof(native::GpuDyRetainedFrictionCandidate) &&
@@ -9195,8 +9200,8 @@ void verify_scene_normal_only_multi_patch(
     report_pcm_friction_progress("multipatch-end",friction_step++);
     require(gpu.contacts().size()==1u &&
             producer->pcm_header_join_bytes()==metadata &&
-            producer->pcm_deferred_point_bytes()==full-metadata &&
-            producer->pcm_contact_readback_bytes()==full &&
+            producer->pcm_deferred_point_bytes()==full()-metadata &&
+            producer->pcm_contact_readback_bytes()==full() &&
             std::isfinite(gpu.contacts()[0].points[0].separation),
         "Retired Sc friction history forced an early GPU normal readback");
 
@@ -9211,8 +9216,8 @@ void verify_scene_normal_only_multi_patch(
     report_pcm_friction_progress("multipatch-end",friction_step++);
     require(gpu.contacts().size()==1u &&
             producer->pcm_header_join_bytes()==metadata &&
-            producer->pcm_deferred_point_bytes()==full-metadata &&
-            producer->pcm_contact_readback_bytes()==full &&
+            producer->pcm_deferred_point_bytes()==full()-metadata &&
+            producer->pcm_contact_readback_bytes()==full() &&
             !native::GpuPcmFrictionAnchorFixture::
                 had_early_friction_history(gpu) &&
             !native::GpuPcmFrictionAnchorFixture::
@@ -9231,8 +9236,8 @@ void verify_scene_normal_only_multi_patch(
     report_pcm_friction_progress("multipatch-end",friction_step++);
     require(gpu.contacts().size()==1u &&
             producer->pcm_header_join_bytes()==metadata &&
-            producer->pcm_deferred_point_bytes()==full-metadata &&
-            producer->pcm_contact_readback_bytes()==full &&
+            producer->pcm_deferred_point_bytes()==full()-metadata &&
+            producer->pcm_contact_readback_bytes()==full() &&
             native::GpuPcmFrictionAnchorFixture::
                 had_early_friction_history(gpu) &&
             !native::GpuPcmFrictionAnchorFixture::

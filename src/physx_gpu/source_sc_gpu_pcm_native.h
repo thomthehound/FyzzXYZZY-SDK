@@ -608,55 +608,37 @@ public:
         gpu_downloads_.clear();
         deferred_point_downloads_.clear();
         if(defer_points && has_device_witnesses)header_records_.resize(pair_count);
-        for(std::size_t i=0u;i<pair_count;) {
-            if(requests[i].host_generated) {
-                ++i;
-                continue;
-            }
-            const auto first=i;
-            while(i<pair_count && !requests[i].host_generated)++i;
-            const auto stride=sizeof(native::GpuPcmBoxResult);
-            if(defer_points) {
-                const auto metadata_bytes=(i-first)*sizeof(PcmHeader);
-                const auto headers=addresses_.resolve(
-                    dense_contacts_.getDevicePtr()+
-                        std::size_t(pair_count)*stride+
-                        first*sizeof(PcmHeader),metadata_bytes);
-                gpu_downloads_.push_back({
-                    headers.buffer,headers.offset,
-                    header_records_.data()+first,metadata_bytes});
-            }else {
-                const auto bytes=(i-first)*stride;
-                const auto mapped=addresses_.resolve(
-                    dense_contacts_.getDevicePtr()+first*stride,bytes);
-                gpu_downloads_.push_back({
-                    mapped.buffer,mapped.offset,output.data()+first,bytes});
-            }
-        }
-        if(defer_points)
+        constexpr auto stride=sizeof(native::GpuPcmBoxResult);
+        if(has_device_witnesses) {
+            const auto dense_bytes=std::size_t(pair_count)*stride;
+            const auto mapped=addresses_.resolve(
+                dense_contacts_.getDevicePtr(),
+                dense_bytes+(defer_points?std::size_t(pair_count)*sizeof(PcmHeader):0u));
             for(std::size_t i=0u;i<pair_count;) {
-                if(requests[i].host_generated ||
-                   !requests[i].early_host_normal) {
+                if(requests[i].host_generated) {
                     ++i;
                     continue;
                 }
                 const auto first=i;
-                do {++i;}while(i<pair_count &&
-                    !requests[i].host_generated &&
-                    requests[i].early_host_normal);
-                constexpr auto normal_offset=
-                    offsetof(native::GpuPcmBoxResult,normal);
-                const auto stride=sizeof(native::GpuPcmBoxResult);
-                for(std::size_t j=first;j<i;++j) {
-                    const auto mapped=addresses_.resolve(
-                        dense_contacts_.getDevicePtr()+j*stride+
-                            normal_offset,
-                        sizeof(output[j].normal));
+                do {
+                    if(defer_points && requests[i].early_host_normal)
+                        gpu_downloads_.push_back({
+                            mapped.buffer,mapped.offset+i*stride+
+                                offsetof(native::GpuPcmBoxResult,normal),
+                            &output[i].normal,sizeof(output[i].normal)});
+                    ++i;
+                }while(i<pair_count && !requests[i].host_generated);
+                if(defer_points)
                     gpu_downloads_.push_back({
-                        mapped.buffer,mapped.offset,
-                        &output[j].normal,sizeof(output[j].normal)});
-                }
+                        mapped.buffer,mapped.offset+dense_bytes+
+                            first*sizeof(PcmHeader),
+                        header_records_.data()+first,(i-first)*sizeof(PcmHeader)});
+                else
+                    gpu_downloads_.push_back({
+                        mapped.buffer,mapped.offset+first*stride,
+                        output.data()+first,(i-first)*stride});
             }
+        }
         pcm_transaction_pending_=true;
         result_pending_=true;
         pending_requests_=requests;
@@ -1060,8 +1042,10 @@ public:
             const auto touch_bytes=requests[run_begin].early_host_normal
                 ?offsetof(native::GpuPcmBoxResult,points)
                 :offsetof(native::GpuPcmBoxResult,normal);
-            const auto bytes=(end-run_begin)*sizeof(native::GpuPcmBoxResult)-
-                touch_bytes;
+            const auto tail=offsetof(native::GpuPcmBoxResult,points)+
+                output[end-1u].count()*sizeof(native::GpuPcmBoxWorldPoint);
+            const auto bytes=(end-run_begin-1u)*sizeof(native::GpuPcmBoxResult)+
+                tail-touch_bytes;
             const auto mapped=addresses_.resolve(
                 dense_contacts_.getDevicePtr()+
                     run_begin*sizeof(native::GpuPcmBoxResult)+touch_bytes,bytes);
