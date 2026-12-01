@@ -252,11 +252,11 @@ void verify(Context& context,const char* filename) {
         context.download(dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args));
         SourceScDeviceIslandHeader header{};
         std::memcpy(&header,bytes.data(),sizeof(header));
-        const auto limits=source_sc_indirect_group_limits(context.device_info());
+        const auto group_limits=source_sc_indirect_group_limits(context.device_info());
         const auto packed_count=header.dispatch_x && header.has_packed_task()
             ?(header.runnable_components/128u+
               std::uint32_t(header.runnable_components%128u!=0u)):0u;
-        const auto packed_y=packed_count?1u+(packed_count-1u)/limits[0]:1u;
+        const auto packed_y=packed_count?1u+(packed_count-1u)/group_limits[0]:1u;
         const auto packed_x=packed_count?1u+(packed_count-1u)/packed_y:0u;
         const auto& cooperative=dispatch_args.cooperative;
         const auto& packed=dispatch_args.packed;
