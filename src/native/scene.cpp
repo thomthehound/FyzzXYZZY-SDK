@@ -4929,6 +4929,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
         bool admitted=true;
         bool has_legacy_gu=false;
+        bool projected_members_added=false;
         const auto advance_graph_revision=[&] {
             if(gpu_dy_early_graph_revision_==std::numeric_limits<std::uint64_t>::max())
                 throw std::overflow_error("Sc candidate graph revision exhausted");
@@ -5106,6 +5107,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                             break;
                         }
                         append_source(gpu_dy_early_actor_ids_,id);
+                        projected_members_added=true;
                     }
                     if(!admitted)break;
                 }
@@ -5143,8 +5145,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             }
         }
         if(admitted) {
-            // Projected dormant members are frame-local integration sources.
-            gpu_dy_early_graph_valid_=projected_wake_groups.empty();
+            // Only extra projected members alter canonical endpoint membership.
+            gpu_dy_early_graph_valid_=!projected_members_added;
             bool nodes_changed=!reuse_graph ||
                 gpu_dy_island_node_flags_.size()!=gpu_dy_early_actor_ids_.size();
             gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());

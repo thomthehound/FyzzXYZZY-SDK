@@ -638,6 +638,12 @@ struct GpuPcmFrictionAnchorFixture {
     static std::uint64_t early_graph_revision(const Scene& scene) noexcept {
         return scene.gpu_dy_early_graph_revision_;
     }
+    static bool early_graph_valid(const Scene& scene) noexcept {
+        return scene.gpu_dy_early_graph_valid_;
+    }
+    static std::uint64_t early_node_revision(const Scene& scene) noexcept {
+        return scene.gpu_dy_early_node_revision_;
+    }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
@@ -5501,10 +5507,21 @@ void verify_single_pcm_joint_island_admission(
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge);
         constexpr auto node_bytes=6u*sizeof(std::uint32_t);
-        require(revision!=0u && (frame==0u || revision==graph_revision) &&
-                producer->sc_island_source_retained_bytes()==
-                    (frame==0u?0u:frame==1u?edge_bytes+node_bytes:edge_bytes),
-            "Sc candidate graph did not retain unchanged numerical inputs");
+        const auto retained=producer->sc_island_source_retained_bytes();
+        const auto expected_retained=frame==0u?0u:
+            frame==1u?edge_bytes+node_bytes:edge_bytes;
+        const bool canonical=native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu);
+        if(!canonical || revision==0u || (frame!=0u && revision!=graph_revision) ||
+           retained!=expected_retained)
+            throw std::runtime_error(
+                "Sc candidate graph retention: frame="+std::to_string(frame)+
+                " canonical="+std::to_string(canonical)+
+                " edge_revision="+std::to_string(revision)+
+                " previous_edge_revision="+std::to_string(graph_revision)+
+                " node_revision="+std::to_string(
+                    native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu))+
+                " retained="+std::to_string(retained)+
+                " expected="+std::to_string(expected_retained));
         graph_revision=revision;
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&
