@@ -695,7 +695,7 @@ int main() {
                 const std::size_t producer_count=fused?1u:0u;
                 if(events.size()!=start+producer_count+1u)
                     throw std::runtime_error("Readback union emitted redundant copies");
-                const auto& event=events.back();
+                const auto& event=events[start+producer_count];
                 if(event.submission!=id || event.op!=producer_count ||
                    event.pipeline!=0u || event.bytes!=sizeof(first)+sizeof(second))
                     throw std::runtime_error("Readback union changed its physical extent");
