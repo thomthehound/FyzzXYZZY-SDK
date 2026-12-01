@@ -1548,15 +1548,18 @@ public:
             ?std::count_if(tasks.begin(),tasks.end(),lane_task):0u;
         const bool packed_only=host_lane_packing &&
             last_schedule_.host_lane_packed_tasks==task_capacity;
-        // Shared nonresponding rows can consume preparation from other lanes.
-        const bool local_body_preparation=packed_only && exclusively_responding_rows &&
-            ordinal_capacity==bodies.size();
         // Single-capacity tasks keep the combined color/body initialization.
         // A larger singleton graph needs no cooperative numerical commands.
         const bool device_packed_only=source_indexed_integration && task_capacity>1u &&
             device_admission && device_admission->singleton_contact_topology &&
             !resident_wide && logical_joint_rows==0u && !manifolds.empty();
         last_schedule_.device_packed_only=device_packed_only;
+        const bool needs_colors=!(packed_only || device_packed_only);
+        // Shared nonresponding rows can consume preparation from other lanes.
+        const bool local_body_preparation=!needs_colors && exclusively_responding_rows &&
+            ordinal_capacity==bodies.size();
+        const bool local_solver_bodies=packed_only ||
+            (device_packed_only && local_body_preparation);
         // Packed native joints own their complete numerical row block.
         local_joint_rows_.clear();
         std::size_t local_joint_row_count=0u;
@@ -1656,13 +1659,13 @@ public:
             exclusive_pcm_rows+exclusive_gu_rows;
         const auto materialized_joint_rows=logical_joint_rows-local_joint_row_count;
         last_schedule_.local_joint_rows=local_joint_row_count;
-        const auto raw_descriptor_count=source_descriptors && !packed_only
+        const auto raw_descriptor_count=source_descriptors && needs_colors
             ?descriptor_capacity:0u;
-        const auto device_color_count=device_admission || !source_descriptors
+        const auto device_color_count=needs_colors && (device_admission || !source_descriptors)
             ?descriptor_capacity:0u;
         const auto resident_stage_words=resident_wide
             ?3ull*(descriptor_capacity/native::gpu_dy_cross_group_color_min):0ull;
-        const auto color_body_count=packed_only?0u:bodies.size();
+        const auto color_body_count=needs_colors?bodies.size():0u;
         const auto host_token_count=source_descriptors && !device_admission
             ?descriptor_capacity:0u;
         const std::size_t partition_header_bytes=source_descriptors
@@ -1782,12 +1785,12 @@ public:
         constexpr std::size_t count=18u;
         // The integration prefix describes Sc/SAP views and the launch
         // table. Solver-body ordinals precede the free-body suffix.
-        const auto solver_body_bytes=packed_only?0u:bodies.size_bytes();
+        const auto solver_body_bytes=local_solver_bodies?0u:bodies.size_bytes();
         last_schedule_.solver_body_numerical_bytes=solver_body_bytes;
         const std::array<std::size_t,count> bytes{
             solver_body_bytes,joint_numerical_bytes,
-            (packed_only?0u:descriptor_capacity)*sizeof(native::GpuDyDistanceDescriptor),
-            (packed_only?0u:partition_count)*sizeof(std::uint32_t),
+            (needs_colors?descriptor_capacity:0u)*sizeof(native::GpuDyDistanceDescriptor),
+            (needs_colors?partition_count:0u)*sizeof(std::uint32_t),
             device_admission?0u:ordinal_bytes,
             device_admission?0u:task_bytes,
             contact_bytes,friction_bytes,
@@ -1936,7 +1939,8 @@ public:
         std::size_t color_alias_offset=0u;
         for(const auto i:order) {
             if((i==14u || i==15u || i==17u) && !bytes[i])continue;
-            if(packed_only && (i==0u || i==2u || i==3u))continue;
+            if((local_solver_bodies && i==0u) ||
+               (!needs_colors && (i==2u || i==3u)))continue;
             if(i==1u && compact_joint_rows && !bytes[i])continue;
             const auto prefix=i==12u?3u*sizeof(std::uint32_t):0u;
             const auto view_bytes=std::max<std::size_t>(bytes[i],4u)+prefix;
@@ -2626,7 +2630,7 @@ public:
         for(std::size_t i=0;i<11u;++i)
             params[i<6u?i:i+6u]=narrow(
                 static_cast<std::size_t>(params[28])+offsets[i]);
-        if(packed_only) {
+        if(local_solver_bodies) {
             // Local solver state has no arena address; bit one selects lane preparation.
             params[0]=local_body_preparation?3u:1u;
         }
@@ -2794,7 +2798,7 @@ public:
             }
 
             // Fused and packed launches combine these numerical phases.
-            if((solves || snapshots) && !packed_only)table(0u,A::ReadWrite);
+            if((solves || snapshots) && !local_solver_bodies)table(0u,A::ReadWrite);
             else if(initializes)table(0u,A::Write);
             else if(prepares || (integrates && !free))table(0u,A::Read);
             if(prepares || solves)table(1u,A::ReadWrite);

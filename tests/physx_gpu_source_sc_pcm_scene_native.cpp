@@ -6213,6 +6213,9 @@ void verify_sparse_large_device_response_graph(
             schedule.compact_preparation_dispatches==0u &&
             schedule.independent_dispatches==0u &&
             schedule.compact_integration_dispatches==0u &&
+            schedule.omitted_partition_scratch_bytes==0u &&
+            schedule.solver_body_numerical_bytes==0u &&
+            schedule.device_initialization_dispatches==0u &&
             schedule.wide_tasks==0u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
             device->dy_gpu_integrated_body_count()==inactive+2u,
@@ -8904,6 +8907,10 @@ void verify_exclusive_resident_normals(
                     schedule.compact_preparation_dispatches==(count>1u?0u:1u) &&
                     schedule.independent_dispatches==(count>1u?0u:1u) &&
                     schedule.compact_integration_dispatches==(count>1u?0u:1u) &&
+                    (count==1u ||
+                     (schedule.omitted_partition_scratch_bytes==0u &&
+                      schedule.solver_body_numerical_bytes==0u &&
+                      schedule.device_initialization_dispatches==0u)) &&
                     schedule.device_admitted_tasks==count &&
                     schedule.device_admitted_descriptors==count,
                 "Exclusive resident normal solve lost device admission");
