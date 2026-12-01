@@ -122,6 +122,7 @@ struct SourceSapOwnedSceneFrameNativeInputs {
     const SourceSapGpuBoxTransformOwnersNative* gpu_box_owners=nullptr;
     const SourceScSceneElementsNative* sc_elements=nullptr;
     std::function<void()> independent_sc_work;
+    std::span<const std::uint32_t> live_handle_slots{};
 };
 
 SourceSapSceneFrameNativeResult advance_source_sap_owned_scene_frame_native(

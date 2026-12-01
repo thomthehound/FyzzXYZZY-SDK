@@ -35,8 +35,7 @@ struct SourceSapSceneBoundsScratch {
     std::vector<std::uint32_t> visit_epochs;
     std::vector<physx::PxBounds3> prepared_bounds;
     std::vector<std::size_t> dirty_indices;
-    std::vector<native::GpuBroadphaseBox> selected_boxes;
-    std::vector<physx::Bp::ShapeHandle> selected_handles;
+    std::vector<std::size_t> selected_indices;
     std::uint32_t epoch=0;
 };
 
@@ -83,7 +82,8 @@ inline void write_source_sap_scene_bounds(
     const SourceSapSceneFrameChanges* changes = nullptr,
     bool preserve_source_owned_metadata = false,
     std::vector<SourceScBoxTransformInputNative>* gpu_records = nullptr,
-    SourceSapDeviceCachedPoseNative* cached_poses = nullptr) {
+    SourceSapDeviceCachedPoseNative* cached_poses = nullptr,
+    const std::vector<std::size_t>* selected_indices = nullptr) {
 
     if(boxes.size()!=source_handles.size() ||
        output.bounds.size()!=output.contact_distances.size() ||
@@ -136,7 +136,9 @@ inline void write_source_sap_scene_bounds(
         scratch.prepared_bounds[i]=bounds;
     };
 
-    for(std::size_t i=0;i<boxes.size();++i) {
+    const auto validate=[&](std::size_t i) {
+        if(i>=boxes.size())
+            throw std::out_of_range("Source SAP selected geometry index is invalid");
         const auto handle=source_handles[i];
         const auto& box=boxes[i];
         if(handle>=output.bounds.size() ||
@@ -177,7 +179,12 @@ inline void write_source_sap_scene_bounds(
            box.id>=((std::numeric_limits<physx::PxU32>::max()>>3)-1u))
             throw std::out_of_range("Source SAP rigid group ID exceeds encoded range");
         if(!changes && !gpu_records)stage_bounds(i);
-    }
+    };
+    if(selected_indices) {
+        if(!changes)
+            throw std::invalid_argument("Source SAP indexed geometry requires delta streams");
+        for(const auto i:*selected_indices)validate(i);
+    }else for(std::size_t i=0;i<boxes.size();++i)validate(i);
 
     if(changes) {
         // Bp::BroadPhaseUpdateData requires ascending, mutually exclusive
@@ -272,10 +279,11 @@ inline physx::Bp::BroadPhaseUpdateData prepare_source_sap_scene_update(
     SourceSapSceneBoundsScratch& scratch,
     bool preserve_source_owned_metadata = false,
     std::vector<SourceScBoxTransformInputNative>* gpu_records = nullptr,
-    SourceSapDeviceCachedPoseNative* cached_poses = nullptr) {
+    SourceSapDeviceCachedPoseNative* cached_poses = nullptr,
+    const std::vector<std::size_t>* selected_indices = nullptr) {
     write_source_sap_scene_bounds(
         live_boxes,live_source_handles,arrays,scratch,&changes,
-        preserve_source_owned_metadata,gpu_records,cached_poses);
+        preserve_source_owned_metadata,gpu_records,cached_poses,selected_indices);
     return physx::Bp::BroadPhaseUpdateData(
         changes.created.data(),static_cast<physx::PxU32>(changes.created.size()),
         changes.updated.data(),static_cast<physx::PxU32>(changes.updated.size()),
