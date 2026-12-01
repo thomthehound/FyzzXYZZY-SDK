@@ -9059,6 +9059,112 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
     }
 }
 
+void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
+        std::size_t prep_slot,const Actor& actor0,bool source_body_order,
+        std::uint64_t next_cache_epoch) {
+    if(manifold.count==0u)
+        throw std::logic_error("Resident PCM has no contact run");
+    const auto& candidate_source=gpu_dy_candidate_sources_[prep_slot];
+    const auto& material=candidate_source.material;
+    const bool device_select=candidate_source.retained_count!=0u;
+    const auto& request=gpu_pcm_pairs_[manifold.pcm_result_index];
+    const FrictionPatch* retained=nullptr;
+    if(!material.disable_strong_friction &&
+       candidate_source.retained_single_patch!=0xffffffffu) {
+        if(device_select ||
+           candidate_source.retained_single_patch>=friction_patches_.size())
+            throw std::logic_error(
+                "Pre-witness PCM retained patch is no longer available");
+        retained=&friction_patches_[candidate_source.retained_single_patch];
+    }
+    if(!retained && !device_select &&
+       std::popcount(request.friction_history_mask)==32)
+        throw std::overflow_error(
+            "Native source friction correlation exceeds 32 patches");
+    FrictionPatch patch=retained?*retained:FrictionPatch{};
+    if(retained)
+        patch.normal=rotate(
+            mass_orientation(actor0),retained->body0_normal);
+    else {
+        patch.pair=manifold.pair;
+        patch.static_friction=material.static_friction;
+        patch.dynamic_friction=material.dynamic_friction;
+        patch.restitution=material.restitution;
+        patch.damping=material.damping;
+        patch.acceleration_spring=material.acceleration_spring;
+        patch.disable_friction=material.disable_friction;
+        patch.disable_strong_friction=material.disable_strong_friction;
+    }
+    const auto& source=gpu_pcm_pairs_[manifold.pcm_result_index];
+    patch.contact_count=static_cast<std::uint16_t>(source_body_order
+        ?(source.candidate_capacity==1u?1u:4u):manifold.count);
+    patch.contact_ids.fill(0xffff);
+    patch.bounds_min={};
+    patch.bounds_max={};
+    next_friction_patches_.push_back(patch);
+    manifold.friction_patch_count=1u;
+    next_friction_by_edge_[manifold.edge_handle]={
+        manifold.pair,manifold.friction_patch_offset,1u,
+        next_cache_epoch};
+}
+
+void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
+        std::uint64_t next_cache_epoch) {
+    const auto edge=manifold.edge_handle;
+    const auto source=manifold.candidate_ordinal;
+    const auto pcm=manifold.pcm_result_index;
+    if(!gpu_dy_source_body_order_ || edge>=island_edges_.size() ||
+       !(island_edges_[edge].shapes==manifold.pair) ||
+       source>=gpu_dy_contact_prep_indices_.size() ||
+       source>=previous_pairs_.size() || !(previous_pairs_[source]==manifold.pair) ||
+       source>=active_edge_handles_.size() || active_edge_handles_[source]!=edge ||
+       pcm>=gpu_pcm_pairs_.size() || gpu_pcm_pairs_[pcm].edge!=edge ||
+       gpu_pcm_pairs_[pcm].candidate_ordinal!=source)
+        throw std::logic_error("Submitted PCM publication lost its Sc candidate");
+    manifold.prepared_friction_epoch=next_cache_epoch;
+    manifold.solver_offset=prepared_contact_rows_;
+    manifold.friction_patch_offset=next_friction_patches_.size();
+    manifold.friction_patch_count=0u;
+    const auto& a=actors_[shapes_[manifold.pair.a].body];
+    const auto& b=actors_[shapes_[manifold.pair.b].body];
+    if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
+         (b.motion==Motion::Dynamic && !b.sleeping)))return;
+    solver_kinematic_participant_ |=
+        a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
+    const auto slot=gpu_dy_contact_prep_indices_[source];
+    const auto prep_slot=slot&~unadmitted_dy_prep;
+    if(slot==0xffffffffu || (slot&unadmitted_dy_prep)==0u ||
+       prep_slot!=pcm || prep_slot>=gpu_dy_candidate_sources_.size() ||
+       prep_slot>=gpu_dy_contact_prep_pairs_.size() ||
+       prep_slot>=gpu_dy_contact_prep_sources_.size() ||
+       gpu_dy_contact_prep_sources_[prep_slot]!=source)
+        throw std::logic_error("Submitted PCM publication lost its preparation slot");
+    const auto& prep=gpu_dy_contact_prep_pairs_[prep_slot];
+    const auto& candidate=gpu_dy_candidate_sources_[prep_slot];
+    const bool reversed=island_edges_[edge].gu_order_reversed;
+    const auto id0=shapes_[reversed?manifold.pair.b:manifold.pair.a].body;
+    const auto id1=shapes_[reversed?manifold.pair.a:manifold.pair.b].body;
+    if(prep.pcm_pair_index!=pcm || prep.pcm_edge!=edge ||
+       prep.source_body0!=id0 || prep.source_body1!=id1 ||
+       !candidate.material.prepared)
+        throw std::logic_error("Submitted PCM publication lost its numerical source");
+    if(candidate.material.max_contact_impulse==0.0f)return;
+    const auto& request=gpu_pcm_pairs_[pcm];
+    const auto capacity=request.candidate_capacity==1u?1u:4u;
+    const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
+    if(manifold.count==0u || manifold.count>capacity ||
+       candidate.contact_begin>gpu_dy_prewitness_contact_rows_ ||
+       capacity>gpu_dy_prewitness_contact_rows_-candidate.contact_begin ||
+       candidate.friction_begin>gpu_dy_prewitness_friction_rows_ ||
+       friction_capacity>gpu_dy_prewitness_friction_rows_-candidate.friction_begin)
+        throw std::logic_error("Submitted PCM publication exceeds source rows");
+    manifold.solver_offset=candidate.contact_begin;
+    append_gpu_pcm_public_patch(manifold,prep_slot,actors_[id0],true,next_cache_epoch);
+    auto& patch=next_friction_patches_.back();
+    patch.row_offset=candidate.friction_begin;
+    if(patch.disable_friction)patch.anchor_count=0u;
+}
+
 void Scene::prepare_contact_constraints(
         ContactManifold& manifold,float seconds,bool gpu_normal_prep,
         bool source_body_order,bool prewitness,std::uint64_t next_cache_epoch) {
@@ -9238,49 +9344,8 @@ void Scene::prepare_contact_constraints(
     std::array<std::size_t,max_source_patches> used_heads{};
     std::size_t kept=0u;
     if(resident_pcm) {
-        if(manifold.count==0u)
-            throw std::logic_error("Resident PCM has no contact run");
-        const auto& candidate_source=gpu_dy_candidate_sources_[prep_slot];
-        const bool device_select=candidate_source.retained_count!=0u;
-        const auto& request=gpu_pcm_pairs_[manifold.pcm_result_index];
-        const FrictionPatch* retained=nullptr;
-        if(!disable_strong_friction &&
-           candidate_source.retained_single_patch!=0xffffffffu) {
-            if(device_select ||
-               candidate_source.retained_single_patch>=friction_patches_.size())
-                throw std::logic_error(
-                    "Pre-witness PCM retained patch is no longer available");
-            retained=&friction_patches_[candidate_source.retained_single_patch];
-        }
-        if(!retained && !device_select &&
-           std::popcount(request.friction_history_mask)==max_source_patches)
-            throw std::overflow_error(
-                "Native source friction correlation exceeds 32 patches");
-        FrictionPatch patch=retained?*retained:FrictionPatch{};
-        if(retained)
-            patch.normal=rotate(
-                mass_orientation(actor0),retained->body0_normal);
-        else {
-            patch.pair=manifold.pair;
-            patch.static_friction=static_friction;
-            patch.dynamic_friction=dynamic_friction;
-            patch.restitution=restitution;
-            patch.damping=damping;
-            patch.acceleration_spring=acceleration_spring;
-            patch.disable_friction=disable_friction;
-            patch.disable_strong_friction=disable_strong_friction;
-        }
-        const auto& source=gpu_pcm_pairs_[manifold.pcm_result_index];
-        patch.contact_count=static_cast<std::uint16_t>(source_body_order
-            ?(source.candidate_capacity==1u?1u:4u):manifold.count);
-        patch.contact_ids.fill(0xffff);
-        patch.bounds_min={};
-        patch.bounds_max={};
-        next_friction_patches_.push_back(patch);
-        manifold.friction_patch_count=1u;
-        next_friction_by_edge_[edge]={
-            manifold.pair,manifold.friction_patch_offset,1u,
-            next_cache_epoch};
+        append_gpu_pcm_public_patch(manifold,prep_slot,actor0,source_body_order,
+                                    next_cache_epoch);
     } else {
     contact_patch_scratch_.clear();
     // GuPCMContactBoxBox publishes one common world normal for all
@@ -10178,8 +10243,11 @@ void Scene::prepare_constraints(float seconds) {
                 a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
             continue;
         }
-        prepare_contact_constraints(manifold,seconds,gpu_normal_prep,
-            gpu_dy_source_body_order_,false,next_cache_epoch);
+        if(gpu_dy_prewitness_solve_)
+            publish_submitted_pcm_contact(manifold,next_cache_epoch);
+        else
+            prepare_contact_constraints(manifold,seconds,gpu_normal_prep,
+                gpu_dy_source_body_order_,false,next_cache_epoch);
     }
     // Preserve public island-task patch order independently of numerical
     // source ordinals. Move correlated patches in place, without rebuilding them.
