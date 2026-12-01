@@ -11,7 +11,7 @@ namespace fyzz::physx_gpu {
 class FrameWorkingSet {
 public:
     bool should_contract(std::size_t required,std::size_t capacity) noexcept {
-        if(required>=capacity/2u) {
+        if(required>=capacity-capacity/2u) {
             small_frames_=0u;
             return false;
         }

@@ -447,9 +447,14 @@ public:
     }
 
     // Current allocations, independently of the last completed solve's metrics.
-    std::array<std::size_t,4> transient_storage_capacities() const noexcept {
+    std::array<std::size_t,9> transient_storage_capacities() const noexcept {
         return {arena_.getSize(),input_upload_capacity_,host_result_capacity_,
-                partition_dispatch_capacity_};
+                partition_dispatch_capacity_,
+                packed_.capacity()*sizeof(SourceDyPackedContactPrepNative),
+                packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative),
+                prepared_velocity_components_.capacity()*sizeof(float),
+                force_mod_components_.capacity()*sizeof(float),
+                host_poses_.capacity()*sizeof(SourceDyHostPoseNative)};
     }
 
     void discard_unconsumed_actor_sources() noexcept {
