@@ -4237,9 +4237,6 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
        !(island_edges_[edge].shapes==pair))
         throw std::logic_error(
             "Source numerical preparation lost its Sc contact identity");
-    const bool reversed=island_edges_[edge].gu_order_reversed;
-    const auto first_shape=reversed?pair.b:pair.a;
-    const auto second_shape=reversed?pair.a:pair.b;
     auto slot=gpu_dy_contact_prep_indices_[source];
     if(slot==0xffffffffu) {
         if(gpu_dy_contact_prep_pairs_.size()>=unadmitted_dy_prep)
@@ -4263,8 +4260,15 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
                 "Sparse numerical material slot has no source record");
         gpu_dy_candidate_sources_.emplace_back();
     }
-    auto& prep=gpu_dy_contact_prep_pairs_[dense];
-    auto& material=gpu_dy_candidate_sources_[dense].material;
+    prepare_gpu_dy_contact_source(pair,edge,seconds,
+        gpu_dy_contact_prep_pairs_[dense],
+        gpu_dy_candidate_sources_[dense].material);
+}
+void Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
+    float seconds,GpuDyCompactContactPrep& prep,GpuDyPairMaterial& material) const {
+    const bool reversed=island_edges_[edge].gu_order_reversed;
+    const auto first_shape=reversed?pair.b:pair.a;
+    const auto second_shape=reversed?pair.a:pair.b;
     if(!material.prepared) {
         if(prep.pcm_pair_index!=0xffffffffu)
             throw std::logic_error(
@@ -4317,7 +4321,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         throw std::logic_error(
             "Pre-witness numerical input lacks its source Sc candidates");
     // PCM sources lead the sparse arena; Gu contacts append only on touch.
-    // Materials have no GPU PCM consumer and are prepared after its enqueue.
+    if(gpu_pcm_pairs_.size()>unadmitted_dy_prep)
+        throw std::overflow_error("PCM numerical preparation exceeds sparse slot range");
     gpu_dy_candidate_sources_.resize(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_pairs_.reserve(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_sources_.reserve(gpu_pcm_pairs_.size());
@@ -4330,18 +4335,22 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         const auto source=request.candidate_ordinal;
         if(source>=previous_pairs_.size() ||
            (pcm!=0u && source<=last_source) ||
-           request.edge!=active_edge_handles_[source])
+           request.edge!=active_edge_handles_[source] ||
+           request.edge>=island_edges_.size() ||
+           !(island_edges_[request.edge].shapes==previous_pairs_[source]))
             throw std::logic_error(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
         last_source=source;
-        prepare_gpu_dy_contact_prep(source,seconds);
-        const auto dense=gpu_dy_contact_prep_indices_[source]&
-            ~unadmitted_dy_prep;
-        auto& prep=gpu_dy_contact_prep_pairs_[dense];
-        prep.pcm_pair_index=static_cast<std::uint32_t>(pcm);
+        const auto dense=static_cast<std::uint32_t>(pcm);
+        auto& prep=gpu_dy_contact_prep_pairs_.emplace_back();
+        auto& material=gpu_dy_candidate_sources_[dense].material;
+        prepare_gpu_dy_contact_source(previous_pairs_[source],
+            request.edge,seconds,prep,material);
+        prep.pcm_pair_index=dense;
         prep.pcm_edge=request.edge;
-        if(collect_immovable &&
-           gpu_dy_candidate_sources_[dense].material.max_contact_impulse!=0.f) {
+        gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
+        gpu_dy_contact_prep_sources_.push_back(source);
+        if(collect_immovable && material.max_contact_impulse!=0.f) {
             if(prep.solver_ordinal0==invalid_solver_row)
                 gpu_dy_immovable_source_ids_.push_back(prep.source_body0);
             if(prep.solver_ordinal1==invalid_solver_row)
@@ -10788,7 +10797,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         pack(input.linear_velocity,row.data.linear_velocity);
         if(row.device_world_inertia)input.active|=32u;
         if(early_device_admission)input.active|=gpu_dy_source_indexed_integration;
-        // GPU preintegration applies gyroscopic correction before angular locks.
         if(!row.device_world_inertia)
             for(std::size_t axis=0;axis<3u;++axis) {
                 const auto& inertia=row.data.sqrt_inverse_inertia[axis];
@@ -11706,10 +11714,12 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
             const BodyId body0=shapes_[island_edges_[manifold.edge_handle]
                 .gu_order_reversed ? source.pair.b : source.pair.a].body;
             const auto& actor=actors_[body0];
+            if(!source.anchor_count)continue;
+            const auto orientation=mass_orientation(actor);
+            const Vec3 center=mass_position(actor);
             for (std::size_t k=0;k<source.anchor_count;++k) {
                 const Vec3 local=source.body0_anchors[k];
-                const Vec3 rotated=rotate(mass_orientation(actor),local);
-                const Vec3 center=mass_position(actor);
+                const Vec3 rotated=rotate(orientation,local);
                 result.anchor_positions[k]={center.x+rotated.x,center.y+rotated.y,center.z+rotated.z};
                 // DyContactPrep.cpp::writeBackContactFriction reconstructs
                 // world impulse by summing both tangent vectors scaled
