@@ -61,6 +61,10 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
     if((patch.w&0x02000000u)==0u)return true;
     const uint map=p.patchBias+p.patchCount*32u;
     const uint capacity=arena.Load(map);
+    if(capacity==0u) {
+        physical=sourceDyLocalFrictionRow;
+        return rows==2u;
+    }
     physical=arena.Load(map+4u+patch.x/2u*4u);
     if(physical==sourceDyLocalFrictionRow)return rows==2u;
     if(physical>capacity || rows>capacity-physical)return false;
@@ -420,7 +424,7 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     }
     return all(isfinite(position)) && all(isfinite(orientation));
 }
-float3 prepBody3(uint source,uint offset) {
+float3 prepBody3(uint source,uint offset,SourceDyLaneBodies owned) {
     if((source&3u)==3u) {
         if(offset==12u || offset==24u)
             return asfloat(scActorLocals.Load3(
@@ -429,7 +433,7 @@ float3 prepBody3(uint source,uint offset) {
     }
     if((source&3u)==1u && (offset==12u || offset==24u)) {
         const uint input=p.integrationBias+44u+(source>>2u)*40u;
-        return sourceDyPreparedVelocity(input,offset==24u);
+        return sourceDyPreparedVelocity(input,offset==24u,owned);
     }
     return asfloat(arena.Load3(prepBodyOffset(source,offset)));
 }
@@ -445,11 +449,11 @@ struct SourceDyContactBody {
     float3 inertia0,inertia1,inertia2;
     bool immovable;
 };
-bool sourceDyLoadContactBody(uint source,SourceDyLaneInertia owned,
+bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
                              out SourceDyContactBody body) {
     if(!prepBodyPose(source,body.position,body.orientation))return false;
-    body.velocity=prepBody3(source,12u);
-    body.angular=prepBody3(source,24u);
+    body.velocity=prepBody3(source,12u,owned);
+    body.angular=prepBody3(source,24u,owned);
     body.mass=prepBodyFloat(source,72u);
     body.immovable=(source&3u)==3u;
     if((source&3u)==1u) {
@@ -458,9 +462,9 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneInertia owned,
         body.inertia1=inertia.c1;
         body.inertia2=inertia.c2;
     }else {
-        body.inertia0=prepBody3(source,36u);
-        body.inertia1=prepBody3(source,48u);
-        body.inertia2=prepBody3(source,60u);
+        body.inertia0=prepBody3(source,36u,owned);
+        body.inertia1=prepBody3(source,48u,owned);
+        body.inertia2=prepBody3(source,60u,owned);
     }
     return all(isfinite(body.inertia0)) && all(isfinite(body.inertia1)) &&
         all(isfinite(body.inertia2));
@@ -479,7 +483,7 @@ struct SourceDyContactFrame {
     float3 pcmNormal;
 };
 bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
-                                SourceDyLaneInertia owned,
+                                SourceDyLaneBodies owned,
                                 inout SourceDyContactFrame frame,inout bool ready) {
     if(ready)return true;
     if(!sourceDyLoadContactBody(arena.Load(pair),owned,frame.a) ||
@@ -949,7 +953,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
 
 void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
                           uint contactCount,uint errorAddress,
-                          SourceDyLaneInertia owned,
+                          SourceDyLaneBodies owned,
                           inout SourceDyContactFrame frame,inout bool ready,
                           bool exclusive,inout SourceDyPreparedFriction prepared) {
     if(patchIndex>=p.patchCount || pairIndex>=p.prepCount) {

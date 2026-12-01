@@ -320,6 +320,10 @@ These are implementation milestones, not hardware-performance acceptance.
   shared matrix arena for entirely lane-owned preparation; retain shared
   matrices for cooperative and authored-inertia schedules.
 
+- [x] Retain exclusive lane unconstrained velocities until final actor
+  publication. All-local tangent rows use a zero-capacity map header
+  without per-anchor physical row addresses.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -9082,6 +9082,7 @@ void verify_exclusive_resident_normals(
                 schedule.normal_numerical_bytes==0u &&
                 schedule.local_friction_rows==count*2u &&
                 schedule.friction_numerical_bytes==0u &&
+                schedule.friction_row_map_bytes==sizeof(std::uint32_t) &&
                 cpu.contacts().size()==count && gpu.contacts().size()==count,
             "Exclusive resident normal solve allocated global numerical rows");
         const auto cpu_friction=cpu.solved_friction_patches();

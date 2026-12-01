@@ -202,6 +202,7 @@ struct SourceDyLaunchStats {
     // Normal capacity omitted before submission.
     std::size_t local_normal_rows=0u;
     std::size_t friction_numerical_bytes=0u,local_friction_rows=0u;
+    std::size_t friction_row_map_bytes=0u;
     std::size_t local_joint_rows=0u;
     std::size_t device_joint_metadata_upload_bytes=0u;
     std::size_t prewitness_joint_source_upload_bytes=0u;
@@ -1680,7 +1681,9 @@ public:
                 }
             if(physical!=materialized_friction_rows)
                 throw std::logic_error("Dy friction map disagrees with numerical allocation");
+            if(materialized_friction_rows==0u)friction_row_map_.resize(1u);
         }
+        last_schedule_.friction_row_map_bytes=friction_row_map_.size()*sizeof(std::uint32_t);
         const auto friction_bytes=materialized_friction_rows*sizeof(native::GpuDyFrictionRow);
         last_schedule_.friction_numerical_bytes=friction_bytes;
         last_schedule_.local_friction_rows=local_friction_rows;
