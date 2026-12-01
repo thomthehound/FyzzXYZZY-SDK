@@ -148,8 +148,8 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
             }
         }else {
             for(uint i=0u;i<count;++i) {
-                const uint point=sourceDyContactOrderPoint(order,i);
-                if(point<manager.z || point-manager.z>=manager.w) {
+                const uint pointIndex=sourceDyContactOrderPoint(order,i);
+                if(pointIndex<manager.z || pointIndex-manager.z>=manager.w) {
                     sourceDyTaskErrorOr(errorAddress,256u);
                     return false;
                 }
@@ -723,9 +723,9 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     float3 upper=lower;
     [loop]
     for(uint j=1u;j<patch.y;++j) {
-        const float3 point=asfloat(pcmContacts.Load3(stream+20u+j*16u));
-        lower=min(lower,point);
-        upper=max(upper,point);
+        const float3 position=asfloat(pcmContacts.Load3(stream+20u+j*16u));
+        lower=min(lower,position);
+        upper=max(upper,position);
     }
     const float3 extent=upper-lower;
     precise float diagonal=(extent.x*extent.x+extent.y*extent.y)+
@@ -863,9 +863,9 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         float limit=asfloat(arena.Load(pair+8u))+0.04f;
         [loop]
         for(uint j=0u;j<patch.y;++j) {
-            const float4 point=asfloat(pcmContacts.Load4(stream+20u+j*16u));
-            if(point.w>=limit)continue;
-            const float3 world=point.xyz;
+            const float4 contactData=asfloat(pcmContacts.Load4(stream+20u+j*16u));
+            if(contactData.w>=limit)continue;
+            const float3 world=contactData.xyz;
             if(count==0u) {
                 anchor0=world;
                 selected0=j;
