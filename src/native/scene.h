@@ -1483,9 +1483,14 @@ private:
         std::uint8_t anchor_count = 0;
         bool broken = false;
     };
+    struct FrictionCorrelationFrame {
+        Quat q0{},q1{};
+        Vec3 p0{},p1{};
+        bool orientations_valid=false,positions_valid=false;
+    };
     bool cached_friction_patch_valid(
         const FrictionPatch& patch,const Actor& actor0,
-        const Actor& actor1) const;
+        const Actor& actor1,FrictionCorrelationFrame& frame) const;
     struct SolverContactFriction {
         Vec3 tangent{};
         Vec3 ra_x_t_sqrt_inertia{};

@@ -300,6 +300,12 @@ These are implementation milestones, not hardware-performance acceptance.
   only absent slots. Reuse unchanged combined coefficients and timestep
   fields in the paired numerical preparation records.
 
+- [x] Bound deferred PCM witness DMA runs by the last emitted contact
+  rather than the maximum record extent. Resolve the dense source view
+  once and collect selective normal reads with header runs.
+- [x] Share mass-frame transforms across retained friction patch
+  correlation within a contact manager.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

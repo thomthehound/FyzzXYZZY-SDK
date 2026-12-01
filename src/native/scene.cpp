@@ -4178,12 +4178,18 @@ void Scene::materialize_gpu_pcm_points() {
 
 bool Scene::cached_friction_patch_valid(
     const FrictionPatch& old,const Actor& actor0,
-    const Actor& actor1) const {
+    const Actor& actor1,FrictionCorrelationFrame& frame) const {
     if(old.broken || old.disable_strong_friction || old.anchor_count==0u)
         return false;
     constexpr float same_normal=0.999f;
     constexpr float correlation_distance=0.025f;
-    const Quat q0=mass_orientation(actor0),q1=mass_orientation(actor1);
+    if(!frame.orientations_valid) {
+        frame.q0=mass_orientation(actor0);
+        frame.q1=mass_orientation(actor1);
+        frame.orientations_valid=true;
+    }
+    const auto& q0=frame.q0;
+    const auto& q1=frame.q1;
     const Vec3 old_normal_1_in_0=
         rotate_inverse(q0,rotate(q1,old.body1_normal));
     const auto dot=[](Vec3 a,Vec3 b) {
@@ -4191,7 +4197,13 @@ bool Scene::cached_friction_patch_valid(
     };
     if(dot(old.body0_normal,old_normal_1_in_0)<=same_normal)
         return false;
-    const Vec3 p0=mass_position(actor0),p1=mass_position(actor1);
+    if(!frame.positions_valid) {
+        frame.p0=mass_position(actor0);
+        frame.p1=mass_position(actor1);
+        frame.positions_valid=true;
+    }
+    const auto& p0=frame.p0;
+    const auto& p1=frame.p1;
     for(std::size_t k=0;k<old.anchor_count;++k) {
         const Vec3 local=rotate(q1,old.body1_anchors[k]);
         const Vec3 world{local.x+p1.x,local.y+p1.y,local.z+p1.z};
@@ -4574,9 +4586,10 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     const bool response_eligible=material.prepared &&
         material.max_contact_impulse!=0.0f;
     std::uint32_t valid=0u,eligible=0u;
+    FrictionCorrelationFrame frame;
     for(std::size_t j=0u;j<history.count;++j) {
         const auto& old=friction_patches_[history.offset+j];
-        if(!cached_friction_patch_valid(old,actor0,actor1))continue;
+        if(!cached_friction_patch_valid(old,actor0,actor1,frame))continue;
         valid|=1u<<j;
         if(response_eligible &&
            old.restitution==material.restitution &&
@@ -9640,35 +9653,38 @@ void Scene::prepare_contact_constraints(
         if(history.epoch==friction_cache_epoch_ &&
            history.count && history.pair==manifold.pair &&
            history.offset<=friction_patches_.size() &&
-           history.count<=friction_patches_.size()-history.offset)
-        for(std::size_t previous=history.offset;
-            previous<history.offset+history.count;++previous) {
-            const auto& old=friction_patches_[previous];
+           history.count<=friction_patches_.size()-history.offset) {
+            FrictionCorrelationFrame frame;
             const bool checked_before_gu=
                 manifold.pcm_result_index<gpu_pcm_pairs_.size();
-            const bool valid=checked_before_gu
-                ?(gpu_pcm_pairs_[manifold.pcm_result_index].
-                   friction_history_mask &
-                   (1u<<(previous-history.offset)))!=0u
-                :cached_friction_patch_valid(old,actor0,actor1);
-            if(!valid)continue;
-            if(manifold.friction_patch_count==max_source_patches)
-                throw std::overflow_error(
-                    "Native source cached friction exceeds 32 patches");
-            FrictionPatch copied=old;
-            copied.normal=rotate(mass_orientation(actor0),old.body0_normal);
-            copied.contact_count=0;
-            copied.contact_ids.fill(0xffff);
-            copied.bounds_min={
-                std::numeric_limits<float>::max(),
-                std::numeric_limits<float>::max(),
-                std::numeric_limits<float>::max()};
-            copied.bounds_max={
-                -std::numeric_limits<float>::max(),
-                -std::numeric_limits<float>::max(),
-                -std::numeric_limits<float>::max()};
-            next_friction_patches_.push_back(copied);
-            ++manifold.friction_patch_count;
+            for(std::size_t previous=history.offset;
+                previous<history.offset+history.count;++previous) {
+                const auto& old=friction_patches_[previous];
+                const bool valid=checked_before_gu
+                    ?(gpu_pcm_pairs_[manifold.pcm_result_index].
+                       friction_history_mask &
+                       (1u<<(previous-history.offset)))!=0u
+                    :cached_friction_patch_valid(old,actor0,actor1,frame);
+                if(!valid)continue;
+                if(manifold.friction_patch_count==max_source_patches)
+                    throw std::overflow_error(
+                        "Native source cached friction exceeds 32 patches");
+                FrictionPatch copied=old;
+                copied.normal=rotate(frame.orientations_valid?frame.q0:
+                    mass_orientation(actor0),old.body0_normal);
+                copied.contact_count=0;
+                copied.contact_ids.fill(0xffff);
+                copied.bounds_min={
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max(),
+                    std::numeric_limits<float>::max()};
+                copied.bounds_max={
+                    -std::numeric_limits<float>::max(),
+                    -std::numeric_limits<float>::max(),
+                    -std::numeric_limits<float>::max()};
+                next_friction_patches_.push_back(copied);
+                ++manifold.friction_patch_count;
+            }
         }
     }
     for(std::size_t cp_index=0;

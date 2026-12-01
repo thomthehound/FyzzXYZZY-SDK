@@ -1427,9 +1427,10 @@ struct GpuPcmFrictionAnchorFixture {
         patch.normal=reverse(patch.normal);
         patch.body0_normal=reverse(patch.body0_normal);
         patch.body1_normal=reverse(patch.body1_normal);
+        Scene::FrictionCorrelationFrame frame;
         for(std::size_t i=0u;i<span.count;++i)
             if(!scene.cached_friction_patch_valid(
-                    scene.friction_patches_[span.offset+i],actor0,actor1))
+                    scene.friction_patches_[span.offset+i],actor0,actor1,frame))
                 throw std::runtime_error(
                     "PCM normal validation fixture has invalid retained anchors");
     }
