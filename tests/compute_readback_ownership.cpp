@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "fyzzxyzzy/compute.h"
-#include "compute_readback_cache.h"
+#include "compute_staging_cache.h"
 #include "compute_range_hazards.h"
 #if defined(FYZZXYZZY_PROFILE_GPU)
 #include "hardware_profile.h"
@@ -311,7 +311,7 @@ void verify_buffer_ranges() {
 }
 
 void verify_cache_working_set() {
-    fyzz::compute::CompletedReadbackCache<unsigned> cache;
+    fyzz::compute::CompletedStagingCache<unsigned> cache;
     unsigned released=0u;
     const auto release=[&](unsigned id) noexcept { released|=1u<<id; };
     cache.recycle(1u,4096u,release);
@@ -630,6 +630,31 @@ int main() {
         if(first[0]!=upload_pair[0] || first[1]!=upload_overlap ||
            first[2]!=upload_tail)
             throw std::runtime_error("Adjacent upload lost last-writer order");
+
+        // Both upload paths own immutable staging independently of caller
+        // storage and outstanding readback publication.
+        for(std::uint32_t round=0u;round<6u;++round) {
+            std::uint32_t value=200u+round,old_snapshot=sentinel,new_snapshot=sentinel;
+            const std::array<DownloadSpan,1u> old_output{{
+                {gpu,0u,&old_snapshot,sizeof(old_snapshot)}}};
+            const std::array<DownloadSpan,1u> new_output{{
+                {gpu,0u,&new_snapshot,sizeof(new_snapshot)}}};
+            const auto upload_id=context.submit_upload_buffer(
+                gpu,0u,&value,sizeof(value));
+            value=sentinel;
+            const auto old_id=context.submit_download_batch(old_output);
+            std::vector<BatchCommand> producer{
+                UploadCommand{gpu,0u,{static_cast<std::uint8_t>(round+100u),0u,0u,0u}}};
+            const auto new_id=context.submit_batch_with_readback(producer,new_output);
+            producer.clear();
+            context.finish_download_batch(new_id,true);
+            if(new_snapshot!=round+100u || old_snapshot!=sentinel)
+                throw std::runtime_error("Ordered upload lost independent readback ownership");
+            context.wait_submission(upload_id);
+            context.finish_download_batch(old_id,true);
+            if(old_snapshot!=round+200u)
+                throw std::runtime_error("Upload staging lost its immutable source bytes");
+        }
 
 #if defined(FYZZXYZZY_PROFILE_GPU)
         // Both backend traces include the actual ordered readback copies.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "fyzzxyzzy/compute.h"
-#include "compute_readback_cache.h"
+#include "compute_staging_cache.h"
 #include "compute_range_hazards.h"
 #include "hardware_profile.h"
 
@@ -306,7 +306,7 @@ struct Context::Impl {
         BufferId buffer=0u;
         std::size_t capacity=0u;
     };
-    CompletedReadbackCache<BufferId> readback_cache_;
+    CompletedStagingCache<BufferId> readback_cache_;
     struct PendingReadback {
         BufferId staging=0;
         std::size_t bytes=0;

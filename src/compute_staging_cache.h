@@ -9,9 +9,9 @@
 namespace fyzz::compute {
 
 // Only completed private staging allocations enter this cache. Age is
-// measured in subsequent readback requests, not elapsed wall time.
+// measured in subsequent staging requests, not elapsed wall time.
 template<class Resource>
-class CompletedReadbackCache {
+class CompletedStagingCache {
 public:
     static constexpr std::size_t slot_count=4u;
     static constexpr std::size_t reuse_window=2u*slot_count;

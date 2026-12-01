@@ -7,7 +7,7 @@
 // setup; this layer never interprets CUDA virtual addresses.
 
 #include "fyzzxyzzy/compute.h"
-#include "compute_readback_cache.h"
+#include "compute_staging_cache.h"
 #include "compute_range_hazards.h"
 #include "hardware_profile.h"
 
@@ -314,8 +314,7 @@ struct Context::Impl {
         ComPtr<ID3D12DescriptorHeap> heap;
         ComPtr<ID3D12QueryHeap> query_heap;
         ComPtr<ID3D12Resource> query_readback;
-        // One-off HtoD batch staging belongs to the submission itself.
-        // It is dropped on fence completion, not retained in command cache.
+        // Upload staging is immutable until its submission fence completes.
         ComPtr<ID3D12Resource> owned_upload;
         ComPtr<ID3D12Resource> owned_readback;
         std::uint64_t fence_value = 0;
@@ -352,7 +351,8 @@ struct Context::Impl {
     // Completed command allocator/list and descriptor heap reuse. Never
     // recycle an in-flight allocation: D3D12 Reset requires GPU completion.
     std::vector<Submission> recycled;
-    CompletedReadbackCache<ComPtr<ID3D12Resource>> completed_readbacks_;
+    CompletedStagingCache<ComPtr<ID3D12Resource>> completed_uploads_;
+    CompletedStagingCache<ComPtr<ID3D12Resource>> completed_readbacks_;
     struct PendingReadback {
         std::size_t bytes=0;
         ComPtr<ID3D12Resource> staging;
@@ -527,7 +527,12 @@ struct Context::Impl {
     }
 
     void recycle_completed(Submission&& submission) {
-        submission.owned_upload.Reset(); // GPU completed; staging no longer referenced.
+        if(submission.owned_upload) {
+            const auto capacity=static_cast<std::size_t>(
+                submission.owned_upload->GetDesc().Width);
+            completed_uploads_.recycle(std::move(submission.owned_upload),capacity,
+                [](ComPtr<ID3D12Resource>) noexcept {});
+        }
         submission.owned_readback.Reset();
         // The caller must first wait for the submission fence. A cached heap
         // keeps its descriptors only until the next recording overwrites them.
@@ -878,6 +883,19 @@ struct Context::Impl {
         return submit_uploads({{id,offset,data,bytes}});
     }
 
+    ComPtr<ID3D12Resource> acquire_upload(std::size_t bytes) {
+        auto cached=completed_uploads_.acquire(bytes,
+            [](ComPtr<ID3D12Resource>) noexcept {});
+        if(!cached.capacity) {
+            auto staging=allocate_resource(device.Get(),bytes,
+                D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_FLAG_NONE);
+            FYZZ_PROFILE_COUNTER("d3d12.upload_staging_allocated_bytes",bytes);
+            return staging;
+        }
+        FYZZ_PROFILE_COUNTER("d3d12.upload_staging_reused_bytes",cached.capacity);
+        return std::move(cached.resource);
+    }
+
     SubmissionId submit_uploads(const std::vector<UploadSpan>& uploads) {
         if (uploads.empty())
             throw std::invalid_argument("Async D3D12 upload batch cannot be empty");
@@ -903,8 +921,7 @@ struct Context::Impl {
             previous=&upload;
         }
 
-        auto staging = allocate_resource(device.Get(), total, D3D12_HEAP_TYPE_UPLOAD,
-                                         D3D12_RESOURCE_FLAG_NONE);
+        auto staging=acquire_upload(total);
         void* mapped = nullptr;
         const D3D12_RANGE read{0, 0};
         check(staging->Map(0, &read, &mapped), "Map batched upload");
@@ -969,7 +986,6 @@ struct Context::Impl {
         // Ownership is attached BEFORE queue submission. A later allocation
         // failure cannot free the memory while the GPU still reads it.
         submission.owned_upload = std::move(staging);
-        FYZZ_PROFILE_COUNTER("d3d12.upload_staging_allocated_bytes",total);
         return enqueue(std::move(submission),referenced);
     }
 
@@ -1500,9 +1516,7 @@ struct Context::Impl {
         Submission submission = new_commands(&pipeline_sequence, descriptor_count);
         if(readback_tail)submission.owned_readback=readback_tail->staging;
         if(upload_total_bytes) {
-            auto staging=allocate_resource(
-                device.Get(),upload_total_bytes,D3D12_HEAP_TYPE_UPLOAD,
-                D3D12_RESOURCE_FLAG_NONE);
+            auto staging=acquire_upload(upload_total_bytes);
             void* mapped=nullptr;
             const D3D12_RANGE read{0,0};
             check(staging->Map(0,&read,&mapped),"Map ordered upload batch");
@@ -1516,7 +1530,6 @@ struct Context::Impl {
             const D3D12_RANGE written{0,upload_total_bytes};
             staging->Unmap(0,&written);
             submission.owned_upload=std::move(staging);
-            FYZZ_PROFILE_COUNTER("d3d12.upload_staging_allocated_bytes",upload_total_bytes);
         }
         if(profile)begin_timestamps(submission,
 #if defined(FYZZXYZZY_PROFILE_GPU)
