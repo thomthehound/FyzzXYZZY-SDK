@@ -276,6 +276,13 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Validate pending witness publication before consuming Dy commit state;
   repeated rejected commits do not age numerical storage.
 
+- [x] Admit resident actor metadata by its owning Dy validity state.
+  Authored dynamics and motion-class changes invalidate only affected
+  actors. Pose and sleep publication retain their own dependencies.
+- [x] Retain canonical joint source order across unchanged membership.
+  Ascending staged inputs and descending numerical rows share the same
+  source index; early admission resolves their mapping directly.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

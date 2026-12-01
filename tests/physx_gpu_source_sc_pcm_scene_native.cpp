@@ -879,8 +879,14 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void verify_resident_joint_rows(const Scene& scene) {
-        const auto& edges=scene.gpu_dy_source_body_order_
-            ?scene.gpu_dy_early_joint_edges_:scene.indexed_joints_;
+        const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
+            ?scene.gpu_dy_early_joint_edges_
+            :std::span<const Scene::EdgeIndex>{scene.indexed_joints_};
+        if(scene.gpu_dy_source_body_order_ &&
+           (scene.gpu_dy_joint_order_dirty_ ||
+            edges.size()!=scene.active_constraint_handles_.size() ||
+            edges.data()!=scene.gpu_dy_ordered_joint_edges_.data()))
+            throw std::runtime_error("Early numerical admission lost canonical joint order");
         if(!scene.joint_rows_.empty() ||
            scene.gpu_dy_joint_inputs_.size()!=edges.size() ||
            scene.gpu_dy_joint_sources_.size()!=edges.size())
@@ -891,8 +897,10 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& edge=scene.island_edges_[edges[i]];
             const auto& joint=scene.constraint_records_[edge.constraint_id];
             const auto& source=scene.gpu_dy_joint_sources_[i];
-            if(source.source_index>=scene.gpu_dy_joint_inputs_.size())
-                throw std::runtime_error("GPU joint source index exceeds authored inputs");
+            if(source.source_index>=scene.gpu_dy_joint_inputs_.size() ||
+               (scene.gpu_dy_source_body_order_ &&
+                source.source_index!=edges.size()-1u-i))
+                throw std::runtime_error("GPU joint source index differs from authored inputs");
             const auto& input=scene.gpu_dy_joint_inputs_[source.source_index];
             const auto count=joint.kind==Scene::JointKind::Distance?1u:
                 joint.kind==Scene::JointKind::Spherical?3u:

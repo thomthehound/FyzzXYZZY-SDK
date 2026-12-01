@@ -1666,6 +1666,7 @@ private:
     std::size_t rigid_shape_count_=0;
     using EdgeIndex=std::uint32_t;
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
+    void prepare_gpu_dy_joint_order();
     void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                                    bool source_order,bool staged_sources);
     bool gpu_dy_actor_source_staged(BodyId id) const;
@@ -2374,7 +2375,10 @@ private:
     std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
     std::uint32_t gpu_dy_actor_stage_epoch_=0u;
     std::size_t gpu_dy_staged_actor_count_=0u;
-    std::vector<EdgeIndex> gpu_dy_early_joint_edges_;
+    // One canonical joint index serves ascending uploads and descending Dy rows.
+    std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;
+    std::span<const EdgeIndex> gpu_dy_early_joint_edges_{};
+    bool gpu_dy_joint_order_dirty_=true;
     bool gpu_dy_early_islands_=false;
     bool gpu_dy_prewitness_solve_=false;
     std::size_t gpu_dy_prewitness_contact_rows_=0u;
