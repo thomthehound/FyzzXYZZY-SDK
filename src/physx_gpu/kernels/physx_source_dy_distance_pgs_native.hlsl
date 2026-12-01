@@ -3316,10 +3316,14 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     // The task error report still runs, including compact-only scenes.
     if(devicePartitions) {
         const uint4 schedule=arena.Load4(p.integrationBias+16u);
+        const bool publishHeader=dyAuxiliary && phase==publishErrors &&
+            index==0u && lane.x==0u && (terminal || sourceDyDeviceAdmission());
         if(schedule.w!=0u && arena.Load(schedule.w)==64u) {
             const uint taskOffset=arena.Load(schedule.w+24u);
             const uint sourceHeader=p.taskBias-taskOffset;
             const uint4 header=scIslandWork.Load4(sourceHeader);
+            if(publishHeader)
+                arena.Store4(p.writebackBias+p.resultTaskOffset,header);
             const uint classes=scIslandWork.Load(sourceHeader+32u);
             const bool singletonViolation=dyAuxiliary &&
                 (p.launchControl&0x40000000u)!=0u && header.y!=0u &&
@@ -3342,6 +3346,8 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             sourceHeaderBias=sourceHeader;
             deviceBodyOrder=arena.Load(schedule.w+56u)==0u;
             admittedDispatchX=scIslandWork.Load(sourceHeader+16u);
+        }else if(publishHeader) {
+            arena.Store4(p.writebackBias+p.resultTaskOffset,uint4(1u,0u,0u,0u));
         }
     }
     const bool compactIntegrate=dyAuxiliary && phase==compactIntegration;

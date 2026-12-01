@@ -1854,6 +1854,12 @@ public:
             throw std::overflow_error(
                 "Source GPU free-body velocity writeback exceeds 32-bit view");
         output_bytes+=free_velocity_bytes+free_sleep_bytes;
+        const std::size_t device_header_offset=output_bytes;
+        if(device_admission) {
+            if(output_bytes>std::numeric_limits<std::uint32_t>::max()-16u)
+                throw std::overflow_error("Resident Sc admission report exceeds view");
+            output_bytes+=16u;
+        }
         if(resident_wide) {
             constexpr auto schedule_bytes=2u*sizeof(std::uint32_t);
             if(output_bytes>std::numeric_limits<std::uint32_t>::max()-schedule_bytes)
@@ -1864,9 +1870,7 @@ public:
         // only remapped or diagnostic consumers need the ordinal list.
         const bool readback_body_ordinals=device_admission &&
             (!source_indexed_integration || readback_device_task_records);
-        const std::size_t device_header_offset=output_bytes;
-        const std::size_t device_task_offset=output_bytes+
-            (device_admission?16u:0u);
+        const std::size_t device_task_offset=output_bytes;
         const std::size_t device_task_bytes=
             device_admission && readback_device_task_records
                 ?task_bytes:0u;
@@ -2879,6 +2883,8 @@ public:
             if(publishes && !device_admission)
                 arena_region(result_offsets[1],
                     task_capacity*sizeof(std::uint32_t),A::Write);
+            if(device_admission && (phase==Launch::PublishErrors || terminal))
+                arena_region(device_header_offset,16u,A::Write);
 
             if((admits_extents || prepares || solves) && pcm_pair_count)
                 binding(1u,A::Read);
@@ -2971,7 +2977,9 @@ public:
                 initial_partition?NativeGpuDyStage::WideInitial:
                 phase==Launch::Partition?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
             if(!resident_packed)launch_command.pipeline=execution_pipeline(mode,convex);
-            if(resident_wide)params[23]=resident_mode_bias;
+            params[23]=device_admission &&
+                (phase==Launch::PublishErrors || phase==Launch::PublishAndFreeBodies)
+                ?narrow(device_header_offset):resident_mode_bias;
             launch_command.resources=phase_resources(phase,resident_packed,initial_partition);
             const bool free=phase==Launch::FreeBodies ||
                             phase==Launch::PublishAndFreeBodies;
@@ -3256,10 +3264,8 @@ public:
             launch(Launch::FreeBodies,{0u,free_groups},narrow(integration.size()));
         }
         const auto mapped=addresses_.resolve(address,output_bytes);
-        compute::BufferId device_meta_buffer=0u,device_task_buffer=0u,
-                          device_ordinal_buffer=0u;
-        std::size_t device_meta_offset=0u,device_task_source=0u,
-                    device_ordinal_source=0u;
+        compute::BufferId device_task_buffer=0u,device_ordinal_buffer=0u;
+        std::size_t device_task_source=0u,device_ordinal_source=0u;
         compute::BufferId device_response_buffer=0u;
         std::size_t device_response_source=0u;
         admitted_body_ordinals_.resize(
@@ -3267,10 +3273,6 @@ public:
         admitted_response_tokens_.clear();
         admitted_contact_sources_.clear();
         if(device_admission) {
-            const auto metadata=addresses_.resolve(
-                device_admission->work,16u);
-            device_meta_buffer=metadata.buffer;
-            device_meta_offset=metadata.offset;
             if(device_task_bytes) {
                 const auto device_tasks=addresses_.resolve(
                     device_admission->work+
@@ -3342,14 +3344,11 @@ public:
             .compact_friction=compact_friction,
             .device_unconstrained_preparation=device_unconstrained_preparation,
             .device_world_motion=device_world_motion});
-        std::array<compute::DownloadSpan,6u> downloads{};
+        std::array<compute::DownloadSpan,5u> downloads{};
         std::size_t download_count=0u;
         downloads[download_count++]={
             mapped.buffer,mapped.offset,host_.get(),output_bytes};
         if(device_admission) {
-            downloads[download_count++]={
-                device_meta_buffer,device_meta_offset,
-                host_.get()+device_header_offset,16u};
             if(device_task_bytes)
                 downloads[download_count++]={
                     device_task_buffer,device_task_source,
@@ -3546,6 +3545,16 @@ public:
         };
         each_body_source([&](std::size_t index) {
             if(integration[index].active&1u)fetch_pose(index);
+            if((integration[index].active&native::gpu_dy_conditional_integration) &&
+               integrated_poses[index].valid!=1u)return;
+            if(device_unconstrained_preparation) {
+                const auto* output=host_.get()+result_offsets[0]+index*52u;
+                std::memcpy(&bodies[index],output,24u);
+                std::memcpy(&sleep_states[index],output+24u,
+                            sizeof(native::GpuDySleepState));
+            }else
+                std::memcpy(&bodies[index],
+                    host_.get()+result_offsets[0]+index*48u,48u);
         });
         for(std::size_t index=bodies.size();index<integration.size();++index)
             fetch_pose(index);
@@ -3697,16 +3706,6 @@ public:
                 }else if(count)patch.broken=report&1u;
             }
         };
-        each_body_result([&](std::size_t index) {
-            if(device_unconstrained_preparation) {
-                const auto* output=host_.get()+result_offsets[0]+index*52u;
-                std::memcpy(&bodies[index],output,24u);
-                std::memcpy(&sleep_states[index],output+24u,
-                            sizeof(native::GpuDySleepState));
-            }else
-                std::memcpy(&bodies[index],
-                    host_.get()+result_offsets[0]+index*48u,48u);
-        });
         if(pending.device_admission) {
             if(pending.compact_contact_admission) {
                 // Device Sc exposes the original candidate ownership.
@@ -3821,7 +3820,7 @@ public:
             actor_state_[dirty.first]|=actor_metadata_valid;
         last_transfer_bytes_={uploaded_bytes,
             output_bytes+(pending.device_admission
-                ?16u+(pending.readback_device_task_records
+                ?(pending.readback_device_task_records
                         ?pending.task_capacity*sizeof(native::GpuDyDistanceTask):0u)+
                     (pending.readback_body_ordinals
                         ?pending.ordinal_capacity*sizeof(std::uint32_t):0u)+8u+
