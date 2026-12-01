@@ -26,6 +26,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -408,7 +409,20 @@ public:
         prewitness_joint_source_slots_.clear();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
-        if(std::exchange(solved_since_commit_,false))return;
+        const bool solved=std::exchange(solved_since_commit_,false);
+        const auto observe=[solved](auto& storage,FrameWorkingSet& working_set) {
+            if(working_set.should_contract(solved?storage.size():0u,
+                                           storage.capacity())) {
+                std::remove_reference_t<decltype(storage)>{}.swap(storage);
+                working_set.reset();
+            }
+        };
+        observe(packed_,contact_prep_working_set_);
+        observe(packed_integration_,integration_working_set_);
+        observe(prepared_velocity_components_,velocity_working_set_);
+        observe(force_mod_components_,force_working_set_);
+        observe(host_poses_,pose_working_set_);
+        if(solved)return;
         resident_schedule_committed_=false;
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
@@ -1279,9 +1293,6 @@ public:
         prepared_velocity_components_.clear();
         force_mod_components_.clear();
         packed_integration_.reserve(integration.size());
-        prepared_velocity_components_.reserve(integration.size()*6u);
-        force_mod_components_.reserve(integration.size()*12u);
-        host_poses_.reserve(integration.size());
         reserve_actor_local_slots(needed_actor_slots);
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto& input=integration[ordinal];
@@ -2024,7 +2035,10 @@ public:
         if(uploaded_bytes>input_upload_capacity_ || contract_input ||
            (input_upload_buffer_ && stream_.buffer_in_use(input_upload_buffer_))) {
             const auto capacity=contract_input?uploaded_bytes:
-                std::max(uploaded_bytes,input_upload_capacity_);
+                uploaded_bytes>input_upload_capacity_
+                    ?std::max(uploaded_bytes,std::min(input_upload_capacity_*2u,
+                        std::size_t(std::numeric_limits<std::uint32_t>::max())))
+                    :input_upload_capacity_;
             const auto replacement=context_.create_buffer(
                 capacity,compute::MemoryPlacement::Upload);
             try {
@@ -3382,13 +3396,12 @@ public:
             stream_.begin_numerical_fetch(
                 std::span(downloads.data(),download_count));
         else {
-            std::vector<compute::DownloadSpan> joined;
-            joined.reserve(download_count+extra_downloads.size());
-            joined.insert(joined.end(),downloads.begin(),
-                          downloads.begin()+download_count);
-            joined.insert(joined.end(),extra_downloads.begin(),
-                          extra_downloads.end());
-            stream_.begin_numerical_fetch(joined);
+            deferred_result_downloads_.assign(
+                downloads.begin(),downloads.begin()+download_count);
+            deferred_result_downloads_.insert(deferred_result_downloads_.end(),
+                extra_downloads.begin(),extra_downloads.end());
+            stream_.begin_numerical_fetch(deferred_result_downloads_);
+            deferred_result_downloads_.clear();
         }
         prewitness_retained_source_data_=nullptr;
         prewitness_retained_source_count_=0u;
@@ -4619,6 +4632,8 @@ private:
     std::size_t input_upload_capacity_=0u,input_upload_initialized_=0u;
     FrameWorkingSet input_working_set_,arena_working_set_,result_working_set_;
     FrameWorkingSet retained_sources_working_set_;
+    FrameWorkingSet contact_prep_working_set_,integration_working_set_,
+                    velocity_working_set_,force_working_set_,pose_working_set_;
     std::unique_ptr<std::uint8_t[]> host_;
     std::size_t host_result_capacity_=0u;
     std::vector<std::uint32_t> admitted_body_ordinals_;
