@@ -95,7 +95,7 @@ struct SourceDyWorldInertia {
 };
 struct SourceDyPreparedBody {
     SourceDyWorldInertia inertia;
-    float3 linear,angular;
+    float3 linearVelocity,angular;
 };
 struct SourceDyLaneBodies {
     uint2 ordinals;
@@ -539,9 +539,9 @@ float3 sourceDyPreparedVelocity(uint input,bool angular,SourceDyLaneBodies owned
     if(owned.enabled) {
         const uint ordinal=(input-p.integrationBias-44u)/40u;
         if(ordinal==owned.ordinals.x)
-            return angular?owned.first.angular:owned.first.linear;
+            return angular?owned.first.angular:owned.first.linearVelocity;
         if(ordinal==owned.ordinals.y && ordinal!=invalidBody)
-            return angular?owned.second.angular:owned.second.linear;
+            return angular?owned.second.angular:owned.second.linearVelocity;
         return asfloat(0x7fc00000u);
     }
     return sourceDyPreparedVelocity(input,angular);
@@ -628,10 +628,10 @@ bool sourceDyBuildPreparedVelocity(uint input,out float3 velocityLinear,out floa
 bool sourceDyPreIntegrateBody(uint ordinal) {
     const uint input=p.integrationBias+44u+ordinal*40u;
     if((arena.Load(input+8u)&32u)==0u)return true;
-    float3 linear,angular;
-    if(!sourceDyBuildPreparedVelocity(input,linear,angular))return false;
+    float3 linearVelocity,angular;
+    if(!sourceDyBuildPreparedVelocity(input,linearVelocity,angular))return false;
     const uint local=arena.Load(input+24u);
-    scActorLocals.Store3(local+64u,asuint(linear));
+    scActorLocals.Store3(local+64u,asuint(linearVelocity));
     scActorLocals.Store3(local+76u,asuint(angular));
     return true;
 }
@@ -2509,9 +2509,9 @@ bool sourceDyPrepareLaneBody(uint ordinal,out SourceDyPreparedBody result) {
     const uint flags=arena.Load(input+8u);
     if((flags&0x4009u)!=0x4009u)return false;
     if((flags&32u)!=0u) {
-        if(!sourceDyBuildPreparedVelocity(input,result.linear,result.angular))return false;
+        if(!sourceDyBuildPreparedVelocity(input,result.linearVelocity,result.angular))return false;
     }else {
-        result.linear=sourceDyAuthoredVelocity(input,false);
+        result.linearVelocity=sourceDyAuthoredVelocity(input,false);
         result.angular=sourceDyAuthoredVelocity(input,true);
     }
     return sourceDyBuildWorldInertia(ordinal,result.inertia);
