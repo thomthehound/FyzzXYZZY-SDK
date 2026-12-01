@@ -6007,7 +6007,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_dy_integrated_poses_.resize(integration_count);
         gpu_dy_sleep_states_.resize(integration_count);
         gpu_dy_friction_impulses_.resize(gpu_dy_friction_anchors_.size());
-        gpu_dy_integration_inputs_.assign(integration_count,{});
+        gpu_dy_integration_inputs_.resize(integration_count);
         for(std::size_t i=0u;i<nodes;++i) {
             const auto id=gpu_dy_early_actor_ids_[i];
             const auto& actor=actors_[id];
@@ -6023,6 +6023,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             const auto id=gpu_dy_joint_kinematic_ids_[i];
             const auto& actor=actors_[id];
             auto& input=gpu_dy_integration_inputs_[nodes+i];
+            input={};
             input.source_actor=id;
             input.active=16u;
             input.linear_velocity[0]=actor.velocity.x;
@@ -10698,7 +10699,7 @@ void Scene::begin_gpu_dy_actor_staging() {
     gpu_dy_actor_metadata_view_=gpu_broadphase_->gpu_dy_actor_metadata();
     if(gpu_dy_actor_stage_epochs_.size()<actors_.size())
         gpu_dy_actor_stage_epochs_.resize(actors_.size(),0u);
-    gpu_dy_integration_inputs_.clear();
+    gpu_dy_actor_stage_count_=0u;
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant) {
@@ -10711,7 +10712,9 @@ void Scene::append_gpu_dy_actor_source(
                     actor.motion!=Motion::Dynamic ||
                      (actor.sleeping && !include_dormant)))
         return;
-    auto& input=gpu_dy_integration_inputs_.emplace_back();
+    if(gpu_dy_actor_stage_count_==gpu_dy_integration_inputs_.size())
+        gpu_dy_integration_inputs_.emplace_back();
+    auto& input=gpu_dy_integration_inputs_[gpu_dy_actor_stage_count_++];
     pack_gpu_dy_actor_input(id,input,false,
         gpu_dy_actor_metadata_view_.contains(id));
     if(immovable) {
@@ -10723,9 +10726,11 @@ void Scene::append_gpu_dy_actor_source(
 }
 void Scene::submit_gpu_dy_actor_staging() {
     gpu_dy_actor_metadata_view_={};
-    if(!gpu_dy_integration_inputs_.empty())
+    if(gpu_dy_actor_stage_count_)
         gpu_broadphase_->enqueue_gpu_dy_actor_sources(
-            gpu_dy_integration_inputs_);
+            std::span<const GpuDyBodyIntegrationInput>(
+                gpu_dy_integration_inputs_).first(gpu_dy_actor_stage_count_));
+    gpu_dy_actor_stage_count_=0u;
 }
 void Scene::pack_gpu_dy_actor_input(
     BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
@@ -11027,9 +11032,9 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         }
         gpu_dy_free_ordinals_[i]=integration_count++;
     }
-    // The joined path packs only accurately admitted integration inputs.
-    // Unused candidate ordinals retain an inactive, empty record.
-    gpu_dy_integration_inputs_.assign(integration_count,{});
+    // Only accurate integration and joint endpoint sources own active slots.
+    gpu_dy_integration_inputs_.resize(integration_count);
+    for(auto& input:gpu_dy_integration_inputs_)input.active=0u;
     const auto admit_input=[&](BodyId id,std::size_t ordinal) {
         if(ordinal>=gpu_dy_integration_inputs_.size())
             throw std::logic_error("Sc numerical body source exceeds its range");
@@ -11075,6 +11080,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             if(input.active==16u)continue;
             if(input.active)
                 throw std::logic_error("Kinematic joint source aliases an active integration");
+            input={};
             input.active=16u;
             pack(input.linear_velocity,actor.velocity);
             pack(input.angular_velocity,actor.angular_velocity);
@@ -11087,6 +11093,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         if(ordinal<gpu_dy_bodies_.size())
             input.active|=32u|gpu_dy_source_indexed_integration;
     }
+    for(auto& input:gpu_dy_integration_inputs_)
+        if(!input.active)input={};
     if(!joint_rows_.empty() ||
        gpu_dy_joint_sources_.size()!=gpu_dy_joint_inputs_.size())
         throw std::logic_error(

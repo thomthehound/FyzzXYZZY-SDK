@@ -306,6 +306,11 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Share mass-frame transforms across retained friction patch
   correlation within a contact manager.
 
+- [x] Reuse Sc actor-stage and integration records without resetting
+  active numerical inputs or resident metadata. Initialize inactive and
+  kinematic slots separately; mixed inertia uploads consume only authored
+  matrices and canonical zero records for device-owned rows.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

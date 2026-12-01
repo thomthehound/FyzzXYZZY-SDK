@@ -2352,6 +2352,7 @@ private:
     // Reused transient upload/readback spans, converted directly from
     // the original source Dy task, constraint and body row storage.
     std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
+    // Actor staging borrows a prefix; numerical admission owns the full span.
     std::vector<GpuDyBodyIntegrationInput> gpu_dy_integration_inputs_;
     std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
     std::vector<GpuDySleepState> gpu_dy_sleep_states_;
@@ -2387,6 +2388,7 @@ private:
     GpuDyActorMetadataView gpu_dy_actor_metadata_view_{};
     std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
     std::uint32_t gpu_dy_actor_stage_epoch_=0u;
+    std::size_t gpu_dy_actor_stage_count_=0u;
     std::size_t gpu_dy_staged_actor_count_=0u;
     // One canonical joint index serves ascending uploads and descending Dy rows.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;

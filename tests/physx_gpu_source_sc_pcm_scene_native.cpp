@@ -861,6 +861,31 @@ struct GpuPcmFrictionAnchorFixture {
             }
         }
     }
+    static void poison_integration_scratch(Scene& scene) {
+        for(auto& input:scene.gpu_dy_integration_inputs_) {
+            input.active=0xffffffffu;
+            input.source_actor=0xffffffffu;
+            input.source_element=0xfffffffeu;
+            input.source_shape_count=0xffffffffu;
+            input.source_inverse_mass=-1.f;
+            input.lock_flags=0xffffffffu;
+            input.seconds=-1.f;
+            input.position[0]=12345.f;
+            input.linear_damping=-1.f;
+            input.actor_position[0]=12345.f;
+            input.sqrt_inverse_inertia[0]=12345.f;
+        }
+    }
+    static void verify_integration_scratch_reused(const Scene& scene) {
+        if(!std::any_of(scene.gpu_dy_integration_inputs_.begin(),
+                       scene.gpu_dy_integration_inputs_.end(),
+                       [](const auto& input) {
+                           return (input.active&1u) &&
+                               input.position[0]==12345.f;
+                       }))
+            throw std::runtime_error(
+                "Native Dy integration reset unused source storage");
+    }
     static void verify_resident_mass_inputs(const Scene& scene) {
         if(scene.gpu_dy_bodies_.size()!=(scene.gpu_dy_source_body_order_
                ?scene.gpu_dy_early_actor_ids_.size()+
@@ -881,16 +906,11 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error(
                     "GPU resident actor input lost its authoritative inverse mass");
             const auto& input=scene.gpu_dy_integration_inputs_[ordinal];
-            if(actor_has_staged_source(scene,id) &&
-               (!(input.active&gpu_dy_staged_actor_local) ||
-                input.linear_damping!=0.f || input.angular_damping!=0.f ||
-                input.max_linear_speed_squared!=0.f ||
-                input.max_angular_speed_squared!=0.f ||
-                input.actor_position[0]!=0.f ||
-                input.actor_position[1]!=0.f ||
-                input.actor_position[2]!=0.f))
+            if(input.source_actor!=id ||
+               (actor_has_staged_source(scene,id) !=
+                ((input.active&gpu_dy_staged_actor_local)!=0u)))
                 throw std::runtime_error(
-                    "GPU integration reconstructed staged actor-local metadata");
+                    "GPU integration lost its actor-local source ownership");
         }
     }
     static void verify_resident_joint_rows(const Scene& scene) {
@@ -5238,8 +5258,13 @@ void verify_connected_pre_witness_island_admission(
             cpu.set_velocity(free_cpu,{1.f,0.f,0.f});
             gpu.set_velocity(free_gpu,{1.f,0.f,0.f});
         }
+        if(frame)
+            native::GpuPcmFrictionAnchorFixture::poison_integration_scratch(gpu);
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
+        if(frame)
+            native::GpuPcmFrictionAnchorFixture::
+                verify_integration_scratch_reused(gpu);
         if(!native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu))
             throw std::runtime_error(
                 "Compact awake numerical work waited for PCM publication at frame "+
@@ -8639,8 +8664,11 @@ void verify_gpu_distance_solver(
             0.f,0.f,std::sin(half_angle),std::cos(half_angle)};
         cpu.set_kinematic_target(kinematic_cpu,target,orientation);
         gpu.set_kinematic_target(kinematic_gpu,target,orientation);
+        native::GpuPcmFrictionAnchorFixture::poison_integration_scratch(gpu);
         cpu.step(dt);
         gpu.step(dt);
+        native::GpuPcmFrictionAnchorFixture::
+            verify_integration_scratch_reused(gpu);
         native::GpuPcmFrictionAnchorFixture::
             verify_resident_joint_rows(gpu);
         native::GpuPcmFrictionAnchorFixture::

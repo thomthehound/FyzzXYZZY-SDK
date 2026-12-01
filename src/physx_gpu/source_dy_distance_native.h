@@ -2555,11 +2555,18 @@ public:
             write_input(offsets[12]+integration_header_bytes,
                         packed_integration_.data(),
                         packed_integration_.size()*sizeof(SourceDyPackedIntegrationNative));
-        if(!device_generated_inertia)
-            for(std::size_t i=0u;i<bodies.size();++i)
+        if(!device_generated_inertia) {
+            constexpr std::array<float,9> zero_inertia{};
+            for(std::size_t i=0u;i<bodies.size();++i) {
+                const auto& input=integration[i];
+                const bool host_inertia=!device_world_motion ||
+                    ((input.active&1u) && !(input.active&32u));
                 write_input(offsets[16]+i*9u*sizeof(float),
-                            integration[i].sqrt_inverse_inertia,
+                            host_inertia?input.sqrt_inverse_inertia:
+                                         zero_inertia.data(),
                             9u*sizeof(float));
+            }
+        }
         // Joint records address only materialized numerical rows.
         const auto joint_table=offsets[12]+joint_table_begin;
         const auto joint_table_bias=compact_joint_rows
