@@ -348,6 +348,10 @@ These are implementation milestones, not hardware-performance acceptance.
   writers capture their biased motion directly. Point programs require
   private normal and tangent rows and omit shared row operations.
 
+- [x] Bound joint projection history to preceding rows and retain only
+  mutable joint impulses across solver iterations. Capture optional DXIL
+  disassembly with physical-device qualification evidence.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

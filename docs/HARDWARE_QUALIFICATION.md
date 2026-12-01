@@ -211,6 +211,12 @@ In particular, compare bounded joint-row indexing and retained contact
 working sets on the physical device before selecting further shader changes.
 A small shader binary is not a throughput acceptance criterion.
 
+Add `-DyDisassembly` to a D3D12 or Both qualification run to retain DXIL
+disassembly for the built Dy shader bundles under `dy-disassembly/` in
+the evidence directory. The build's configured DXC performs the dump
+before any timed scene execution. DXIL is compiler IR, not native ISA;
+driver register allocation, spills and occupancy require native profiling.
+
 ## Acceptance and next measurements
 
 A passing appliance establishes real-device execution of its covered

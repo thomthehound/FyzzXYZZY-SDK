@@ -351,10 +351,14 @@ struct SourceDyJointRow {
 };
 
 static const uint dyNativeJointRows=6u;
+struct SourceDyJointImpulses {
+    float4 low;
+    float2 high;
+};
 struct SourceDyPreparedJoint {
     SourceDyJointRow rows[dyNativeJointRows];
     uint2 coefficients[dyNativeJointRows];
-    float impulses[dyNativeJointRows];
+    SourceDyJointImpulses impulses;
     bool local;
 };
 
@@ -449,10 +453,22 @@ void sourceDySetCachedImpulse(inout float4 impulses,uint row,float value) {
     else impulses.w=value;
 }
 
+float sourceDyReadJointImpulse(SourceDyJointImpulses impulses,uint row) {
+    return row<4u?sourceDyCachedImpulse(impulses.low,row):
+        (row==4u?impulses.high.x:impulses.high.y);
+}
+
+void sourceDyWriteJointImpulse(inout SourceDyJointImpulses impulses,uint row,float value) {
+    if(row<4u)sourceDySetCachedImpulse(impulses.low,row,value);
+    else if(row==4u)impulses.high.x=value;
+    else impulses.high.y=value;
+}
+
 bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
                     inout SourceDySolverPair state,
                     uint localCount,inout float4 impulses,
-                    bool localJoint,inout SourceDyPreparedJoint prepared) {
+                    bool localJoint,SourceDyPreparedJoint prepared,
+                    inout SourceDyJointImpulses jointImpulses) {
     SourceDySolverPair local=state;
     const uint first=state.jointAddress;
     if(localJoint?desc.w>dyNativeJointRows:first==invalidBody) {
@@ -468,7 +484,7 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
         if(localJoint) {
             data=prepared.rows[row];
             coefficient=biased?prepared.coefficients[row].x:prepared.coefficients[row].y;
-            previous=prepared.impulses[row];
+            previous=sourceDyReadJointImpulse(jointImpulses,row);
         }else {
             data=sourceDyLoadJointRow(offset);
             coefficient=arena.Load(offset+(biased?48u:52u));
@@ -476,7 +492,7 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
         }
         if(!sourceDySolveJointRow(data,coefficient,errorAddress,local,previous))
             return false;
-        if(localJoint)prepared.impulses[row]=previous;
+        if(localJoint)sourceDyWriteJointImpulse(jointImpulses,row,previous);
         else if(localCount!=0u)sourceDySetCachedImpulse(impulses,row,previous);
         else arena.Store(offset+60u,asuint(previous));
     }
@@ -488,7 +504,8 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
                     inout SourceDySolverPair state) {
     float4 unused=0.0f;
     SourceDyPreparedJoint unusedJoint=(SourceDyPreparedJoint)0;
-    return solveJointRows(desc,errorAddress,biased,state,0u,unused,false,unusedJoint);
+    SourceDyJointImpulses unusedImpulses=(SourceDyJointImpulses)0;
+    return solveJointRows(desc,errorAddress,biased,state,0u,unused,false,unusedJoint,unusedImpulses);
 }
 
 // Native Dy reconstructs the mass frame from resident actor motion.
@@ -1762,10 +1779,6 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float d=qa.w*qb.w-sourceDyDot3(va,vb);
     const float overlap=qa.w*qb.w+sourceDyDot3(va,vb);
     const float3 c=qa.w*vb+qb.w*va;
-    const float3 diagonal[3]={
-        float3(d,c.z,-c.y),float3(-c.z,d,c.x),float3(c.y,-c.x,d)};
-    const float3 basis[3]={
-        float3(1.0f,0.0f,0.0f),float3(0.0f,1.0f,0.0f),float3(0.0f,0.0f,1.0f)};
     const uint2 masses=arena.Load2(record+16u);
     const float mass0=asfloat(masses.x),mass1=asfloat(masses.y);
     if(first!=invalidBody)arena.Store2(first+36u,masses);
@@ -1782,9 +1795,11 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
         return false;
     }
     const float invDt=1.0f/dt;
-    float3 angularA[dyNativeJointRows],angularB[dyNativeJointRows];
-    float projectedError[dyNativeJointRows];
+    // Only rows preceding the final row participate in later projections.
+    float3 angularA[dyNativeJointRows-1u],angularB[dyNativeJointRows-1u];
+    float projectedError[dyNativeJointRows-1u];
     const float requiredDistance=asfloat(jointSources.Load(source+136u));
+    [loop]
     for(uint i=0u;i<count;++i) {
         float3 axis=0.0f,angA=0.0f,angB=0.0f;
         float error=0.0f;
@@ -1815,21 +1830,28 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             error=component<3u?localError[component]:
                 -errorQ[component-3u];
             if(component<3u) {
-                axis=sourceRigidRotate(qa,basis[component]);
+                const float3 basis=float3(component==0u?1.0f:0.0f,
+                    component==1u?1.0f:0.0f,component==2u?1.0f:0.0f);
+                axis=sourceRigidRotate(qa,basis);
                 const float3 arm=kind==4u?wB-cA:rA;
                 angA=cross(arm,axis);
                 angB=cross(rB,axis);
             }else {
                 const uint k=component-3u;
-                const float3 v=diagonal[k];
+                const float3 v=k==0u?float3(d,c.z,-c.y):
+                    k==1u?float3(-c.z,d,c.x):float3(c.y,-c.x,d);
                 angA=0.5f*(va*vb[k]+vb*va[k]+v);
-                if(overlap==0.0f)
-                    angA+=basis[k]*1.1920928955078125e-7f;
+                if(overlap==0.0f) {
+                    const float3 basis=float3(k==0u?1.0f:0.0f,
+                        k==1u?1.0f:0.0f,k==2u?1.0f:0.0f);
+                    angA+=basis*1.1920928955078125e-7f;
+                }
                 angB=angA;
             }
         }
         float3 ja=mass0>0.0f?sourceDyJointInertia(desc.y,angA,owned):0.0f;
         float3 jb=mass1>0.0f?sourceDyJointInertia(desc.z,angB,owned):0.0f;
+        [loop]
         for(uint j=0u;j<i;++j) {
             const SourceDyJointRow previous=prepared.rows[j];
             const float factor=((mass0+mass1)*sourceDyDot3(axis,previous.axis)+
@@ -1849,8 +1871,10 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             sourceDyTaskErrorOr(endError,8192u);
             return false;
         }
-        projectedError[i]=error;
-        angularA[i]=angA;angularB[i]=angB;
+        if(i+1u<count) {
+            projectedError[i]=error;
+            angularA[i]=angA;angularB[i]=angB;
+        }
         const float velocity=sourceDyDot3(axis,vA-vB)+
             sourceDyDot3(angA,omegaA)-sourceDyDot3(angB,omegaB);
         const float multiplier=-(1.0f/response);
@@ -1869,7 +1893,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
         prepared.rows[i].multiplier=multiplier;
         if(retainSingle) {
             prepared.coefficients[i]=uint2(asuint(constant),asuint(unbiased));
-            prepared.impulses[i]=0.0f;
+            sourceDyWriteJointImpulse(prepared.impulses,i,0.0f);
             prepared.local=true;
         }else {
             const uint row=first+i*64u;
@@ -1950,7 +1974,7 @@ void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
             prepared.rows[0].jb=jb;
             prepared.rows[0].multiplier=multiplier;
             prepared.coefficients[0]=uint2(asuint(constant),asuint(unbiased));
-            prepared.impulses[0]=loadScalar(row+60u);
+            prepared.impulses.low.x=loadScalar(row+60u);
             prepared.local=true;
         }else {
             arena.Store3(row+12u,asuint(ja));
@@ -2622,14 +2646,15 @@ void sourceDySolveExclusiveJoint(uint4 desc,uint2 iters,uint2 iterations,
         }
         prepared.rows[0]=sourceDyLoadJointRow(jointOffset);
         prepared.coefficients[0]=arena.Load2(jointOffset+48u);
-        prepared.impulses[0]=loadScalar(jointOffset+60u);
+        prepared.impulses.low.x=loadScalar(jointOffset+60u);
     }
     const uint localCount=!localJoint && desc.w<=dyLocalImpulseCapacity?desc.w:0u;
     float4 impulses=sourceDyLoadImpulses(jointOffset+60u,64u,localCount);
+    SourceDyJointImpulses jointImpulses=prepared.impulses;
     const uint total=iters.x+max(iters.y,1u);
     for(uint iteration=iterations.x;iteration<iterations.y;++iteration) {
         if(!solveJointRows(desc,errorAddress,iteration<iters.x,state,
-                           localCount,impulses,localJoint,prepared))return;
+                           localCount,impulses,localJoint,prepared,jointImpulses))return;
         sourceDyAdvanceExclusiveIteration(desc,iters,iteration,integrateOwned,
             ownedMotion,state,biasedState);
     }
@@ -2640,7 +2665,8 @@ void sourceDySolveExclusiveJoint(uint4 desc,uint2 iters,uint2 iterations,
                 return;
             }
             for(uint row=0u;row<desc.w;++row)
-                arena.Store(jointOffset+row*64u+60u,asuint(prepared.impulses[row]));
+                arena.Store(jointOffset+row*64u+60u,
+                    asuint(sourceDyReadJointImpulse(jointImpulses,row)));
         }
         sourceDyFlushImpulses(jointOffset+60u,64u,localCount,impulses);
     }

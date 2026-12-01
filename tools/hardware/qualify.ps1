@@ -17,6 +17,7 @@ param(
     [switch]$Scale,
     [switch]$Uninstrumented,
     [switch]$ValidateArtifactsOnly,
+    [switch]$DyDisassembly,
     [string]$SummarizeEvidence
 )
 
@@ -181,6 +182,10 @@ if ($Benchmark -and (-not $Scenario -or $Scale -or $ValidateArtifactsOnly -or $S
     throw 'Benchmark requires a single scenario and no scale, validation, or report-only flags.'
 }
 
+if ($DyDisassembly -and ($Backend -eq 'Vulkan' -or $ValidateArtifactsOnly -or $SummarizeEvidence)) {
+    throw 'Dy disassembly requires a D3D12 qualification run.'
+}
+
 if ($SummarizeEvidence) {
     if ($ValidateArtifactsOnly -or $Scenario -or $Scale) {
         throw 'Evidence summarization cannot run with validation, scenario, or scale flags.'
@@ -261,6 +266,7 @@ $metadata = [ordered]@{
     scale = [bool]$Scale
     scenario = $Scenario
     instrumentation = $instrumentation
+    dy_disassembly = [bool]$DyDisassembly
     builds = @($configs | ForEach-Object { [ordered]@{
         backend = $_.Api
         directory = $_.Build
@@ -269,6 +275,30 @@ $metadata = [ordered]@{
 }
 $metadata | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (
     Join-Path $out 'metadata.json') -Encoding utf8
+
+if ($DyDisassembly) {
+    $config = $configs | Where-Object Api -eq 'D3D12'
+    $cache = Get-Content -LiteralPath (Join-Path $config.Build 'CMakeCache.txt') -Raw
+    $dxc = [regex]::Match($cache, '(?m)^FYZZXYZZY_DXC:FILEPATH=([^\r\n]+)')
+    if (-not $dxc.Success -or -not (Test-Path -LiteralPath $dxc.Groups[1].Value -PathType Leaf)) {
+        throw 'D3D12 build has no resolved DXC compiler.'
+    }
+    $compiler = $dxc.Groups[1].Value
+    $disassembly = Join-Path $out 'dy-disassembly'
+    New-Item -ItemType Directory -Path $disassembly | Out-Null
+    $shaders = @($config.Arguments[2..3] | ForEach-Object {
+        $manifest = $_
+        Get-Content -LiteralPath $manifest | Select-Object -Skip 1 |
+            ForEach-Object { Join-Path (Split-Path -Parent $manifest) (($_ -split '\s+')[1]) }
+    } | Sort-Object -Unique)
+    foreach ($shader in $shaders) {
+        $target = Join-Path $disassembly ((Split-Path -Leaf $shader) + '.txt')
+        & $compiler -dumpbin $shader | Set-Content -LiteralPath $target -Encoding utf8
+        if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $target).Length -eq 0) {
+            throw "DXIL disassembly failed: $shader"
+        }
+    }
+}
 
 $records = [System.Collections.Generic.List[object]]::new()
 $evidence = Join-Path $out 'runs.jsonl'
