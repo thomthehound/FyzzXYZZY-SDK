@@ -74,7 +74,7 @@ constexpr std::array<std::string_view,
 constexpr std::array<std::string_view,
     static_cast<std::size_t>(NativeGpuDyStage::Count)> dy_stage_names{{
     "Fused","PackedContact","Wide","Auxiliary","Color","TileSchedule","PackedJoint",
-    "Independent","Prepare","WideInitial","PackedLocalContact"
+    "Independent","Prepare","WideInitial","PackedLocalContact","PackedHostContact"
 }};
 
 template<std::size_t Count>

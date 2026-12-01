@@ -72,8 +72,11 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 #endif
 static const uint invalidBody = 0xffffffffu;
 static const bool dyPackedLocalContact=FYZZXYZZY_DY_STAGE==10;
+static const bool dyPackedHostContact=FYZZXYZZY_DY_STAGE==11;
+static const bool dySinglePatchContact=dyPackedLocalContact || dyPackedHostContact;
 bool sourceDyDeviceAdmission() {
-    return dyPackedLocalContact || (p.launchControl&0x08000000u)!=0u;
+    return !dyPackedHostContact &&
+        (dyPackedLocalContact || (p.launchControl&0x08000000u)!=0u);
 }
 uint sourceDyHistoryAddress(uint edge) {
     return arena.Load(p.integrationBias-12u)+edge*64u;
@@ -88,7 +91,7 @@ uint sourceDyInertiaAddress(uint ordinal) {
     return arena.Load(p.integrationBias+40u)+ordinal*36u;
 }
 bool sourceDyLocalBodies() {
-    return dyPackedLocalContact || (p.bodyBias&1u)!=0u;
+    return dySinglePatchContact || (p.bodyBias&1u)!=0u;
 }
 bool sourceDyLocalBodyPreparation() {
     return dyPackedLocalContact || (p.bodyBias&3u)==3u;
@@ -216,7 +219,7 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                             uint2 retained,SourceDySolverPair prior,
                             out SourceDySolverPair state) {
     state=(SourceDySolverPair)0;
-    const bool joint=!dyPackedLocalContact && desc.w!=0u;
+    const bool joint=!dySinglePatchContact && desc.w!=0u;
     if((desc.y!=invalidBody && desc.y>=p.bodyCount) ||
        (desc.z!=invalidBody && desc.z>=p.bodyCount) ||
        (joint && (desc.x>=p.rowCount || desc.w>p.rowCount-desc.x)) ||
@@ -687,7 +690,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
     if(prepIndex>=p.prepCount ||
        patchFirst>p.patchCount ||
        patchCount>p.patchCount-patchFirst ||
-       (dyPackedLocalContact && patchCount!=1u)) {
+       (dySinglePatchContact && patchCount!=1u)) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
@@ -860,7 +863,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                        (dynamicA?0x100u:0u)|
                        (dynamicB?0x200u:0u));
         }
-    }else if(kind==2u && FYZZXYZZY_DY_STAGE!=1 && !dyPackedLocalContact) {
+    }else if(kind==2u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
         if(index>=p.rowCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -873,7 +876,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
         }
         const uint4 source=arena.Load4(record);
         desc=uint4(index,source.xyz);
-    }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dyPackedLocalContact) {
+    }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
         if(token>=sourceCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -1935,7 +1938,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     if(pairIndex>=p.prepCount ||
        manager.x>p.patchCount ||
        manager.y>p.patchCount-manager.x ||
-       (dyPackedLocalContact && manager.y!=1u) ||
+       (dySinglePatchContact && manager.y!=1u) ||
        manager.z>logicalCount ||
        manager.w>logicalCount-manager.z ||
        !sourceDyNormalStorageValid(normalBegin,manager.w) ||
@@ -1947,7 +1950,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     SourceDyContactFrame frame=(SourceDyContactFrame)0;
     bool ready=false;
     uint covered=0u;
-#if FYZZXYZZY_DY_STAGE == 10
+#if FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11
     {
         const uint patchIndex=manager.x;
 #else
@@ -1967,7 +1970,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
             for(uint c=lane;c<count;c+=lanes) {
                 const uint index=sourceDyContactOrderPoint(order,c);
                 const bool retainNormal=retainSingle &&
-                    (dyPackedLocalContact || manager.y==1u) &&
+                    (dySinglePatchContact || manager.y==1u) &&
                     manager.w==1u && count==1u;
                 prepareContactRow(index,manager.z,manager.w,normalBegin,
                                   frame,endError,retainNormal,normal);
@@ -2561,7 +2564,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
        !sourceDyLoadSolverPair(desc,errorAddress,span.manager.y!=0u,state))return;
     // The normal impulse is private to an exclusive one-point manifold.
     // Friction still consumes the current iteration's normal force.
-    const bool localNormal=(dyPackedLocalContact || span.manager.y==1u) &&
+    const bool localNormal=(dySinglePatchContact || span.manager.y==1u) &&
         span.manager.w==1u && span.singlePatch.y==1u;
     SourceDyNormalRow normal=(SourceDyNormalRow)0;
     uint normalAddress=0u;
@@ -2579,7 +2582,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
         else normal=sourceDyLoadNormalRow(normalAddress,span,pointIndex);
     }
     uint localCount=0u,impulseBase=0u,impulseStride=0u;
-    if(dyPackedLocalContact || span.manager.y==1u) {
+    if(dySinglePatchContact || span.manager.y==1u) {
         const uint4 patch=span.singlePatch;
         const uint physical=span.singleFrictionBase;
         if(patch.z<=dyLocalImpulseCapacity/2u) {
@@ -2676,7 +2679,7 @@ bool sourceDyPackedTaskShape(uint4 ranges,uint2 bodies) {
            bodies.y>bodies.x && bodies.y-bodies.x<=2u;
 }
 
-#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6 || FYZZXYZZY_DY_STAGE == 10
+#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6 || FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11
 static const bool packedJoint=FYZZXYZZY_DY_STAGE==6;
 
 void sourceDySolvePackedTask(uint taskId,bool precolored) {
@@ -2705,9 +2708,9 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
     }
-    const bool mixed=!dyPackedLocalContact && (p.launchControl&0x40000000u)!=0u;
+    const bool mixed=!dySinglePatchContact && (p.launchControl&0x40000000u)!=0u;
     uint4 desc;
-    if(!dyPackedLocalContact && precolored) {
+    if(!dySinglePatchContact && precolored) {
         desc=arena.Load4(p.descriptorBias+ranges.x*16u);
         if(mixed && ((desc.w&255u)!=0u)!=packedJoint)return;
     }else {
@@ -3136,7 +3139,7 @@ static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
 
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
-#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6 || FYZZXYZZY_DY_STAGE == 10
+#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6 || FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11
     uint task=0u;
     bool precolored=false;
     if(sourceDyDeviceAdmission()) {

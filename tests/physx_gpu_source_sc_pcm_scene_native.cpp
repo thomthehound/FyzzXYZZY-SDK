@@ -8919,6 +8919,7 @@ void verify_exclusive_resident_normals(
         else
             require(schedule.device_island_indirect_dispatches==0u &&
                     schedule.host_lane_packed_tasks==count &&
+                    schedule.packed_host_contact_dispatches==1u &&
                     schedule.solver_body_numerical_bytes==0u &&
                     schedule.device_initialization_dispatches==0u,
                 "Exclusive host-admitted contacts retained global body preparation");
