@@ -2555,16 +2555,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
     uint normalAddress=0u;
     if(localNormal) {
         const uint order=span.singleSettings.z;
-        if(!sourceDyContactOrderValid(order,1u)) {
-            sourceDyTaskErrorOr(errorAddress,128u);
-            return;
-        }
         const uint pointIndex=sourceDyContactOrderPoint(order,0u);
-        if(pointIndex>=sourceDyContactLogicalCount() || pointIndex<span.manager.z ||
-           pointIndex-span.manager.z>=span.manager.w) {
-            sourceDyTaskErrorOr(errorAddress,256u);
-            return;
-        }
         if(span.normalBegin==sourceDyLocalNormalRow &&
            (!preparedNormal.local || iterations.y<iters.x+max(iters.y,1u))) {
             sourceDyTaskErrorOr(errorAddress,256u);
@@ -2578,11 +2569,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
     uint localCount=0u,impulseBase=0u,impulseStride=0u;
     if(span.manager.y==1u) {
         const uint4 patch=span.singlePatch;
-        uint physical;
-        if(!sourceDyFrictionStorage(patch,physical)) {
-            sourceDyTaskErrorOr(errorAddress,128u);
-            return;
-        }
+        const uint physical=span.singleFrictionBase;
         if(patch.z<=dyLocalImpulseCapacity/2u) {
             localCount=patch.z*2u;
             if(physical==sourceDyLocalFrictionRow) {

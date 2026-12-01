@@ -10433,7 +10433,8 @@ void verify_gpu_high_degree_coloring(
 
 void qualify_hardware_scene(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
-    const char* dy_path,std::uint32_t body_count,bool gpu_first) {
+    const char* dy_path,std::uint32_t body_count,bool gpu_first,
+    bool spheres,bool disable_friction) {
     using namespace fyzz;
     const auto compiled=[backend](const char* path) {
         return load_native_gpu_dy_shaders(backend,path);
@@ -10469,14 +10470,22 @@ void qualify_hardware_scene(
             const Vec3 position{
                 float(i%width)*spacing-origin,0.48f,
                 float(i/width)*spacing-origin};
-            ids.push_back(world.add_dynamic_box(
-                {0.5f,0.5f,0.5f},position,1.f));
+            const auto id=spheres?world.add_dynamic_sphere(0.5f,position,1.f):
+                world.add_dynamic_box({0.5f,0.5f,0.5f},position,1.f);
+            if(disable_friction) {
+                Material material{};
+                material.disable_friction=true;
+                world.set_material(id,material);
+            }
+            ids.push_back(id);
         }
         const auto setup_end=std::chrono::steady_clock::now();
         std::cout<<"FYZZXYZZY_METRIC suite=hardware_setup"
                  <<" bodies="<<body_count
                  <<" gpu_dy="<<gpu_dy
                  <<" device_admission="<<device_admission
+                 <<" spheres="<<spheres
+                 <<" disable_friction="<<disable_friction
                  <<" create_ms="<<std::chrono::duration<double,std::milli>(
                     create_end-setup_begin).count()
                  <<" assemble_ms="<<std::chrono::duration<double,std::milli>(
@@ -10805,8 +10814,11 @@ int main(int argc,char** argv) {
             std::string_view(argv[4]).ends_with(".manifest");
         const std::string_view scenario=argc>=6?argv[5]:
             (argc==5 && !has_convex_shader?argv[4]:"all");
-        if((scenario=="hardware_scene_1k" || scenario=="hardware_scene_10k") &&
-           argc==7)
+        const bool hardware_scene=scenario=="hardware_scene_1k" ||
+            scenario=="hardware_scene_10k" ||
+            scenario=="hardware_scene_10k_spheres" ||
+            scenario=="hardware_scene_10k_no_friction";
+        if(hardware_scene && argc==7)
             require(std::string_view(argv[6])=="gpu-first",
                     "Unknown hardware scenario execution-order selector");
         require(scenario=="all" || scenario=="scene" ||
@@ -10832,8 +10844,7 @@ int main(int argc,char** argv) {
                 scenario=="device_admission_mixed_scene" ||
                 scenario=="device_admission_joint_scene" ||
                 scenario=="indirect_api" ||
-                scenario=="hardware_scene_1k" ||
-                scenario=="hardware_scene_10k" ||
+                hardware_scene ||
                 scenario=="wide_islands_diagnose" ||
                 scenario=="wide_islands_diagnose_no_friction" ||
                 scenario=="wide_islands_diagnose_no_strong_friction" ||
@@ -11098,12 +11109,14 @@ int main(int argc,char** argv) {
                     large ? 10240u : 768u,diagnose,
                     no_friction,no_strong_friction);});
         }
-        if(scenario=="hardware_scene_1k" || scenario=="hardware_scene_10k")
+        if(hardware_scene)
             fyzz::tests::measure_gpu_case("hardware_scene",scenario,
                 [&]{qualify_hardware_scene(
                     backend,argv[1],argv[2],argv[3],
                     scenario=="hardware_scene_1k"?1000u:10000u,
-                    argc==7 && std::string_view(argv[6])=="gpu-first");});
+                    argc==7 && std::string_view(argv[6])=="gpu-first",
+                    scenario=="hardware_scene_10k_spheres",
+                    scenario=="hardware_scene_10k_no_friction");});
         std::cout<<"Native Sc GPU PCM scene "<<scenario<<" PASS\n";
         return 0;
     }catch(const std::exception& error) {

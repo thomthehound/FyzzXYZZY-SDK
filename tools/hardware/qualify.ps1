@@ -388,7 +388,8 @@ if ($Scale) {
 }
 if ($Benchmark) {
     if ($Scenario -notin $correctness -and
-        $Scenario -notin @('hardware_scene_10k', 'star_island_10k', 'wide_islands_10k')) {
+        $Scenario -notin @('hardware_scene_10k', 'hardware_scene_10k_spheres',
+                           'hardware_scene_10k_no_friction', 'star_island_10k', 'wide_islands_10k')) {
         throw "Scenario is not a qualification benchmark: $Scenario"
     }
     $correctness = @($Scenario)

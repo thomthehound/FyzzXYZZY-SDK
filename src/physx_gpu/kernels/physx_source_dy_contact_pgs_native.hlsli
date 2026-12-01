@@ -51,6 +51,22 @@ bool contactImpulse(uint a,uint b,
     }
     return true;
 }
+static const uint sourceDyLocalFrictionRow=0xfffffffeu;
+bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
+    physical=patch.x;
+    const uint rows=patch.z*2u;
+    if(patch.x>p.frictionCount || patch.z>2u ||
+       rows>p.frictionCount-patch.x || (patch.x&1u)!=0u)return false;
+    if(rows==0u)return true;
+    if((patch.w&0x02000000u)==0u)return true;
+    const uint map=p.patchBias+p.patchCount*32u;
+    const uint capacity=arena.Load(map);
+    physical=arena.Load(map+4u+patch.x/2u*4u);
+    if(physical==sourceDyLocalFrictionRow)return rows==2u;
+    if(physical>capacity || rows>capacity-physical)return false;
+    if(rows==4u && arena.Load(map+8u+patch.x/2u*4u)!=physical+2u)return false;
+    return true;
+}
 struct SourceDyContactSpan {
     uint4 manager;
     uint sourceBegin,normalBegin;
@@ -58,6 +74,7 @@ struct SourceDyContactSpan {
     uint guNormalBase;
     float3 pcmNormal;
     uint4 singlePatch,singleSettings;
+    uint singleFrictionBase;
 };
 
 bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
@@ -82,6 +99,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     const uint logicalCount=sourceDyContactLogicalCount();
     if(manager.x>p.patchCount || manager.y>p.patchCount-manager.x ||
        manager.z>logicalCount || manager.w>logicalCount-manager.z ||
+       span.sourceBegin>logicalCount || manager.w>logicalCount-span.sourceBegin ||
        !sourceDyNormalStorageValid(span.normalBegin,manager.w)) {
         sourceDyTaskErrorOr(errorAddress,64u);
         return false;
@@ -110,6 +128,33 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         const uint po=p.patchBias+manager.x*32u;
         span.singlePatch=arena.Load4(po);
         span.singleSettings=arena.Load4(po+16u);
+        const uint count=span.singlePatch.y,order=span.singleSettings.z;
+        if(count>manager.w ||
+           !sourceDyContactOrderValid(order,count) ||
+           !sourceDyFrictionStorage(span.singlePatch,span.singleFrictionBase)) {
+            sourceDyTaskErrorOr(errorAddress,128u);
+            return false;
+        }
+        if(count!=manager.w) {
+            sourceDyTaskErrorOr(errorAddress,512u);
+            return false;
+        }
+        // The immutable order is checked before the iteration loop.
+        if((order&sourceDyDirectContactOrder)!=0u) {
+            const uint first=order&~sourceDyDirectContactOrder;
+            if(first!=manager.z && count!=0u) {
+                sourceDyTaskErrorOr(errorAddress,256u);
+                return false;
+            }
+        }else {
+            for(uint i=0u;i<count;++i) {
+                const uint point=sourceDyContactOrderPoint(order,i);
+                if(point<manager.z || point-manager.z>=manager.w) {
+                    sourceDyTaskErrorOr(errorAddress,256u);
+                    return false;
+                }
+            }
+        }
     }
     return true;
 }
@@ -132,22 +177,6 @@ struct SourceDyPreparedFriction {
     SourceDyFrictionRow first,second;
     bool local;
 };
-static const uint sourceDyLocalFrictionRow=0xfffffffeu;
-bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
-    physical=patch.x;
-    const uint rows=patch.z*2u;
-    if(patch.x>p.frictionCount || patch.z>2u ||
-       rows>p.frictionCount-patch.x || (patch.x&1u)!=0u)return false;
-    if(rows==0u)return true;
-    if((patch.w&0x02000000u)==0u)return true;
-    const uint map=p.patchBias+p.patchCount*32u;
-    const uint capacity=arena.Load(map);
-    physical=arena.Load(map+4u+patch.x/2u*4u);
-    if(physical==sourceDyLocalFrictionRow)return rows==2u;
-    if(physical>capacity || rows>capacity-physical)return false;
-    if(rows==4u && arena.Load(map+8u+patch.x/2u*4u)!=physical+2u)return false;
-    return true;
-}
 static const uint sourceDyNormalRowBytes=44u;
 static const uint sourceDyNormalImpulseOffset=40u;
 
@@ -182,28 +211,31 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
     for(uint patchIndex=manager.x;patchIndex<manager.x+manager.y;++patchIndex) {
         uint po=p.patchBias+patchIndex*32u;
         uint4 patch,settings;
+        uint frictionBase;
         if(manager.y==1u) {
             patch=span.singlePatch;
             settings=span.singleSettings;
+            frictionBase=span.singleFrictionBase;
         } else {
             patch=arena.Load4(po);
             settings=arena.Load4(po+16u);
+            if(!sourceDyFrictionStorage(patch,frictionBase) ||
+               contactCursor>manager.w || patch.y>manager.w-contactCursor ||
+               !sourceDyContactOrderValid(settings.z,patch.y)) {
+                sourceDyTaskErrorOr(errorAddress,128u);
+                return false;
+            }
         }
-        uint frictionBase;
-        if(!sourceDyFrictionStorage(patch,frictionBase) ||
-           (patch.z!=0u && frictionBase==sourceDyLocalFrictionRow &&
-            (!preparedFriction.local || manager.y!=1u || localCount!=2u)) ||
-           contactCursor>manager.w ||
-           patch.y>manager.w-contactCursor ||
-           !sourceDyContactOrderValid(settings.z,patch.y)) {
+        if(patch.z!=0u && frictionBase==sourceDyLocalFrictionRow &&
+           (!preparedFriction.local || manager.y!=1u || localCount!=2u)) {
             sourceDyTaskErrorOr(errorAddress,128u);
             return false;
         }
         precise float normalImpulse=0.0;
         for(uint i=0;i<patch.y;++i) {
             uint pointIndex=sourceDyContactOrderPoint(settings.z,i);
-            if(pointIndex>=sourceDyContactLogicalCount() || pointIndex<manager.z ||
-               pointIndex-manager.z>=manager.w ||
+            if((manager.y!=1u && (pointIndex<manager.z ||
+                pointIndex-manager.z>=manager.w)) ||
                (!retainNormal && span.normalBegin==sourceDyLocalNormalRow)) {
                 sourceDyTaskErrorOr(errorAddress,256u);
                 return false;
@@ -235,18 +267,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             if(!contactImpulse(a,b,n,ja,jb,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
-            uint outputIndex=pointIndex;
-            if(finalPass) {
-                const uint local=pointIndex-manager.z;
-                const uint publicationCount=sourceDyContactPublicationCount();
-                if(pointIndex<manager.z || local>=manager.w ||
-                   sourceBegin>publicationCount ||
-                   local>=publicationCount-sourceBegin) {
-                    sourceDyTaskErrorOr(errorAddress,256u);
-                    return false;
-                }
-                outputIndex=sourceBegin+local;
-            }
+            const uint outputIndex=finalPass?sourceBegin+(pointIndex-manager.z):pointIndex;
             if(retainNormal)retainedNormal.impulse=nextForce;
             if(finalPass || !retainNormal)
                 storeContactScalar(co+sourceDyNormalImpulseOffset,nextForce,
