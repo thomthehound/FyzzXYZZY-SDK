@@ -3,6 +3,7 @@
 
 #include "fyzzxyzzy/compute.h"
 #include "compute_staging_cache.h"
+#include "compute_readback_plan.h"
 #include "compute_range_hazards.h"
 #include "hardware_profile.h"
 
@@ -310,7 +311,7 @@ struct Context::Impl {
     struct PendingReadback {
         BufferId staging=0;
         std::size_t bytes=0;
-        std::vector<DownloadSpan> outputs;
+        std::vector<ReadbackOutput> outputs;
     };
     std::unordered_map<SubmissionId,PendingReadback> pending_readbacks_;
     BufferId next_buffer = 1;
@@ -1030,8 +1031,8 @@ struct Context::Impl {
                 throw std::invalid_argument("Invalid Vulkan GPU readback span");
             bytes+=item.bytes;
         }
-        std::vector<DownloadSpan> outputs(downloads.begin(),downloads.end());
-        const auto staging=acquire_readback(bytes);
+        auto plan=plan_readback(downloads);
+        const auto staging=acquire_readback(plan.bytes);
         std::vector<BatchCommand> local;
         auto& batch=producer?*producer:local;
         const auto original=batch.size();
@@ -1039,14 +1040,14 @@ struct Context::Impl {
         const auto id=next_submission;
         bool registered=false;
         try {
-            batch.reserve(original+downloads.size());
-            for(const auto& item:downloads) {
+            batch.reserve(original+plan.copies.size());
+            for(const auto& item:plan.copies) {
                 batch.emplace_back(CopyCommand{
                     item.source,item.source_offset,staging.buffer,offset,item.bytes});
                 offset+=item.bytes;
             }
             registered=pending_readbacks_.emplace(
-                id,PendingReadback{staging.buffer,staging.capacity,std::move(outputs)}).second;
+                id,PendingReadback{staging.buffer,staging.capacity,std::move(plan.outputs)}).second;
             if(!registered)
                 throw std::logic_error("Vulkan readback ID already registered");
             submit_batch(batch);
@@ -1105,13 +1106,10 @@ struct Context::Impl {
             }
             {
                 FYZZ_PROFILE_SCOPE("compute.readback_copy");
-                std::size_t offset=0;
-                for(const auto& item:pending.outputs) {
+                for(const auto& item:pending.outputs)
                     std::memcpy(item.data,
-                        static_cast<const std::uint8_t*>(mapped)+offset,
+                        static_cast<const std::uint8_t*>(mapped)+item.offset,
                         item.bytes);
-                    offset+=item.bytes;
-                }
             }
             {
                 FYZZ_PROFILE_SCOPE("compute.readback_unmap");

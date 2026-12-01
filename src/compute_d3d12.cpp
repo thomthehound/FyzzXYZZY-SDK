@@ -8,6 +8,7 @@
 
 #include "fyzzxyzzy/compute.h"
 #include "compute_staging_cache.h"
+#include "compute_readback_plan.h"
 #include "compute_range_hazards.h"
 #include "hardware_profile.h"
 
@@ -356,7 +357,7 @@ struct Context::Impl {
     struct PendingReadback {
         std::size_t bytes=0;
         ComPtr<ID3D12Resource> staging;
-        std::vector<DownloadSpan> outputs;
+        std::vector<ReadbackOutput> outputs;
     };
     std::unordered_map<SubmissionId,PendingReadback> pending_readbacks_;
     static constexpr std::size_t kMaxRecycled = 8;
@@ -1001,7 +1002,7 @@ struct Context::Impl {
 
     struct ReadbackTail {
         ID3D12Resource* staging;
-        std::span<const DownloadSpan> sources;
+        std::span<const ReadbackCopy> sources;
     };
 
     ComPtr<ID3D12Resource> acquire_readback(std::size_t bytes) {
@@ -1027,8 +1028,6 @@ struct Context::Impl {
         if(downloads.empty())
             throw std::invalid_argument("Empty D3D12 GPU readback batch");
         std::size_t bytes=0;
-        bool adjacent_sources=false;
-        const DownloadSpan* previous=nullptr;
         for(const auto& item:downloads) {
             const auto& source=get_buffer(item.source);
             if(source.upload_only && source.cpu_mapped)
@@ -1039,29 +1038,13 @@ struct Context::Impl {
                item.bytes>std::numeric_limits<std::size_t>::max()-bytes)
                 throw std::invalid_argument("Invalid D3D12 GPU readback span");
             bytes+=item.bytes;
-            adjacent_sources|=previous && previous->source==item.source &&
-                previous->source_offset+previous->bytes==item.source_offset;
-            previous=&item;
         }
-        std::vector<DownloadSpan> outputs(downloads.begin(),downloads.end());
-        // Adjacent source bytes share one copy into the packed readback.
-        // Host publication still scatters to the original destinations.
-        std::vector<DownloadSpan> copies;
-        if(adjacent_sources) {
-            copies.reserve(downloads.size());
-            for(const auto& item:downloads) {
-                if(!copies.empty() && copies.back().source==item.source &&
-                   copies.back().source_offset+copies.back().bytes==item.source_offset)
-                    copies.back().bytes+=item.bytes;
-                else copies.push_back(item);
-            }
-        }
-        auto staging=acquire_readback(bytes);
-        const ReadbackTail tail{staging.Get(),adjacent_sources
-            ?std::span<const DownloadSpan>(copies):downloads};
+        auto plan=plan_readback(downloads);
+        auto staging=acquire_readback(plan.bytes);
+        const ReadbackTail tail{staging.Get(),plan.copies};
         const auto id=next_submission;
         const auto [entry,inserted]=pending_readbacks_.emplace(
-            id,PendingReadback{bytes,staging,std::move(outputs)});
+            id,PendingReadback{plan.bytes,staging,std::move(plan.outputs)});
         if(!inserted)
             throw std::logic_error("D3D12 readback ID already registered");
         try {
@@ -1114,13 +1097,10 @@ struct Context::Impl {
             }
             {
                 FYZZ_PROFILE_SCOPE("compute.readback_copy");
-                std::size_t offset=0;
-                for(const auto& item:pending.outputs) {
+                for(const auto& item:pending.outputs)
                     std::memcpy(item.data,
-                        static_cast<const std::uint8_t*>(mapped)+offset,
+                        static_cast<const std::uint8_t*>(mapped)+item.offset,
                         item.bytes);
-                    offset+=item.bytes;
-                }
             }
             {
                 FYZZ_PROFILE_SCOPE("compute.readback_unmap");

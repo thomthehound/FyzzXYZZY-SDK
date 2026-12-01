@@ -311,6 +311,10 @@ These are implementation milestones, not hardware-performance acceptance.
   kinematic slots separately; mixed inertia uploads consume only authored
   matrices and canonical zero records for device-owned rows.
 
+- [x] Merge adjacent and overlapping readback source ranges on both
+  backends. Preserve caller publication order and exclude unrequested
+  gaps from staging capacity and native copies.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -445,9 +445,9 @@ int main() {
         std::array<std::uint32_t,2u> repeated{};
         repeated.fill(sentinel);
         const std::array<DownloadSpan,3u> scattered{{
-            {gpu,0u,first.data(),sizeof(first)},
             {gpu,sizeof(first),second.data(),sizeof(second)},
-            {gpu,4u,repeated.data(),sizeof(repeated)}
+            {gpu,4u,repeated.data(),sizeof(repeated)},
+            {gpu,0u,first.data(),sizeof(first)}
         }};
         const auto scatter_id=context.submit_download_batch(scattered);
         if(first[0]!=sentinel || second[0]!=sentinel || repeated[0]!=sentinel)
@@ -460,7 +460,15 @@ int main() {
             if(second[i]!=input[first.size()+i])
                 throw std::runtime_error("Adjacent readback lost its second destination");
         if(repeated[0]!=input[1] || repeated[1]!=input[2])
-            throw std::runtime_error("Adjacent readback merged nonadjacent source ranges");
+            throw std::runtime_error("Overlapping source readback lost its destination");
+
+        const std::array<DownloadSpan,2u> aliased{{
+            {gpu,8u,first.data(),sizeof(first)},
+            {gpu,0u,first.data()+1u,2u*sizeof(std::uint32_t)}
+        }};
+        context.finish_download_batch(context.submit_download_batch(aliased),true);
+        if(first[0]!=input[2] || first[1]!=input[0] || first[2]!=input[1])
+            throw std::runtime_error("Readback planning changed host publication order");
 
         std::array<std::uint32_t,64u> peak{};
         const std::array<DownloadSpan,1u> peak_download{{
@@ -679,6 +687,21 @@ int main() {
             };
             verify_trace(false);
             verify_trace(true);
+            const auto verify_merged_trace=[&](bool fused) {
+                const auto start=events.size();
+                const auto id=fused?context.submit_batch_with_readback(traced_copy,scattered):
+                    context.submit_download_batch(scattered);
+                context.finish_download_batch(id,true);
+                const std::size_t producer_count=fused?1u:0u;
+                if(events.size()!=start+producer_count+1u)
+                    throw std::runtime_error("Readback union emitted redundant copies");
+                const auto& event=events.back();
+                if(event.submission!=id || event.op!=producer_count ||
+                   event.pipeline!=0u || event.bytes!=sizeof(first)+sizeof(second))
+                    throw std::runtime_error("Readback union changed its physical extent");
+            };
+            verify_merged_trace(false);
+            verify_merged_trace(true);
             const std::array<std::uint32_t,2> values{31u,47u};
             const std::vector<UploadSpan> upload_spans{
                 {gpu,0u,&values[0],sizeof(values[0])},
