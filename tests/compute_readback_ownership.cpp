@@ -616,6 +616,21 @@ int main() {
         if(peak[13u]!=replacement)
             throw std::runtime_error("Direct relocation lost submission ordering");
         context.wait_submission(reused_copy);
+        // Adjacent upload spans may coalesce; overlapping spans must retain
+        // last-writer order even when their host sources are disjoint.
+        const std::array<std::uint32_t,2> upload_pair{71u,83u};
+        const std::uint32_t upload_tail=97u,upload_overlap=109u;
+        const std::vector<UploadSpan> adjacent_uploads{
+            {gpu,0u,upload_pair.data(),sizeof(upload_pair)},
+            {gpu,sizeof(upload_pair),&upload_tail,sizeof(upload_tail)},
+            {gpu,4u,&upload_overlap,sizeof(upload_overlap)}};
+        context.wait_submission(context.submit_upload_batch(adjacent_uploads));
+        first.fill(sentinel);
+        context.finish_download_batch(context.submit_download_batch(small),true);
+        if(first[0]!=upload_pair[0] || first[1]!=upload_overlap ||
+           first[2]!=upload_tail)
+            throw std::runtime_error("Adjacent upload lost last-writer order");
+
 #if defined(FYZZXYZZY_PROFILE_GPU)
         // Both backend traces include the actual ordered readback copies.
         std::vector<BatchCommand> traced_copy{CopyCommand{gpu,9u*4u,gpu,10u*4u,4u}};

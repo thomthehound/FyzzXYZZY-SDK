@@ -3604,9 +3604,17 @@ public:
                    count>exact_contacts-written)
                     throw std::logic_error(
                         "Source Dy contact patch order is invalid");
-                for(std::size_t k=0u;k<count;++k) {
-                    const auto index=resident
-                        ?begin+k:contact_order[begin+k];
+                if(resident) {
+                    if(begin<source_begin ||
+                       begin>source_begin+exact_contacts ||
+                       count>source_begin+exact_contacts-begin)
+                        throw std::logic_error("Source Dy contact writeback index invalid");
+                    if(count)
+                        std::memcpy(contact_forces.data()+begin,
+                            host_.get()+result_offsets[2]+begin*sizeof(float),
+                            count*sizeof(float));
+                }else for(std::size_t k=0u;k<count;++k) {
+                    const auto index=contact_order[begin+k];
                     if(index<source_begin ||
                        index>=source_begin+exact_contacts)
                         throw std::logic_error(
@@ -3645,10 +3653,13 @@ public:
                     if(patch.row_offset&1u)
                         throw std::logic_error(
                             "Source Dy friction anchor range is misaligned");
-                    for(std::size_t k=patch.row_offset/2u;
-                        k<patch.row_offset/2u+count;++k)
-                        std::memcpy(&anchor_impulses[k],
-                            host_.get()+result_offsets[3]+k*12u,12u);
+                    if(count) {
+                        const auto first=patch.row_offset/2u;
+                        std::memcpy(anchor_impulses.data()+first,
+                            host_.get()+result_offsets[3]+
+                                first*sizeof(native::GpuDyFrictionAnchorImpulse),
+                            count*sizeof(native::GpuDyFrictionAnchorImpulse));
+                    }
                 }else {
                     for(std::size_t k=patch.row_offset;
                         k<patch.row_offset+count*2u;++k) {

@@ -148,7 +148,16 @@ public:
                 }
                 page->used=cursor;
             }
-            for(const auto& copy:staged)pending_.emplace_back(copy);
+            for(const auto& copy:staged) {
+                auto* previous=pending_.size()>original_size
+                    ?std::get_if<compute::CopyCommand>(&pending_.back()):nullptr;
+                if(previous && previous->source==copy.source &&
+                   previous->destination==copy.destination &&
+                   previous->source_offset+previous->bytes==copy.source_offset &&
+                   previous->destination_offset+previous->bytes==copy.destination_offset)
+                    previous->bytes+=copy.bytes;
+                else pending_.emplace_back(copy);
+            }
         } catch(...) {
             pending_.erase(pending_.begin()+original_size,pending_.end());
             if(page)page->used=previous_used;

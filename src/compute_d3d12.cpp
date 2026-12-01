@@ -882,6 +882,8 @@ struct Context::Impl {
         if (uploads.empty())
             throw std::invalid_argument("Async D3D12 upload batch cannot be empty");
         std::size_t total = 0;
+        std::size_t copy_count=0u;
+        const UploadSpan* previous=nullptr;
         std::unordered_set<BufferId> destinations;
         destinations.reserve(uploads.size());
         for (const auto& upload : uploads) {
@@ -895,6 +897,10 @@ struct Context::Impl {
                 throw std::invalid_argument("Invalid D3D12 upload span or staging capacity");
             total += upload.bytes;
             destinations.insert(upload.destination);
+            if(!previous || previous->destination!=upload.destination ||
+               previous->destination_offset+previous->bytes!=upload.destination_offset)
+                ++copy_count;
+            previous=&upload;
         }
 
         auto staging = allocate_resource(device.Get(), total, D3D12_HEAP_TYPE_UPLOAD,
@@ -918,32 +924,41 @@ struct Context::Impl {
         const bool hardware_trace=trace_frequency!=0u;
         UINT query_index=1u;
         if(hardware_trace) {
-            if(uploads.size()>=std::numeric_limits<UINT>::max())
+            if(copy_count>=std::numeric_limits<UINT>::max())
                 throw std::out_of_range("Hardware trace query count exceeds 32-bit range");
-            begin_timestamps(submission,static_cast<UINT>(uploads.size()+1u));
+            begin_timestamps(submission,static_cast<UINT>(copy_count+1u));
             submission.profile_trace_id=hardware_profile::current_trace_id();
-            submission.profile_ops.reserve(uploads.size());
+            submission.profile_ops.reserve(copy_count);
         }
 #endif
         for (const auto id : destinations)
             referenced.push_back(&get_buffer(id));
         position = 0;
         destinations.clear();
-        for (const auto& upload : uploads) {
+        for(std::size_t first=0u;first<uploads.size();) {
+            const auto& upload=uploads[first];
+            std::size_t bytes=upload.bytes;
+            auto last=first+1u;
+            while(last<uploads.size() &&
+                  uploads[last].destination==upload.destination &&
+                  uploads[last].destination_offset==upload.destination_offset+bytes) {
+                bytes+=uploads[last].bytes;
+                ++last;
+            }
+            auto* target=get_buffer(upload.destination).resource.Get();
             if(!destinations.insert(upload.destination).second)
-                order_copy_writes(submission.commands.Get(),
-                    get_buffer(upload.destination).resource.Get());
+                order_copy_writes(submission.commands.Get(),target);
             submission.commands->CopyBufferRegion(
-                get_buffer(upload.destination).resource.Get(),
-                upload.destination_offset, staging.Get(), position, upload.bytes);
-            position += upload.bytes;
+                target,upload.destination_offset,staging.Get(),position,bytes);
+            position+=bytes;
 #if defined(FYZZXYZZY_PROFILE_GPU)
             if(hardware_trace) {
                 submission.commands->EndQuery(submission.query_heap.Get(),
                     D3D12_QUERY_TYPE_TIMESTAMP,query_index++);
-                submission.profile_ops.push_back({0u,upload.bytes,0u,0u,0u,false});
+                submission.profile_ops.push_back({0u,bytes,0u,0u,0u,false});
             }
 #endif
+            first=last;
         }
 #if defined(FYZZXYZZY_PROFILE_GPU)
         if(hardware_trace)
