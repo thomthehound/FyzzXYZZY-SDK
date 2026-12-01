@@ -4916,16 +4916,60 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         };
         prepare_gpu_dy_joint_order();
         gpu_dy_early_joint_edges_=gpu_dy_ordered_joint_edges_;
-        const bool reuse_graph=gpu_dy_early_graph_valid_ &&
-            projected_wake_groups.empty() &&
+        const auto unprojected_sleep=[&](BodyId id) {
+            return actors_[id].sleeping && !speculative_wake(id) &&
+                !possible_wake(id);
+        };
+        bool needs_touch_validation=false;
+        bool reuse_graph=gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit() &&
             std::all_of(gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
                 [&](BodyId id) {
                     const auto& actor=actors_[id];
+                    needs_touch_validation|=unprojected_sleep(id);
                     return actor.alive && actor.motion==Motion::Dynamic &&
-                        !actor.sleeping && actor.dynamics.position_iterations!=0u;
+                        actor.dynamics.position_iterations!=0u;
                 });
+        // Projected groups may need additional integration-only nodes.
+        if(reuse_graph)for(const auto owner:projected_wake_groups) {
+            const auto& group=speculative.islands[owner];
+            for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
+                const auto& actor=actors_[id];
+                if(actor.alive && actor.motion==Motion::Dynamic &&
+                   actor.sleeping &&
+                   gpu_dy_find_source_body_index(id)==invalid_solver_row) {
+                    reuse_graph=false;
+                    break;
+                }
+            }
+            if(!reuse_graph)break;
+        }
+        // A dormant endpoint without projected wake needs fresh device touch
+        // authorization on every incident source, not a rebuilt ordinal map.
+        if(reuse_graph && needs_touch_validation) {
+            const auto needs_touch=[&](std::uint32_t node) {
+                return node!=invalid &&
+                    unprojected_sleep(gpu_dy_early_actor_ids_[node]);
+            };
+            for(std::size_t i=0u;i<gpu_dy_island_edges_.size();++i) {
+                const auto& edge=gpu_dy_island_edges_[i];
+                if(!needs_touch(edge.node_a) && !needs_touch(edge.node_b))continue;
+                if(i<gpu_dy_early_joint_edges_.size()) {
+                    reuse_graph=false;
+                    break;
+                }
+                const auto source=i-gpu_dy_early_joint_edges_.size();
+                const auto slot=gpu_dy_contact_prep_indices_[source];
+                const auto pcm=slot==invalid?invalid:
+                    gpu_dy_contact_prep_pairs_[slot&~unadmitted_dy_prep].pcm_pair_index;
+                if(pcm==invalid || gpu_pcm_pairs_[pcm].host_generated ||
+                   gpu_pcm_pairs_[pcm].previously_touching) {
+                    reuse_graph=false;
+                    break;
+                }
+            }
+        }
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
         bool admitted=true;
         bool has_legacy_gu=false;

@@ -5621,6 +5621,8 @@ void verify_sleeping_new_touch_device_admission(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.003f,
         "Non-touching dormant PCM candidate changed motion");
 
+    const auto dormant_graph_revision=
+        native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
     const Vec3 contact_pose{0.f,2.1f,0.f};
     cpu.set_pose(fixed_cpu,contact_pose,{});
     gpu.set_pose(fixed_gpu,contact_pose,{});
@@ -5649,6 +5651,12 @@ void verify_sleeping_new_touch_device_admission(
         "New physical touch did not wake an early device-admitted island");
     native::GpuPcmFrictionAnchorFixture::
         verify_pre_witness_device_admission(gpu);
+    require(dormant_graph_revision!=0u &&
+            native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu)==
+                dormant_graph_revision &&
+            producer->sc_island_source_retained_bytes()>=
+                sizeof(native::GpuDyIslandEdge),
+        "New touch on a retained dormant candidate rebuilt its source graph");
     require(native::GpuPcmFrictionAnchorFixture::
                 actor_has_staged_source(gpu,moving_gpu),
         "Dormant candidate actor source waited for physical touch publication");
