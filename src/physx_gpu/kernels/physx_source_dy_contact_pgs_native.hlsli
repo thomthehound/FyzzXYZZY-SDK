@@ -105,6 +105,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     const uint logicalCount=sourceDyContactLogicalCount();
     if(manager.x>p.patchCount || manager.y>p.patchCount-manager.x ||
        (dySinglePatchContact && manager.y!=1u) ||
+       (dyPointContact && manager.w>1u) ||
        manager.z>logicalCount || manager.w>logicalCount-manager.z ||
        span.sourceBegin>logicalCount || manager.w>logicalCount-span.sourceBegin ||
        !sourceDyNormalStorageValid(span.normalBegin,manager.w)) {
@@ -207,7 +208,8 @@ void sourceDyRetainNormalRow(inout SourceDyPreparedNormal prepared,uint index,
 #endif
     prepared.count=max(prepared.count,index+1u);
 }
-SourceDyNormalRow sourceDyReadRetainedNormal(SourceDyPreparedNormal prepared,uint index) {
+SourceDyNormalRow sourceDyReadRetainedNormal(SourceDyPreparedNormal prepared,
+                                             float4 normalImpulses,uint index) {
     SourceDyNormalCoefficients coefficients;
 #if FYZZXYZZY_DY_MULTIPOINT_NORMAL
     if(index==0u)coefficients=prepared.first;
@@ -223,9 +225,9 @@ SourceDyNormalRow sourceDyReadRetainedNormal(SourceDyPreparedNormal prepared,uin
     row.jb=coefficients.jb;
     row.coefficients=coefficients.coefficients;
 #if FYZZXYZZY_DY_MULTIPOINT_NORMAL
-    row.impulse=sourceDyCachedImpulse(prepared.impulses,index);
+    row.impulse=sourceDyCachedImpulse(normalImpulses,index);
 #else
-    row.impulse=prepared.impulses.x;
+    row.impulse=normalImpulses.x;
 #endif
     return row;
 }
@@ -286,8 +288,8 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       uint errorAddress,bool biased,
                       bool frictionEnabled,bool finalPass,
                       inout SourceDySolverPair state,
-                      bool retainNormal,inout SourceDyPreparedNormal retainedNormal,
-                      uint localCount,inout float4 impulses,
+                      bool retainNormal,SourceDyPreparedNormal retainedNormal,
+                      inout float4 normalImpulses,uint localCount,inout float4 impulses,
                       SourceDyPreparedFriction preparedFriction) {
     const uint4 manager=span.manager;
     if(manager.y==0u)return true;
@@ -328,7 +330,12 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             return false;
         }
         precise float normalImpulse=0.0;
+#if FYZZXYZZY_DY_STAGE == 12 || FYZZXYZZY_DY_STAGE == 13
+        if(patch.y!=0u) {
+            const uint i=0u;
+#else
         for(uint i=0;i<patch.y;++i) {
+#endif
             uint pointIndex=sourceDyContactOrderPoint(settings.z,i);
             if((!dySinglePatchContact && manager.y!=1u && (pointIndex<manager.z ||
                 pointIndex-manager.z>=manager.w)) ||
@@ -340,7 +347,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             uint co=span.normalBegin==sourceDyLocalNormalRow?0u:
                 p.contactBias+(span.normalBegin+pointIndex-manager.z)*sourceDyNormalRowBytes;
             SourceDyNormalRow row;
-            if(retainNormal)row=sourceDyReadRetainedNormal(retainedNormal,i);
+            if(retainNormal)row=sourceDyReadRetainedNormal(retainedNormal,normalImpulses,i);
             else row=sourceDyLoadNormalRow(co,span,pointIndex);
             const float3 n=row.normal,ja=row.ja,jb=row.jb;
             precise float normalVelocity=
@@ -367,9 +374,9 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             const uint outputIndex=finalPass?sourceBegin+(pointIndex-manager.z):pointIndex;
             if(retainNormal) {
 #if FYZZXYZZY_DY_MULTIPOINT_NORMAL
-                sourceDySetCachedImpulse(retainedNormal.impulses,i,nextForce);
+                sourceDySetCachedImpulse(normalImpulses,i,nextForce);
 #else
-                retainedNormal.impulses.x=nextForce;
+                normalImpulses.x=nextForce;
 #endif
             }
             if(finalPass || !retainNormal)
@@ -475,9 +482,9 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       bool frictionEnabled,bool finalPass,
                       inout SourceDySolverPair state) {
     SourceDyPreparedNormal unused=(SourceDyPreparedNormal)0;
-    float4 impulses=0.0f;
+    float4 impulses=0.0f,normalImpulses=0.0f;
     return solveContactRows(descriptor,span,errorAddress,biased,
-                            frictionEnabled,finalPass,state,false,unused,0u,impulses,
+                            frictionEnabled,finalPass,state,false,unused,normalImpulses,0u,impulses,
                             (SourceDyPreparedFriction)0);
 }
 

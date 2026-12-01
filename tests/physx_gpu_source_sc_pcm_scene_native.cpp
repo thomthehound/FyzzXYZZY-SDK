@@ -9082,6 +9082,9 @@ void verify_exclusive_resident_normals(
                     schedule.world_inertia_numerical_bytes==0u &&
                     schedule.device_initialization_dispatches==0u,
                 "Exclusive host-admitted contacts retained global body preparation");
+        require(schedule.packed_point_dispatches==(count>1u?1u:0u) &&
+                schedule.packed_single_patch_dispatches==(count==1u?1u:0u),
+            "Exclusive point contacts selected the wrong numerical program");
         require(schedule.local_normal_rows==count &&
                 schedule.normal_numerical_bytes==0u &&
                 schedule.local_friction_rows==count*2u &&

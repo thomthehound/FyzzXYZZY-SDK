@@ -74,6 +74,7 @@ static const uint invalidBody = 0xffffffffu;
 static const bool dyPackedLocalContact=FYZZXYZZY_DY_STAGE==10 || FYZZXYZZY_DY_STAGE==12;
 static const bool dyPackedHostContact=FYZZXYZZY_DY_STAGE==11 || FYZZXYZZY_DY_STAGE==13;
 static const bool dyDirectPackedContact=dyPackedLocalContact || dyPackedHostContact;
+static const bool dyPointContact=FYZZXYZZY_DY_STAGE==12 || FYZZXYZZY_DY_STAGE==13;
 static const bool dySinglePatchContact=dyDirectPackedContact || FYZZXYZZY_DY_STAGE==14;
 #if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11 || FYZZXYZZY_DY_STAGE == 14
 #define FYZZXYZZY_DY_MULTIPOINT_NORMAL 1
@@ -2003,6 +2004,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
        manager.x>p.patchCount ||
        manager.y>p.patchCount-manager.x ||
        (dySinglePatchContact && manager.y!=1u) ||
+       (dyPointContact && manager.w>1u) ||
        manager.z>logicalCount ||
        manager.w>logicalCount-manager.z ||
        !sourceDyNormalStorageValid(normalBegin,manager.w) ||
@@ -2031,7 +2033,12 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
         }
         if(lane<count) {
             if(!sourceDyEnsureContactFrame(pair,manager.w,endError,owned,frame,ready))return;
+#if FYZZXYZZY_DY_STAGE == 12 || FYZZXYZZY_DY_STAGE == 13
+            {
+                const uint c=0u;
+#else
             for(uint c=lane;c<count;c+=lanes) {
+#endif
                 const uint index=sourceDyContactOrderPoint(order,c);
                 const bool retainNormal=retainSingle &&
                     (dySinglePatchContact || manager.y==1u) &&
@@ -2685,6 +2692,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
             }
         }
     }
+    float4 normalImpulses=normal.impulses;
     float4 impulses=0.0f;
     if(!preparedFriction.local)
         impulses=sourceDyLoadImpulses(impulseBase,impulseStride,localCount);
@@ -2695,13 +2703,13 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,uint2 iterations,
         const bool finalPass=iteration+1u==total;
         if(!solveContactRows(desc,span,errorAddress,biased,friction,
                              finalPass,state,localNormal,normal,
-                             localCount,impulses,preparedFriction))return;
+                             normalImpulses,localCount,impulses,preparedFriction))return;
         sourceDyAdvanceExclusiveIteration(desc,iters,iteration,integrateOwned,
             ownedMotion,state,biasedState);
     }
     if(iterations.y<total) {
         if(localNormal)
-            arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normal.impulses.x));
+            arena.Store(normalAddress+sourceDyNormalImpulseOffset,asuint(normalImpulses.x));
         sourceDyFlushImpulses(impulseBase,impulseStride,localCount,impulses);
     }
     if(!integrateOwned)sourceDyStoreSolverPair(desc,state,false);

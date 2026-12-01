@@ -338,6 +338,11 @@ These are implementation milestones, not hardware-performance acceptance.
   single-patch programs for mixed task sets. Cooperative independent
   execution retains one normal and at most two private tangent rows.
 
+- [x] Point programs use a single normal preparation and solve operation.
+  Only accumulated impulses are mutable across contact solver iterations;
+  row coefficients remain read-only. Record point and mixed single-patch
+  dispatch counts alongside pipeline construction timings.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

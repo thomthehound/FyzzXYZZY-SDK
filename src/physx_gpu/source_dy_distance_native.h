@@ -127,6 +127,7 @@ struct SourceDyLaunchStats {
     std::size_t device_packed_indirect_dispatches=0u;
     std::size_t packed_contact_dispatches=0u,packed_joint_dispatches=0u;
     std::size_t packed_local_contact_dispatches=0u,packed_host_contact_dispatches=0u;
+    std::size_t packed_point_dispatches=0u,packed_single_patch_dispatches=0u;
     bool device_packed_only=false;
     std::size_t compact_color_dispatches=0u,compact_integration_dispatches=0u;
     std::size_t compact_preparation_dispatches=0u,independent_dispatches=0u;
@@ -3016,6 +3017,11 @@ public:
                     ++last_schedule_.packed_joint_dispatches;
                 else {
                     ++last_schedule_.packed_contact_dispatches;
+                    if(stage==NativeGpuDyStage::PackedLocalPoint ||
+                       stage==NativeGpuDyStage::PackedHostPoint)
+                        ++last_schedule_.packed_point_dispatches;
+                    if(stage==NativeGpuDyStage::PackedSinglePatch)
+                        ++last_schedule_.packed_single_patch_dispatches;
                     if(stage==NativeGpuDyStage::PackedLocalContact ||
                        stage==NativeGpuDyStage::PackedLocalPoint)
                         ++last_schedule_.packed_local_contact_dispatches;
