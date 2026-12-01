@@ -9517,6 +9517,10 @@ void verify_gpu_free_integration(
             gpu.set_shape_local_pose(actual_shape,edited);
             cpu.update_mass_properties(expected[expected.size()-2u],1.f);
             gpu.update_mass_properties(actual[actual.size()-2u],1.f);
+            require(!producer->gpu_dy_actor_metadata().contains(
+                        actual[actual.size()-2u]) &&
+                    producer->gpu_dy_actor_metadata().contains(actual[15]),
+                "Compound mass edit did not invalidate only its own metadata");
         }
         if(touched && !released) {
             cpu.set_position(expected.front(),{0.f,2.f,0.f});
