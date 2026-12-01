@@ -6321,7 +6321,9 @@ void verify_resident_wide_device_response(
             schedule.wide_tasks==1u &&
             schedule.device_admitted_tasks==3u+extra_singletons &&
             schedule.resident_fused_workgroups==3u &&
-            schedule.device_packed_indirect_dispatches==1u &&
+            schedule.device_packed_indirect_dispatches==2u &&
+            schedule.packed_contact_dispatches==1u &&
+            schedule.packed_joint_dispatches==1u &&
             schedule.motion_capture_dispatches==0u &&
             schedule.device_admitted_bodies==b.size() &&
             schedule.device_admitted_descriptors==3u*count+spokes+extra_singletons &&
@@ -8876,6 +8878,8 @@ void verify_exclusive_resident_normals(
         if(device_admission)
             require(schedule.device_island_indirect_dispatches==1u &&
                     schedule.device_packed_indirect_dispatches==1u &&
+                    schedule.packed_contact_dispatches==1u &&
+                    schedule.packed_joint_dispatches==0u &&
                     schedule.compact_color_dispatches==1u &&
                     schedule.device_admitted_tasks==count &&
                     schedule.device_admitted_descriptors==count,
@@ -10675,7 +10679,9 @@ void verify_host_lane_packed_islands(
             ?cpu_bodies.size()+2u:cpu_bodies.size();
         const bool valid=device_admission
             ?schedule.device_island_indirect_dispatches==1u &&
-             schedule.device_packed_indirect_dispatches==1u &&
+             schedule.device_packed_indirect_dispatches==2u &&
+             schedule.packed_contact_dispatches==1u &&
+             schedule.packed_joint_dispatches==1u &&
              schedule.compact_color_dispatches==1u &&
              schedule.device_admitted_tasks>=expected &&
              schedule.device_admitted_descriptors>=expected &&
@@ -10686,7 +10692,8 @@ void verify_host_lane_packed_islands(
             :schedule.host_lane_packed_tasks>=expected &&
              schedule.device_island_indirect_dispatches==0u &&
              schedule.wide_tasks==0u;
-        if(!valid)
+        if(!valid || !schedule.packed_contact_dispatches ||
+           !schedule.packed_joint_dispatches)
             throw std::runtime_error(
                 "Independent Sc islands lost their numerical task execution: frame="+
                 std::to_string(frame)+

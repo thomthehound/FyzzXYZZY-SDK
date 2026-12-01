@@ -770,7 +770,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                               uint errorAddress,out uint4 desc) {
     const uint kind=token>>30u;
     const uint index=token&0x3fffffffu;
-    if(kind==3u) {
+    if(kind==3u && FYZZXYZZY_DY_STAGE!=6) {
         if(index>=p.manifoldCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -860,7 +860,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                        (dynamicA?0x100u:0u)|
                        (dynamicB?0x200u:0u));
         }
-    }else if(kind==2u) {
+    }else if(kind==2u && FYZZXYZZY_DY_STAGE!=1) {
         if(index>=p.rowCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -873,7 +873,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
         }
         const uint4 source=arena.Load4(record);
         desc=uint4(index,source.xyz);
-    }else if(kind==0u) {
+    }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1) {
         if(token>=sourceCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
@@ -2680,6 +2680,9 @@ bool sourceDyPackedTaskShape(uint4 ranges,uint2 bodies) {
            bodies.y>bodies.x && bodies.y-bodies.x<=2u;
 }
 
+#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6
+static const bool packedJoint=FYZZXYZZY_DY_STAGE==6;
+
 void sourceDySolvePackedTask(uint taskId,bool precolored) {
     const uint task=p.taskBias+taskId*36u;
     const uint4 ranges=sourceDyTaskLoad4(task);
@@ -2687,6 +2690,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     const uint2 iters=sourceDyTaskLoad2(task+24u);
     const uint errorAddress=task+32u;
     const uint4 schedule=arena.Load4(p.integrationBias+16u);
+    if(sourceDyTaskLoad(errorAddress)!=0u)return;
     if(!sourceDyPackedTaskShape(ranges,bodies) ||
        ranges.y>schedule.y || ranges.w>p.partitionCount ||
        bodies.y>schedule.x ||
@@ -2705,17 +2709,20 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
     }
+    const bool mixed=(p.launchControl&0x40000000u)!=0u;
     uint4 desc;
     if(precolored) {
         desc=arena.Load4(p.descriptorBias+ranges.x*16u);
+        if(mixed && ((desc.w&255u)!=0u)!=packedJoint)return;
     }else {
         const uint4 views=arena.Load4(scratch);
         const uint colors=scratch+views.y;
         const uint sourceTable=scratch+views.x+
             (views.x==64u?0u:schedule.y*4u);
+        const uint token=sourceDyResponseToken(scratch,colors,ranges.x);
+        if(mixed && (token>>30u!=3u)!=packedJoint)return;
         if(!sourceDyExpandDescriptor(
-                sourceDyResponseToken(scratch,colors,ranges.x),
-                sourceDyResponseExtent(scratch,ranges.x),
+                token,sourceDyResponseExtent(scratch,ranges.x),
                 arena.Load(sourceTable),sourceTable,
                                      errorAddress,desc)) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
@@ -2730,7 +2737,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
             return;
         }
-        if((p.launchControl&0x08000000u)!=0u &&
+        if(!packedJoint && (p.launchControl&0x08000000u)!=0u &&
            !sourceDyRelocateContact(
                 desc,scratch,ranges.x,errorAddress,true)) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
@@ -2739,6 +2746,11 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     }
     // This invocation owns the descriptor and its complete numerical solve.
     desc.w&=255u;
+    if((desc.w!=0u)!=packedJoint) {
+        sourceDyTaskErrorOr(errorAddress,1048576u);
+        publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
+        return;
+    }
     if(sourceDyLocalBodyPreparation()) {
         if((desc.y!=invalidBody && !any(ordinals==desc.y)) ||
            (desc.z!=invalidBody && !any(ordinals==desc.z)) ||
@@ -2753,8 +2765,20 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
     }
     const uint total=iters.x+max(iters.y,1u);
     SourceDySolverPair state,biasedState;
-    sourceDySolveOwnedConstraint(desc,iters,uint2(0u,total),true,errorAddress,
-                                 true,false,state,biasedState);
+#if FYZZXYZZY_DY_STAGE == 6
+    SourceDyPreparedJoint prepared=(SourceDyPreparedJoint)0;
+    prepareJointRows(desc,0u,1u,errorAddress,true,prepared);
+    if(sourceDyTaskLoad(errorAddress)==0u)
+        sourceDySolveExclusiveJoint(desc,iters,uint2(0u,total),true,errorAddress,
+                                    prepared,false,state,biasedState);
+#else
+    SourceDyPreparedNormal normal=(SourceDyPreparedNormal)0;
+    SourceDyPreparedFriction friction=(SourceDyPreparedFriction)0;
+    prepareContactConstraint(desc,0u,1u,errorAddress,true,normal,friction);
+    if(sourceDyTaskLoad(errorAddress)==0u)
+        sourceDySolveExclusiveContact(desc,iters,uint2(0u,total),true,errorAddress,
+                                      normal,friction,false,state,biasedState);
+#endif
     if(sourceDyTaskLoad(errorAddress)!=0u) {
         publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
         return;
@@ -2777,6 +2801,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         sourceDyIntegrateOwnedBody(ordinals[body],desc,state,biasedState);
     publishTaskError(taskId,sourceDyTaskLoad(errorAddress));
 }
+#endif
 
 // The accurate component root owns the source body's numerical admission.
 bool sourceDyRespondingSource(uint ordinal,uint counts,uint header) {
@@ -3113,7 +3138,9 @@ static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
 
 [numthreads(128,1,1)]
 void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
-#if FYZZXYZZY_DY_STAGE == 1
+#if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 6
+    uint task=0u;
+    bool precolored=false;
     if((p.launchControl&0x08000000u)!=0u) {
         const uint4 schedule=arena.Load4(p.integrationBias+16u);
         if(schedule.w==0u || arena.Load(schedule.w)!=64u)return;
@@ -3123,34 +3150,36 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
            header.w>schedule.y)return;
         if((p.launchControl&0x04000000u)!=0u) {
             const uint4 tile=arena.Load4(p.launchBegin-group.x*16u);
-            const uint task=tile.y+lane.x;
-            if(tile.y<=tile.z && tile.z<=header.y && task<tile.z &&
-               sourceDyResidentPackedTask(task))
-                sourceDySolvePackedTask(task,true);
-            return;
+            task=tile.y+lane.x;
+            if(tile.y>tile.z || tile.z>header.y || task>=tile.z ||
+               !sourceDyResidentPackedTask(task))return;
+            precolored=true;
+        }else {
+            const uint classes=scIslandWork.Load(headerAddress+32u);
+            if((classes&2u)==0u)return;
+            const bool packedOnly=header.y>1u && (classes&1u)==0u;
+            const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
+            if(groups==0u || p.launchBegin==0u)return;
+            const uint rows=1u+(groups-1u)/p.launchBegin;
+            const uint columns=1u+(groups-1u)/rows;
+            const uint index=group.x+group.y*columns;
+            if(index>=groups)return;
+            task=index*128u+lane.x;
+            if(task>=header.y)return;
+            const uint address=p.taskBias+task*36u;
+            precolored=!packedOnly;
+            if(precolored &&
+               (sourceDyTaskLoad(address+32u)!=0u ||
+                !sourceDyPackedTaskShape(sourceDyTaskLoad4(address),
+                                         sourceDyTaskLoad2(address+16u))))return;
         }
-        const uint classes=scIslandWork.Load(headerAddress+32u);
-        if((classes&2u)==0u)return;
-        const bool packedOnly=header.y>1u && (classes&1u)==0u;
-        const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
-        if(groups==0u || p.launchBegin==0u)return;
-        const uint rows=1u+(groups-1u)/p.launchBegin;
-        const uint columns=1u+(groups-1u)/rows;
-        const uint index=group.x+group.y*columns;
-        if(index>=groups)return;
-        const uint task=index*128u+lane.x;
-        if(task>=header.y)return;
-        const uint address=p.taskBias+task*36u;
-        if(!packedOnly &&
-           (sourceDyTaskLoad(address+32u)!=0u ||
-            !sourceDyPackedTaskShape(sourceDyTaskLoad4(address),
-                                     sourceDyTaskLoad2(address+16u))))return;
-        sourceDySolvePackedTask(task,!packedOnly);
     }else {
         const uint within=group.x*128u+lane.x;
         const uint count=(p.launchControl&0x03fffff0u)>>4u;
-        if(within<count)sourceDySolvePackedTask(p.launchBegin+within,false);
+        if(within>=count)return;
+        task=p.launchBegin+within;
     }
+    sourceDySolvePackedTask(task,precolored);
 #elif FYZZXYZZY_DY_STAGE == 4
     if((p.launchControl&0x80000000u)==0u)return;
     const uint4 schedule=arena.Load4(p.integrationBias+16u);

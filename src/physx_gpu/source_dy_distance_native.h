@@ -124,6 +124,7 @@ struct SourceDyLaunchStats {
     // Cooperative numerical launches and packed launches are counted separately.
     std::size_t device_island_indirect_dispatches=0u;
     std::size_t device_packed_indirect_dispatches=0u;
+    std::size_t packed_contact_dispatches=0u,packed_joint_dispatches=0u;
     std::size_t compact_color_dispatches=0u;
     std::size_t host_lane_packed_tasks=0u;
     std::size_t device_admitted_tasks=0u;
@@ -2892,15 +2893,35 @@ public:
             return entry;
         };
         compute::DispatchCommand launch_command{};
+        const bool packed_contacts=!manifolds.empty();
+        const bool packed_joints=logical_joint_rows!=0u;
+        const auto emit_packed=[&](bool contacts,bool joints,bool indirect) {
+            if(!contacts && !joints)
+                throw std::logic_error("Packed Dy launch has no constraint sources");
+            const auto emit=[&](NativeGpuDyStage stage) {
+                launch_command.pipeline=execution_pipeline(stage,convex);
+                launch_command.append_parameters(parameter_storage,params);
+                stream_.commands().emplace_back(launch_command);
+                ++last_schedule_.dispatches;
+                if(indirect)++last_schedule_.device_packed_indirect_dispatches;
+                if(stage==NativeGpuDyStage::PackedContact)
+                    ++last_schedule_.packed_contact_dispatches;
+                else ++last_schedule_.packed_joint_dispatches;
+            };
+            // Both programs inspect the same immutable task identities in a mixed batch.
+            if(contacts && joints)params[10]|=0x40000000u;
+            else params[10]&=~0x40000000u;
+            if(contacts)emit(NativeGpuDyStage::PackedContact);
+            if(joints)emit(NativeGpuDyStage::PackedJoint);
+        };
         const auto launch=[&](Launch phase,TileRange range,std::uint32_t iteration=0u,
                               bool resident_packed=false) {
             if(!range.count)return;
-            const auto mode=resident_packed?NativeGpuDyStage::Packed:
-                phase==Launch::Fused?NativeGpuDyStage::Fused:
+            const auto mode=phase==Launch::Fused?NativeGpuDyStage::Fused:
                 phase==Launch::Color?NativeGpuDyStage::Color:
                 (phase==Launch::Prepare || phase==Launch::Partition || phase==Launch::Motion)
                     ?NativeGpuDyStage::Wide:NativeGpuDyStage::Auxiliary;
-            launch_command.pipeline=execution_pipeline(mode,convex);
+            if(!resident_packed)launch_command.pipeline=execution_pipeline(mode,convex);
             if(resident_wide)params[23]=resident_mode_bias;
             launch_command.resources=phase_resources(phase,false,
                 resident_wide && phase==Launch::Partition && iteration==0u);
@@ -2953,15 +2974,17 @@ public:
                     launch_command.indirect=compute::DispatchIndirectArgs{
                         partition_dispatch_buffer_,
                         (range.dispatch_begin+group/max_groups)*16u};
-                    launch_command.append_parameters(parameter_storage,params);
-                    stream_.commands().emplace_back(launch_command);
-                    ++last_schedule_.dispatches;
-                    if(phase==Launch::Partition)
-                        ++last_schedule_.device_partition_indirect_dispatches;
                     if(resident_packed)
-                        ++last_schedule_.device_packed_indirect_dispatches;
-                    else if(phase==Launch::Fused)
-                        ++last_schedule_.device_island_indirect_dispatches;
+                        emit_packed(packed_contacts,packed_joints,true);
+                    else {
+                        launch_command.append_parameters(parameter_storage,params);
+                        stream_.commands().emplace_back(launch_command);
+                        ++last_schedule_.dispatches;
+                        if(phase==Launch::Partition)
+                            ++last_schedule_.device_partition_indirect_dispatches;
+                        if(phase==Launch::Fused)
+                            ++last_schedule_.device_island_indirect_dispatches;
+                    }
                 }
                 launch_command.indirect.reset();
                 return;
@@ -2979,8 +3002,7 @@ public:
                 group+=count;
             }
         };
-        const auto launch_packed=[&](std::size_t first,std::size_t count) {
-            launch_command.pipeline=execution_pipeline(NativeGpuDyStage::Packed,convex);
+        const auto launch_packed=[&](std::size_t first,std::size_t count,bool joint) {
             launch_command.resources=phase_resources(Launch::Fused,true);
             launch_command.indirect.reset();
             const auto maximum=std::min<std::size_t>(
@@ -2993,14 +3015,11 @@ public:
                     0x10000000u|0x80000000u|
                     (compact_friction?0x20000000u:0u);
                 launch_command.groups={narrow((task_count+127u)/128u),1u,1u};
-                launch_command.append_parameters(parameter_storage,params);
-                stream_.commands().emplace_back(launch_command);
-                ++last_schedule_.dispatches;
+                emit_packed(!joint,joint,false);
                 offset+=task_count;
             }
         };
         const auto launch_device_packed=[&]() {
-            launch_command.pipeline=execution_pipeline(NativeGpuDyStage::Packed,convex);
             launch_command.resources=phase_resources(Launch::Fused,true);
             params[8]=source_sc_indirect_group_limits(context_.device_info())[0];
             params[10]=static_cast<std::uint32_t>(Launch::Fused)|
@@ -3008,11 +3027,8 @@ public:
             launch_command.groups={1u,1u,1u};
             launch_command.indirect=device_admission->task_dispatch;
             launch_command.indirect->offset+=offsetof(SourceScDeviceIslandDispatch,packed);
-            launch_command.append_parameters(parameter_storage,params);
-            stream_.commands().emplace_back(launch_command);
+            emit_packed(packed_contacts,packed_joints,true);
             launch_command.indirect.reset();
-            ++last_schedule_.dispatches;
-            ++last_schedule_.device_packed_indirect_dispatches;
         };
         // Small single-task scenes initialize within their color group.
         // Other compact tasks use globally ordered body preparation.
@@ -3100,10 +3116,15 @@ public:
         if(last_schedule_.host_lane_packed_tasks) {
             for(std::size_t first=0u;first<task_capacity;) {
                 const bool packed=lane_task(tasks[first]);
+                const auto is_joint=[&](std::size_t task) {
+                    return (descriptors[tasks[task].descriptor_begin].row_count&255u)!=0u;
+                };
+                const bool joint=packed && is_joint(first);
                 std::size_t end=first+1u;
-                while(end<task_capacity && lane_task(tasks[end])==packed)
+                while(end<task_capacity && lane_task(tasks[end])==packed &&
+                      (!packed || is_joint(end)==joint))
                     ++end;
-                if(packed)launch_packed(first,end-first);
+                if(packed)launch_packed(first,end-first,joint);
                 else {
                     launch(Launch::Color,{first,end-first});
                     launch(Launch::Fused,{first,end-first});
@@ -4464,10 +4485,11 @@ private:
         if(id)return id;
         auto& shader=(convex?*convex_shaders_:shaders_)[index];
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> names{
-            "dy.fused","dy.packed","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule"};
+            "dy.fused","dy.packed.contact","dy.wide","dy.auxiliary","dy.color","dy.tile_schedule",
+            "dy.packed.joint"};
         constexpr std::array<const char*,static_cast<std::size_t>(NativeGpuDyStage::Count)> convex_names{
-            "dy.convex.fused","dy.convex.packed","dy.convex.wide","dy.convex.auxiliary",
-            "dy.convex.color","dy.convex.tile_schedule"};
+            "dy.convex.fused","dy.convex.packed.contact","dy.convex.wide","dy.convex.auxiliary",
+            "dy.convex.color","dy.convex.tile_schedule","dy.convex.packed.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
         desc.storage_buffer_binding_count=convex?11u:10u;
