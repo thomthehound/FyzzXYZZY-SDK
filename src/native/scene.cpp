@@ -4684,15 +4684,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     };
     if(source_gpu_pcm) {
         gpu_pcm_pairs_.reserve(previous_pairs_.size());
-        std::size_t prior_touch_cursor=0u;
         for(std::size_t i=0;i<previous_pairs_.size();++i) {
             const Pair pair=previous_pairs_[i];
-            while(prior_touch_cursor<manifolds_.size() &&
-                  manifolds_[prior_touch_cursor].pair<pair)
-                ++prior_touch_cursor;
-            const bool previously_touching=
-                prior_touch_cursor<manifolds_.size() &&
-                manifolds_[prior_touch_cursor].pair==pair;
             const Shape& a=shapes_[pair.a];
             const Shape& b=shapes_[pair.b];
             const bool plane=a.geometry==Geometry::Plane ||
@@ -4708,7 +4701,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                (!plane && !pcm_box_box_enabled_))continue;
             const EdgeIndex edge=active_edge_handles_[i];
             if(dormant_pcm(pair,edge))continue;
-            const auto request_count=gpu_pcm_pairs_.size();
+            const auto& manager=island_edges_[edge];
+            const bool previously_touching=manager.connected;
+            const bool reset_cache=!manager.pcm_cache.initialized ||
+                                   !manager.pcm_cache.device_history;
             if(plane) {
                 const Shape& floor=a.geometry==Geometry::Plane?a:b;
                 const Shape& box=a.geometry==Geometry::Plane?b:a;
@@ -4718,26 +4714,22 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 gpu_pcm_pairs_.push_back({
                     a.geometry==Geometry::Plane?pair.a:pair.b,
                     a.geometry==Geometry::Plane?pair.b:pair.a,
-                    edge,(!island_edges_[edge].pcm_cache.initialized ||
-                          !island_edges_[edge].pcm_cache.device_history),
+                    edge,reset_cache,
                     sphere?1u:16u,true,floor.position.y,
                     a.contact_offset+b.contact_offset,previously_touching,true});
             }else {
-                const bool swapped=island_edges_[edge].gu_order_reversed;
+                const bool swapped=manager.gu_order_reversed;
                 gpu_pcm_pairs_.push_back({
                     swapped?pair.b:pair.a,swapped?pair.a:pair.b,edge,
-                    (!island_edges_[edge].pcm_cache.initialized ||
-                     !island_edges_[edge].pcm_cache.device_history),
+                    reset_cache,
                     convex?4u:(sphere?1u:16u),false,0.f,0.f,
                     previously_touching,sphere && !convex});
             }
-            if(gpu_pcm_pairs_.size()!=request_count) {
-                if(i>=std::numeric_limits<std::uint32_t>::max())
-                    throw std::overflow_error(
-                        "PCM candidate source ordinal exceeds Dy index space");
-                gpu_pcm_pairs_.back().candidate_ordinal=
-                    static_cast<std::uint32_t>(i);
-            }
+            if(i>=std::numeric_limits<std::uint32_t>::max())
+                throw std::overflow_error(
+                    "PCM candidate source ordinal exceeds Dy index space");
+            gpu_pcm_pairs_.back().candidate_ordinal=
+                static_cast<std::uint32_t>(i);
         }
         gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     }
@@ -5166,7 +5158,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                request.edge!=edge || request.previously_touching!=previously_touching)
                 throw std::logic_error(
                     "Source PCM admission differs from the Sc candidate");
-            step_checkpoint_.save_edge(*this,edge);
+            // GPU PCM only publishes the host cache's ownership flags.
+            if(!island_edges_[edge].pcm_cache.initialized ||
+               !island_edges_[edge].pcm_cache.device_history)
+                step_checkpoint_.save_edge(*this,edge);
             const auto reservation=request.candidate_capacity==1u?1u:4u;
             manifold.pcm_result_index=static_cast<std::uint32_t>(gpu_pcm_index++);
             manifold.count=static_cast<std::uint8_t>(reservation);
