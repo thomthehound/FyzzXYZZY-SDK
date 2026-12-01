@@ -4114,35 +4114,37 @@ std::uint8_t Scene::publish_gpu_pcm_box_box(
     }
     return static_cast<std::uint8_t>(gpu.count());
 }
+void Scene::materialize_gpu_pcm_manifold(const ContactManifold& manifold) {
+    const auto index=manifold.pcm_result_index;
+    if(index==std::numeric_limits<std::uint32_t>::max())return;
+    if(index>=gpu_pcm_pairs_.size() ||
+       index>=gpu_pcm_results_.size())
+        throw std::logic_error("Deferred PCM manager lost its result");
+    if(gpu_pcm_pairs_[index].host_generated)return;
+    const auto& result=gpu_pcm_results_[index];
+    if(result.edge!=manifold.edge_handle ||
+       result.status()!=0u || result.count()!=manifold.count ||
+       manifold.contact_offset>contact_points_.size() ||
+       manifold.count>contact_points_.size()-manifold.contact_offset)
+        throw std::logic_error("Deferred PCM witness range is invalid");
+    const auto n=result.normal;
+    const float normal_squared=n.x*n.x+n.y*n.y+n.z*n.z;
+    if(!(normal_squared>0.f) || !std::isfinite(normal_squared) || !finite(n))
+        throw std::overflow_error("Deferred GPU PCM normal is invalid");
+    for(std::size_t j=0u;j<manifold.count;++j) {
+        const auto& p=result.points[j];
+        if(!finite(p.position) || !std::isfinite(p.separation))
+            throw std::overflow_error("Deferred PCM witness is not finite");
+        contact_points_[manifold.contact_offset+j]={
+            p.position,result.normal,p.separation};
+    }
+}
 void Scene::materialize_gpu_pcm_points() {
     if(!gpu_pcm_points_deferred_)return;
     FYZZ_PROFILE_SCOPE("sc.pcm_point_materialize");
     gpu_broadphase_->finish_deferred_gpu_pcm_points();
-    for(const auto& manifold:manifolds_) {
-        const auto index=manifold.pcm_result_index;
-        if(index==std::numeric_limits<std::uint32_t>::max())continue;
-        if(index>=gpu_pcm_pairs_.size() ||
-           index>=gpu_pcm_results_.size())
-            throw std::logic_error("Deferred PCM manager lost its result");
-        if(gpu_pcm_pairs_[index].host_generated)continue;
-        const auto& result=gpu_pcm_results_[index];
-        if(result.edge!=manifold.edge_handle ||
-           result.status()!=0u || result.count()!=manifold.count ||
-           manifold.contact_offset>contact_points_.size() ||
-           manifold.count>contact_points_.size()-manifold.contact_offset)
-            throw std::logic_error("Deferred PCM witness range is invalid");
-        const auto n=result.normal;
-        const float normal_squared=n.x*n.x+n.y*n.y+n.z*n.z;
-        if(!(normal_squared>0.f) || !std::isfinite(normal_squared) || !finite(n))
-            throw std::overflow_error("Deferred GPU PCM normal is invalid");
-        for(std::size_t j=0u;j<manifold.count;++j) {
-            const auto& p=result.points[j];
-            if(!finite(p.position) || !std::isfinite(p.separation))
-                throw std::overflow_error("Deferred PCM witness is not finite");
-            contact_points_[manifold.contact_offset+j]={
-                p.position,result.normal,p.separation};
-        }
-    }
+    for(const auto& manifold:manifolds_)
+        materialize_gpu_pcm_manifold(manifold);
     gpu_pcm_points_deferred_=false;
 }
 
@@ -11051,7 +11053,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         if(static_cast<std::size_t>(integrated)!=
             solver_active_ids_.size()+gpu_dy_free_ids_.size())
             reject_integration();
-
     }
     if(device_admission) {
         const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
@@ -11083,7 +11084,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             }
         }
     }
-    materialize_gpu_pcm_points();
     gpu_dy_pose_ready_=true;
     // Dy keeps transient PGS deltas on device. Sc receives world-space
     // final and position-phase velocities needed by its task continuations.
@@ -11099,9 +11099,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
         return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});
     };
-    for(const auto manager_index:indexed_managers_) {
-        const auto& m=manifolds_[manager_index];
-        if(!m.friction_patch_count || !gpu_dy_admits_contact(m))continue;
+    const auto publish_friction=[&](const ContactManifold& m) {
+        if(!m.friction_patch_count || !gpu_dy_admits_contact(m))return;
         const auto patch_begin=gpu_dy_manifolds_[m.candidate_ordinal].patch_offset;
         const bool resident_pcm=m.pcm_result_index!=0xffffffffu;
         for(std::size_t i=m.friction_patch_offset;
@@ -11189,7 +11188,23 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             }
             patch.anchor_count=static_cast<std::uint8_t>(count);
         }
-    }
+    };
+    if(gpu_pcm_points_deferred_) {
+        FYZZ_PROFILE_SCOPE("sc.pcm_result_publish");
+        gpu_broadphase_->finish_deferred_gpu_pcm_points();
+        std::size_t patch_count=0u;
+        for(const auto& manifold:manifolds_) {
+            materialize_gpu_pcm_manifold(manifold);
+            if(manifold.prepared_friction_epoch!=friction_cache_epoch_)
+                continue;
+            patch_count+=manifold.friction_patch_count;
+            publish_friction(manifold);
+        }
+        if(patch_count!=friction_patches_.size())
+            throw std::logic_error("Sc friction publication lost a prepared patch");
+        gpu_pcm_points_deferred_=false;
+    }else for(const auto manager_index:indexed_managers_)
+        publish_friction(manifolds_[manager_index]);
 }
 
 void Scene::solve_constraint_task(std::size_t task_index) {
@@ -12898,10 +12913,7 @@ void Scene::integrate_solver_task(
             const BodyId id=accurate_island_nodes_[index];
             auto& actor=actors_[id];
             if(actor.sleeping)continue;
-            // integrateCore applies world linear locks *after* the PGS
-            // solve. For no-contact bodies this is also their final
-            // velocity publication; active solver bodies were already
-            // masked by publish_solver_bodies().
+            // integrateCore applies world linear locks after the solve.
             // Scene clock increments in advance_collision_internal; only
             // this frame's actual contact participants own motion snapshots.
             const bool solved_contact =

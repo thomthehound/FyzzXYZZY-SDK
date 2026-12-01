@@ -1543,6 +1543,7 @@ private:
                                                bool collect_immovable=false);
     void reserve_gpu_dy_pcm_source_rows();
     void prepare_pcm_friction_source(std::size_t index);
+    void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
     // Original contact-manager addEdge/setEdgeConnected/removeConnection
     // lifecycle, within the existing single scene-owned island pipeline.
