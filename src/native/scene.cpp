@@ -5844,47 +5844,55 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             gpu_broadphase_->finish_gpu_pcm_box_contacts();
         }
         FYZZ_PROFILE_SCOPE("sc.pcm_witness_publish");
-        std::size_t resident_points=0u;
-        for(auto& manifold:next_manifolds_) {
+        const auto cpu_found=next_found_contacts_.size();
+        const auto cpu_lost=next_lost_contacts_.size();
+        std::size_t resident_points=0u,manager_end=0u;
+        for(std::size_t i=0u;i<next_manifolds_.size();++i) {
+            auto& manifold=next_manifolds_[i];
             const auto index=manifold.pcm_result_index;
-            if(index==std::numeric_limits<std::uint32_t>::max())continue;
-            const auto& request=gpu_pcm_pairs_[index];
-            const auto& result=gpu_pcm_results_[index];
-            if(result.edge!=manifold.edge_handle ||
-               result.status()!=0u || result.count()>manifold.count)
-                throw std::logic_error(
-                    "Deferred GPU PCM result lost Sc manager identity");
-            const bool deferred=defer_device_points;
-            std::span<ContactPoint> contacts{};
-            if(result.count() && !defer_device_points)
-                contacts={next_contact_points_.data()+manifold.contact_offset,
-                          result.count()};
-            auto& cache=island_edges_[manifold.edge_handle].pcm_cache;
-            manifold.count=publish_gpu_pcm_box_box(
-                result,cache,contacts,deferred,request.early_host_normal);
-            cache.device_history=true;
-            gpu_pcm_points_deferred_|=deferred && manifold.count!=0u;
-            if(deferred) {
-                if(manifold.count>std::numeric_limits<std::size_t>::max()-
-                                      resident_points)
-                    throw std::overflow_error("GPU PCM public point range overflow");
-                resident_points+=manifold.count;
-            }
-            const bool found=manifold.count>0u &&
-                             !request.previously_touching;
-            const bool persists=manifold.count>0u &&
+            if(index!=std::numeric_limits<std::uint32_t>::max()) {
+                const auto& request=gpu_pcm_pairs_[index];
+                const auto& result=gpu_pcm_results_[index];
+                if(result.edge!=manifold.edge_handle ||
+                   result.status()!=0u || result.count()>manifold.count)
+                    throw std::logic_error(
+                        "Deferred GPU PCM result lost Sc manager identity");
+                const bool deferred=defer_device_points;
+                std::span<ContactPoint> contacts{};
+                if(result.count() && !defer_device_points)
+                    contacts={next_contact_points_.data()+manifold.contact_offset,
+                              result.count()};
+                auto& cache=island_edges_[manifold.edge_handle].pcm_cache;
+                manifold.count=publish_gpu_pcm_box_box(
+                    result,cache,contacts,deferred,request.early_host_normal);
+                cache.device_history=true;
+                gpu_pcm_points_deferred_|=deferred && manifold.count!=0u;
+                if(deferred) {
+                    if(manifold.count>std::numeric_limits<std::size_t>::max()-
+                                          resident_points)
+                        throw std::overflow_error("GPU PCM public point range overflow");
+                    resident_points+=manifold.count;
+                }
+                const bool found=manifold.count>0u &&
+                                 !request.previously_touching;
+                const bool persists=manifold.count>0u &&
+                                    request.previously_touching;
+                const bool lost=manifold.count==0u &&
                                 request.previously_touching;
-            const bool lost=manifold.count==0u &&
-                            request.previously_touching;
-            const auto transition=result.touch_transition();
-            if((transition==GpuPcmTouchTransition::Found)!=found ||
-               (transition==GpuPcmTouchTransition::Persists)!=persists ||
-               (transition==GpuPcmTouchTransition::Lost)!=lost)
-                throw std::logic_error(
-                    "Deferred GPU PCM touch disagrees with Sc history");
-            if(found)next_found_contacts_.push_back(manifold.pair);
-            else if(lost)next_lost_contacts_.push_back(manifold.pair);
+                const auto transition=result.touch_transition();
+                if((transition==GpuPcmTouchTransition::Found)!=found ||
+                   (transition==GpuPcmTouchTransition::Persists)!=persists ||
+                   (transition==GpuPcmTouchTransition::Lost)!=lost)
+                    throw std::logic_error(
+                        "Deferred GPU PCM touch disagrees with Sc history");
+                if(found)next_found_contacts_.push_back(manifold.pair);
+                else if(lost)next_lost_contacts_.push_back(manifold.pair);
+            }
+            if(!manifold.count)continue;
+            if(i!=manager_end)next_manifolds_[manager_end]=manifold;
+            ++manager_end;
         }
+        next_manifolds_.resize(manager_end);
         // The resident PCM stream owns its witnesses and exact counts.
         // Sc holds only CPU Gu geometry until these contact managers are
         // published. Expand their exact point ranges backwards so Gu
@@ -5898,7 +5906,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             std::size_t point_end=next_contact_points_.size();
             for(std::size_t i=next_manifolds_.size();i>0u;--i) {
                 auto& manifold=next_manifolds_[i-1u];
-                if(!manifold.count)continue;
                 if(manifold.count>point_end)
                     throw std::logic_error("Sc public contact range underflow");
                 point_end-=manifold.count;
@@ -5940,36 +5947,35 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                             next_contact_points_.begin()+point_end+manifold.count);
                 }
                 manifold.contact_offset=point_end;
+                manifold.points={next_contact_points_.data()+point_end,
+                                 manifold.count};
+                next_manifold_by_edge_[manifold.edge_handle]={
+                    i-1u,new_lookup_generation};
             }
             if(point_end!=0u)
                 throw std::logic_error("Sc public point ranges are incomplete");
         }else {
             std::size_t point_end=0u;
-            for(auto& manifold:next_manifolds_) {
-                if(!manifold.count)continue;
+            for(std::size_t i=0u;i<next_manifolds_.size();++i) {
+                auto& manifold=next_manifolds_[i];
                 if(manifold.contact_offset!=point_end)
                     for(std::size_t j=0u;j<manifold.count;++j)
                         next_contact_points_[point_end+j]=
                             next_contact_points_[manifold.contact_offset+j];
                 manifold.contact_offset=point_end;
+                manifold.points={next_contact_points_.data()+point_end,
+                                 manifold.count};
+                next_manifold_by_edge_[manifold.edge_handle]={
+                    i,new_lookup_generation};
                 point_end+=manifold.count;
             }
             next_contact_points_.resize(point_end);
         }
-        std::size_t manager_end=0u;
-        for(std::size_t i=0u;i<next_manifolds_.size();++i) {
-            auto& manifold=next_manifolds_[i];
-            if(!manifold.count)continue;
-            manifold.points={next_contact_points_.data()+manifold.contact_offset,
-                             manifold.count};
-            next_manifold_by_edge_[manifold.edge_handle]={
-                manager_end,new_lookup_generation};
-            if(i!=manager_end)next_manifolds_[manager_end]=manifold;
-            ++manager_end;
-        }
-        next_manifolds_.resize(manager_end);
-        std::sort(next_found_contacts_.begin(),next_found_contacts_.end());
-        std::sort(next_lost_contacts_.begin(),next_lost_contacts_.end());
+        // Each producer emits events in source pair order.
+        if(cpu_found && cpu_found!=next_found_contacts_.size())
+            std::sort(next_found_contacts_.begin(),next_found_contacts_.end());
+        if(cpu_lost && cpu_lost!=next_lost_contacts_.size())
+            std::sort(next_lost_contacts_.begin(),next_lost_contacts_.end());
     }
     if(source_gpu_pcm && gpu_pcm_index!=gpu_pcm_results_.size())
         throw std::logic_error(
