@@ -214,6 +214,14 @@ inline constexpr std::uint32_t gpu_dy_conditional_integration=0x400u;
 inline constexpr std::uint32_t gpu_dy_wake_integration=0x800u;
 // Actor-local metadata and pose already belong to this source epoch.
 inline constexpr std::uint32_t gpu_dy_staged_actor_local=0x1000u;
+inline constexpr std::uint32_t gpu_dy_resident_actor_metadata=0x2000u;
+struct GpuDyActorMetadataView {
+    std::span<const std::uint8_t> state{};
+    std::uint8_t valid_mask=0u;
+    bool contains(BodyId id) const noexcept {
+        return id<state.size() && (state[id]&valid_mask)!=0u;
+    }
+};
 inline constexpr std::uint32_t gpu_dy_integration_inactive=2u;
 // DyBodyCoreIntegrator::integrateCore inputs.
 struct GpuDyBodyIntegrationInput {
@@ -567,6 +575,8 @@ public:
         std::span<const GpuDyJointInput>) {
         throw std::logic_error("Source GPU Dy joint source is unavailable");
     }
+    virtual GpuDyActorMetadataView gpu_dy_actor_metadata() const noexcept {return {};}
+    virtual void invalidate_gpu_dy_actor_metadata(BodyId) noexcept {}
     virtual void begin_gpu_dy_actor_sources() {
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
@@ -1660,7 +1670,8 @@ private:
                                    bool source_order,bool staged_sources);
     bool gpu_dy_actor_source_staged(BodyId id) const;
     void pack_gpu_dy_actor_input(
-        BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local) const;
+        BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
+        bool resident_metadata=false) const;
     void pack_gpu_dy_integration_input(
         BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
@@ -2359,6 +2370,7 @@ private:
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;
+    GpuDyActorMetadataView gpu_dy_actor_metadata_view_{};
     std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
     std::uint32_t gpu_dy_actor_stage_epoch_=0u;
     std::size_t gpu_dy_staged_actor_count_=0u;

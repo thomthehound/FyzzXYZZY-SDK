@@ -6554,6 +6554,15 @@ void verify_gpu_coupled_solver(
             cpu.set_dynamics(capped_cpu,capped_dynamics);
             gpu.set_dynamics(capped_gpu,capped_dynamics);
         }
+        if(frame==2u) {
+            // An authored dynamics edit refreshes only its resident actor.
+            capped_dynamics.linear_damping=0.25f;
+            cpu.set_dynamics(capped_cpu,capped_dynamics);
+            gpu.set_dynamics(capped_gpu,capped_dynamics);
+            require(!producer->gpu_dy_actor_metadata().contains(capped_gpu) &&
+                    producer->gpu_dy_actor_metadata().contains(b[0]),
+                "Authored dynamics did not invalidate only its own metadata");
+        }
         if(frame==6u) {
             // An authored edit invalidates this contact body's device
             // pose without evicting the other active contact bodies.
@@ -6619,6 +6628,11 @@ void verify_gpu_coupled_solver(
                 "Active GPU contact bodies still upload authored mass poses");
         const auto [uploaded,downloaded]=producer->dy_distance_transfer_bytes();
         const auto schedule=producer->dy_launch_stats();
+        if(frame>0u)
+            require(schedule.prewitness_actor_metadata_reuses>=2u,
+                "Unchanged actor metadata was repacked during staging");
+        require(producer->gpu_dy_actor_metadata().contains(capped_gpu),
+            "Numerical admission did not restore authored actor metadata");
         require(schedule.device_colored_tasks>0u &&
                 schedule.device_colored_descriptors>0u &&
                 schedule.host_degree_scanned_descriptors==0u &&

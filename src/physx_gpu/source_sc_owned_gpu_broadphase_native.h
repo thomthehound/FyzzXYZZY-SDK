@@ -291,6 +291,12 @@ public:
             throw std::logic_error("Source GPU Dy joint stage is unavailable");
         dy_distance_->enqueue_joint_sources(inputs);
     }
+    native::GpuDyActorMetadataView gpu_dy_actor_metadata() const noexcept override {
+        return dy_distance_?dy_distance_->actor_metadata():native::GpuDyActorMetadataView{};
+    }
+    void invalidate_gpu_dy_actor_metadata(BodyId id) noexcept override {
+        if(dy_distance_)dy_distance_->invalidate_actor_metadata(id);
+    }
     void begin_gpu_dy_actor_sources() override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy actor stage is unavailable");

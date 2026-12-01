@@ -185,6 +185,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_local_upload_spans=0u;
     std::size_t prewitness_actor_local_upload_bytes=0u;
     std::size_t prewitness_actor_local_upload_spans=0u;
+    std::size_t prewitness_actor_metadata_reuses=0u;
     std::size_t device_upload_batches=0u;
     std::size_t reused_actor_local_poses=0u;
     std::size_t resident_velocity_reuses=0u;
@@ -287,6 +288,12 @@ public:
         joint_sources_.deallocate();
         retained_sources_.deallocate();
     }
+    native::GpuDyActorMetadataView actor_metadata() const noexcept {
+        return {actor_state_,actor_metadata_valid};
+    }
+    void invalidate_actor_metadata(BodyId id) noexcept {
+        if(id<actor_state_.size())actor_state_[id]&=~actor_metadata_valid;
+    }
     void retire_rigid_actor(BodyId id) noexcept {
         if(id<actor_state_.size())actor_state_[id]=0u;
     }
@@ -305,6 +312,7 @@ public:
         prewitness_joint_source_upload_spans_=0u;
         prewitness_actor_local_upload_bytes_=0u;
         prewitness_actor_local_upload_spans_=0u;
+        prewitness_actor_metadata_reuses_=0u;
         prewitness_actor_slots_.clear();
         prewitness_retained_source_data_=nullptr;
         prewitness_retained_source_count_=0u;
@@ -463,6 +471,7 @@ public:
         prewitness_actor_slots_.clear();
         prewitness_actor_local_upload_bytes_=0u;
         prewitness_actor_local_upload_spans_=0u;
+        prewitness_actor_metadata_reuses_=0u;
     }
 
     void enqueue_actor_sources(
@@ -488,40 +497,43 @@ public:
         constexpr std::size_t velocity_bytes=24u,pose_bytes=28u,sleep_bytes=28u;
         for(const auto& input:inputs) {
             const auto id=input.source_actor;
-            SourceDyActorLocalNative local{};
-            std::memcpy(local.position,input.mass_local_position,
-                        sizeof(local.position));
-            std::memcpy(local.orientation,input.mass_local_orientation,
-                        sizeof(local.orientation));
-            local.inverse_mass=input.source_inverse_mass;
-            local.linear_damping=input.linear_damping;
-            local.angular_damping=input.angular_damping;
-            local.max_linear_speed_squared=input.max_linear_speed_squared;
-            local.max_angular_speed_squared=input.max_angular_speed_squared;
-            std::memcpy(local.inverse_inertia_local,input.inverse_inertia_local,
-                        sizeof(local.inverse_inertia_local));
-            local.dynamics_flags=input.dynamics_flags;
-            std::memcpy(&local.wake_counter,&input.wake_counter,sleep_bytes);
-            std::memcpy(local.world_position,input.actor_position,
-                        sizeof(local.world_position));
-            std::memcpy(local.world_orientation,input.actor_orientation,
-                        sizeof(local.world_orientation));
             auto& resident=actor_local_host_[id];
             auto& state=actor_state_[id];
-            const bool metadata_changed=!(state&actor_metadata_valid) ||
-                std::memcmp(&resident,&local,metadata_bytes)!=0;
+            bool metadata_changed=false;
+            if(input.active&native::gpu_dy_resident_actor_metadata) {
+                if(!(state&actor_metadata_valid) ||
+                   resident.inverse_mass!=input.source_inverse_mass)
+                    throw std::logic_error("Dy actor metadata is not resident");
+                ++prewitness_actor_metadata_reuses_;
+            }else {
+                SourceDyActorLocalNative local{};
+                std::memcpy(local.position,input.mass_local_position,
+                            sizeof(local.position));
+                std::memcpy(local.orientation,input.mass_local_orientation,
+                            sizeof(local.orientation));
+                local.inverse_mass=input.source_inverse_mass;
+                local.linear_damping=input.linear_damping;
+                local.angular_damping=input.angular_damping;
+                local.max_linear_speed_squared=input.max_linear_speed_squared;
+                local.max_angular_speed_squared=input.max_angular_speed_squared;
+                std::memcpy(local.inverse_inertia_local,input.inverse_inertia_local,
+                            sizeof(local.inverse_inertia_local));
+                local.dynamics_flags=input.dynamics_flags;
+                metadata_changed=!(state&actor_metadata_valid) ||
+                    std::memcmp(&resident,&local,metadata_bytes)!=0;
+                if(metadata_changed)
+                    std::memcpy(&resident,&local,metadata_bytes);
+            }
             const bool pose_changed=!(state&actor_pose_valid) ||
-                std::memcmp(resident.world_position,local.world_position,
+                std::memcmp(resident.world_position,input.actor_position,
                             pose_bytes)!=0;
             const bool sleep_changed=!(state&actor_metadata_valid) ||
                 std::memcmp(&resident.wake_counter,
-                            &local.wake_counter,sleep_bytes)!=0;
+                            &input.wake_counter,sleep_bytes)!=0;
             std::uint8_t dirty=(metadata_changed?1u:0u)|
                 (sleep_changed?4u:0u)|(pose_changed?8u:0u);
-            if(metadata_changed)
-                std::memcpy(&resident,&local,metadata_bytes);
             if(pose_changed)
-                std::memcpy(resident.world_position,local.world_position,
+                std::memcpy(resident.world_position,input.actor_position,
                             pose_bytes);
             if(!(state&(actor_metadata_valid|actor_velocity_valid)) &&
                (input.active&0x100u)==0u) {
@@ -544,7 +556,7 @@ public:
             }
             if(sleep_changed)
                 std::memcpy(&resident.wake_counter,
-                            &local.wake_counter,sleep_bytes);
+                            &input.wake_counter,sleep_bytes);
             state|=(metadata_changed?actor_prewitness_metadata:0u)|
                    (pose_changed?actor_prewitness_pose:0u);
             if(!(state&actor_prewitness_staged)) {
@@ -867,6 +879,10 @@ public:
             prewitness_actor_local_upload_bytes_;
         last_schedule_.prewitness_actor_local_upload_spans=
             prewitness_actor_local_upload_spans_;
+        last_schedule_.prewitness_actor_metadata_reuses=
+            prewitness_actor_metadata_reuses_;
+        FYZZ_PROFILE_COUNTER("dy.prewitness_actor_metadata_reuses",
+                             prewitness_actor_metadata_reuses_);
         last_schedule_.device_joint_metadata_reuses=0u;
         for(const auto& descriptor:descriptors) {
             const auto count=descriptor.row_count&255u;
@@ -2618,6 +2634,7 @@ public:
         prewitness_joint_source_upload_spans_=0u;
         prewitness_actor_local_upload_bytes_=0u;
         prewitness_actor_local_upload_spans_=0u;
+        prewitness_actor_metadata_reuses_=0u;
         prewitness_actor_slots_.clear();
         last_schedule_.device_upload_batches=
             stream_.submission_stats().upload_batches-previous_batches;
@@ -4703,6 +4720,7 @@ private:
     std::vector<std::uint32_t> prewitness_actor_slots_;
     std::size_t prewitness_actor_local_upload_bytes_=0u;
     std::size_t prewitness_actor_local_upload_spans_=0u;
+    std::size_t prewitness_actor_metadata_reuses_=0u;
     std::size_t prewitness_joint_source_upload_bytes_=0u;
     std::size_t prewitness_joint_source_upload_spans_=0u;
     std::vector<SourceSapUpload> joint_source_uploads_;

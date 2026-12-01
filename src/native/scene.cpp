@@ -994,6 +994,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         actor.kinematic_target_pending=false;
         actor.kinematic_settling=false;
     }
+    if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     if(enabled) {
         actor.motion=Motion::Kinematic;
         --live_dynamic_count_;
@@ -1168,6 +1169,14 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
        actor.dynamics.max_contact_impulse!=d.max_contact_impulse ||
        actor.dynamics.max_depenetration_velocity!=d.max_depenetration_velocity)
         gpu_dy_materials_valid_=false;
+    if(gpu_broadphase_ &&
+       (actor.dynamics.linear_damping!=d.linear_damping ||
+        actor.dynamics.angular_damping!=d.angular_damping ||
+        actor.dynamics.max_linear_velocity!=d.max_linear_velocity ||
+        actor.dynamics.max_angular_velocity!=d.max_angular_velocity ||
+        actor.dynamics.gravity_enabled!=d.gravity_enabled ||
+        actor.dynamics.gyroscopic_forces_enabled!=d.gyroscopic_forces_enabled))
+        gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     actor.dynamics=d;
 }
 
@@ -10516,6 +10525,7 @@ bool Scene::gpu_dy_actor_source_staged(BodyId id) const {
         gpu_dy_actor_stage_epochs_[id]==gpu_dy_actor_stage_epoch_;
 }
 void Scene::begin_gpu_dy_actor_staging() {
+    gpu_dy_actor_metadata_view_=gpu_broadphase_->gpu_dy_actor_metadata();
     if(gpu_dy_actor_stage_epochs_.size()<actors_.size())
         gpu_dy_actor_stage_epochs_.resize(actors_.size(),0u);
     gpu_dy_integration_inputs_.clear();
@@ -10532,7 +10542,8 @@ void Scene::append_gpu_dy_actor_source(
                      (actor.sleeping && !include_dormant)))
         return;
     auto& input=gpu_dy_integration_inputs_.emplace_back();
-    pack_gpu_dy_actor_input(id,input,false);
+    pack_gpu_dy_actor_input(id,input,false,
+        gpu_dy_actor_metadata_view_.contains(id));
     if(immovable) {
         input.active|=0x100u;
         input.source_inverse_mass=0.0f;
@@ -10541,20 +10552,23 @@ void Scene::append_gpu_dy_actor_source(
     ++gpu_dy_staged_actor_count_;
 }
 void Scene::submit_gpu_dy_actor_staging() {
+    gpu_dy_actor_metadata_view_={};
     if(!gpu_dy_integration_inputs_.empty())
         gpu_broadphase_->enqueue_gpu_dy_actor_sources(
             gpu_dy_integration_inputs_);
 }
 void Scene::pack_gpu_dy_actor_input(
-    BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local) const {
+    BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
+    bool resident_metadata) const {
     const auto& actor=actors_[id];
     const auto pack=[](float(&out)[3],Vec3 v) {
         out[0]=v.x;out[1]=v.y;out[2]=v.z;
     };
     input.source_actor=id;
     input.source_inverse_mass=actor.inverse_mass;
-    input.active=1u|(staged_local?gpu_dy_staged_actor_local:0u);
-    if(!staged_local) {
+    input.active=1u|(staged_local?gpu_dy_staged_actor_local:0u)|
+        (resident_metadata?gpu_dy_resident_actor_metadata:0u);
+    if(!staged_local && !resident_metadata) {
         const auto& d=actor.dynamics;
         input.linear_damping=d.linear_damping;
         input.angular_damping=d.angular_damping;
@@ -10563,15 +10577,17 @@ void Scene::pack_gpu_dy_actor_input(
         pack(input.inverse_inertia_local,actor.inverse_inertia_local);
         input.dynamics_flags=(d.gravity_enabled?1u:0u)|
             (d.gyroscopic_forces_enabled?2u:0u);
+        pack(input.mass_local_position,actor.mass_local_pose.position);
+        const auto q=actor.mass_local_pose.orientation;
+        input.mass_local_orientation[0]=q.x;input.mass_local_orientation[1]=q.y;
+        input.mass_local_orientation[2]=q.z;input.mass_local_orientation[3]=q.w;
+    }
+    if(!staged_local) {
         pack(input.actor_position,actor.position);
         input.actor_orientation[0]=actor.orientation.x;
         input.actor_orientation[1]=actor.orientation.y;
         input.actor_orientation[2]=actor.orientation.z;
         input.actor_orientation[3]=actor.orientation.w;
-        pack(input.mass_local_position,actor.mass_local_pose.position);
-        const auto q=actor.mass_local_pose.orientation;
-        input.mass_local_orientation[0]=q.x;input.mass_local_orientation[1]=q.y;
-        input.mass_local_orientation[2]=q.z;input.mass_local_orientation[3]=q.w;
     }
     input.wake_counter=actor.wake_counter;
     pack(input.sleep_linear_acc,actor.sleep_linear_acc);
@@ -10886,6 +10902,9 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                 throw std::logic_error(
                     "Source GPU 1D kinematic lacks its prepared row");
             auto& input=gpu_dy_integration_inputs_[gpu_dy_body_index(id)];
+            if(input.active==16u)continue;
+            if(input.active)
+                throw std::logic_error("Kinematic joint source aliases an active integration");
             input.active=16u;
             pack(input.linear_velocity,actor.velocity);
             pack(input.angular_velocity,actor.angular_velocity);
@@ -12718,6 +12737,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     // from the rejected Sc/Dy frame is allowed to stand in for it.
     scene.gpu_broadphase_snapshot_current_=false;
     scene.gpu_dy_materials_valid_=false;
+    scene.gpu_dy_actor_metadata_view_={};
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
     scene.authored_activation_pending_=authored_activation_pending;
     // GPU source histories already rotate at successful fetch, before
