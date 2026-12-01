@@ -6082,8 +6082,9 @@ void verify_early_pcm_island_pipeline(
         require(gpu.pairs().size()==responding+(identity_order?0u:1u) &&
                 gpu.contacts().size()==responding &&
                 cpu.contacts().size()==responding &&
+                schedule.device_packed_only==(!enhanced_determinism && !with_joints) &&
                 schedule.device_island_indirect_dispatches==
-                    (enhanced_determinism?0u:1u) &&
+                    (!enhanced_determinism && with_joints?1u:0u) &&
                 schedule.device_admitted_tasks==
                     (enhanced_determinism?0u:responding) &&
                 schedule.device_admitted_descriptors==
@@ -6205,7 +6206,13 @@ void verify_sparse_large_device_response_graph(
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u &&
             schedule.device_epoch_error_readback_bytes==8u &&
-            schedule.device_island_indirect_dispatches==1u &&
+            schedule.device_packed_only &&
+            schedule.device_island_indirect_dispatches==0u &&
+            schedule.device_packed_indirect_dispatches==1u &&
+            schedule.compact_color_dispatches==0u &&
+            schedule.compact_preparation_dispatches==0u &&
+            schedule.independent_dispatches==0u &&
+            schedule.compact_integration_dispatches==0u &&
             schedule.wide_tasks==0u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
             device->dy_gpu_integrated_body_count()==inactive+2u,
@@ -6984,7 +6991,9 @@ void verify_cpu_gu_gpu_dy_solver(
                 verify_pre_witness_device_admission(gpu);
         const auto stats=producer->dy_launch_stats();
         const auto expected=frame<2u?2u:1u;
-        require(stats.device_island_indirect_dispatches==(device_graph?1u:0u) &&
+        require(stats.device_packed_only==device_graph &&
+                stats.device_island_indirect_dispatches==0u &&
+                stats.device_packed_indirect_dispatches==(device_graph?1u:0u) &&
                 stats.device_admitted_tasks==(device_graph?expected:0u) &&
                 stats.device_admitted_descriptors==(device_graph?expected:0u) &&
                 producer->dy_pcm_device_contact_rows()==0u &&
@@ -7715,7 +7724,9 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                         sizeof(native::GpuDyGuContactInput) &&
                     producer->dy_upload_span_count()==1u &&
                     producer->dy_launch_stats().device_island_indirect_dispatches==
-                        (device_admission?1u:0u) &&
+                        (device_admission && !producer->dy_launch_stats().device_packed_only?1u:0u) &&
+                    (!producer->dy_launch_stats().device_packed_only ||
+                     producer->dy_launch_stats().device_packed_indirect_dispatches==1u) &&
                     producer->dy_launch_stats().device_task_readback_bytes==0u &&
                     (device_admission
                         ?producer->dy_launch_stats().device_admitted_tasks>=2u &&
@@ -8884,11 +8895,15 @@ void verify_exclusive_resident_normals(
         gpu.step(1.f/120.f);
         const auto schedule=producer->dy_launch_stats();
         if(device_admission)
-            require(schedule.device_island_indirect_dispatches==1u &&
+            require(schedule.device_packed_only==(count>1u) &&
+                    schedule.device_island_indirect_dispatches==(count>1u?0u:1u) &&
                     schedule.device_packed_indirect_dispatches==1u &&
                     schedule.packed_contact_dispatches==1u &&
                     schedule.packed_joint_dispatches==0u &&
-                    schedule.compact_color_dispatches==1u &&
+                    schedule.compact_color_dispatches==(count>1u?0u:1u) &&
+                    schedule.compact_preparation_dispatches==(count>1u?0u:1u) &&
+                    schedule.independent_dispatches==(count>1u?0u:1u) &&
+                    schedule.compact_integration_dispatches==(count>1u?0u:1u) &&
                     schedule.device_admitted_tasks==count &&
                     schedule.device_admitted_descriptors==count,
                 "Exclusive resident normal solve lost device admission");
@@ -9203,9 +9218,11 @@ void verify_host_primitive_pcm_solver(
             native::GpuPcmFrictionAnchorFixture::
                 verify_device_numerical_response_ownership(gpu);
             const auto stats=producer->dy_launch_stats();
-            require(stats.device_island_indirect_dispatches==1u &&
+            require(stats.device_packed_only &&
+                    stats.device_island_indirect_dispatches==0u &&
+                    stats.device_packed_indirect_dispatches==1u &&
                     stats.device_admitted_descriptors==2u,
-                "Primitive-only contacts fell back to host numerical admission");
+                "Primitive-only contacts lost packed device numerical admission");
             constexpr std::int64_t expected_saving=
                 2*std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative))-

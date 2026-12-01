@@ -782,6 +782,7 @@ public:
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
         std::uint32_t response_capacity=0u;
+        bool singleton_contacts=true;
         island_node_degree_.assign(node_count,0u);
         island_exclusive_contacts_.assign(sources.contact_managers,0u);
         for(const auto& edge:edges) {
@@ -809,6 +810,11 @@ public:
             if(edge.node_b!=invalid && edge.node_b!=edge.node_a &&
                island_node_degree_[edge.node_b]<2u)
                 ++island_node_degree_[edge.node_b];
+            // The complete candidate graph bounds every admitted component.
+            const auto node=edge.node_a==invalid?edge.node_b:edge.node_a;
+            singleton_contacts &= (edge.kind&source_sc_device_island_joint_bit)==0u &&
+                (edge.node_a==invalid)!=(edge.node_b==invalid) &&
+                node<node_count && island_node_degree_[node]==1u;
         }
         // Even nonresponding edges can connect otherwise independent tasks.
         for(const auto& edge:edges) {
@@ -820,11 +826,17 @@ public:
                (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u))
                 island_exclusive_contacts_[edge.source_index]=1u;
         }
-        for(const auto word:node_flags.first(node_count))
+        for(const auto word:node_flags.first(node_count)) {
             if((word&0xfff80000u)!=0u ||
                ((word&source_sc_device_island_nonresponding_bit)==0u &&
                 (word&0xffu)==0u))
                 throw std::invalid_argument("Device Sc node iterations invalid");
+            // Free nodes cannot produce numerical tasks in this graph.
+            singleton_contacts &=
+                (word&source_sc_device_island_contact_task_bit)!=0u &&
+                (word&source_sc_device_island_nonresponding_bit)==0u;
+        }
+        island_singleton_contact_topology_=singleton_contacts && response_capacity!=0u;
         for(const auto group:node_flags.subspan(node_count))
             if(group!=invalid && group>=node_count)
                 throw std::invalid_argument("Device Sc wake group ordinal invalid");
@@ -924,6 +936,9 @@ public:
     }
     std::uint32_t device_island_response_capacity() const noexcept {
         return island_work_ready_?island_response_capacity_:0u;
+    }
+    bool device_island_singleton_contact_topology() const noexcept {
+        return island_work_ready_ && island_singleton_contact_topology_;
     }
     std::span<const std::uint8_t> device_island_exclusive_contacts() const noexcept {
         return island_work_ready_?std::span<const std::uint8_t>{island_exclusive_contacts_}:
@@ -1315,6 +1330,7 @@ private:
     bool result_pending_=false,host_upload_pending_=false;
     bool pending_host_inputs_=false;
     bool island_work_ready_=false;
+    bool island_singleton_contact_topology_=false;
     bool island_roots_committed_=false;
     bool island_deferred_body_remap_=false;
     bool island_deferred_joint_remap_=false;

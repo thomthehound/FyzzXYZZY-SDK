@@ -3142,8 +3142,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             precolored=true;
         }else {
             const uint classes=scIslandWork.Load(headerAddress+32u);
-            if((classes&2u)==0u)return;
-            const bool packedOnly=header.y>1u && (classes&1u)==0u;
+            const bool singletonGraph=(p.launchControl&0x10000000u)!=0u;
+            if((classes&2u)==0u || (singletonGraph && (classes&1u)!=0u))return;
+            const bool packedOnly=(header.y>1u || singletonGraph) && (classes&1u)==0u;
             const uint groups=(header.y>>7u)+uint((header.y&127u)!=0u);
             if(groups==0u || p.launchBegin==0u)return;
             const uint rows=1u+(groups-1u)/p.launchBegin;
@@ -3304,8 +3305,13 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             const uint taskOffset=arena.Load(schedule.w+24u);
             const uint sourceHeader=p.taskBias-taskOffset;
             const uint4 header=scIslandWork.Load4(sourceHeader);
+            const uint classes=scIslandWork.Load(sourceHeader+32u);
+            const bool singletonViolation=dyAuxiliary &&
+                (p.launchControl&0x40000000u)!=0u && header.y!=0u &&
+                ((classes&1u)!=0u || (classes&2u)==0u ||
+                 header.y!=header.z || header.y!=header.w);
             if(header.x!=0u || header.y>schedule.z ||
-               header.z>schedule.x || header.w>schedule.y) {
+               header.z>schedule.x || header.w>schedule.y || singletonViolation) {
                 if(phase==publishErrors) {
                     const uint task=index*128u+lane.x;
                     if(task<schedule.z) {

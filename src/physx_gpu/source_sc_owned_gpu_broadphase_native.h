@@ -399,7 +399,8 @@ public:
                                         pcm_->device_island_deferred_joint_remap(),
                                         pcm_->device_island_joint_source_count(),
                                         pcm_->device_island_body_remap(),
-                                        pcm_->device_island_exclusive_contacts()}}
+                                        pcm_->device_island_exclusive_contacts(),
+                                        pcm_->device_island_singleton_contact_topology()}}
                                 :std::nullopt,
                             deferred_points,readback_device_task_records,
                             compact_contact_admission,compact_contact_prep,
@@ -418,6 +419,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.packed_indirect_dispatches",schedule.device_packed_indirect_dispatches);
         FYZZ_PROFILE_COUNTER("dy.packed_contact_dispatches",schedule.packed_contact_dispatches);
         FYZZ_PROFILE_COUNTER("dy.packed_joint_dispatches",schedule.packed_joint_dispatches);
+        FYZZ_PROFILE_COUNTER("dy.device_packed_only",schedule.device_packed_only);
         FYZZ_PROFILE_COUNTER("dy.compact_color_dispatches",schedule.compact_color_dispatches);
         FYZZ_PROFILE_COUNTER("dy.compact_integration_dispatches",schedule.compact_integration_dispatches);
         FYZZ_PROFILE_COUNTER("dy.compact_preparation_dispatches",schedule.compact_preparation_dispatches);

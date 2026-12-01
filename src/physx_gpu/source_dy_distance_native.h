@@ -125,6 +125,7 @@ struct SourceDyLaunchStats {
     std::size_t device_island_indirect_dispatches=0u;
     std::size_t device_packed_indirect_dispatches=0u;
     std::size_t packed_contact_dispatches=0u,packed_joint_dispatches=0u;
+    bool device_packed_only=false;
     std::size_t compact_color_dispatches=0u,compact_integration_dispatches=0u;
     std::size_t compact_preparation_dispatches=0u,independent_dispatches=0u;
     std::size_t wide_initial_dispatches=0u;
@@ -1550,6 +1551,12 @@ public:
         // Shared nonresponding rows can consume preparation from other lanes.
         const bool local_body_preparation=packed_only && exclusively_responding_rows &&
             ordinal_capacity==bodies.size();
+        // Single-capacity tasks keep the combined color/body initialization.
+        // A larger singleton graph needs no cooperative numerical commands.
+        const bool device_packed_only=source_indexed_integration && task_capacity>1u &&
+            device_admission && device_admission->singleton_contact_topology &&
+            !resident_wide && logical_joint_rows==0u && !manifolds.empty();
+        last_schedule_.device_packed_only=device_packed_only;
         // Packed native joints own their complete numerical row block.
         local_joint_rows_.clear();
         std::size_t local_joint_row_count=0u;
@@ -2950,7 +2957,10 @@ public:
                 (compact_friction?0x20000000u:0u)|
                 (device_partitions?0x80000000u:0u)|
                 (device_admission && !free?0x08000000u:0u)|
-                (resident_wide && !free?0x04000000u:0u);
+                (resident_wide && !free?0x04000000u:0u)|
+                (device_packed_only &&
+                 (phase==Launch::PublishErrors || phase==Launch::PublishAndFreeBodies)
+                    ?0x40000000u:0u);
             // Compact tasks have no cross-workgroup dependencies. Their
             // workgroup count is published by the Sc device prefix, so
             // dispatch directly from that result instead of recopying a
@@ -3057,7 +3067,8 @@ public:
             launch_command.resources=phase_resources(Launch::Fused,true);
             params[8]=source_sc_indirect_group_limits(context_.device_info())[0];
             params[10]=static_cast<std::uint32_t>(Launch::Fused)|
-                0x80000000u|0x08000000u|(compact_friction?0x20000000u:0u);
+                0x80000000u|0x08000000u|(compact_friction?0x20000000u:0u)|
+                (device_packed_only?0x10000000u:0u);
             launch_command.groups={1u,1u,1u};
             launch_command.indirect=device_admission->task_dispatch;
             launch_command.indirect->offset+=offsetof(SourceScDeviceIslandDispatch,packed);
@@ -3175,9 +3186,11 @@ public:
                 first=end;
             }
         }else {
-            if(device_partitions && wide_tasks_.empty() && !resident_wide)
-                launch(Launch::Color,fused_tiles_);
-            launch_compact(fused_tiles_);
+            if(!device_packed_only) {
+                if(device_partitions && wide_tasks_.empty() && !resident_wide)
+                    launch(Launch::Color,fused_tiles_);
+                launch_compact(fused_tiles_);
+            }
             if(resident_wide)
                 launch(Launch::Fused,packed_tiles_,0u,true);
             else if(device_admission && wide_tasks_.empty())
