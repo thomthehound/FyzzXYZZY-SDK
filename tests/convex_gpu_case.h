@@ -467,17 +467,17 @@ inline void verify_convex_plane_gpu_solver(
                 "Cooked hull contact managers lost tetrahedron, wedge, polygon or compound witnesses");
             check(producer->dy_cpu_gu_geometry_bytes()==0u &&
                   producer->dy_pcm_device_contact_rows()==17u &&
-                  producer->dy_launch_stats().normal_numerical_bytes==17u*44u &&
-                  producer->pcm_header_join_bytes()==
-                      5u*2u*sizeof(std::uint32_t) &&
-                  producer->pcm_deferred_point_bytes()==
-                      5u*sizeof(physx_gpu::SourcePcmGpuContactStreamNative)-
-                          2u*sizeof(std::uint32_t) &&
-                  producer->pcm_contact_readback_bytes()==
-                      5u*(sizeof(physx_gpu::SourcePcmGpuContactStreamNative)+
-                          2u*sizeof(std::uint32_t))-
-                          2u*sizeof(std::uint32_t),
+                  producer->dy_launch_stats().normal_numerical_bytes==17u*44u,
                 "Convex plane bypassed device PCM and Dy contact geometry");
+            constexpr auto header_bytes=5u*2u*sizeof(std::uint32_t);
+            constexpr auto deferred_bytes=
+                4u*sizeof(native::GpuPcmBoxResult)+sizeof(Vec3)+
+                3u*sizeof(native::GpuPcmBoxWorldPoint);
+            check(producer->pcm_header_join_bytes()==header_bytes &&
+                  producer->pcm_deferred_point_bytes()==deferred_bytes &&
+                  producer->pcm_contact_readback_bytes()==
+                      header_bytes+deferred_bytes,
+                "Convex plane deferred witness transfer extent mismatch");
         }
         for(std::size_t j=0u;j<cpu.contacts().size();++j) {
             const auto& c=cpu.contacts()[j];
