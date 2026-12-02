@@ -1051,32 +1051,35 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     arena.Store(reportAddress,report);
 }
 
-void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
-                          uint contactCount,uint errorAddress,
-                          SourceDyLaneBodies owned,
-                          inout SourceDyContactFrame frame,inout bool ready,
-                          bool exclusive,inout SourceDyPreparedFriction prepared) {
+bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
+                                uint errorAddress,bool exclusive,
+                                inout uint4 patch,out uint frictionBase) {
+    frictionBase=0u;
     if(patchIndex>=p.patchCount || pairIndex>=p.prepCount) {
         sourceDyTaskErrorOr(errorAddress,16384u);
-        return;
+        return false;
     }
-    uint po=p.patchBias+patchIndex*32u;
-    uint4 patch=arena.Load4(po);
     if((patch.w&0x80000000u)!=0u) {
         growPcmFrictionAnchors(patchIndex,pairIndex,errorAddress);
-        patch=arena.Load4(po);
+        patch=arena.Load4(p.patchBias+patchIndex*32u);
     }
-    if(patch.z==0u)return;
-    uint orderOffset=arena.Load(po+24u);
-    uint frictionBase;
+    if(patch.z==0u)return false;
     if(patch.y==0u || !sourceDyContactOrderValid(orderOffset,patch.y) ||
        !sourceDyFrictionStorage(patch,frictionBase) ||
        (dyPointContact && frictionBase!=sourceDyLocalFrictionRow) ||
        (frictionBase==sourceDyLocalFrictionRow &&
         (!exclusive || (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u)))) {
         sourceDyTaskErrorOr(errorAddress,16384u);
-        return;
+        return false;
     }
+    return true;
+}
+
+void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset,
+                          uint frictionBase,uint contactBegin,uint contactCount,
+                          uint errorAddress,SourceDyContactFrame frame,
+                          inout SourceDyPreparedFriction prepared) {
+    const uint po=p.patchBias+patchIndex*32u;
     // setupFinalizeSolverConstraints chooses the first normal from the
     // source's reverse correlated contact-run list for this patch.
     uint first=sourceDyContactOrderPoint(orderOffset,0u);
@@ -1084,10 +1087,8 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
         sourceDyTaskErrorOr(errorAddress,16384u);
         return;
     }
-    uint pair=sourceDyPrepAddress(pairIndex);
     float3 n,pos;
     float separation;
-    if(!sourceDyEnsureContactFrame(pair,contactCount,errorAddress,owned,frame,ready))return;
     if(!sourceDyContactGeometry(first,contactBegin,contactCount,frame,
                                 errorAddress,n,pos,separation))return;
     const SourceDyContactBody a=frame.a,b=frame.b;
@@ -1130,6 +1131,11 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
     const float slop=frame.slop;
     const float invDt=frame.invDt;
     const float rigidBias=frame.rigidBias;
+    const bool local=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
+    if(local) {
+        prepared.tangent0=tangent0;
+        prepared.tangent1=tangent1;
+    }
     for(uint anchor=0u;anchor<patch.z;++anchor) {
         const uint address=anchorBase+anchor*24u;
         const float3 localA=asfloat(residentAnchors
@@ -1139,25 +1145,26 @@ void prepareFrictionPatch(uint patchIndex,uint pairIndex,uint contactBegin,
         const float3 r0=sourceRigidRotate(a.orientation,localA);
         const float3 r1=sourceRigidRotate(b.orientation,localB);
         const float3 error=prepSlop((r0+a.position)-(r1+b.position),slop);
-        const bool local=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
         const uint row=local?0u:frictionBase+anchor*2u;
-        const SourceDyFrictionRow first=prepareFrictionRow(row,tangent0,r0,r1,error,a,b,
-            slop,invDt,rigidBias,errorAddress,local);
-        const SourceDyFrictionRow second=prepareFrictionRow(row+1u,tangent1,r0,r1,error,a,b,
-            slop,invDt,rigidBias,errorAddress,local);
-        if(local) {
-            prepared.tangent0=tangent0;prepared.tangent1=tangent1;
-            if(anchor==0u) {
-                prepared.first=sourceDyFrictionCoefficients(first);
-                prepared.second=sourceDyFrictionCoefficients(second);
-            }
+        [loop]
+        for(uint axis=0u;axis<2u;++axis) {
+            const SourceDyFrictionRow tangent=prepareFrictionRow(row+axis,
+                axis==0u?tangent0:tangent1,r0,r1,error,a,b,
+                slop,invDt,rigidBias,errorAddress,local);
+            if(local) {
+                const SourceDyFrictionCoefficients coefficients=sourceDyFrictionCoefficients(tangent);
+                if(anchor==0u) {
+                    if(axis==0u)prepared.first=coefficients;
+                    else prepared.second=coefficients;
+                }
 #if FYZZXYZZY_DY_TWO_ANCHOR_LOCAL
-            else {
-                prepared.third=sourceDyFrictionCoefficients(first);
-                prepared.fourth=sourceDyFrictionCoefficients(second);
-            }
+                else {
+                    if(axis==0u)prepared.third=coefficients;
+                    else prepared.fourth=coefficients;
+                }
 #endif
-            prepared.local=true;
+            }
         }
     }
+    if(local)prepared.local=true;
 }
