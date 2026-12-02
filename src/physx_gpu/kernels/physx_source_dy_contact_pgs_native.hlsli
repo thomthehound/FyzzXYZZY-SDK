@@ -525,18 +525,20 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     }
     return all(isfinite(position)) && all(isfinite(orientation));
 }
-float3 prepBody3(uint source,uint offset,SourceDyLaneBodies owned) {
+void sourceDyContactVelocity(uint source,SourceDyLaneBodies owned,
+                              out float3 linear,out float3 angular) {
     if((source&3u)==3u) {
-        if(offset==12u || offset==24u)
-            return asfloat(scActorLocals.Load3(
-                (source&~3u)+64u+(offset==24u?12u:0u)));
-        return 0.0f;
-    }
-    if((source&3u)==1u && (offset==12u || offset==24u)) {
+        const uint local=source&~3u;
+        linear=asfloat(scActorLocals.Load3(local+64u));
+        angular=asfloat(scActorLocals.Load3(local+76u));
+    }else if((source&3u)==1u) {
         const uint input=p.integrationBias+44u+(source>>2u)*40u;
-        return sourceDyPreparedVelocity(input,offset==24u,owned);
+        sourceDyPreparedVelocity(input,owned,linear,angular);
+    }else {
+        const uint base=prepBodyOffset(source,0u);
+        linear=asfloat(arena.Load3(base+12u));
+        angular=asfloat(arena.Load3(base+24u));
     }
-    return asfloat(arena.Load3(prepBodyOffset(source,offset)));
 }
 float prepBodyFloat(uint source,uint offset) {
     if((source&3u)==3u)return 0.0f;
@@ -553,8 +555,7 @@ struct SourceDyContactBody {
 bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
                              out SourceDyContactBody body) {
     if(!prepBodyPose(source,body.position,body.orientation))return false;
-    body.velocity=prepBody3(source,12u,owned);
-    body.angular=prepBody3(source,24u,owned);
+    sourceDyContactVelocity(source,owned,body.velocity,body.angular);
     body.mass=prepBodyFloat(source,72u);
     body.immovable=(source&3u)==3u;
     if((source&3u)==1u) {
@@ -562,10 +563,15 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
         body.inertia0=inertia.c0;
         body.inertia1=inertia.c1;
         body.inertia2=inertia.c2;
+    }else if(body.immovable) {
+        body.inertia0=0.0f;
+        body.inertia1=0.0f;
+        body.inertia2=0.0f;
     }else {
-        body.inertia0=prepBody3(source,36u,owned);
-        body.inertia1=prepBody3(source,48u,owned);
-        body.inertia2=prepBody3(source,60u,owned);
+        const uint base=prepBodyOffset(source,0u);
+        body.inertia0=asfloat(arena.Load3(base+36u));
+        body.inertia1=asfloat(arena.Load3(base+48u));
+        body.inertia2=asfloat(arena.Load3(base+60u));
     }
     return all(isfinite(body.inertia0)) && all(isfinite(body.inertia1)) &&
         all(isfinite(body.inertia2));

@@ -544,51 +544,58 @@ bool sourceDyMassPose(uint input,out float3 position,out float4 quaternion) {
 // Source-authored velocities update the previous GPU result only when
 // an FP32 component has actually changed. Dy preintegration consumes
 // this exact input and commits its prepared velocities in the actor pool.
-float3 sourceDyAuthoredVelocity(uint input,bool angular) {
-    const uint flags=arena.Load(input+8u);
+void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
+                              out float3 linear,out float3 angular) {
     const uint changed=(flags>>8u)&63u;
-    const uint component=angular?12u:0u;
-    if(changed==63u)
-        return asfloat(arena.Load3(arena.Load(input+28u)+component));
-    const uint local=arena.Load(input+24u);
-    float3 velocity=asfloat(scActorLocals.Load3(local+64u+component));
-    if(changed==0u)return velocity;
+    if(changed==63u) {
+        const uint source=arena.Load(input+28u);
+        linear=asfloat(arena.Load3(source));
+        angular=asfloat(arena.Load3(source+12u));
+        return;
+    }
+    linear=asfloat(scActorLocals.Load3(local+64u));
+    angular=asfloat(scActorLocals.Load3(local+76u));
+    if(changed==0u)return;
     const uint source=arena.Load(input+28u);
     [unroll]
     for(uint axis=0u;axis<3u;++axis) {
-        const uint bit=1u<<((angular?3u:0u)+axis);
-        if((changed&bit)!=0u)
-            velocity[axis]=asfloat(arena.Load(
-                source+countbits(changed&(bit-1u))*4u));
+        const uint linearBit=1u<<axis;
+        const uint angularBit=8u<<axis;
+        if((changed&linearBit)!=0u)
+            linear[axis]=asfloat(arena.Load(
+                source+countbits(changed&(linearBit-1u))*4u));
+        if((changed&angularBit)!=0u)
+            angular[axis]=asfloat(arena.Load(
+                source+countbits(changed&(angularBit-1u))*4u));
     }
-    return velocity;
 }
-float3 sourceDyPreparedVelocity(uint input,bool angular) {
-    if((arena.Load(input+8u)&32u)!=0u) {
-        const uint local=arena.Load(input+24u);
-        return asfloat(scActorLocals.Load3(local+64u+(angular?12u:0u)));
-    }
-    return sourceDyAuthoredVelocity(input,angular);
-}
-float3 sourceDyPreparedVelocity(uint input,bool angular,SourceDyLaneBodies owned) {
+void sourceDyPreparedVelocity(uint input,SourceDyLaneBodies owned,
+                               out float3 linear,out float3 angular) {
     if(owned.enabled) {
         const uint ordinal=(input-p.integrationBias-44u)/40u;
-        if(ordinal==owned.ordinals.x)
-            return angular?owned.first.angular:owned.first.linearVelocity;
-        if(ordinal==owned.ordinals.y && ordinal!=invalidBody)
-            return angular?owned.second.angular:owned.second.linearVelocity;
-        return asfloat(0x7fc00000u);
+        if(ordinal==owned.ordinals.x) {
+            linear=owned.first.linearVelocity;
+            angular=owned.first.angular;
+        }else if(ordinal==owned.ordinals.y && ordinal!=invalidBody) {
+            linear=owned.second.linearVelocity;
+            angular=owned.second.angular;
+        }else {
+            linear=asfloat(0x7fc00000u);
+            angular=linear;
+        }
+        return;
     }
-    return sourceDyPreparedVelocity(input,angular);
+    const uint flags=arena.Load(input+8u);
+    const uint local=arena.Load(input+24u);
+    if((flags&32u)!=0u) {
+        linear=asfloat(scActorLocals.Load3(local+64u));
+        angular=asfloat(scActorLocals.Load3(local+76u));
+    }else sourceDyAuthoredVelocity(input,flags,local,linear,angular);
 }
 // Sparse per-step velocity and acceleration modifiers retain their
 // original Sc ordering: velocity delta, then acceleration * dt.
-float3 sourceDyMotionMod(uint input,uint stream) {
-    const uint flags=arena.Load(input+8u);
-    const uint mask=(flags>>16u)&4095u;
+float3 sourceDyMotionMod(uint source,uint mask,uint stream) {
     float3 result=0.0f;
-    if(mask==0u)return result;
-    const uint source=arena.Load(input+32u);
     [unroll]
     for(uint axis=0u;axis<3u;++axis) {
         const uint bit=1u<<(stream*3u+axis);
@@ -608,12 +615,19 @@ bool sourceDyBuildPreparedVelocity(uint input,out float3 velocityLinear,out floa
     if(local==invalidBody)return false;
     const float dt=asfloat(arena.Load(input+4u));
     const uint flags=scActorLocals.Load(local+60u);
-    const float3 rawLinear=sourceDyAuthoredVelocity(input,false);
-    const float3 rawAngular=sourceDyAuthoredVelocity(input,true);
-    const float3 linearDelta=sourceDyMotionMod(input,0u);
-    const float3 linearAcceleration=sourceDyMotionMod(input,1u);
-    const float3 angularDelta=sourceDyMotionMod(input,2u);
-    const float3 angularAcceleration=sourceDyMotionMod(input,3u);
+    const uint inputFlags=arena.Load(input+8u);
+    float3 rawLinear,rawAngular;
+    sourceDyAuthoredVelocity(input,inputFlags,local,rawLinear,rawAngular);
+    const uint mask=(inputFlags>>16u)&4095u;
+    float3 linearDelta=0.0f,linearAcceleration=0.0f;
+    float3 angularDelta=0.0f,angularAcceleration=0.0f;
+    if(mask!=0u) {
+        const uint source=arena.Load(input+32u);
+        linearDelta=sourceDyMotionMod(source,mask,0u);
+        linearAcceleration=sourceDyMotionMod(source,mask,1u);
+        angularDelta=sourceDyMotionMod(source,mask,2u);
+        angularAcceleration=sourceDyMotionMod(source,mask,3u);
+    }
     precise float3 preparedLinear=rawLinear+linearDelta+linearAcceleration*dt;
     preparedLinear.y+=(flags&1u)!=0u?-9.81f*dt:0.0f;
     const float linearDamping=asfloat(scActorLocals.Load(local+32u));
@@ -1777,10 +1791,9 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     if(first!=invalidBody)arena.Store2(first+36u,masses);
     const uint inputA=p.integrationBias+44u+desc.y*40u;
     const uint inputB=p.integrationBias+44u+desc.z*40u;
-    const float3 vA=desc.y==invalidBody?0.0f:sourceDyPreparedVelocity(inputA,false,owned);
-    const float3 vB=desc.z==invalidBody?0.0f:sourceDyPreparedVelocity(inputB,false,owned);
-    const float3 omegaA=desc.y==invalidBody?0.0f:sourceDyPreparedVelocity(inputA,true,owned);
-    const float3 omegaB=desc.z==invalidBody?0.0f:sourceDyPreparedVelocity(inputB,true,owned);
+    float3 vA=0.0f,vB=0.0f,omegaA=0.0f,omegaB=0.0f;
+    if(desc.y!=invalidBody)sourceDyPreparedVelocity(inputA,owned,vA,omegaA);
+    if(desc.z!=invalidBody)sourceDyPreparedVelocity(inputB,owned,vB,omegaB);
     const uint dtInput=mass0>0.0f?inputA:inputB;
     const float dt=asfloat(arena.Load(dtInput+4u));
     if(!(dt>0.0f) || !isfinite(dt)) {
@@ -1931,14 +1944,8 @@ void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
     const uint inputA=p.integrationBias+44u+desc.y*40u;
     const uint inputB=p.integrationBias+44u+desc.z*40u;
     float3 va=0.0f,vb=0.0f,wa=0.0f,wb=0.0f;
-    if(desc.y!=invalidBody) {
-        va=sourceDyPreparedVelocity(inputA,false,owned);
-        wa=sourceDyPreparedVelocity(inputA,true,owned);
-    }
-    if(desc.z!=invalidBody) {
-        vb=sourceDyPreparedVelocity(inputB,false,owned);
-        wb=sourceDyPreparedVelocity(inputB,true,owned);
-    }
+    if(desc.y!=invalidBody)sourceDyPreparedVelocity(inputA,owned,va,wa);
+    if(desc.z!=invalidBody)sourceDyPreparedVelocity(inputB,owned,vb,wb);
     for(uint i=lane;i<desc.w;i+=lanes) {
         const uint row=p.distanceBias+(desc.x+i)*64u;
         if(arena.Load(row+44u)!=1u)continue;
@@ -2278,8 +2285,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
             scActorLocals.Store3(actorLocal+76u,asuint(baseAngular));
         }
     }else {
-        baseLinear=sourceDyPreparedVelocity(input,false,owned);
-        baseAngular=sourceDyPreparedVelocity(input,true,owned);
+        sourceDyPreparedVelocity(input,owned,baseLinear,baseAngular);
     }
     if(!all(isfinite(baseLinear)) || !all(isfinite(baseAngular)))return;
     const uint locks=arena.Load(input+0u);
@@ -2572,8 +2578,8 @@ bool sourceDyPrepareLaneBody(uint ordinal,out SourceDyPreparedBody result) {
     if((flags&32u)!=0u) {
         if(!sourceDyBuildPreparedVelocity(input,result.linearVelocity,result.angular))return false;
     }else {
-        result.linearVelocity=sourceDyAuthoredVelocity(input,false);
-        result.angular=sourceDyAuthoredVelocity(input,true);
+        sourceDyAuthoredVelocity(input,flags,arena.Load(input+24u),
+                                 result.linearVelocity,result.angular);
     }
     return sourceDyBuildWorldInertia(ordinal,result.inertia);
 }
