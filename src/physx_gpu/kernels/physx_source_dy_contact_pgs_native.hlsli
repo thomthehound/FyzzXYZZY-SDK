@@ -273,7 +273,8 @@ SourceDyNormalRow sourceDyLoadNormalRow(uint address,SourceDyContactSpan span,
     row.ja=asfloat(arena.Load3(address));
     row.jb=asfloat(arena.Load3(address+12u));
     row.coefficients=asfloat(arena.Load4(address+24u));
-    row.impulse=asfloat(arena.Load(address+sourceDyNormalImpulseOffset));
+    row.impulse=dyWideInitial?0.0f:
+        asfloat(arena.Load(address+sourceDyNormalImpulseOffset));
     return row;
 }
 
@@ -406,7 +407,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyDot3(aa,ja)-sourceDyDot3(ab,jb);
             float oldForce;
             if(dyPointContact || cacheFriction)oldForce=sourceDyCachedImpulse(impulses,rowIndex);
-            else oldForce=asfloat(arena.Load(fo+48u));
+            else oldForce=dyWideInitial?0.0f:asfloat(arena.Load(fo+48u));
             float bias=biased?coefficients.y:0.0;
             precise float candidate=oldForce+
                 (coefficients.z-bias-tangentDelta)*coefficients.x;
@@ -756,7 +757,7 @@ void prepareContactRow(uint index,uint contactBegin,
         arena.Store3(co,asuint(ja));
         arena.Store3(co+12u,asuint(jb));
         arena.Store4(co+24u,asuint(coefficients));
-        arena.Store(co+sourceDyNormalImpulseOffset,0u);
+        if(!dyWideInitial)arena.Store(co+sourceDyNormalImpulseOffset,0u);
     }
 }
 

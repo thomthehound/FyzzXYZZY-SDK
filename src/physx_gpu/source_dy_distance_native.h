@@ -2808,7 +2808,8 @@ public:
                 phase==Launch::CompactPrepare || phase==Launch::Prepare || prepare_partition;
             const bool colors=phase==Launch::Color;
             const bool expands=source_descriptors && (colors || packed);
-            const bool admits_extents=expands || (prepares && !source_descriptors);
+            const bool admits_extents=expands ||
+                (prepares && !prepare_partition && !source_descriptors);
             const bool initializes=(fused && packed && local_body_preparation) ||
                 phase==Launch::InitializeBodies ||
                 (phase==Launch::Color && device_initial_bodies && !resident_wide);
@@ -2937,7 +2938,12 @@ public:
 
             // Solver impulse and integration results occupy disjoint
             // streams. Free flight never accesses numerical solver rows.
-            if(solves)
+            if(prepare_partition) {
+                // Initial wide execution prepares patch reports but cannot
+                // publish final normal or tangent impulses.
+                arena_region(result_offsets[4],
+                    result_offsets[5]-result_offsets[4],A::ReadWrite);
+            }else if(solves)
                 arena_region(result_offsets[2],
                     result_offsets[5]-result_offsets[2],A::ReadWrite);
             else {

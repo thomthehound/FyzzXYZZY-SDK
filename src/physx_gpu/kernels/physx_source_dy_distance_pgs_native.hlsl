@@ -76,6 +76,7 @@ static const bool dyPackedHostContact=FYZZXYZZY_DY_STAGE==11 || FYZZXYZZY_DY_STA
 static const bool dyDirectPackedContact=dyPackedLocalContact || dyPackedHostContact;
 static const bool dyPointContact=FYZZXYZZY_DY_STAGE==12 || FYZZXYZZY_DY_STAGE==13;
 static const bool dySinglePatchContact=dyDirectPackedContact || FYZZXYZZY_DY_STAGE==14;
+static const bool dyWideInitial=FYZZXYZZY_DY_STAGE==9;
 #if FYZZXYZZY_DY_STAGE == 1 || FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11 || FYZZXYZZY_DY_STAGE == 14
 #define FYZZXYZZY_DY_MULTIPOINT_NORMAL 1
 #else
@@ -474,6 +475,7 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
         sourceDyTaskErrorOr(errorAddress,1u);
         return false;
     }
+    const bool initialGenerated=dyWideInitial && sourceDyJointTable()!=0u;
     [loop]
     for(uint row=0u;row<desc.w;++row) {
         const uint offset=first+row*64u;
@@ -487,7 +489,8 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
         }else {
             data=sourceDyLoadJointRow(offset);
             coefficient=arena.Load(offset+(biased?48u:52u));
-            previous=localCount!=0u?sourceDyCachedImpulse(impulses,row):loadScalar(offset+60u);
+            previous=initialGenerated?0.0f:
+                localCount!=0u?sourceDyCachedImpulse(impulses,row):loadScalar(offset+60u);
         }
         if(!sourceDySolveJointRow(data,coefficient,errorAddress,local,previous))
             return false;
@@ -1928,7 +1931,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             arena.Store(row+48u,asuint(constant));
             arena.Store(row+52u,asuint(unbiased));
             arena.Store(row+56u,asuint(multiplier));
-            arena.Store(row+60u,asuint(0.0f));
+            if(!dyWideInitial)arena.Store(row+60u,0u);
             arena.Store(row+44u,0u);
         }
     }
@@ -3246,7 +3249,6 @@ uint preparationError(uint errorAddress,uint lane) {
 static const bool dyIndependent=FYZZXYZZY_DY_STAGE==7 || FYZZXYZZY_DY_STAGE==15;
 static const bool dyFused=FYZZXYZZY_DY_STAGE==0 || dyIndependent;
 static const bool dyPrepare=FYZZXYZZY_DY_STAGE==8;
-static const bool dyWideInitial=FYZZXYZZY_DY_STAGE==9;
 static const bool dyAuxiliary=FYZZXYZZY_DY_STAGE==3;
 
 [numthreads(128,1,1)]
@@ -3658,6 +3660,10 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         if(independent)return;
         // Initial resident-wide rows are prepared by their numerical owners.
 #if FYZZXYZZY_DY_STAGE == 9
+        if(iter!=0u || iters.x==0u) {
+            if(lane.x==0u)sourceDyTaskErrorOr(endError,4u);
+            return;
+        }
         if(preparationError(endError,lane.x)!=0u)return;
 #else
         if(sourceDyTaskLoad(endError)!=0u)return;
