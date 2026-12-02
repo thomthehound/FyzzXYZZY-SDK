@@ -639,6 +639,18 @@ int main() {
            first[2]!=upload_tail)
             throw std::runtime_error("Adjacent upload lost last-writer order");
 
+        const std::vector<BatchCommand> contiguous_transfers{
+            CopyCommand{staging,0u,gpu,0u,4u},
+            CopyCommand{staging,4u,gpu,4u,4u},
+            UploadCommand{gpu,8u,{17u,0u,0u,0u}},
+            UploadCommand{gpu,12u,{23u,0u,0u,0u}},
+            UploadCommand{gpu,8u,{29u,0u,0u,0u}}};
+        context.finish_download_batch(
+            context.submit_batch_with_readback(contiguous_transfers,peak_download),true);
+        if(peak[0]!=input[0]+1000u || peak[1]!=input[1]+1000u ||
+           peak[2]!=29u || peak[3]!=23u || peak[4]!=input[4])
+            throw std::runtime_error("Ordered contiguous transfers changed data or publication order");
+
         // Both upload paths own immutable staging independently of caller
         // storage and outstanding readback publication.
         for(std::uint32_t round=0u;round<6u;++round) {
@@ -702,6 +714,21 @@ int main() {
             };
             verify_merged_trace(false);
             verify_merged_trace(true);
+#if defined(FYZZXYZZY_TEST_D3D12)
+            {
+                const auto start=events.size();
+                const auto id=context.submit_batch_with_readback(
+                    contiguous_transfers,peak_download);
+                context.finish_download_batch(id,true);
+                const std::array<std::size_t,4u> expected{8u,8u,4u,sizeof(peak)};
+                if(events.size()!=start+expected.size())
+                    throw std::runtime_error("Ordered contiguous transfers emitted redundant copies");
+                for(std::size_t i=0u;i<expected.size();++i)
+                    if(events[start+i].submission!=id || events[start+i].op!=i ||
+                       events[start+i].pipeline!=0u || events[start+i].bytes!=expected[i])
+                        throw std::runtime_error("Ordered transfer trace lost physical copy extent");
+            }
+#endif
             const std::array<std::uint32_t,2> values{31u,47u};
             const std::vector<UploadSpan> upload_spans{
                 {gpu,0u,&values[0],sizeof(values[0])},

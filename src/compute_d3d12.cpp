@@ -1270,12 +1270,6 @@ struct Context::Impl {
 #if defined(FYZZXYZZY_PROFILE_GPU)
         const bool hardware_trace=!profile && trace_frequency!=0u;
         profile=profile || hardware_trace;
-        const auto readback_count=readback_tail?readback_tail->sources.size():0u;
-        if(hardware_trace &&
-           (commands.size()>=std::numeric_limits<UINT>::max() ||
-            readback_count>=std::numeric_limits<UINT>::max()-commands.size()))
-            throw std::out_of_range("Hardware trace query count exceeds 32-bit range");
-        const auto trace_count=hardware_trace?commands.size()+readback_count+1u:2u;
 #endif
         if (commands.empty() && !readback_tail)
             throw std::invalid_argument("Empty D3D12 command batch");
@@ -1467,6 +1461,52 @@ struct Context::Impl {
                 prepared_dispatches.push_back(prepared);
             }
         }
+        // Consecutive contiguous transfers share one native operation.
+        // Self-copies retain their original order and dependency boundaries.
+        struct TransferRun {
+            std::size_t next,bytes;
+        };
+        const auto transfer_run=[&](std::size_t first) {
+            TransferRun run{first+1u,0u};
+            if(const auto* copy=std::get_if<CopyCommand>(&commands[first])) {
+                run.bytes=copy->bytes;
+                if(copy->source!=copy->destination)
+                    while(run.next<commands.size()) {
+                        const auto* next=std::get_if<CopyCommand>(&commands[run.next]);
+                        if(!next || next->source!=copy->source ||
+                           next->destination!=copy->destination ||
+                           next->source_offset!=copy->source_offset+run.bytes ||
+                           next->destination_offset!=copy->destination_offset+run.bytes)
+                            break;
+                        run.bytes+=next->bytes;
+                        ++run.next;
+                    }
+            }else if(const auto* upload=std::get_if<UploadCommand>(&commands[first])) {
+                run.bytes=upload->bytes.size();
+                while(run.next<commands.size()) {
+                    const auto* next=std::get_if<UploadCommand>(&commands[run.next]);
+                    if(!next || next->destination!=upload->destination ||
+                       next->destination_offset!=upload->destination_offset+run.bytes)
+                        break;
+                    run.bytes+=next->bytes.size();
+                    ++run.next;
+                }
+            }
+            return run;
+        };
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        std::size_t trace_count=2u;
+        if(hardware_trace) {
+            std::size_t operation_count=0u;
+            for(std::size_t first=0u;first<commands.size();++operation_count)
+                first=transfer_run(first).next;
+            const auto readback_count=readback_tail?readback_tail->sources.size():0u;
+            if(operation_count>=std::numeric_limits<UINT>::max() ||
+               readback_count>=std::numeric_limits<UINT>::max()-operation_count)
+                throw std::out_of_range("Hardware trace query count exceeds 32-bit range");
+            trace_count=operation_count+readback_count+1u;
+        }
+#endif
         if (descriptor_count > std::numeric_limits<UINT>::max())
             throw std::out_of_range("D3D12 descriptor heap capacity exceeded");
 #if defined(FYZZXYZZY_PROFILE_GPU)
@@ -1613,15 +1653,18 @@ struct Context::Impl {
             }
         };
         std::size_t planned_dispatch=0u;
-        for(const auto& op:commands) {
+        for(std::size_t first=0u;first<commands.size();) {
+            const auto& op=commands[first];
+            const auto run=transfer_run(first);
+            first=run.next;
             uses.clear();
             if(const auto* copy=std::get_if<CopyCommand>(&op)) {
-                use(copy->source,copy->source_offset,copy->bytes,copy_read,false);
-                use(copy->destination,copy->destination_offset,copy->bytes,copy_write,true);
+                use(copy->source,copy->source_offset,run.bytes,copy_read,false);
+                use(copy->destination,copy->destination_offset,run.bytes,copy_write,true);
                 if(uses.size()==2u && uses[0].buffer>uses[1].buffer)
                     std::swap(uses[0],uses[1]);
             }else if(const auto* upload=std::get_if<UploadCommand>(&op)) {
-                use(upload->destination,upload->destination_offset,upload->bytes.size(),copy_write,true);
+                use(upload->destination,upload->destination_offset,run.bytes,copy_write,true);
             }else {
                 plan_operation(range_plans.ranges(prepared_dispatches[planned_dispatch++].range_plan));
                 continue;
@@ -1653,14 +1696,17 @@ struct Context::Impl {
 #if defined(FYZZXYZZY_PROFILE_GPU)
         UINT hardware_query_index=1u;
 #endif
-        for (const BatchCommand& op : commands) {
+        for(std::size_t first=0u;first<commands.size();) {
+            const auto& op=commands[first];
+            const auto run=transfer_run(first);
+            first=run.next;
             before_operation();
             if (const auto* copy = std::get_if<CopyCommand>(&op)) {
                 auto& src=*resource_access[resource_ordinals.at(copy->source)].buffer;
                 auto& dst=*resource_access[resource_ordinals.at(copy->destination)].buffer;
                 submission.commands->CopyBufferRegion(dst.resource.Get(),
                     copy->destination_offset,src.resource.Get(),
-                    copy->source_offset,copy->bytes);
+                    copy->source_offset,run.bytes);
 #if defined(FYZZXYZZY_PROFILE_GPU)
                 if(hardware_trace)
                     submission.commands->EndQuery(submission.query_heap.Get(),
@@ -1673,8 +1719,8 @@ struct Context::Impl {
                 submission.commands->CopyBufferRegion(
                     dst.resource.Get(),upload->destination_offset,
                     submission.owned_upload.Get(),ordered_upload_offset,
-                    upload->bytes.size());
-                ordered_upload_offset+=upload->bytes.size();
+                    run.bytes);
+                ordered_upload_offset+=run.bytes;
 #if defined(FYZZXYZZY_PROFILE_GPU)
                 if(hardware_trace)
                     submission.commands->EndQuery(submission.query_heap.Get(),
@@ -1816,13 +1862,13 @@ struct Context::Impl {
             FYZZ_PROFILE_COUNTER("d3d12.buffer_barriers",barriers.size());
             submission.profile_trace_id=hardware_profile::current_trace_id();
             submission.profile_ops.reserve(trace_count-1u);
-            for(const auto& operation:commands) {
-                if(const auto* copy=std::get_if<CopyCommand>(&operation))
+            for(std::size_t first=0u;first<commands.size();) {
+                const auto& operation=commands[first];
+                const auto run=transfer_run(first);
+                first=run.next;
+                if(run.bytes)
                     submission.profile_ops.push_back(
-                        {0u,copy->bytes,0u,0u,0u,false});
-                else if(const auto* upload=std::get_if<UploadCommand>(&operation))
-                    submission.profile_ops.push_back(
-                        {0u,upload->bytes.size(),0u,0u,0u,false});
+                        {0u,run.bytes,0u,0u,0u,false});
                 else {
                     const auto& dispatch=std::get<DispatchCommand>(operation);
                     submission.profile_ops.push_back({
