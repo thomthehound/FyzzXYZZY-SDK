@@ -567,15 +567,15 @@ bool sourceDyMassPose(uint input,out float3 position,out float4 quaternion) {
 // an FP32 component has actually changed. Dy preintegration consumes
 // this exact input and commits its prepared velocities in the actor pool.
 void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
-                              out float3 linear,out float3 angular) {
+                              out float3 linearVelocity,out float3 angular) {
     const uint changed=(flags>>8u)&63u;
     if(changed==63u) {
         const uint source=arena.Load(input+28u);
-        linear=asfloat(arena.Load3(source));
+        linearVelocity=asfloat(arena.Load3(source));
         angular=asfloat(arena.Load3(source+12u));
         return;
     }
-    linear=asfloat(scActorLocals.Load3(local+64u));
+    linearVelocity=asfloat(scActorLocals.Load3(local+64u));
     angular=asfloat(scActorLocals.Load3(local+76u));
     if(changed==0u)return;
     const uint source=arena.Load(input+28u);
@@ -584,7 +584,7 @@ void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
         const uint linearBit=1u<<axis;
         const uint angularBit=8u<<axis;
         if((changed&linearBit)!=0u)
-            linear[axis]=asfloat(arena.Load(
+            linearVelocity[axis]=asfloat(arena.Load(
                 source+countbits(changed&(linearBit-1u))*4u));
         if((changed&angularBit)!=0u)
             angular[axis]=asfloat(arena.Load(
@@ -592,30 +592,30 @@ void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
     }
 }
 void sourceDyPreparedVelocity(uint input,uint flags,uint local,SourceDyLaneBodies owned,
-                               out float3 linear,out float3 angular) {
+                               out float3 linearVelocity,out float3 angular) {
     if(owned.enabled) {
         const uint ordinal=(input-p.integrationBias-44u)/40u;
         if(ordinal==owned.ordinals.x) {
-            linear=owned.first.linearVelocity;
+            linearVelocity=owned.first.linearVelocity;
             angular=owned.first.angular;
         }else if(ordinal==owned.ordinals.y && ordinal!=invalidBody) {
-            linear=owned.second.linearVelocity;
+            linearVelocity=owned.second.linearVelocity;
             angular=owned.second.angular;
         }else {
-            linear=asfloat(0x7fc00000u);
-            angular=linear;
+            linearVelocity=asfloat(0x7fc00000u);
+            angular=linearVelocity;
         }
         return;
     }
     if((flags&32u)!=0u) {
-        linear=asfloat(scActorLocals.Load3(local+64u));
+        linearVelocity=asfloat(scActorLocals.Load3(local+64u));
         angular=asfloat(scActorLocals.Load3(local+76u));
-    }else sourceDyAuthoredVelocity(input,flags,local,linear,angular);
+    }else sourceDyAuthoredVelocity(input,flags,local,linearVelocity,angular);
 }
 void sourceDyPreparedVelocity(uint input,SourceDyLaneBodies owned,
-                               out float3 linear,out float3 angular) {
+                               out float3 linearVelocity,out float3 angular) {
     sourceDyPreparedVelocity(input,arena.Load(input+8u),arena.Load(input+24u),
-                             owned,linear,angular);
+                             owned,linearVelocity,angular);
 }
 // Sparse per-step velocity and acceleration modifiers retain their
 // original Sc ordering: velocity delta, then acceleration * dt.

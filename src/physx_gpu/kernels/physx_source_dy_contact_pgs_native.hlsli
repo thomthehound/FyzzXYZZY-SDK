@@ -526,17 +526,17 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     return all(isfinite(position)) && all(isfinite(orientation));
 }
 void sourceDyContactVelocity(uint source,SourceDyLaneBodies owned,
-                              out float3 linear,out float3 angular) {
+                              out float3 linearVelocity,out float3 angular) {
     if((source&3u)==3u) {
         const uint local=source&~3u;
-        linear=asfloat(scActorLocals.Load3(local+64u));
+        linearVelocity=asfloat(scActorLocals.Load3(local+64u));
         angular=asfloat(scActorLocals.Load3(local+76u));
     }else if((source&3u)==1u) {
         const uint input=p.integrationBias+44u+(source>>2u)*40u;
-        sourceDyPreparedVelocity(input,owned,linear,angular);
+        sourceDyPreparedVelocity(input,owned,linearVelocity,angular);
     }else {
         const uint base=prepBodyOffset(source,0u);
-        linear=asfloat(arena.Load3(base+12u));
+        linearVelocity=asfloat(arena.Load3(base+12u));
         angular=asfloat(arena.Load3(base+24u));
     }
 }
