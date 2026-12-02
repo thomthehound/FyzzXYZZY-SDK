@@ -639,7 +639,7 @@ int main() {
            first[2]!=upload_tail)
             throw std::runtime_error("Adjacent upload lost last-writer order");
 
-        const std::vector<BatchCommand> contiguous_transfers{
+        std::vector<BatchCommand> contiguous_transfers{
             CopyCommand{staging,0u,gpu,0u,4u},
             CopyCommand{staging,4u,gpu,4u,4u},
             UploadCommand{gpu,8u,{17u,0u,0u,0u}},
