@@ -2793,7 +2793,7 @@ public:
         }
         const auto declare_phase_accesses=[&](compute::DispatchResources& declaration,
                                               Launch phase,bool packed,
-                                              bool prepare_partition) {
+                                              bool prepare_partition,bool independent_joint) {
             using A=compute::BufferAccess;
             auto& accesses=declaration.accesses;
             const bool fused=phase==Launch::Fused;
@@ -2801,15 +2801,19 @@ public:
             const bool free=phase==Launch::FreeBodies || terminal;
             const bool integrates=packed || free || phase==Launch::Integrate ||
                                   phase==Launch::CompactIntegrate;
-            const bool solves=fused || phase==Launch::Independent || phase==Launch::Partition;
-            const bool snapshots=fused || phase==Launch::Independent || phase==Launch::Motion ||
+            const bool independent=phase==Launch::Independent;
+            const bool contact_phase=!independent || !independent_joint;
+            const bool joint_phase=!independent || independent_joint;
+            const bool solves=fused || independent || phase==Launch::Partition;
+            const bool snapshots=fused || independent || phase==Launch::Motion ||
                 (phase==Launch::CompactPrepare && device_partitions && !device_initial_bodies);
-            const bool prepares=packed || phase==Launch::Independent ||
+            const bool prepares=packed || (independent && device_initial_bodies) ||
                 phase==Launch::CompactPrepare || phase==Launch::Prepare || prepare_partition;
             const bool colors=phase==Launch::Color;
             const bool expands=source_descriptors && (colors || packed);
             const bool admits_extents=expands ||
-                (prepares && !prepare_partition && !source_descriptors);
+                (!source_descriptors &&
+                 (packed || phase==Launch::CompactPrepare || phase==Launch::Prepare));
             const bool initializes=(fused && packed && local_body_preparation) ||
                 phase==Launch::InitializeBodies ||
                 (phase==Launch::Color && device_initial_bodies && !resident_wide);
@@ -2887,7 +2891,7 @@ public:
             if((solves || snapshots) && !local_solver_bodies)table(0u,A::ReadWrite);
             else if(initializes)table(0u,A::Write);
             else if(prepares || (integrates && !free))table(0u,A::Read);
-            if(prepares || solves)table(1u,A::ReadWrite);
+            if(joint_phase && (prepares || solves))table(1u,A::ReadWrite);
             else if(colors && !compact_joint_rows)table(1u,A::Read);
             if(packed && device_admission)table(2u,A::Read);
             if(packed && resident_wide)
@@ -2909,23 +2913,27 @@ public:
                         partition_output_count_*sizeof(WorkTile),A::Read);
                 }
             }
-            if(solves) {
-                table(6u,A::ReadWrite);
-                table(7u,A::ReadWrite);
-            }else if(prepares) {
-                table(6u,A::Write);
-                table(7u,A::Write);
-            }
-            if(admits_extents || prepares || solves) {
-                table(8u,A::ReadWrite);
-                table(9u,admits_extents?A::ReadWrite:A::Read);
-                table(10u,expands && device_admission?A::ReadWrite:A::Read);
-                table(11u,A::Read);
-            }
-            if(prepares) {
-                table(13u,A::Read);
-                if(pcm_pair_count && history_bytes)
-                    region(history_slot,0u,next_history_capacity_*64u,A::ReadWrite);
+            if(contact_phase) {
+                if(solves) {
+                    table(6u,A::ReadWrite);
+                    table(7u,A::ReadWrite);
+                }else if(prepares) {
+                    table(6u,A::Write);
+                    table(7u,A::Write);
+                }
+                if(admits_extents || prepares || solves) {
+                    arena_region(offsets[8],patches.size_bytes(),A::ReadWrite);
+                    arena_region(offsets[8]+patches.size_bytes(),
+                        friction_row_map_.size()*sizeof(std::uint32_t),A::Read);
+                    table(9u,admits_extents?A::ReadWrite:A::Read);
+                    table(10u,expands && device_admission?A::ReadWrite:A::Read);
+                    table(11u,A::Read);
+                }
+                if(prepares) {
+                    table(13u,A::Read);
+                    if(pcm_pair_count && history_bytes)
+                        region(history_slot,0u,next_history_capacity_*64u,A::ReadWrite);
+                }
             }
             if(initializes)table(16u,
                 prepares || integrates?A::ReadWrite:A::Write);
@@ -2943,14 +2951,14 @@ public:
                 // publish final normal or tangent impulses.
                 arena_region(result_offsets[4],
                     result_offsets[5]-result_offsets[4],A::ReadWrite);
-            }else if(solves)
+            }else if(solves && contact_phase)
                 arena_region(result_offsets[2],
                     result_offsets[5]-result_offsets[2],A::ReadWrite);
             else {
                 if(admits_extents)
                     arena_region(result_offsets[2],
                         result_offsets[3]-result_offsets[2],A::Write);
-                if(admits_extents || (prepares && pcm_pair_count))
+                if(contact_phase && (admits_extents || (prepares && pcm_pair_count)))
                     arena_region(result_offsets[4],
                         result_offsets[5]-result_offsets[4],A::ReadWrite);
             }
@@ -2970,7 +2978,7 @@ public:
             if(device_admission && (phase==Launch::PublishErrors || terminal))
                 arena_region(device_header_offset,16u,A::Write);
 
-            if((admits_extents || prepares || solves) && pcm_pair_count)
+            if(contact_phase && (admits_extents || prepares || solves) && pcm_pair_count)
                 binding(1u,A::Read);
             if((initializes || prepares || integrates) && has_shape_targets) {
                 binding(2u,integrates?A::ReadWrite:A::Read);
@@ -2980,16 +2988,18 @@ public:
             }
             if((initializes || prepares || integrates) && actor_local_capacity_)
                 binding(5u,initializes || integrates?A::ReadWrite:A::Read);
-            if(prepares && !joint_inputs.empty())binding(island_slot+1u,A::Read);
-            if(prepares && retained_source_count)binding(island_slot+2u,A::Read);
+            if(joint_phase && prepares && !joint_inputs.empty())binding(island_slot+1u,A::Read);
+            if(contact_phase && prepares && retained_source_count)binding(island_slot+2u,A::Read);
         };
         // Phase declarations are frame-local; launches own only their parameters.
         constexpr auto packed_phase=static_cast<std::size_t>(Launch::Independent)+1u;
         constexpr auto initial_partition_phase=packed_phase+1u;
-        std::array<std::shared_ptr<const compute::DispatchResources>,initial_partition_phase+1u> phases{};
-        const auto phase_resources=[&](Launch phase,bool packed,bool prepare_partition=false) {
+        constexpr auto independent_joint_phase=initial_partition_phase+1u;
+        std::array<std::shared_ptr<const compute::DispatchResources>,independent_joint_phase+1u> phases{};
+        const auto phase_resources=[&](Launch phase,bool packed,bool prepare_partition=false,
+                                       bool independent_joint=false) {
             auto& entry=phases[packed?packed_phase:prepare_partition?initial_partition_phase:
-                static_cast<std::size_t>(phase)];
+                independent_joint?independent_joint_phase:static_cast<std::size_t>(phase)];
             if(!entry) {
                 compute::DispatchResources declaration{dispatch.buffers,{}};
                 const bool integrates=packed || phase==Launch::Integrate ||
@@ -3006,7 +3016,7 @@ public:
                 declaration.buffers[5].access=writes_actor_velocities
                     ?compute::BufferAccess::ReadWrite
                     :compute::BufferAccess::Read;
-                declare_phase_accesses(declaration,phase,packed,prepare_partition);
+                declare_phase_accesses(declaration,phase,packed,prepare_partition,independent_joint);
                 entry=std::make_shared<const compute::DispatchResources>(std::move(declaration));
             }
             return entry;
@@ -3075,7 +3085,8 @@ public:
             params[23]=device_admission &&
                 (phase==Launch::PublishErrors || phase==Launch::PublishAndFreeBodies)
                 ?narrow(device_header_offset):resident_mode_bias;
-            launch_command.resources=phase_resources(phase,resident_packed,initial_partition);
+            launch_command.resources=phase_resources(phase,resident_packed,initial_partition,
+                                                      independent_joint);
             const bool free=phase==Launch::FreeBodies ||
                             phase==Launch::PublishAndFreeBodies;
             params[10]=(iteration<<4u)|static_cast<std::uint32_t>(phase)|
