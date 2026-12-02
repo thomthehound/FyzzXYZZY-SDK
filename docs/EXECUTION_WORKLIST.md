@@ -317,8 +317,9 @@ These are implementation milestones, not hardware-performance acceptance.
 
 - [x] Retain generated world inertia in exclusive packed numerical lanes
   through normal, friction, joint preparation and integration. Omit the
-  shared matrix arena for entirely lane-owned preparation; retain shared
-  matrices for cooperative and authored-inertia schedules.
+  shared matrix arena for entirely lane-owned preparation. Cooperative
+  device-generated inertia stores six independent components per body;
+  authored-inertia schedules retain full matrices.
 
 - [x] Retain exclusive lane unconstrained velocities until final actor
   publication. All-local tangent rows use a zero-capacity map header

@@ -100,9 +100,6 @@ uint sourceDyJointTable() {
 uint sourceDyJointSource(uint index,uint table) {
     return arena.Load(table+index*4u);
 }
-uint sourceDyInertiaAddress(uint ordinal) {
-    return arena.Load(p.integrationBias+40u)+ordinal*36u;
-}
 struct SourceDyWorldInertia {
     float3 c0,c1,c2;
 };
@@ -135,7 +132,16 @@ SourceDyWorldInertia sourceDyReadWorldInertia(uint ordinal,SourceDyLaneBodies ow
         invalid.c0=nan;invalid.c1=nan;invalid.c2=nan;
         return invalid;
     }
-    const uint address=sourceDyInertiaAddress(ordinal);
+    const uint storage=arena.Load(p.integrationBias+40u);
+    // Generated tensors store their six independent components.
+    if((storage&1u)!=0u) {
+        const uint address=(storage&~1u)+ordinal*24u;
+        SourceDySymmetricInertia tensor;
+        tensor.diagonal=asfloat(arena.Load3(address));
+        tensor.offDiagonal=asfloat(arena.Load3(address+12u));
+        return sourceDyExpandInertia(tensor);
+    }
+    const uint address=storage+ordinal*36u;
     SourceDyWorldInertia result;
     result.c0=asfloat(arena.Load3(address));
     result.c1=asfloat(arena.Load3(address+12u));
@@ -2562,11 +2568,18 @@ bool sourceDyPrepareWorldInertia(uint ordinal) {
     SourceDySymmetricInertia tensor=(SourceDySymmetricInertia)0;
     if((flags&0x4000u)!=0u && !sourceDyBuildWorldInertia(ordinal,tensor))
         return false;
-    const SourceDyWorldInertia result=sourceDyExpandInertia(tensor);
-    const uint inertia=sourceDyInertiaAddress(ordinal);
-    arena.Store3(inertia,asuint(result.c0));
-    arena.Store3(inertia+12u,asuint(result.c1));
-    arena.Store3(inertia+24u,asuint(result.c2));
+    const uint storage=arena.Load(p.integrationBias+40u);
+    if((storage&1u)!=0u) {
+        const uint address=(storage&~1u)+ordinal*24u;
+        arena.Store3(address,asuint(tensor.diagonal));
+        arena.Store3(address+12u,asuint(tensor.offDiagonal));
+    }else {
+        const SourceDyWorldInertia result=sourceDyExpandInertia(tensor);
+        const uint address=storage+ordinal*36u;
+        arena.Store3(address,asuint(result.c0));
+        arena.Store3(address+12u,asuint(result.c1));
+        arena.Store3(address+24u,asuint(result.c2));
+    }
     return true;
 }
 

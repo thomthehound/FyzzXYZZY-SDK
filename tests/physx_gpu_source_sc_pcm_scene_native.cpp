@@ -6780,7 +6780,9 @@ void verify_gpu_coupled_solver(
                 schedule.device_world_inertia_bodies>0u &&
                 schedule.host_inertia_upload_bytes==0u &&
                 schedule.device_inertia_generated_bytes==
-                    schedule.device_initialized_bodies*9u*sizeof(float),
+                    schedule.device_initialized_bodies*6u*sizeof(float) &&
+                schedule.world_inertia_numerical_bytes==
+                    schedule.device_inertia_generated_bytes,
             "Coupled Dy failed device-resident motion and inertia publication");
         const auto prep_saving=producer->dy_contact_prep_upload_saving();
         require(downloaded>0u &&

@@ -1560,10 +1560,11 @@ public:
            std::numeric_limits<std::uint32_t>::max()/(9u*sizeof(float)))
             throw std::overflow_error("Source Dy inertia work exceeds address space");
         const std::size_t full_inertia_bytes=bodies.size()*9u*sizeof(float);
+        const std::size_t symmetric_inertia_bytes=bodies.size()*6u*sizeof(float);
         last_schedule_.host_inertia_upload_bytes=
             device_generated_inertia?0u:full_inertia_bytes;
         last_schedule_.device_inertia_generated_bytes=
-            device_generated_inertia?bodies.size()*9u*sizeof(float):0u;
+            device_generated_inertia?symmetric_inertia_bytes:0u;
         last_host_pose_upload_bytes_=host_poses_.size()*sizeof(SourceDyHostPoseNative);
         // Native Sc transfers source-order manager and joint identities.
         // Contact prep already encodes active body ordinals; device-owned
@@ -1595,7 +1596,8 @@ public:
         const bool local_solver_bodies=packed_only ||
             (device_packed_only && local_body_preparation);
         const bool local_world_inertia=local_body_preparation && device_generated_inertia;
-        const auto inertia_bytes=local_world_inertia?0u:full_inertia_bytes;
+        const auto inertia_bytes=local_world_inertia?0u:
+            device_generated_inertia?symmetric_inertia_bytes:full_inertia_bytes;
         last_schedule_.world_inertia_numerical_bytes=inertia_bytes;
         // Packed native joints own their complete numerical row block.
         local_joint_rows_.clear();
@@ -2433,7 +2435,8 @@ public:
                     :narrow(std::size_t(params[28])+offsets[12]+mass_offset))
                 :0u,
             local_world_inertia?invalid:
-                narrow(std::size_t(params[28])+offsets[16])};
+                (narrow(std::size_t(params[28])+offsets[16])|
+                    (device_generated_inertia?1u:0u))};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
