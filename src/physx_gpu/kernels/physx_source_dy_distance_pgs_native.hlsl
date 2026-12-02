@@ -591,7 +591,7 @@ void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
                 source+countbits(changed&(angularBit-1u))*4u));
     }
 }
-void sourceDyPreparedVelocity(uint input,SourceDyLaneBodies owned,
+void sourceDyPreparedVelocity(uint input,uint flags,uint local,SourceDyLaneBodies owned,
                                out float3 linear,out float3 angular) {
     if(owned.enabled) {
         const uint ordinal=(input-p.integrationBias-44u)/40u;
@@ -607,12 +607,15 @@ void sourceDyPreparedVelocity(uint input,SourceDyLaneBodies owned,
         }
         return;
     }
-    const uint flags=arena.Load(input+8u);
-    const uint local=arena.Load(input+24u);
     if((flags&32u)!=0u) {
         linear=asfloat(scActorLocals.Load3(local+64u));
         angular=asfloat(scActorLocals.Load3(local+76u));
     }else sourceDyAuthoredVelocity(input,flags,local,linear,angular);
+}
+void sourceDyPreparedVelocity(uint input,SourceDyLaneBodies owned,
+                               out float3 linear,out float3 angular) {
+    sourceDyPreparedVelocity(input,arena.Load(input+8u),arena.Load(input+24u),
+                             owned,linear,angular);
 }
 // Sparse per-step velocity and acceleration modifiers retain their
 // original Sc ordering: velocity delta, then acceleration * dt.
@@ -2303,7 +2306,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
             scActorLocals.Store3(local+76u,asuint(baseAngular));
         }
     }else {
-        sourceDyPreparedVelocity(input,owned,baseLinear,baseAngular);
+        sourceDyPreparedVelocity(input,inputFlags,local,owned,baseLinear,baseAngular);
     }
     if(!all(isfinite(baseLinear)) || !all(isfinite(baseAngular)))return;
     const float3 localCenter=asfloat(scActorLocals.Load3(local));
