@@ -405,6 +405,9 @@ These are implementation milestones, not hardware-performance acceptance.
     independently of the final velocity state.
   - [x] Retain run boundaries and descriptor destinations in existing
     partition storage. Rebuild on changed responding endpoints.
+  - [x] Prepare resident-wide rows in their first-iteration numerical
+    lanes, including endpoint-owned local runs. No separate cooperative
+    preparation traversal or preparation-to-solve barrier is required.
   - [x] Compare independent narrow chains and late chain merges against
     explicit conflict partitions, including alternating endpoint order,
     nonresponding endpoints, biased motion and joint impulses.

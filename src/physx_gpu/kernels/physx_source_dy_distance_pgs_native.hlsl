@@ -2193,7 +2193,7 @@ void sourceDyRetainSolvedPair(uint4 desc,SourceDySolverPair state,bool snapshot,
 // Fixed owners retain endpoints across colors and iterations. Other
 // lanes publish their independent descriptors directly at the color boundary.
 void solveNumericalRun(uint begin,uint length,uint lane,uint laneBit,
-                       bool retainEndpoints,bool prepareOwner,uint2 iters,
+                       bool retainEndpoints,uint2 iters,
                        uint2 iterations,uint endError,bool captureMotion) {
     const uint total=iters.x+max(iters.y,1u);
     uint2 retained=uint2(invalidBody,invalidBody);
@@ -2217,14 +2217,13 @@ void solveNumericalRun(uint begin,uint length,uint lane,uint laneBit,
             }
             const uint4 desc=sourceDyNumericalDescriptor(index);
 #if FYZZXYZZY_DY_STAGE == 9
-            if(prepareOwner) {
-                SourceDyPreparedJoint unusedJoint;
-                SourceDyPreparedNormal unusedNormal;
-                SourceDyPreparedFriction unusedFriction;
-                prepareConstraint(desc,0u,1u,endError,false,
-                                  unusedJoint,unusedNormal,unusedFriction);
-                if(sourceDyTaskLoad(endError)!=0u)return;
-            }
+            // The first iteration's numerical lane owns row preparation.
+            SourceDyPreparedJoint unusedJoint;
+            SourceDyPreparedNormal unusedNormal;
+            SourceDyPreparedFriction unusedFriction;
+            prepareConstraint(desc,0u,1u,endError,false,
+                              unusedJoint,unusedNormal,unusedFriction);
+            if(sourceDyTaskLoad(endError)!=0u)return;
 #endif
             SourceDySolverPair state;
             const bool solved=sourceDySolveDescriptor(desc,endError,biased,
@@ -3657,15 +3656,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         return;
 #else
         if(independent)return;
-        // Only the initial resident-wide numerical program owns row preparation.
-        const bool wideOwnerPrepare=dyWideInitial && !localRun;
+        // Initial resident-wide rows are prepared by their numerical owners.
 #if FYZZXYZZY_DY_STAGE == 9
         if(preparationError(endError,lane.x)!=0u)return;
-        if(!wideOwnerPrepare) {
-            prepareConstraints(descriptors.x,descriptors.y,lane.x,endError);
-            AllMemoryBarrierWithGroupSync();
-            if(preparationError(endError,lane.x)!=0u)return;
-        }
 #else
         if(sourceDyTaskLoad(endError)!=0u)return;
 #endif
@@ -3674,7 +3667,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             partitions.y-partitions.x==1u &&
             bodies.y-bodies.x<=2u;
         bool serialPartitions=false;
-        if((fused || localRun) && partitions.y-partitions.x>=32u &&
+        if(fused && partitions.y-partitions.x>=32u &&
            descriptors.y-descriptors.x==partitions.y-partitions.x) {
             // A narrow, deeply dependent island may have thousands of
             // singleton colors. All of those writes occur in the same
@@ -3724,7 +3717,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                             // Consecutive singleton colors have the same
                             // lane owner and can stream in source order.
                             const uint width=end-begin;
-                            const bool singleton=!wideOwnerPrepare &&
+                            const bool singleton=(!dyWideInitial || localRun) &&
                                 (fixedRun?serialPartitions:width==1u);
                             uint nextEnd=end,ownedLength=0u;
                             if(fixedRun) {
@@ -3764,7 +3757,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                                 solveNumericalRun(begin,
                                     retained && !singleton?ownedLength:end-begin,
                                     lane.x,retained && !singleton?1u<<lane.x:0u,
-                                    retained,wideOwnerPrepare,iters,iterations,
+                                    retained,iters,iterations,
                                     endError,captureMotion);
                             // The final range hands off at integration
                             // or the dispatch boundary.
@@ -3779,8 +3772,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                         }
                     }
                 }
-                if(!wideOwnerPrepare &&
-                   fused && !initializedMotion &&
+                if(fused && !initializedMotion &&
                    iterations.y==iters.x) {
                     if(fixedRun)AllMemoryBarrierWithGroupSync();
                     if(singleLaneTask) {
