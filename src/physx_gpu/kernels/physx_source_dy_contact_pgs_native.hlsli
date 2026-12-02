@@ -3,13 +3,6 @@
 
 // Source DySolverConstraintsShared.h contact and friction PGS, executing
 // correlated Gu contact runs in source DyConstraintPartition order.
-void storeContactScalar(uint addr,float value,uint pointIndex,bool finalPass) {
-    if(finalPass)
-        arena.Store(p.writebackBias+p.resultContactOffset+pointIndex*4u,
-                    asuint(value));
-    else
-        arena.Store(addr,asuint(value));
-}
 // The source PCM producer already writes contact points in Gu order.
 // The high bit selects that resident range; CPU Gu patches retain
 // their explicit correlated-order upload.
@@ -187,7 +180,6 @@ struct SourceDyPreparedNormal {
 #if FYZZXYZZY_DY_MULTIPOINT_NORMAL
     SourceDyNormalCoefficients second,third,fourth;
 #endif
-    float4 impulses;
     uint count;
 };
 void sourceDyRetainNormalRow(inout SourceDyPreparedNormal prepared,uint index,
@@ -203,11 +195,9 @@ void sourceDyRetainNormalRow(inout SourceDyPreparedNormal prepared,uint index,
     }else if(index==1u)prepared.second=coefficients;
     else if(index==2u)prepared.third=coefficients;
     else prepared.fourth=coefficients;
-    sourceDySetCachedImpulse(prepared.impulses,index,row.impulse);
 #else
     prepared.normal=row.normal;
     prepared.first=coefficients;
-    prepared.impulses.x=row.impulse;
 #endif
     prepared.count=max(prepared.count,index+1u);
 }
@@ -292,11 +282,12 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       bool frictionEnabled,bool finalPass,
                       inout SourceDySolverPair state,
                       bool retainNormal,SourceDyPreparedNormal retainedNormal,
-                      inout float4 normalImpulses,uint localCount,inout float4 impulses,
+                      inout float4 normalImpulses,bool cacheFriction,inout float4 impulses,
                       SourceDyPreparedFriction preparedFriction) {
     const uint4 manager=span.manager;
     if(manager.y==0u)return true;
     const uint sourceBegin=span.sourceBegin;
+    const bool singlePatch=dySinglePatchContact || manager.y==1u;
     const uint a=descriptor.y,b=descriptor.z;
     const float ma=state.ma,mb=state.mb;
     float3 va=state.va,vb=state.vb;
@@ -311,7 +302,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         uint po=p.patchBias+patchIndex*32u;
         uint4 patch,settings;
         uint frictionBase;
-        if(dySinglePatchContact || manager.y==1u) {
+        if(singlePatch) {
             patch=span.singlePatch;
             settings=span.singleSettings;
             frictionBase=span.singleFrictionBase;
@@ -324,13 +315,10 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyTaskErrorOr(errorAddress,128u);
                 return false;
             }
-        }
-        if(patch.z!=0u && frictionBase==sourceDyLocalFrictionRow &&
-           (!preparedFriction.local ||
-            (!dySinglePatchContact && manager.y!=1u) || localCount!=patch.z*2u ||
-            (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u))) {
-            sourceDyTaskErrorOr(errorAddress,128u);
-            return false;
+            if(patch.z!=0u && frictionBase==sourceDyLocalFrictionRow) {
+                sourceDyTaskErrorOr(errorAddress,128u);
+                return false;
+            }
         }
         precise float normalImpulse=0.0;
 #if FYZZXYZZY_DY_STAGE == 12 || FYZZXYZZY_DY_STAGE == 13
@@ -339,11 +327,10 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
 #else
         for(uint i=0;i<patch.y;++i) {
 #endif
-            uint pointIndex=sourceDyContactOrderPoint(settings.z,i);
-            if((!dySinglePatchContact && manager.y!=1u && (pointIndex<manager.z ||
-                pointIndex-manager.z>=manager.w)) ||
-               (!retainNormal && span.normalBegin==sourceDyLocalNormalRow) ||
-               (retainNormal && (i>=retainedNormal.count || i>=dyPrivateNormalCapacity))) {
+            const uint pointIndex=dyPointContact || (singlePatch && manager.w==1u)
+                ?manager.z:sourceDyContactOrderPoint(settings.z,i);
+            if(!singlePatch && (pointIndex<manager.z ||
+                pointIndex-manager.z>=manager.w)) {
                 sourceDyTaskErrorOr(errorAddress,256u);
                 return false;
             }
@@ -374,7 +361,6 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             if(!contactImpulse(a,b,n,ja,jb,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
-            const uint outputIndex=finalPass?sourceBegin+(pointIndex-manager.z):pointIndex;
             if(dyPointContact || retainNormal) {
 #if FYZZXYZZY_DY_MULTIPOINT_NORMAL
                 sourceDySetCachedImpulse(normalImpulses,i,nextForce);
@@ -382,12 +368,14 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 normalImpulses.x=nextForce;
 #endif
             }
-            if(finalPass || (!dyPointContact && !retainNormal))
-                storeContactScalar(co+sourceDyNormalImpulseOffset,nextForce,
-                                   outputIndex,finalPass);
+            if(finalPass)
+                arena.Store(p.writebackBias+p.resultContactOffset+
+                    (sourceBegin+(pointIndex-manager.z))*4u,asuint(nextForce));
+            else if(!dyPointContact && !retainNormal)
+                arena.Store(co+sourceDyNormalImpulseOffset,asuint(nextForce));
             normalImpulse+=nextForce;
         }
-        contactCursor+=patch.y;
+        if(!singlePatch)contactCursor+=patch.y;
         if(!frictionEnabled || patch.z==0u)continue;
         float coeff=patch.z==2u?0.5:1.0;
         precise float maxStatic=asfloat(settings.x)*coeff*normalImpulse;
@@ -396,13 +384,16 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         const bool publishAnchors=finalPass &&
             (p.launchControl&0x20000000u)!=0u;
         precise float3 firstImpulse=0.0f;
-        for(uint k=patch.x;k<patch.x+patch.z*2u;++k) {
-            const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
-            const uint fo=localFriction?0u:p.frictionBias+(frictionBase+k-patch.x)*52u;
+        const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
+        const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase*52u;
+        const uint rows=patch.z*2u;
+        for(uint rowIndex=0u;rowIndex<rows;++rowIndex) {
+            const uint k=patch.x+rowIndex;
+            const uint fo=localFriction?0u:frictionAddress+rowIndex*52u;
             float3 n,ja,jb,coefficients;
             if(localFriction) {
                 const SourceDyFrictionRow row=sourceDyReadRetainedFriction(
-                    preparedFriction,k-patch.x);
+                    preparedFriction,rowIndex);
                 n=row.tangent;ja=row.ja;jb=row.jb;coefficients=row.coefficients;
             }else {
                 n=asfloat(arena.Load3(fo));
@@ -414,7 +405,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyDot3(n,va)-sourceDyDot3(n,vb)+
                 sourceDyDot3(aa,ja)-sourceDyDot3(ab,jb);
             float oldForce;
-            if(dyPointContact || localCount!=0u)oldForce=sourceDyCachedImpulse(impulses,k-patch.x);
+            if(dyPointContact || cacheFriction)oldForce=sourceDyCachedImpulse(impulses,rowIndex);
             else oldForce=asfloat(arena.Load(fo+48u));
             float bias=biased?coefficients.y:0.0;
             precise float candidate=oldForce+
@@ -435,13 +426,13 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             if(!contactImpulse(a,b,n,ja,jb,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
-            if(dyPointContact || localCount!=0u)sourceDySetCachedImpulse(impulses,k-patch.x,nextForce);
+            if(dyPointContact || cacheFriction)sourceDySetCachedImpulse(impulses,rowIndex,nextForce);
             else if(!finalPass)arena.Store(fo+48u,asuint(nextForce));
             broken=broken||saturated;
             if(publishAnchors) {
                 // Consecutive tangent rows form one world-space anchor.
                 precise float3 tangentImpulse=n*nextForce;
-                if(((k-patch.x)&1u)==0u) {
+                if((rowIndex&1u)==0u) {
                     firstImpulse=tangentImpulse;
                 } else {
                     precise float3 impulse=firstImpulse+tangentImpulse;
@@ -469,7 +460,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             arena.Store(reportAddress,(report&~1u)|(broken?1u:0u));
         }
     }
-    if(contactCursor!=manager.w) {
+    if(!singlePatch && contactCursor!=manager.w) {
         sourceDyTaskErrorOr(errorAddress,512u);
         return false;
     }
@@ -484,10 +475,19 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       uint errorAddress,bool biased,
                       bool frictionEnabled,bool finalPass,
                       inout SourceDySolverPair state) {
+    if(span.manager.w!=0u && span.normalBegin==sourceDyLocalNormalRow) {
+        sourceDyTaskErrorOr(errorAddress,256u);
+        return false;
+    }
+    if(span.manager.y==1u && span.singlePatch.z!=0u &&
+       span.singleFrictionBase==sourceDyLocalFrictionRow) {
+        sourceDyTaskErrorOr(errorAddress,128u);
+        return false;
+    }
     SourceDyPreparedNormal unused=(SourceDyPreparedNormal)0;
     float4 impulses=0.0f,normalImpulses=0.0f;
     return solveContactRows(descriptor,span,errorAddress,biased,
-                            frictionEnabled,finalPass,state,false,unused,normalImpulses,0u,impulses,
+                            frictionEnabled,finalPass,state,false,unused,normalImpulses,false,impulses,
                             (SourceDyPreparedFriction)0);
 }
 

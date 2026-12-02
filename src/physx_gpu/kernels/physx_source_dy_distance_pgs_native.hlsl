@@ -2676,40 +2676,39 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,
         span.manager.w>0u && span.singlePatch.y==span.manager.w &&
         (privateRows?span.manager.w<=dyPrivateNormalCapacity:span.manager.w==1u));
     SourceDyPreparedNormal normal=preparedNormal;
+    float4 normalImpulses=0.0f;
     if(privateRows && span.manager.w!=0u &&
-       (!localNormal || normal.count!=span.manager.w)) {
+       (!localNormal || normal.count!=span.manager.w ||
+        span.manager.w>dyPrivateNormalCapacity)) {
         sourceDyTaskErrorOr(errorAddress,256u);
         return;
     }
     if(!dyPointContact && localNormal && !privateRows) {
-        const uint order=span.singleSettings.z;
-        const uint pointIndex=sourceDyContactOrderPoint(order,0u);
-        const uint normalAddress=p.contactBias+(span.normalBegin+pointIndex-span.manager.z)*sourceDyNormalRowBytes;
-        if(normal.count==0u)
-            sourceDyRetainNormalRow(normal,0u,sourceDyLoadNormalRow(normalAddress,span,pointIndex));
+        if(normal.count==0u) {
+            const uint address=p.contactBias+span.normalBegin*sourceDyNormalRowBytes;
+            const SourceDyNormalRow row=sourceDyLoadNormalRow(address,span,span.manager.z);
+            sourceDyRetainNormalRow(normal,0u,row);
+            normalImpulses.x=row.impulse;
+        }
     }
-    uint localCount=0u,impulseBase=0u,impulseStride=0u;
+    bool cacheFriction=false;
+    float4 impulses=0.0f;
     if(dySinglePatchContact || span.manager.y==1u) {
-        const uint4 patch=span.singlePatch;
+        const uint anchors=span.singlePatch.z;
         const uint physical=span.singleFrictionBase;
-        if(patch.z<=dyLocalImpulseCapacity/2u) {
-            localCount=patch.z*2u;
+        if(anchors!=0u) {
+            cacheFriction=true;
             if(dyPointContact || physical==sourceDyLocalFrictionRow) {
-                if(patch.z!=0u &&
-                   (physical!=sourceDyLocalFrictionRow || !preparedFriction.local)) {
+                if(physical!=sourceDyLocalFrictionRow || !preparedFriction.local ||
+                   (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && anchors>1u)) {
                     sourceDyTaskErrorOr(errorAddress,128u);
                     return;
                 }
             }else {
-                impulseBase=p.frictionBias+physical*52u+48u;
-                impulseStride=52u;
+                impulses=sourceDyLoadImpulses(p.frictionBias+physical*52u+48u,52u,anchors*2u);
             }
         }
     }
-    float4 normalImpulses=normal.impulses;
-    float4 impulses=0.0f;
-    if(!dyPointContact && !preparedFriction.local)
-        impulses=sourceDyLoadImpulses(impulseBase,impulseStride,localCount);
     const uint total=iters.x+max(iters.y,1u);
     [loop]
     for(uint iteration=0u;iteration<total;++iteration) {
@@ -2718,7 +2717,7 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,
         const bool finalPass=iteration+1u==total;
         if(!solveContactRows(desc,span,errorAddress,biased,friction,
                              finalPass,state,localNormal,normal,
-                             normalImpulses,localCount,impulses,preparedFriction))return;
+                             normalImpulses,cacheFriction,impulses,preparedFriction))return;
         sourceDyAdvanceExclusiveIteration(desc,iters,iteration,integrateOwned,
             ownedMotion,state,biasedState);
     }
