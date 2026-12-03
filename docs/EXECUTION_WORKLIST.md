@@ -373,6 +373,10 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Drain source commands at commit only when work remains unjoined.
   Retain history journals until the final source dependency completes.
 
+- [x] Retain the active node and island lists until their first mutation.
+  Preserve the published allocation on rejected steps. Record only
+  displaced speculative island positions for sleep ordering.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

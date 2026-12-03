@@ -6677,6 +6677,7 @@ void Scene::split_lost_island(bool accurate,BodyId seed) {
         // the original island was active. Preserve this event order now,
         // before another split can consume a recycled island handle.
         if(graph.islands[owner].active_index!=invalid_instance) {
+            step_checkpoint_.save_active_islands(*this,accurate);
             island.active_index=graph.active_islands.size();
             graph.active_islands.push_back(created);
         }
@@ -6930,6 +6931,7 @@ void Scene::update_island_connectivity(bool speculative_only) {
         // a lost-edge split in the same publication.
         const bool losing_active=loser.active_index!=invalid_instance;
         if(losing_active) {
+            step_checkpoint_.save_active_islands(*this,accurate);
             const auto index=loser.active_index;
             const auto last=graph.active_islands.back();
             graph.active_islands[index]=last;
@@ -7443,9 +7445,15 @@ void Scene::update_island_connectivity(bool speculative_only) {
     if(rebuild) {
         if(speculative_pass) {
             step_checkpoint_.save_graph_ownership(*this,false);
+            step_checkpoint_.save_active_nodes(*this,false);
+            step_checkpoint_.save_active_islands(*this,false);
             ++island_full_rebuild_count_;
         }
-        if(accurate_pass)step_checkpoint_.save_graph_ownership(*this,true);
+        if(accurate_pass) {
+            step_checkpoint_.save_graph_ownership(*this,true);
+            step_checkpoint_.save_active_nodes(*this,true);
+            step_checkpoint_.save_active_islands(*this,true);
+        }
         if(island_topology_dirty_) {
             // Existing source islands still own pre-loss membership.
             // Admit newly added nodes, then merge *all* found edges
@@ -8304,6 +8312,7 @@ void Scene::deactivate_ready_speculative_islands() noexcept {
             // while its SAP island still has an awake neighbor.
             auto& graph=speculative_islands_;
             if(graph.active_node_index[node]==invalid_instance)continue;
+            step_checkpoint_.save_active_nodes(*this,false);
             graph.nodes_to_deactivate.push_back(node);
             std::size_t at=graph.active_node_index[node];
             if(at<graph.initial_active_node_count) {
@@ -8327,6 +8336,7 @@ void Scene::deactivate_ready_speculative_islands() noexcept {
         auto& graph=speculative_islands_;
         const std::size_t at=graph.islands[candidate.handle].active_index;
         if(at!=invalid_instance) {
+            step_checkpoint_.save_active_islands(*this,false);
             const auto moved=graph.active_islands.back();
             graph.active_islands[at]=moved;
             graph.islands[moved].active_index=at;
@@ -8387,23 +8397,20 @@ void Scene::synchronize_active_island_nodes(
 }
 void Scene::synchronize_active_island_nodes_for_graph(
     bool accurate,bool capture_speculative_order) noexcept {
-    // The source third pass iterates each IslandSim's active list in
-    // reverse. Capture its pre-reconciliation positions before the
-    // active-node sweep can drop a detached sleeping split or swap
-    // surviving slots. Only live active handles are touched here.
-    if(capture_speculative_order) {
-        if(++speculative_pre_retirement_generation_==0) {
-            for(auto& record:speculative_pre_retirement_index_)
-                record.generation=0;
-            speculative_pre_retirement_generation_=1;
-        }
-        for(std::size_t i=0;i<speculative_islands_.active_islands.size();++i) {
-            const auto handle=speculative_islands_.active_islands[i];
-            auto& record=speculative_pre_retirement_index_[handle];
-            record.index=i;
-            record.generation=speculative_pre_retirement_generation_;
-        }
+    // Unmoved handles retain their pre-retirement index. Record only
+    // the displaced slots needed by the speculative sleep ordering.
+    if(capture_speculative_order && ++speculative_pre_retirement_generation_==0) {
+        for(auto& record:speculative_pre_retirement_index_)
+            record.generation=0;
+        speculative_pre_retirement_generation_=1;
     }
+    const auto preserve_order=[&](IslandGraph::IslandId handle,std::size_t index) {
+        if(!capture_speculative_order)return;
+        auto& record=speculative_pre_retirement_index_[handle];
+        if(record.generation==speculative_pre_retirement_generation_)return;
+        record.index=index;
+        record.generation=speculative_pre_retirement_generation_;
+    };
     // Source PxsIslandSim::markInactive uses swap-last plus a reverse
     // active-node index; markActive appends. Preserve that lifecycle
     // across quiet frames and incremental merges instead of clearing and
@@ -8447,6 +8454,7 @@ void Scene::synchronize_active_island_nodes_for_graph(
         // before removing it with the ordinary swap-last operation.
         // This keeps getNodesToActivate() a genuine source suffix when
         // a previously active node sleeps alongside new waking nodes.
+        step_checkpoint_.save_active_nodes(*this,accurate);
         if(index<graph.initial_active_node_count) {
             const auto tail=graph.initial_active_node_count-1;
             const BodyId previous=graph.active_nodes[tail];
@@ -8485,6 +8493,7 @@ void Scene::synchronize_active_island_nodes_for_graph(
             if(!actors_[id].alive ||
                (accurate && actors_[id].sleeping) ||
                graph.active_node_index[id]!=invalid_instance)continue;
+            step_checkpoint_.save_active_nodes(*this,accurate);
             graph.active_node_index[id]=graph.active_nodes.size();
             graph.active_nodes.push_back(id);
             mark_active_island(id);
@@ -8501,9 +8510,12 @@ void Scene::synchronize_active_island_nodes_for_graph(
             ++index;
             continue;
         }
+        step_checkpoint_.save_active_islands(*this,accurate);
         if(id<graph.islands.size())
             graph.islands[id].active_index=invalid_instance;
         const auto moved=graph.active_islands.back();
+        if(id<graph.islands.size())preserve_order(id,index);
+        preserve_order(moved,graph.active_islands.size()-1u);
         graph.active_islands[index]=moved;
         graph.active_islands.pop_back();
         if(index<graph.active_islands.size())
@@ -8516,6 +8528,7 @@ void Scene::synchronize_active_island_nodes_for_graph(
         if(handle==IslandGraph::invalid)continue;
         auto& island=graph.islands[handle];
         if(island.active_index!=invalid_instance)continue;
+        step_checkpoint_.save_active_islands(*this,accurate);
         island.active_index=graph.active_islands.size();
         graph.active_islands.push_back(handle);
     }
@@ -12430,6 +12443,22 @@ void Scene::StepCheckpoint::save_handle_lists(const Scene& scene) {
                         scene.free_edge_handles_.end());
     handles_saved=true;
 }
+void Scene::StepCheckpoint::save_active_nodes(Scene& scene,bool accurate) noexcept {
+    if(!scene.activity_checkpoint_active_ || active_nodes_saved[accurate])return;
+    auto& live=accurate?scene.accurate_islands_:scene.speculative_islands_;
+    auto& saved=accurate?accurate_islands:speculative_islands;
+    saved.active_nodes.assign(live.active_nodes.begin(),live.active_nodes.end());
+    live.active_nodes.swap(saved.active_nodes);
+    active_nodes_saved[accurate]=true;
+}
+void Scene::StepCheckpoint::save_active_islands(Scene& scene,bool accurate) noexcept {
+    if(!scene.activity_checkpoint_active_ || active_islands_saved[accurate])return;
+    auto& live=accurate?scene.accurate_islands_:scene.speculative_islands_;
+    auto& saved=accurate?accurate_islands:speculative_islands;
+    saved.active_islands.assign(live.active_islands.begin(),live.active_islands.end());
+    live.active_islands.swap(saved.active_islands);
+    active_islands_saved[accurate]=true;
+}
 void Scene::StepCheckpoint::save_graph_ownership(
     Scene& scene, bool accurate) {
     if(!scene.activity_checkpoint_active_)return;
@@ -12535,6 +12564,8 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     initial_accurate_heads=scene.accurate_node_first_.size();
     handles_saved=false;
     graph_ownership_mask.store(0,std::memory_order_release);
+    active_nodes_saved.fill(false);
+    active_islands_saved.fill(false);
     // Source sleep-edge publication is noexcept after successful Gu
     // commit. Resize the generation scratch before any scene mutation.
     scene.speculative_sleep_seen_.resize(scene.actors_.size(),0);
@@ -12554,17 +12585,11 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
         }
         scene.manifold_undo_generations_.resize(scene.manifolds_.size(),0);
     }
-    // Active-index publication is observable even on quiet frames, so
-    // retain its exact permutation. Membership and handles are lazily
-    // snapshotted by save_graph_ownership() only when changed.
+    // Rigid active lists rotate only before their first mutation.
     const auto copy_active=[](IslandGraph& saved,const IslandGraph& live) {
-        saved.active_nodes.assign(live.active_nodes.begin(),
-                                   live.active_nodes.end());
         saved.active_kinematic_nodes.assign(
             live.active_kinematic_nodes.begin(),
             live.active_kinematic_nodes.end());
-        saved.active_islands.assign(live.active_islands.begin(),
-                                     live.active_islands.end());
         saved.activating_nodes.assign(live.activating_nodes.begin(),
                                       live.activating_nodes.end());
 
@@ -12577,12 +12602,7 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     };
     copy_active(speculative_islands,scene.speculative_islands_);
     copy_active(accurate_islands,scene.accurate_islands_);
-    // Copies preserve vector elements, not spare capacity. A successful
-    // checkpoint must hand off full per-actor capacity to the scene:
-    // third-pass deactivation and geometry-only active-node reconciliation
-    // are noexcept AFTER the collision transaction commits. Reserving
-    // here is still inside the throwing, pre-publication checkpoint.
-    // Capacity is reused over successive frames, including failed steps.
+    // Reserve alternate lists before noexcept copy-on-mutation.
     speculative_islands.active_nodes.reserve(scene.actors_.size());
     accurate_islands.active_nodes.reserve(scene.actors_.size());
     // Keep noexcept edge/reference transitions preallocated after
@@ -12591,9 +12611,6 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
         scene.actors_.size());
     scene.accurate_islands_.active_kinematic_nodes.reserve(
         scene.actors_.size());
-    // A copied vector's capacity is only its current count. Both
-    // source mActiveIslands owners must retain full no-throw wake
-    // capacity after checkpoint publication or rejected rollback.
     speculative_islands.active_islands.reserve(scene.actors_.size());
     accurate_islands.active_islands.reserve(scene.actors_.size());
     speculative_islands.activating_nodes.reserve(scene.actors_.size());
@@ -12655,19 +12672,7 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     scene.normal_impulse_writeback_.swap(normal_impulses);
     scene.friction_impulse_writeback_.swap(friction_impulses);
     scene.threshold_changes_.swap(threshold_changes);
-    // The copied arrays become the mutable frame's working arrays.
-    // The checkpoint retains the actual *published* vector allocations,
-    // including retained spans into their contents. A rejected frame
-    // swaps these originals back without invalidating exposed spans.
-    // The working deactivation output retains actors_.size() capacity
-    // for the subsequent noexcept third-pass sleep decision.
-    scene.speculative_islands_.active_nodes.swap(
-        speculative_islands.active_nodes);
-    scene.accurate_islands_.active_nodes.swap(accurate_islands.active_nodes);
-    scene.speculative_islands_.active_islands.swap(
-        speculative_islands.active_islands);
-    scene.accurate_islands_.active_islands.swap(
-        accurate_islands.active_islands);
+    // Retain the published event buffers for rejected transactions.
     scene.speculative_islands_.activating_nodes.swap(
         speculative_islands.activating_nodes);
     scene.accurate_islands_.activating_nodes.swap(
@@ -12902,8 +12907,10 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
         scene.speculative_islands_.active_island_visit_stamp=
             speculative_islands.active_island_visit_stamp;
     }
-    restore_active_node_indices(scene.speculative_islands_,speculative_islands);
-    scene.speculative_islands_.active_nodes.swap(speculative_islands.active_nodes);
+    if(active_nodes_saved[false]) {
+        restore_active_node_indices(scene.speculative_islands_,speculative_islands);
+        scene.speculative_islands_.active_nodes.swap(speculative_islands.active_nodes);
+    }
     // Structural snapshots can follow activity changes. Rebuild reverse
     // indices from the pre-step active permutation on rejection.
     const auto clear_active_indices=[](IslandGraph& graph,bool structural) noexcept {
@@ -12913,14 +12920,16 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
             if(handle<graph.islands.size())
                 graph.islands[handle].active_index=invalid_instance;
     };
-    clear_active_indices(scene.speculative_islands_,(graph_mask&1u)!=0u);
-    scene.speculative_islands_.active_islands.swap(
-        speculative_islands.active_islands);
+    if(active_islands_saved[false] || (graph_mask&1u)) {
+        clear_active_indices(scene.speculative_islands_,(graph_mask&1u)!=0u);
+        if(active_islands_saved[false])
+            scene.speculative_islands_.active_islands.swap(speculative_islands.active_islands);
+        for(std::size_t i=0;i<scene.speculative_islands_.active_islands.size();++i)
+            scene.speculative_islands_.islands[
+                scene.speculative_islands_.active_islands[i]].active_index=i;
+    }
     scene.speculative_islands_.activating_nodes.swap(
         speculative_islands.activating_nodes);
-    for(std::size_t i=0;i<scene.speculative_islands_.active_islands.size();++i)
-        scene.speculative_islands_.islands[
-            scene.speculative_islands_.active_islands[i]].active_index=i;
     scene.speculative_islands_.nodes_to_deactivate.swap(
         speculative_islands.nodes_to_deactivate);
     scene.speculative_islands_.deactivating_edges.swap(
@@ -12951,16 +12960,20 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
         scene.accurate_islands_.active_island_visit_stamp=
             accurate_islands.active_island_visit_stamp;
     }
-    restore_active_node_indices(scene.accurate_islands_,accurate_islands);
-    scene.accurate_islands_.active_nodes.swap(accurate_islands.active_nodes);
-    clear_active_indices(scene.accurate_islands_,(graph_mask&2u)!=0u);
-    scene.accurate_islands_.active_islands.swap(
-        accurate_islands.active_islands);
+    if(active_nodes_saved[true]) {
+        restore_active_node_indices(scene.accurate_islands_,accurate_islands);
+        scene.accurate_islands_.active_nodes.swap(accurate_islands.active_nodes);
+    }
+    if(active_islands_saved[true] || (graph_mask&2u)) {
+        clear_active_indices(scene.accurate_islands_,(graph_mask&2u)!=0u);
+        if(active_islands_saved[true])
+            scene.accurate_islands_.active_islands.swap(accurate_islands.active_islands);
+        for(std::size_t i=0;i<scene.accurate_islands_.active_islands.size();++i)
+            scene.accurate_islands_.islands[
+                scene.accurate_islands_.active_islands[i]].active_index=i;
+    }
     scene.accurate_islands_.activating_nodes.swap(
         accurate_islands.activating_nodes);
-    for(std::size_t i=0;i<scene.accurate_islands_.active_islands.size();++i)
-        scene.accurate_islands_.islands[
-            scene.accurate_islands_.active_islands[i]].active_index=i;
     scene.accurate_islands_.nodes_to_deactivate.swap(
         accurate_islands.nodes_to_deactivate);
     scene.accurate_islands_.deactivating_edges.swap(

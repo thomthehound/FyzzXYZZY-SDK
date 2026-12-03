@@ -2158,12 +2158,11 @@ private:
         std::vector<FrictionPatchWriteback> friction_impulses;
         std::vector<ForceThresholdReport> threshold_changes;
         std::vector<std::size_t> partition_ends;
-        // Source graph membership is snapshotted only before its first
-        // mutation, never on a quiet step. Active-node publication
-        // remains a separate per-frame rollback concern.
+        // Structural and active-list snapshots are independently lazy.
         IslandGraph speculative_islands, accurate_islands;
         // Bit 0 is speculative, bit 1 accurate; published after copy.
         std::atomic<std::uint8_t> graph_ownership_mask{0};
+        std::array<bool,2> active_nodes_saved{},active_islands_saved{};
         std::vector<BodyId> accurate_nodes;
         std::vector<std::size_t> accurate_offsets;
         // Swap-only checkpoint for the transient active Dy batch view:
@@ -2195,6 +2194,8 @@ private:
         void save_head(const Scene& scene, BodyId node, bool accurate);
         void save_handle_lists(const Scene& scene);
         void save_graph_ownership(Scene& scene, bool accurate);
+        void save_active_nodes(Scene& scene,bool accurate) noexcept;
+        void save_active_islands(Scene& scene,bool accurate) noexcept;
         void rollback(Scene& scene) noexcept;
     };
     StepCheckpoint step_checkpoint_;

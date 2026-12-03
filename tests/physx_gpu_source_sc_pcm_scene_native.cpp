@@ -9696,8 +9696,18 @@ void verify_gpu_free_integration(
             gpu.set_velocity(actual.front(),{0.f,1.f,0.f});
             released=true;
         }
+        const auto accurate_nodes=gpu.active_accurate_nodes().data();
+        const auto speculative_nodes=gpu.active_speculative_nodes().data();
+        const auto accurate_islands=gpu.active_accurate_islands().data();
+        const auto speculative_islands=gpu.active_speculative_islands().data();
         cpu.step(1.f/30.f);
         gpu.step(1.f/30.f);
+        if(frame==1u)
+            require(gpu.active_accurate_nodes().data()==accurate_nodes &&
+                    gpu.active_speculative_nodes().data()==speculative_nodes &&
+                    gpu.active_accurate_islands().data()==accurate_islands &&
+                    gpu.active_speculative_islands().data()==speculative_islands,
+                "Unchanged active lists rotated their published storage");
         require(producer->dy_distance_dispatch_count()==frame+1u &&
                 producer->dy_gpu_integrated_body_count()==actual.size() &&
                 producer->dy_upload_span_count()==1u,
