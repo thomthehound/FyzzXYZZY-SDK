@@ -4469,8 +4469,6 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
     gpu_dy_manifolds_.resize(previous_pairs_.size());
     for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
         auto& source=gpu_dy_candidate_sources_[i];
-        source.contact_begin=0xffffffffu;
-        source.friction_begin=0xffffffffu;
         const auto& request=gpu_pcm_pairs_[i];
         const auto ordinal=request.candidate_ordinal;
         if(ordinal<manager_end || ordinal>=gpu_dy_manifolds_.size())
@@ -4518,9 +4516,7 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
             gpu_dy_friction_anchors_[anchor_begin+k]={
                 {a.x,a.y,a.z},{b.x,b.y,b.z}};
         }
-        std::fill(gpu_dy_friction_anchors_.begin()+anchor_begin+anchors,
-                  gpu_dy_friction_anchors_.begin()+anchor_end,
-                  GpuDyFrictionAnchorInput{});
+        // Only the retained anchor count identifies initialized inputs.
         gpu_dy_patches_[i]={
             source.friction_begin,capacity,anchors,
             (grow?0x80000000u:0u)|
@@ -4566,6 +4562,11 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     if(history.count>32u)
         throw std::logic_error(
             "Source friction history exceeds patch correlation limit");
+    if(history.count==1u) {
+        const auto& old=friction_patches_[history.offset];
+        if(old.broken || old.disable_strong_friction || old.anchor_count==0u)
+            return;
+    }
     const GpuDyPairMaterial empty{};
     const auto& material=i<gpu_dy_candidate_sources_.size()
         ?gpu_dy_candidate_sources_[i].material:empty;
@@ -4585,19 +4586,34 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     const Actor& actor1=actors_[shape1.body];
     const bool response_eligible=material.prepared &&
         material.max_contact_impulse!=0.0f;
-    std::uint32_t valid=0u,eligible=0u;
+    const auto compatible=[&](const FrictionPatch& old) {
+        return response_eligible &&
+            old.restitution==material.restitution &&
+            old.damping==material.damping &&
+            old.acceleration_spring==material.acceleration_spring &&
+            old.static_friction==material.static_friction &&
+            old.dynamic_friction==material.dynamic_friction;
+    };
     FrictionCorrelationFrame frame;
+    if(history.count==1u) {
+        const auto& old=friction_patches_[history.offset];
+        if(!cached_friction_patch_valid(old,actor0,actor1,frame))return;
+        request.friction_history_mask=1u;
+        if(compatible(old)) {
+            if(history.offset>=std::numeric_limits<std::uint32_t>::max())
+                throw std::overflow_error("Retained PCM patch exceeds numerical source range");
+            request.friction_eligible_mask=1u;
+            gpu_dy_candidate_sources_[i].retained_single_patch=
+                static_cast<std::uint32_t>(history.offset);
+        }
+        return;
+    }
+    std::uint32_t valid=0u,eligible=0u;
     for(std::size_t j=0u;j<history.count;++j) {
         const auto& old=friction_patches_[history.offset+j];
         if(!cached_friction_patch_valid(old,actor0,actor1,frame))continue;
         valid|=1u<<j;
-        if(response_eligible &&
-           old.restitution==material.restitution &&
-           old.damping==material.damping &&
-           old.acceleration_spring==material.acceleration_spring &&
-           old.static_friction==material.static_friction &&
-           old.dynamic_friction==material.dynamic_friction)
-            eligible|=1u<<j;
+        if(compatible(old))eligible|=1u<<j;
     }
     request.friction_history_mask=valid;
     request.friction_eligible_mask=eligible;

@@ -1459,11 +1459,16 @@ public:
                         input.pending_angular_acceleration};
                     std::uint32_t mask=0u;
                     const auto force_begin=force_mod_components_.size();
-                    for(unsigned j=0u;j<12u;++j) {
-                        const auto value=streams[j/3u][j%3u];
-                        if(std::bit_cast<std::uint32_t>(value)!=0u) {
-                            mask|=1u<<j;
-                            force_mod_components_.push_back(value);
+                    constexpr std::array<float,3> zero{};
+                    for(unsigned stream=0u;stream<4u;++stream) {
+                        if(std::memcmp(streams[stream],zero.data(),sizeof(zero))==0)
+                            continue;
+                        for(unsigned axis=0u;axis<3u;++axis) {
+                            const auto value=streams[stream][axis];
+                            if(std::bit_cast<std::uint32_t>(value)!=0u) {
+                                mask|=1u<<(stream*3u+axis);
+                                force_mod_components_.push_back(value);
+                            }
                         }
                     }
                     record.active|=mask<<16u;
