@@ -2603,12 +2603,15 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->finish_gpu_pcm_box_contacts();
     const auto before_commit_batches=
         producer->stream_submission_stats().command_batches;
+    const auto before_commit_drains=
+        producer->stream_submission_stats().queue_drains;
     producer->commit_gpu_step();
     const auto after_commit_batches=
         producer->stream_submission_stats().command_batches;
     const auto committed_touch=physx_gpu::SourceScDeviceIslandFixture::touch(
         *producer,collision_only_edge);
     require(after_commit_batches==before_commit_batches+1u &&
+            producer->stream_submission_stats().queue_drains==before_commit_drains+1u &&
             committed_touch[0]==1u && committed_touch[1]==0u,
         "Collision-only Gu touch did not finish its source transaction");
 
@@ -4282,7 +4285,10 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             poses[0].valid==1u &&
             std::fabs(poses[0].position[1]-1.f)<0.002f,
         "Source Sc PCM publication invalidated previously joined Dy output");
+    const auto joined_drains=producer->stream_submission_stats().queue_drains;
     producer->commit_gpu_step();
+    require(producer->stream_submission_stats().queue_drains==joined_drains,
+        "Joined PCM and Dy publication required another queue drain");
 
     // A completed numerical readback cannot commit the earlier PCM
     // witness transaction. Rollback must discard the still-borrowed

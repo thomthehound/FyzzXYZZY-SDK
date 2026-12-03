@@ -2093,6 +2093,7 @@ private:
         // Pending prior-Dy readiness is a cross-frame island input.
         // Snapshot only the touched nodes, not every historical actor.
         std::vector<BodyId> speculative_ready_before;
+        bool speculative_ready_consumed=false;
         // Sparse undo records for intrusive source EdgeInstances and
         // per-node list heads. Replayed in reverse order on failure;
         // unchanged or historically allocated slots incur no copies.
@@ -2193,7 +2194,6 @@ private:
         void save_hint(const Scene& scene, BodyId node, bool accurate);
         void save_head(const Scene& scene, BodyId node, bool accurate);
         void save_handle_lists(const Scene& scene);
-        void save_graph_ownership(Scene& scene);
         void save_graph_ownership(Scene& scene, bool accurate);
         void rollback(Scene& scene) noexcept;
     };

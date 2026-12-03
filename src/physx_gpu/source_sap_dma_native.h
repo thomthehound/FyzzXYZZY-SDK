@@ -50,6 +50,7 @@ public:
         std::size_t fetch_batches = 0;
         std::size_t readback_submissions = 0;
         std::size_t fused_readbacks = 0;
+        std::size_t queue_drains = 0;
         std::size_t fetch_spans = 0;
         std::size_t fetch_bytes = 0;
         // Host wall time includes ordered GPU completion and readback.
@@ -436,7 +437,9 @@ public:
     }
 
     void wait_at_fetch() {
+        if(!has_unjoined_commands())return;
         FYZZ_PROFILE_SCOPE("source.queue_wait");
+        ++stats_.queue_drains;
         flush_gpu_commands();
         wait_submitted();
     }

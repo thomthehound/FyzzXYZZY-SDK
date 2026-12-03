@@ -3006,7 +3006,7 @@ void Scene::append_accurate_island_edge(EdgeIndex id, std::uint32_t owner) {
        island_edges_[id].island_prev!=invalid_edge ||
        island_edges_[id].island_next!=invalid_edge)
         throw std::logic_error("Invalid PhysX accurate island edge insertion");
-    step_checkpoint_.save_graph_ownership(*this);
+    step_checkpoint_.save_graph_ownership(*this,true);
     step_checkpoint_.save_edge(*this,id);
     if(last!=invalid_edge) {
         step_checkpoint_.save_edge(*this,last);
@@ -3040,7 +3040,7 @@ void Scene::remove_accurate_island_edge(EdgeIndex id) {
     auto& count=constraint?island.constraint_count:island.contact_count;
     if(first==invalid_edge || !count)
         throw std::logic_error("PhysX accurate island edge list underflow");
-    step_checkpoint_.save_graph_ownership(*this);
+    step_checkpoint_.save_graph_ownership(*this,true);
     const EdgeIndex last=last_ref;
     const EdgeIndex before=island_edges_[id].island_prev;
     const EdgeIndex after=island_edges_[id].island_next;
@@ -6752,7 +6752,7 @@ void Scene::update_island_connectivity(bool speculative_only) {
             if(id==Graph::invalid || id>=graph.islands.size())
                 throw std::logic_error(
                     "PhysX static edge lacks dynamic island node");
-            step_checkpoint_.save_graph_ownership(*this);
+            step_checkpoint_.save_graph_ownership(*this,&graph==&accurate_islands_);
             auto& count=graph.node_static_touches[node];
             auto& total=graph.islands[id].static_touches;
             if(added) {
@@ -6865,7 +6865,7 @@ void Scene::update_island_connectivity(bool speculative_only) {
         // IslandSim::mergeIslands preserves the larger island handle,
         // remapping only the smaller island-node chain, then freeing
         // the subsumed handle. Ties select the second island.
-        step_checkpoint_.save_graph_ownership(*this);
+        step_checkpoint_.save_graph_ownership(*this,accurate);
         const bool keep_a=graph.islands[a].count>graph.islands[b].count;
         const auto retained=keep_a?a:b;
         const auto retired=keep_a?b:a;
@@ -7441,8 +7441,11 @@ void Scene::update_island_connectivity(bool speculative_only) {
 
     bool order_changed=rebuild && accurate_pass;
     if(rebuild) {
-        step_checkpoint_.save_graph_ownership(*this);
-        if(speculative_pass)++island_full_rebuild_count_;
+        if(speculative_pass) {
+            step_checkpoint_.save_graph_ownership(*this,false);
+            ++island_full_rebuild_count_;
+        }
+        if(accurate_pass)step_checkpoint_.save_graph_ownership(*this,true);
         if(island_topology_dirty_) {
             // Existing source islands still own pre-loss membership.
             // Admit newly added nodes, then merge *all* found edges
@@ -8203,9 +8206,16 @@ void Scene::deactivate_ready_speculative_islands() noexcept {
     // events are independent of accurate IslandSim's sleep output.
     // Source processLostEdges considers this graph's active islands
     // in reverse; sort only the touched candidates in that order.
-    for(BodyId candidate:speculative_ready_nodes_)
-        collect_candidate(candidate);
-    speculative_ready_nodes_.clear();
+    if(activity_checkpoint_active_ && !step_checkpoint_.speculative_ready_consumed) {
+        speculative_ready_nodes_.swap(step_checkpoint_.speculative_ready_before);
+        step_checkpoint_.speculative_ready_consumed=true;
+        for(BodyId candidate:step_checkpoint_.speculative_ready_before)
+            collect_candidate(candidate);
+    }else {
+        for(BodyId candidate:speculative_ready_nodes_)
+            collect_candidate(candidate);
+        speculative_ready_nodes_.clear();
+    }
     for(BodyId candidate:speculative_split_sleep_candidates_)
         collect_candidate(candidate);
     for(BodyId kinematic:speculative_islands_.active_kinematic_nodes) {
@@ -12420,12 +12430,9 @@ void Scene::StepCheckpoint::save_handle_lists(const Scene& scene) {
                         scene.free_edge_handles_.end());
     handles_saved=true;
 }
-void Scene::StepCheckpoint::save_graph_ownership(Scene& scene) {
-    save_graph_ownership(scene,false);
-    save_graph_ownership(scene,true);
-}
 void Scene::StepCheckpoint::save_graph_ownership(
     Scene& scene, bool accurate) {
+    if(!scene.activity_checkpoint_active_)return;
     const std::uint8_t bit=accurate?2u:1u;
     if(graph_ownership_mask.load(std::memory_order_acquire)&bit)return;
     // Source IslandSims have disjoint structural graph owners. A
@@ -12468,12 +12475,10 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     motions.clear();
     shape_bounds.clear();
     shape_bounds.reserve(scene.rigid_shape_count_);
-    speculative_ready_before.assign(
-        scene.speculative_ready_nodes_.begin(),
-        scene.speculative_ready_nodes_.end());
-    // A currently awake rigid may become ready once in this Dy frame.
-    // Reserve before source task-local integration, reuse on quiet frames.
-    scene.speculative_ready_nodes_.reserve(scene.live_dynamic_count_);
+    speculative_ready_consumed=false;
+    speculative_ready_before.clear();
+    // The consumed readiness stream rotates into the checkpoint.
+    speculative_ready_before.reserve(scene.live_dynamic_count_);
     {
         // Source wakeIslands can change actor state on collision-only
         // publications before third-pass lost-edge repair. Save only
@@ -12562,8 +12567,7 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
                                      live.active_islands.end());
         saved.activating_nodes.assign(live.activating_nodes.begin(),
                                       live.activating_nodes.end());
-        saved.nodes_to_deactivate.assign(live.nodes_to_deactivate.begin(),
-                                          live.nodes_to_deactivate.end());
+
         // Per-edge reference mutations are restored through the sparse
         // endpoint journal. No O(all actors) counter-array snapshot is
         // needed for a normal rigid PGS frame.
@@ -12672,6 +12676,8 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
         accurate_islands.nodes_to_deactivate);
     scene.speculative_islands_.nodes_to_deactivate.swap(
         speculative_islands.nodes_to_deactivate);
+    scene.accurate_islands_.nodes_to_deactivate.clear();
+    scene.speculative_islands_.nodes_to_deactivate.clear();
     scene.speculative_islands_.deactivating_edges.swap(
         speculative_islands.deactivating_edges);
     scene.accurate_islands_.deactivating_edges.swap(
@@ -12716,7 +12722,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.activity_checkpoint_active_=false;
     // Recover unread prior-Dy wake readiness even if third pass consumed
     // the queue before a later solver/bounds publication threw.
-    scene.speculative_ready_nodes_.swap(speculative_ready_before);
+    if(speculative_ready_consumed)
+        scene.speculative_ready_nodes_.swap(speculative_ready_before);
     // Restore the exact pre-publication route cache and epochs so retries
     // reuse valid prior paths. Only written hint slots were journaled;
     // replay and shrinking newly admitted slots cannot allocate.
@@ -12897,22 +12904,23 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     }
     restore_active_node_indices(scene.speculative_islands_,speculative_islands);
     scene.speculative_islands_.active_nodes.swap(speculative_islands.active_nodes);
-    // The structural island snapshot restores mActiveIndex itself.
-    // A quiet step has no such snapshot: clear its current live slots,
-    // then restore the previous ordered active list and reverse slots.
-    if(!(graph_mask&1u))
-        for(auto handle:scene.speculative_islands_.active_islands)
-            if(handle<scene.speculative_islands_.islands.size())
-                scene.speculative_islands_.islands[handle].active_index=
-                    invalid_instance;
+    // Structural snapshots can follow activity changes. Rebuild reverse
+    // indices from the pre-step active permutation on rejection.
+    const auto clear_active_indices=[](IslandGraph& graph,bool structural) noexcept {
+        if(structural) {
+            for(auto& island:graph.islands)island.active_index=invalid_instance;
+        }else for(auto handle:graph.active_islands)
+            if(handle<graph.islands.size())
+                graph.islands[handle].active_index=invalid_instance;
+    };
+    clear_active_indices(scene.speculative_islands_,(graph_mask&1u)!=0u);
     scene.speculative_islands_.active_islands.swap(
         speculative_islands.active_islands);
     scene.speculative_islands_.activating_nodes.swap(
         speculative_islands.activating_nodes);
-    if(!(graph_mask&1u))
-        for(std::size_t i=0;i<scene.speculative_islands_.active_islands.size();++i)
-            scene.speculative_islands_.islands[
-                scene.speculative_islands_.active_islands[i]].active_index=i;
+    for(std::size_t i=0;i<scene.speculative_islands_.active_islands.size();++i)
+        scene.speculative_islands_.islands[
+            scene.speculative_islands_.active_islands[i]].active_index=i;
     scene.speculative_islands_.nodes_to_deactivate.swap(
         speculative_islands.nodes_to_deactivate);
     scene.speculative_islands_.deactivating_edges.swap(
@@ -12945,19 +12953,14 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     }
     restore_active_node_indices(scene.accurate_islands_,accurate_islands);
     scene.accurate_islands_.active_nodes.swap(accurate_islands.active_nodes);
-    if(!(graph_mask&2u))
-        for(auto handle:scene.accurate_islands_.active_islands)
-            if(handle<scene.accurate_islands_.islands.size())
-                scene.accurate_islands_.islands[handle].active_index=
-                    invalid_instance;
+    clear_active_indices(scene.accurate_islands_,(graph_mask&2u)!=0u);
     scene.accurate_islands_.active_islands.swap(
         accurate_islands.active_islands);
     scene.accurate_islands_.activating_nodes.swap(
         accurate_islands.activating_nodes);
-    if(!(graph_mask&2u))
-        for(std::size_t i=0;i<scene.accurate_islands_.active_islands.size();++i)
-            scene.accurate_islands_.islands[
-                scene.accurate_islands_.active_islands[i]].active_index=i;
+    for(std::size_t i=0;i<scene.accurate_islands_.active_islands.size();++i)
+        scene.accurate_islands_.islands[
+            scene.accurate_islands_.active_islands[i]].active_index=i;
     scene.accurate_islands_.nodes_to_deactivate.swap(
         accurate_islands.nodes_to_deactivate);
     scene.accurate_islands_.deactivating_edges.swap(
@@ -13601,7 +13604,7 @@ void Scene::step(float seconds) {
         join.finish_speculative_third_pass();
         join.finish_accurate_third_pass();
         if(!accurate_islands_.nodes_to_deactivate.empty())
-            synchronize_active_island_nodes();
+            synchronize_active_island_nodes_for_graph(true);
     }
     if(speculative_split || accurate_split)++island_topology_revision_;
     // PxsSimpleIslandManager::PostThirdPassTask may consume deactivations
@@ -13864,7 +13867,7 @@ void Scene::advance_collision(bool force_update) {
     deactivate_ready_islands();
     consume_deactivated_contact_interactions();
     if(!accurate_islands_.nodes_to_deactivate.empty())
-        synchronize_active_island_nodes();
+        synchronize_active_island_nodes_for_graph(true);
 }
 void Scene::advance_collision_internal(
     bool force_update,bool checkpointed,bool defer_device_points,

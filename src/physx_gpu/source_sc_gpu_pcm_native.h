@@ -194,13 +194,7 @@ public:
             return;
         }
         // Join remaining source commands before releasing the history journal.
-        if(stream_.has_unjoined_commands() ||
-           host_upload_pending_ || gu_touch_count_!=0u ||
-           (journal_pair_count_==0u &&
-            pending_edge_span_bytes_>published_edge_span_bytes_)) {
-            stream_.wait_at_fetch();
-            host_upload_pending_=false;
-        }
+        if(stream_.has_unjoined_commands())stream_.wait_at_fetch();
         if(edge_relocation_pending_) {
             if(stream_.command_batch_generation()==edge_relocation_generation_)
                 throw std::logic_error("PCM history relocation committed before submission");
@@ -210,6 +204,7 @@ public:
         published_edge_span_bytes_=std::max(
             published_edge_span_bytes_,pending_edge_span_bytes_);
         pcm_transaction_pending_=false;
+        host_upload_pending_=false;
         journal_pair_count_=0u;
         gu_touch_count_=0u;
         island_work_ready_=false;

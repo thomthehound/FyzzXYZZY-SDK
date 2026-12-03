@@ -365,6 +365,14 @@ These are implementation milestones, not hardware-performance acceptance.
   free-flight rows through the existing actor ordinal table. Rotate
   prior partition ends into the step checkpoint without copying.
 
+- [x] Snapshot only the structurally modified IslandSim owner. Restore
+  active reverse indices from the prior publication on rejection. Rotate
+  consumed sleep readiness and deactivation streams without copying;
+  reconcile only accurate activity after rigid sleep.
+
+- [x] Drain source commands at commit only when work remains unjoined.
+  Retain history journals until the final source dependency completes.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
