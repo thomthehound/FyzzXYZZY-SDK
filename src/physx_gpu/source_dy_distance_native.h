@@ -893,8 +893,22 @@ public:
         FYZZ_PROFILE_COUNTER("dy.prewitness_actor_metadata_reuses",
                              prewitness_actor_metadata_reuses_);
         last_schedule_.device_joint_metadata_reuses=0u;
+        const bool source_descriptors=device_partitions &&
+            device_initial_bodies && device_world_motion;
+        std::size_t source_descriptor_full_count=0u;
         for(const auto& descriptor:descriptors) {
             const auto count=descriptor.row_count&255u;
+            if(source_descriptors) {
+                if(descriptor.index>=0x40000000u)
+                    throw std::overflow_error(
+                        "Sc source descriptor index exceeds device token range");
+                if(count && !compact_joint_rows) {
+                    if(source_descriptor_full_count>=0x40000000u)
+                        throw std::overflow_error(
+                            "Dy source descriptor table exceeds device token range");
+                    ++source_descriptor_full_count;
+                }
+            }
             if(!count)continue;
             if(descriptor.index>=logical_joint_rows ||
                count>logical_joint_rows-descriptor.index)
@@ -1577,11 +1591,6 @@ public:
         last_schedule_.device_inertia_generated_bytes=
             device_generated_inertia?symmetric_inertia_bytes:0u;
         last_host_pose_upload_bytes_=host_poses_.size()*sizeof(SourceDyHostPoseNative);
-        // Native Sc transfers source-order manager and joint identities.
-        // Contact prep already encodes active body ordinals; device-owned
-        // 1D geometry carries the same ordinals in its first row.
-        const bool source_descriptors=device_partitions &&
-            device_initial_bodies && device_world_motion;
         const auto lane_task=[](const native::GpuDyDistanceTask& task) {
             return task.descriptor_end==task.descriptor_begin+1u &&
                    task.partition_end==task.partition_begin+1u &&
@@ -1782,42 +1791,11 @@ public:
                 throw std::out_of_range(
                     "Source Sc resident body and response views exceed capacity");
         }
-        source_descriptor_tokens_.clear();
-        source_descriptor_full_.clear();
-        if(source_descriptors) {
-            if(!device_admission)
-                source_descriptor_tokens_.reserve(descriptors.size());
-            for(const auto& desc:descriptors) {
-                if(desc.index>=0x40000000u)
-                    throw std::overflow_error(
-                        "Sc source descriptor index exceeds device token range");
-                // Resident Sc admission supplies these source tokens.
-                // The CPU still authors full 1D descriptors that are
-                // not constructed from the device joint-row table.
-                if((desc.row_count&255u)==0u) {
-                    if(!device_admission)
-                        source_descriptor_tokens_.push_back(
-                            0xc0000000u|desc.index);
-                }else if(compact_joint_rows) {
-                    if(!device_admission)
-                        source_descriptor_tokens_.push_back(
-                            0x80000000u|desc.index);
-                }else {
-                    if(source_descriptor_full_.size()>=0x40000000u)
-                        throw std::overflow_error(
-                            "Dy source descriptor table exceeds device token range");
-                    if(!device_admission)
-                        source_descriptor_tokens_.push_back(
-                            static_cast<std::uint32_t>(source_descriptor_full_.size()));
-                    source_descriptor_full_.push_back(desc);
-                }
-            }
-        }
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
                 std::uint64_t(host_token_count)*4ull+
                 (source_descriptors
-                    ?4ull+std::uint64_t(source_descriptor_full_.size())*16ull
+                    ?4ull+std::uint64_t(source_descriptor_full_count)*16ull
                     :std::uint64_t(descriptor_capacity)*16ull)
             :0ull;
         const std::uint64_t partition_workspace_bytes=device_partitions
@@ -1843,8 +1821,8 @@ public:
         last_schedule_.device_source_descriptors=
             source_descriptors?descriptor_capacity:0u;
         last_schedule_.source_descriptor_upload_bytes=source_descriptors
-            ?source_descriptor_tokens_.size()*sizeof(std::uint32_t)+
-                source_descriptor_full_.size()*sizeof(native::GpuDyDistanceDescriptor)
+            ?host_token_count*sizeof(std::uint32_t)+
+                source_descriptor_full_count*sizeof(native::GpuDyDistanceDescriptor)
             :descriptors.size_bytes();
         constexpr std::size_t native_joint_row_bytes=52u;
         const auto joint_row_bytes=compact_joint_rows?native_joint_row_bytes:
@@ -2310,13 +2288,9 @@ public:
                     write_input(offsets[15]+36u,
                                 error_view.data(),sizeof(error_view));
                 }
-                if(n && !device_admission)
-                    write_input(offsets[15]+scratch_header[1],
-                                source_descriptor_tokens_.data(),
-                                n*sizeof(std::uint32_t));
                 const auto table=offsets[15]+partition_header_bytes+
                     host_token_count*4u;
-                const auto total=narrow(source_descriptor_full_.size());
+                const auto total=narrow(source_descriptor_full_count);
                 if(table<offsets[15] ||
                    table-offsets[15]>bytes[15] ||
                    sizeof(total)+std::size_t(total)*
@@ -2325,11 +2299,31 @@ public:
                     throw std::logic_error(
                         "Source Dy descriptor table exceeds scratch allocation");
                 write_input(table,&total,sizeof(total));
-                if(total)
-                    write_input(table+4u,
-                                source_descriptor_full_.data(),
-                                source_descriptor_full_.size()*
-                                    sizeof(native::GpuDyDistanceDescriptor));
+                // Resident admission supplies its own tokens. Host-owned
+                // tokens and full descriptors are written directly to transfer storage.
+                if(!device_admission || total) {
+                    std::size_t full_index=0u;
+                    auto token_offset=offsets[15]+partition_header_bytes;
+                    auto full_offset=table+sizeof(total);
+                    for(const auto& desc:descriptors) {
+                        std::uint32_t token;
+                        if((desc.row_count&255u)==0u)
+                            token=0xc0000000u|desc.index;
+                        else if(compact_joint_rows)
+                            token=0x80000000u|desc.index;
+                        else {
+                            token=narrow(full_index++);
+                            write_input(full_offset,&desc,sizeof(desc));
+                            full_offset+=sizeof(desc);
+                        }
+                        if(!device_admission) {
+                            write_input(token_offset,&token,sizeof(token));
+                            token_offset+=sizeof(token);
+                        }
+                    }
+                    if(full_index!=total)
+                        throw std::logic_error("Source Dy descriptor count changed during packing");
+                }
             }else if(n)
                 write_input(offsets[15]+partition_header_bytes,
                             descriptors.data(),descriptors.size_bytes());
@@ -2632,9 +2626,6 @@ public:
             history_bias,joint_source_bias,joint_table_bias};
         write_input(offsets[12]-sizeof(source_header),
                     source_header.data(),sizeof(source_header));
-        if(compact_joint_rows)
-            std::memset(input_map.data+joint_table-upload_begin,0xff,
-                        logical_joint_rows*sizeof(std::uint32_t));
         std::size_t local_cursor=0u,physical_row=0u,local_row_count=0u;
         for(std::size_t i=0u;i<joint_records.size();++i) {
             const auto& joint=joint_records[i];
@@ -2659,8 +2650,11 @@ public:
                 std::bit_cast<std::uint32_t>(joint.inverse_mass_a),
                 std::bit_cast<std::uint32_t>(joint.inverse_mass_b),
                 input.source_slot,input.source_generation};
-            write_input(joint_table+desc.index*4u,
-                        &record_address,sizeof(record_address));
+            const auto entry_offset=joint_table+desc.index*4u;
+            write_input(entry_offset,&record_address,sizeof(record_address));
+            if(count>1u)
+                std::memset(input_map.data+entry_offset+4u-upload_begin,0xff,
+                            (count-1u)*sizeof(std::uint32_t));
             write_input(record_offset,record.data(),sizeof(record));
         }
         if(local_cursor!=local_joint_rows_.size() ||
@@ -4798,8 +4792,6 @@ private:
     const native::GpuDyRetainedFrictionCandidate* prewitness_retained_source_data_=nullptr;
     std::size_t prewitness_retained_source_count_=0u;
     CudaDeviceAddressMap::Address retained_source_address_=0u;
-    std::vector<std::uint32_t> source_descriptor_tokens_;
-    std::vector<native::GpuDyDistanceDescriptor> source_descriptor_full_;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
     std::vector<SourceDyHostPoseNative> host_poses_;
     std::vector<SourceDyActorLocalNative> actor_local_host_;
