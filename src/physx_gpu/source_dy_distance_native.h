@@ -575,12 +575,10 @@ public:
             if(dirty)pending_actor_locals_.push_back({id,dirty});
         }
         build_actor_local_uploads();
-        auto& uploads=stream_.upload_scratch();
-        uploads.assign(actor_local_uploads_.begin(),actor_local_uploads_.end());
-        for(const auto& upload:uploads)
+        for(const auto& upload:actor_local_uploads_)
             prewitness_actor_local_upload_bytes_+=upload.bytes;
-        prewitness_actor_local_upload_spans_+=uploads.size();
-        stream_.queue_uploads(uploads);
+        prewitness_actor_local_upload_spans_+=actor_local_uploads_.size();
+        stream_.queue_uploads(actor_local_uploads_);
         actor_local_live_slots_=std::max(actor_local_live_slots_,needed_actor_slots);
         for(std::size_t i=first_staged_slot;i<prewitness_actor_slots_.size();++i) {
             const auto id=prewitness_actor_slots_[i];

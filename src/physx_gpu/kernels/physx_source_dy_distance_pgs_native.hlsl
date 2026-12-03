@@ -659,19 +659,18 @@ bool sourceDyBuildPreparedVelocity(uint input,uint inputFlags,uint local,
     }
     precise float3 preparedLinear=rawLinear+linearDelta+linearAcceleration*dt;
     preparedLinear.y+=(flags&1u)!=0u?-9.81f*dt:0.0f;
-    const float linearDamping=asfloat(scActorLocals.Load(local+32u));
-    preparedLinear*=max(1.0f-linearDamping*dt,0.0f);
+    const float4 dampingAndLimits=asfloat(scActorLocals.Load4(local+32u));
+    preparedLinear*=max(1.0f-dampingAndLimits.x*dt,0.0f);
     precise float3 preparedAngular=rawAngular+angularDelta+angularAcceleration*dt;
     if(!all(isfinite(preparedAngular)))return false;
-    const float angularDamping=asfloat(scActorLocals.Load(local+36u));
-    preparedAngular*=max(1.0f-angularDamping*dt,0.0f);
+    preparedAngular*=max(1.0f-dampingAndLimits.y*dt,0.0f);
     precise float linearSpeed=preparedLinear.x*preparedLinear.x+preparedLinear.y*preparedLinear.y+preparedLinear.z*preparedLinear.z;
-    const float maxLinearSq=asfloat(scActorLocals.Load(local+40u));
+    const float maxLinearSq=dampingAndLimits.z;
     if(linearSpeed>maxLinearSq)
         preparedLinear*=sqrt(maxLinearSq/linearSpeed);
     precise float angularSpeed=
         preparedAngular.x*preparedAngular.x+preparedAngular.y*preparedAngular.y+preparedAngular.z*preparedAngular.z;
-    const float maxAngularSq=asfloat(scActorLocals.Load(local+44u));
+    const float maxAngularSq=dampingAndLimits.w;
     if(angularSpeed>maxAngularSq)
         preparedAngular*=sqrt(maxAngularSq/angularSpeed);
     if((flags&2u)!=0u) {
@@ -726,14 +725,16 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
                           float4 actorOrientation,
                           out float3 linearAcc,out float3 angularAcc,
                           out float wakeCounter) {
-    wakeCounter=asfloat(scActorLocals.Load(local+88u));
-    linearAcc=asfloat(scActorLocals.Load3(local+92u));
-    angularAcc=asfloat(scActorLocals.Load3(local+104u));
     // Only a device-admitted dormant body reaches sleepCheck.
     if((flags&0x10000000u)!=0u) {
-        wakeCounter=max(wakeCounter,0.4f);
+        wakeCounter=max(asfloat(scActorLocals.Load(local+88u)),0.4f);
         linearAcc=0.0f;
         angularAcc=0.0f;
+    }else {
+        const float4 sleep=asfloat(scActorLocals.Load4(local+88u));
+        wakeCounter=sleep.x;
+        linearAcc=sleep.yzw;
+        angularAcc=asfloat(scActorLocals.Load3(local+104u));
     }
     if(wakeCounter<0.2f || wakeCounter<dt) {
         const float4 inverseOrientation=
@@ -1762,20 +1763,25 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
 bool sourceDyJointActorFrame(uint ordinal,uint fallback,uint centerFallback,
                              out float3 actorPosition,out float4 actorAxes,
                              out float3 massCenter) {
-    actorPosition=asfloat(jointSources.Load3(fallback));
-    actorAxes=asfloat(jointSources.Load4(fallback+12u));
-    massCenter=asfloat(jointSources.Load3(centerFallback));
     if(ordinal!=invalidBody) {
         const uint input=p.integrationBias+44u+ordinal*40u;
         if((arena.Load(input+8u)&128u)!=0u) {
             const uint local=arena.Load(input+24u);
-            if(local==invalidBody)return false;
+            if(local==invalidBody) {
+                actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;
+                return false;
+            }
             actorPosition=asfloat(scActorLocals.Load3(local+116u));
             actorAxes=asfloat(scActorLocals.Load4(local+128u));
             const float3 localCenter=asfloat(scActorLocals.Load3(local));
             massCenter=actorPosition+sourceRigidRotate(actorAxes,localCenter);
+            return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
+                   all(isfinite(massCenter));
         }
     }
+    actorPosition=asfloat(jointSources.Load3(fallback));
+    actorAxes=asfloat(jointSources.Load4(fallback+12u));
+    massCenter=asfloat(jointSources.Load3(centerFallback));
     return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
            all(isfinite(massCenter));
 }

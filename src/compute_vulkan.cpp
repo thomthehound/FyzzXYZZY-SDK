@@ -226,6 +226,7 @@ struct Context::Impl {
         // constrains a bound shader descriptor, not a transfer source.
         bool storage_eligible = true;
         bool cpu_mapped = false;
+        void* readback_mapping = nullptr;
 #if defined(FYZZXYZZY_PROFILE_GPU)
         VkMemoryPropertyFlags memory_flags=0u;
 #endif
@@ -438,8 +439,7 @@ struct Context::Impl {
             }
             pipelines.clear();
             for (auto& item : buffers) {
-                vkDestroyBuffer(device, item.second.buffer, nullptr);
-                vkFreeMemory(device, item.second.memory, nullptr);
+                release_buffer(item.second);
             }
             buffers.clear();
             if (command_pool != VK_NULL_HANDLE) {
@@ -683,6 +683,8 @@ struct Context::Impl {
     }
 
     void release_buffer(const Buffer& resource) const noexcept {
+        if (resource.readback_mapping)
+            vkUnmapMemory(device, resource.memory);
         if (resource.buffer != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, resource.buffer, nullptr);
         }
@@ -1007,9 +1009,20 @@ struct Context::Impl {
         const auto cached=readback_cache_.acquire(bytes,[this](BufferId id) noexcept {
             release_unused_buffer(id);
         });
-        if(!cached.capacity)
-            return {create_buffer(bytes,MemoryPlacement::HostVisible,false),bytes};
-        return {cached.resource,cached.capacity};
+        if(cached.capacity)
+            return {cached.resource,cached.capacity};
+        const auto id=create_buffer(bytes,MemoryPlacement::HostVisible,false);
+        try {
+            auto& buffer=get(id);
+            FYZZ_PROFILE_SCOPE("compute.readback_map");
+            require(vkMapMemory(device,buffer.memory,0,VK_WHOLE_SIZE,0,
+                                &buffer.readback_mapping),
+                    "vkMapMemory GPU readback staging");
+        }catch(...) {
+            release_unused_buffer(id);
+            throw;
+        }
+        return {id,bytes};
     }
     void recycle_readback(ReadbackStaging staging) noexcept {
         readback_cache_.recycle(staging.buffer,staging.capacity,[this](BufferId id) noexcept {
@@ -1098,23 +1111,11 @@ struct Context::Impl {
             FYZZ_PROFILE_COUNTER("vulkan.readback_cached_capacity_bytes",
                 (buffer.memory_flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT)
                     ?pending.bytes:0u);
-            void* mapped=nullptr;
-            {
-                FYZZ_PROFILE_SCOPE("compute.readback_map");
-                require(vkMapMemory(device,buffer.memory,0,VK_WHOLE_SIZE,0,&mapped),
-                        "vkMapMemory asynchronous GPU readback");
-            }
-            {
-                FYZZ_PROFILE_SCOPE("compute.readback_copy");
-                for(const auto& item:pending.outputs)
-                    std::memcpy(item.data,
-                        static_cast<const std::uint8_t*>(mapped)+item.offset,
-                        item.bytes);
-            }
-            {
-                FYZZ_PROFILE_SCOPE("compute.readback_unmap");
-                vkUnmapMemory(device,buffer.memory);
-            }
+            // The private staging mapping lives with its cached allocation.
+            FYZZ_PROFILE_SCOPE("compute.readback_copy");
+            const auto* mapped=static_cast<const std::uint8_t*>(buffer.readback_mapping);
+            for(const auto& item:pending.outputs)
+                std::memcpy(item.data,mapped+item.offset,item.bytes);
         }
         const ReadbackStaging staging{pending.staging,pending.bytes};
         pending_readbacks_.erase(it);

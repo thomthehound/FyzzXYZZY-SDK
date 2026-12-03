@@ -353,10 +353,14 @@ struct Context::Impl {
     // recycle an in-flight allocation: D3D12 Reset requires GPU completion.
     std::vector<Submission> recycled;
     CompletedStagingCache<ComPtr<ID3D12Resource>> completed_uploads_;
-    CompletedStagingCache<ComPtr<ID3D12Resource>> completed_readbacks_;
+    struct ReadbackStaging {
+        ComPtr<ID3D12Resource> resource;
+        const std::uint8_t* mapped=nullptr;
+        std::size_t capacity=0u;
+    };
+    CompletedStagingCache<ReadbackStaging> completed_readbacks_;
     struct PendingReadback {
-        std::size_t bytes=0;
-        ComPtr<ID3D12Resource> staging;
+        ReadbackStaging staging;
         std::vector<ReadbackOutput> outputs;
     };
     std::unordered_map<SubmissionId,PendingReadback> pending_readbacks_;
@@ -1005,22 +1009,28 @@ struct Context::Impl {
         std::span<const ReadbackCopy> sources;
     };
 
-    ComPtr<ID3D12Resource> acquire_readback(std::size_t bytes) {
+    ReadbackStaging acquire_readback(std::size_t bytes) {
         auto cached=completed_readbacks_.acquire(bytes,
-            [](ComPtr<ID3D12Resource>) noexcept {});
+            [](ReadbackStaging) noexcept {});
         if(!cached.capacity) {
-            auto staging=allocate_resource(device.Get(),bytes,
+            auto resource=allocate_resource(device.Get(),bytes,
                 D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_FLAG_NONE);
+            void* mapped=nullptr;
+            const D3D12_RANGE read{0,bytes};
+            {
+                FYZZ_PROFILE_SCOPE("compute.readback_map");
+                check(resource->Map(0,&read,&mapped),"Map GPU readback staging");
+            }
             FYZZ_PROFILE_COUNTER("d3d12.readback_staging_allocated_bytes",bytes);
-            return staging;
+            return {std::move(resource),static_cast<const std::uint8_t*>(mapped),bytes};
         }
         FYZZ_PROFILE_COUNTER("d3d12.readback_staging_reused_bytes",cached.capacity);
         return std::move(cached.resource);
     }
-    void recycle_readback(ComPtr<ID3D12Resource> staging) noexcept {
-        const auto capacity=static_cast<std::size_t>(staging->GetDesc().Width);
+    void recycle_readback(ReadbackStaging staging) noexcept {
+        const auto capacity=staging.capacity;
         completed_readbacks_.recycle(std::move(staging),capacity,
-            [](ComPtr<ID3D12Resource>) noexcept {});
+            [](ReadbackStaging) noexcept {});
     }
     SubmissionId submit_download_batch(
             std::span<const DownloadSpan> downloads,
@@ -1041,10 +1051,10 @@ struct Context::Impl {
         }
         auto plan=plan_readback(downloads);
         auto staging=acquire_readback(plan.bytes);
-        const ReadbackTail tail{staging.Get(),plan.copies};
+        const ReadbackTail tail{staging.resource.Get(),plan.copies};
         const auto id=next_submission;
         const auto [entry,inserted]=pending_readbacks_.emplace(
-            id,PendingReadback{plan.bytes,staging,std::move(plan.outputs)});
+            id,PendingReadback{staging,std::move(plan.outputs)});
         if(!inserted)
             throw std::logic_error("D3D12 readback ID already registered");
         try {
@@ -1088,25 +1098,10 @@ struct Context::Impl {
         auto& pending=it->second;
         if(publish) {
             FYZZ_PROFILE_SCOPE("compute.readback_publish");
-            void* mapped=nullptr;
-            D3D12_RANGE read{0,pending.bytes};
-            {
-                FYZZ_PROFILE_SCOPE("compute.readback_map");
-                check(pending.staging->Map(0,&read,&mapped),
-                      "Map asynchronous GPU readback");
-            }
-            {
-                FYZZ_PROFILE_SCOPE("compute.readback_copy");
-                for(const auto& item:pending.outputs)
-                    std::memcpy(item.data,
-                        static_cast<const std::uint8_t*>(mapped)+item.offset,
-                        item.bytes);
-            }
-            {
-                FYZZ_PROFILE_SCOPE("compute.readback_unmap");
-                D3D12_RANGE written{0,0};
-                pending.staging->Unmap(0,&written);
-            }
+            // The private staging mapping lives with its cached allocation.
+            FYZZ_PROFILE_SCOPE("compute.readback_copy");
+            for(const auto& item:pending.outputs)
+                std::memcpy(item.data,pending.staging.mapped+item.offset,item.bytes);
         }
         auto staging=std::move(pending.staging);
         pending_readbacks_.erase(it);
