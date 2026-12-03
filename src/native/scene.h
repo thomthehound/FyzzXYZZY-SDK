@@ -1680,7 +1680,7 @@ private:
     bool gpu_dy_actor_source_staged(BodyId id) const;
     void pack_gpu_dy_actor_input(
         BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
-        bool resident_metadata=false) const;
+        bool resident_metadata=false,bool include_motion=true) const;
     void pack_gpu_dy_integration_input(
         BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();

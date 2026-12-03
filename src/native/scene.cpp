@@ -10792,8 +10792,8 @@ void Scene::append_gpu_dy_actor_source(
     if(gpu_dy_actor_stage_count_==gpu_dy_integration_inputs_.size())
         gpu_dy_integration_inputs_.emplace_back();
     auto& input=gpu_dy_integration_inputs_[gpu_dy_actor_stage_count_++];
-    pack_gpu_dy_actor_input(id,input,false,
-        gpu_dy_actor_metadata_view_.contains(id));
+    const bool resident=gpu_dy_actor_metadata_view_.contains(id);
+    pack_gpu_dy_actor_input(id,input,false,resident,immovable || !resident);
     if(immovable) {
         input.active|=0x100u;
         input.source_inverse_mass=0.0f;
@@ -10811,7 +10811,7 @@ void Scene::submit_gpu_dy_actor_staging() {
 }
 void Scene::pack_gpu_dy_actor_input(
     BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
-    bool resident_metadata) const {
+    bool resident_metadata,bool include_motion) const {
     const auto& actor=actors_[id];
     const auto pack=[](float(&out)[3],Vec3 v) {
         out[0]=v.x;out[1]=v.y;out[2]=v.z;
@@ -10841,11 +10841,13 @@ void Scene::pack_gpu_dy_actor_input(
         input.actor_orientation[2]=actor.orientation.z;
         input.actor_orientation[3]=actor.orientation.w;
     }
-    input.wake_counter=actor.wake_counter;
-    pack(input.sleep_linear_acc,actor.sleep_linear_acc);
-    pack(input.sleep_angular_acc,actor.sleep_angular_acc);
-    pack(input.linear_velocity,actor.velocity);
-    pack(input.angular_velocity,actor.angular_velocity);
+    if(include_motion) {
+        input.wake_counter=actor.wake_counter;
+        pack(input.sleep_linear_acc,actor.sleep_linear_acc);
+        pack(input.sleep_angular_acc,actor.sleep_angular_acc);
+        pack(input.linear_velocity,actor.velocity);
+        pack(input.angular_velocity,actor.angular_velocity);
+    }
 }
 void Scene::pack_gpu_dy_integration_input(
     BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const {

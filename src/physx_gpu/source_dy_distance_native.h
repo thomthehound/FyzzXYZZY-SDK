@@ -503,8 +503,11 @@ public:
             const auto id=input.source_actor;
             auto& resident=actor_local_host_[id];
             auto& state=actor_state_[id];
+            const bool resident_metadata=
+                (input.active&native::gpu_dy_resident_actor_metadata)!=0u;
+            const bool immovable=(input.active&0x100u)!=0u;
             bool metadata_changed=false;
-            if(input.active&native::gpu_dy_resident_actor_metadata) {
+            if(resident_metadata) {
                 if(!(state&actor_metadata_valid) ||
                    resident.inverse_mass!=input.source_inverse_mass)
                     throw std::logic_error("Dy actor metadata is not resident");
@@ -531,21 +534,23 @@ public:
             const bool pose_changed=!(state&actor_pose_valid) ||
                 std::memcmp(resident.world_position,input.actor_position,
                             pose_bytes)!=0;
-            const bool sleep_changed=!(state&actor_metadata_valid) ||
-                std::memcmp(&resident.wake_counter,
-                            &input.wake_counter,sleep_bytes)!=0;
+            // Resident responding actors supply current sleep state at integration.
+            const bool sleep_changed=(!resident_metadata || immovable) &&
+                (!(state&actor_metadata_valid) ||
+                 std::memcmp(&resident.wake_counter,
+                             &input.wake_counter,sleep_bytes)!=0);
             std::uint8_t dirty=(metadata_changed?1u:0u)|
                 (sleep_changed?4u:0u)|(pose_changed?8u:0u);
             if(pose_changed)
                 std::memcpy(resident.world_position,input.actor_position,
                             pose_bytes);
             if(!(state&(actor_metadata_valid|actor_velocity_valid)) &&
-               (input.active&0x100u)==0u) {
+               !immovable) {
                 std::memcpy(resident.linear_velocity,input.linear_velocity,
                             velocity_bytes);
                 dirty|=2u;
             }
-            if((input.active&0x100u)!=0u) {
+            if(immovable) {
                 if(input.source_inverse_mass!=0.0f)
                     throw std::logic_error(
                         "Immovable Dy source has responding inverse mass");
