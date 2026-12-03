@@ -5853,7 +5853,18 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gu_numerical_prepared) &&
        !early_host_pcm && early_actor_inputs_valid;
     GpuDyWideScheduleBounds wide_bounds{};
-    if(prewitness_ready &&
+    auto& bounds_cache=gpu_dy_wide_bounds_cache_;
+    const std::array<std::uint64_t,3> bounds_revisions{
+        gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
+        island_topology_revision_};
+    const bool cacheable_bounds=prewitness_ready && gpu_dy_early_graph_valid_ &&
+        !island_topology_dirty_ && found_.empty() && lost_.empty() &&
+        !early_wake_groups;
+    const bool reuse_bounds=cacheable_bounds && bounds_cache.valid &&
+        bounds_cache.revisions==bounds_revisions;
+    if(reuse_bounds)
+        wide_bounds=bounds_cache.bounds;
+    else if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
        gpu_dy_island_edges_.size()>=gpu_dy_wide_task_threshold) {
         const auto nodes=gpu_dy_early_actor_ids_.size();
@@ -5956,6 +5967,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             }
         }
     }
+    if(!reuse_bounds) {
+        bounds_cache.valid=cacheable_bounds && prewitness_ready;
+        if(bounds_cache.valid) {
+            bounds_cache.revisions=bounds_revisions;
+            bounds_cache.bounds=wide_bounds;
+        }
+    }
+    FYZZ_PROFILE_COUNTER("sc.wide_bounds_reused",reuse_bounds?1u:0u);
     gpu_dy_free_ids_.clear();
     if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()!=live_dynamic_count_) {
@@ -12974,6 +12993,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_broadphase_snapshot_current_=false;
     scene.gpu_dy_materials_valid_=false;
     scene.gpu_dy_early_graph_valid_=false;
+    scene.gpu_dy_wide_bounds_cache_.valid=false;
     scene.gpu_dy_actor_metadata_view_={};
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
     scene.authored_activation_pending_=authored_activation_pending;

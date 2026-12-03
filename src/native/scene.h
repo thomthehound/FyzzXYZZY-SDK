@@ -2374,6 +2374,11 @@ private:
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     bool gpu_dy_early_graph_valid_=false;
+    struct GpuDyWideBoundsCache {
+        std::array<std::uint64_t,3> revisions{};
+        GpuDyWideScheduleBounds bounds{};
+        bool valid=false;
+    } gpu_dy_wide_bounds_cache_;
     struct GpuDyCandidateWidth {
         IslandGraph::IslandId owner=IslandGraph::invalid;
         std::uint32_t nodes=0u,responses=0u,cover=0u;
