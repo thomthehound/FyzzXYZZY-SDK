@@ -4706,8 +4706,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     };
     const bool project_wakes=defer_device_points && source_gpu_pcm &&
         gpu_dy_device_admission_enabled_ && !enhanced_determinism_;
-    const bool may_have_dormant=project_wakes &&
-        live_dynamic_count_>accurate_islands_.active_nodes.size();
+    // The SAP overlap stages each awake dynamic at most once, before
+    // PCM stages any immovable endpoints.
+    const bool all_dynamic_staged=defer_device_points &&
+        gpu_dy_staged_actor_count_==live_dynamic_count_;
+    const bool may_have_dormant=project_wakes && !all_dynamic_staged;
     if(project_wakes &&
        (may_have_dormant || authored_activation_pending_ ||
         std::any_of(found_.begin(),found_.end(),sap_wake_seed))) {
@@ -4980,14 +4983,18 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         bool needs_touch_validation=false;
         bool reuse_graph=gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
-            gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit() &&
-            std::all_of(gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
+            gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
+        if(reuse_graph && !all_dynamic_staged)
+            reuse_graph=std::all_of(
+                gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
                 [&](BodyId id) {
                     const auto& actor=actors_[id];
                     needs_touch_validation|=unprojected_sleep(id);
                     return actor.alive && actor.motion==Motion::Dynamic &&
                         actor.dynamics.position_iterations!=0u;
                 });
+        FYZZ_PROFILE_COUNTER("sc.early_graph_awake_reuse",
+            (reuse_graph && all_dynamic_staged)?1u:0u);
         // Projected groups may need additional integration-only nodes.
         if(reuse_graph)for(const auto owner:projected_wake_groups) {
             const auto& group=speculative.islands[owner];
@@ -5255,6 +5262,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 const auto id=gpu_dy_early_actor_ids_[i];
                 const auto& actor=actors_[id];
                 const auto& dynamics=actor.dynamics;
+                if(!actor.alive || actor.motion!=Motion::Dynamic ||
+                   !dynamics.position_iterations)
+                    throw std::logic_error("Sc retained node has invalid actor ownership");
                 const bool awake=(!actor.sleeping && !actor.ready_for_sleep) ||
                     speculative_wake(id);
                 const auto word=(awake?active:0u)|require_contact|
@@ -6103,9 +6113,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             input.angular_velocity[2]=actor.angular_velocity.z;
             gpu_dy_integrated_poses_[nodes+i]={};
         }
-        for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i)
-            pack_gpu_dy_integration_input(gpu_dy_free_ids_[i],step_seconds,
-                gpu_dy_integration_inputs_[body_count+i]);
+        if(!gpu_dy_free_ids_.empty()) {
+            if(integration_count>=invalid_solver_row)
+                throw std::overflow_error("Sc free-flight source ordinal overflow");
+            if(gpu_dy_source_ordinals_.size()<actors_.size())
+                gpu_dy_source_ordinals_.resize(actors_.size());
+            for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i) {
+                const auto id=gpu_dy_free_ids_[i];
+                const auto ordinal=body_count+i;
+                gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ordinal);
+                pack_gpu_dy_integration_input(id,step_seconds,
+                    gpu_dy_integration_inputs_[ordinal]);
+            }
+        }
         gpu_broadphase_->enqueue_gpu_dy_distance(
             gpu_dy_bodies_,{},{},{},gpu_dy_body_ordinals_,gpu_dy_tasks_,
             gpu_dy_contact_forces_,gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
@@ -11335,24 +11355,18 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
            gpu_dy_gu_inputs_.size()!=gpu_dy_contact_order_.size())
             throw std::logic_error("Submitted Dy sources changed at Sc publication");
         gpu_dy_free_ordinals_.resize(gpu_dy_free_ids_.size());
-        const auto first=gpu_dy_integration_inputs_.begin()+
-            gpu_dy_bodies_.size();
-        const auto end=gpu_dy_integration_inputs_.end();
         for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i) {
             const auto id=gpu_dy_free_ids_[i];
-            const auto node=gpu_dy_find_source_body_index(id);
-            if(node<gpu_dy_early_actor_ids_.size()) {
-                gpu_dy_free_ordinals_[i]=node;
-                continue;
-            }
-            const auto found=std::lower_bound(first,end,id,
-                [](const auto& input,BodyId target) {
-                    return input.source_actor<target;
-                });
-            if(found==end || found->source_actor!=id)
+            if(id>=gpu_dy_source_ordinals_.size())
+                throw std::logic_error("Submitted free-flight source has no ordinal");
+            const auto ordinal=gpu_dy_source_ordinals_[id];
+            if(ordinal>=gpu_dy_integration_inputs_.size() ||
+               (ordinal>=gpu_dy_early_actor_ids_.size() &&
+                ordinal<gpu_dy_bodies_.size()) ||
+               gpu_dy_integration_inputs_[ordinal].source_actor!=id ||
+               !(gpu_dy_integration_inputs_[ordinal].active&1u))
                 throw std::logic_error("Submitted free-flight source is missing");
-            gpu_dy_free_ordinals_[i]=static_cast<std::size_t>(
-                found-gpu_dy_integration_inputs_.begin());
+            gpu_dy_free_ordinals_[i]=ordinal;
         }
     }
     // Sc's Gu-indexed force buffer and retired-manager bookkeeping are
@@ -12535,10 +12549,6 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
         }
         scene.manifold_undo_generations_.resize(scene.manifolds_.size(),0);
     }
-    if(capture_solver_state) {
-        partition_ends.assign(scene.partition_ends_.begin(),
-                              scene.partition_ends_.end());
-    }
     // Active-index publication is observable even on quiet frames, so
     // retain its exact permutation. Membership and handles are lazily
     // snapshotted by save_graph_ownership() only when changed.
@@ -12685,6 +12695,8 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     scene.speculative_islands_.activated_constraint_edges.clear();
     scene.accurate_islands_.activated_constraint_edges.clear();
     if(capture_solver_state) {
+        scene.partition_ends_.swap(partition_ends);
+        scene.partition_ends_.clear();
         // The previous active batch view is observable through the
         // source island instrumentation, so rejected solves restore it.
         // Keep both buffers for allocation reuse rather than copying it.

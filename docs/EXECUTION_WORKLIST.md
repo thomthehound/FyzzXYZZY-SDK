@@ -360,6 +360,11 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Reconcile active island membership during the owning node sweep.
   Stage the accurate active actor prefix once during SAP overlap.
 
+- [x] Use complete awake-actor staging to authorize retained graph
+  admission without a separate candidate-node scan. Index submitted
+  free-flight rows through the existing actor ordinal table. Rotate
+  prior partition ends into the step checkpoint without copying.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

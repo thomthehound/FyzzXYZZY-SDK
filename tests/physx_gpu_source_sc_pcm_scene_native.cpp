@@ -5264,13 +5264,15 @@ void verify_connected_pre_witness_island_admission(
         return std::array<BodyId,2>{bridge,responding};
     };
     const auto bridge_cpu=add_bridge(cpu),bridge_gpu=add_bridge(gpu);
-    BodyId free_cpu{},free_gpu{};
+    std::array<BodyId,2> free_cpu{},free_gpu{};
     for(std::uint32_t frame=0u;frame<3u;++frame) {
-        if(frame==1u) {
-            free_cpu=cpu.add_dynamic_box({0.25f,0.25f,0.25f},{20.f,5.f,0.f},1.f);
-            free_gpu=gpu.add_dynamic_box({0.25f,0.25f,0.25f},{20.f,5.f,0.f},1.f);
-            cpu.set_velocity(free_cpu,{1.f,0.f,0.f});
-            gpu.set_velocity(free_gpu,{1.f,0.f,0.f});
+        if(frame) {
+            const auto i=frame-1u;
+            const Vec3 position{20.f+5.f*float(i),5.f,0.f};
+            free_cpu[i]=cpu.add_dynamic_box({0.25f,0.25f,0.25f},position,1.f);
+            free_gpu[i]=gpu.add_dynamic_box({0.25f,0.25f,0.25f},position,1.f);
+            cpu.set_velocity(free_cpu[i],{1.f,0.f,0.f});
+            gpu.set_velocity(free_gpu[i],{1.f,0.f,0.f});
         }
         if(frame)
             native::GpuPcmFrictionAnchorFixture::poison_integration_scratch(gpu);
@@ -5294,7 +5296,7 @@ void verify_connected_pre_witness_island_admission(
            stats.device_admitted_tasks!=1u ||
            stats.device_admitted_bodies!=4u ||
            stats.device_admitted_descriptors!=4u ||
-           producer->dy_gpu_integrated_body_count()!=(frame==0u?4u:5u) ||
+           producer->dy_gpu_integrated_body_count()!=4u+frame ||
            root!=gpu.accurate_island_id(gpu_ids[1]) ||
            root!=gpu.accurate_island_id(bridge_gpu[0]) ||
            root!=gpu.accurate_island_id(bridge_gpu[1]))
@@ -5311,9 +5313,9 @@ void verify_connected_pre_witness_island_admission(
                     std::to_string(gpu.accurate_island_id(gpu_ids[1]))+","+
                     std::to_string(gpu.accurate_island_id(bridge_gpu[0]))+","+
                     std::to_string(gpu.accurate_island_id(bridge_gpu[1])));
-        if(frame!=0u)
+        for(std::size_t i=0u;i<frame;++i)
             test::compound_compare_state(
-                gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.003f,
+                gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),0.003f,
                 "Independent free-flight source diverged during early solve");
         for(std::size_t i=0u;i<bridge_gpu.size();++i)
             test::compound_compare_state(
