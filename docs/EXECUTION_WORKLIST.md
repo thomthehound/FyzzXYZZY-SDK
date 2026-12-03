@@ -377,6 +377,10 @@ These are implementation milestones, not hardware-performance acceptance.
   Preserve the published allocation on rejected steps. Record only
   displaced speculative island positions for sleep ordering.
 
+- [x] Consume GPU force modifiers and capture motion undo in the same
+  traversal. Retain only solver-row identity for already-submitted Dy
+  bodies; omit redundant host mass-frame and velocity preparation.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

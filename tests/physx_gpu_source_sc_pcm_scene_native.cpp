@@ -707,6 +707,10 @@ struct GpuPcmFrictionAnchorFixture {
                     "Early Sc dynamic solver rows lost stable candidate order");
             previous_row=actor.solver_row_index;
             seen_row=true;
+            if(scene.gpu_dy_prewitness_solve_ &&
+               scene.solver_rows_[previous_row].data.inverse_mass!=0.f)
+                throw std::runtime_error(
+                    "Submitted Dy retained host numerical body preparation");
         }
         constexpr auto veto=physx_gpu::source_sc_device_island_kinematic_awake_bit;
         std::size_t joint_row=0u;

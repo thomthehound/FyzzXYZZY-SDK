@@ -8632,6 +8632,7 @@ void Scene::prepare_solver_bodies() {
         if(body.solver_row_generation==solver_preparation_generation_)return;
         auto& row=admit_solver_row(id);
         row.prepared_generation=solver_preparation_generation_;
+        if(gpu_dy_prewitness_solve_)return;
         row.data.position=mass_position(body);
         row.data.orientation=mass_orientation(body);
         row.data.linear_velocity=body.velocity;
@@ -8729,24 +8730,19 @@ bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
         return false;
     solver_active_ids_.push_back(id);
     const Actor& actor=actors_[id];
-    row.data.position=mass_position(actor);
-    row.data.orientation=mass_orientation(actor);
-    row.data.linear_velocity=actor.velocity;
-    row.data.angular_velocity=actor.angular_velocity;
-    // DyRigidBodyToSolverBody::copyToSolverBodyData masks
-    // angular baseline motion but retains sqrtInvInertia columns.
-    lock_angular_axes(row.data.angular_velocity,
-                      actor.dynamics.lock_flags);
-    row.data.inverse_mass=actor.inverse_mass;
-    // The provisional translation-only mass admission does not
-    // authorize a rotation-locked rigid contact. PhysX requires
-    // the source body's real angular response for its per-point
-    // contact Jacobians; an unavailable inverse inertia tensor
-    // cannot silently become a zero-inertia solver body.
     if(!actor.angular_inertia_available)
         throw std::logic_error(
             "Native rigid contact requires representable angular inertia");
     row.device_world_inertia=device_inertia;
+    // Submitted device work needs only Sc's row identity for publication.
+    if(gpu_dy_prewitness_solve_)return true;
+    row.data.position=mass_position(actor);
+    row.data.orientation=mass_orientation(actor);
+    row.data.linear_velocity=actor.velocity;
+    row.data.angular_velocity=actor.angular_velocity;
+    lock_angular_axes(row.data.angular_velocity,
+                      actor.dynamics.lock_flags);
+    row.data.inverse_mass=actor.inverse_mass;
     if(device_inertia)return true;
 
     // CmUtils.h::transformInertiaTensor(sqrt(invInertia), pose.q).
@@ -11396,17 +11392,27 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // independent of the submitted numerical solve. Prepare them while
     // the ordered GPU Dy task graph executes, before its result join.
     begin_contact_writeback();
-    const auto consume_preintegration=[this](BodyId id) {
+    const bool gravity_overflow=!std::isfinite(-9.81f*seconds);
+    const auto consume_preintegration=[this,gravity_overflow](BodyId id) {
         auto& actor=actors_[id];
+        const auto& d=actor.dynamics;
+        if(d.gravity_enabled && gravity_overflow)
+            throw std::overflow_error(
+                "Native GPU unconstrained gravity timestep overflow");
+        if(d.gyroscopic_forces_enabled && !actor.angular_inertia_available)
+            throw std::logic_error(
+                "Native gyroscopic motion requires representable inertia");
+        step_checkpoint_.save_motion(*this,id);
         actor.pending_angular_velocity_delta={};
         actor.pending_linear_velocity_delta={};
-        if(!actor.dynamics.retain_accelerations) {
+        if(!d.retain_accelerations) {
             actor.pending_linear_acceleration={};
             actor.pending_angular_acceleration={};
         }
     };
     for(const BodyId id:solver_active_ids_)consume_preintegration(id);
     for(const BodyId id:gpu_dy_free_ids_)consume_preintegration(id);
+    dirty_|=!solver_active_ids_.empty() || !gpu_dy_free_ids_.empty();
     gpu_broadphase_->finish_gpu_dy_distance();
     if(gpu_dy_prewitness_solve_) {
         const auto integrated=std::count_if(gpu_dy_integrated_poses_.begin(),
@@ -13169,27 +13175,14 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
     // Dy::DynamicsContext takes the accurate *active* island ranges,
     // not every actor or every dormant island in the full graph.
     prepare_active_accurate_island_batches();
+    // GPU motion is journaled when its force modifiers are consumed.
+    if(gpu_dy_active())return;
     for(std::size_t island:active_accurate_island_batches_)
     for(std::size_t index=accurate_island_offsets_[island];
         index<accurate_island_offsets_[island+1];++index) {
         auto& actor=actors_[accurate_island_nodes_[index]];
         if(actor.sleeping)continue;
         const auto& d=actor.dynamics;
-        if(gpu_dy_active()) {
-            // Dy's float gravity term cannot be admitted if its
-            // timestep product already overflows the source arithmetic.
-            if(d.gravity_enabled && !std::isfinite(gravity*seconds))
-                throw std::overflow_error(
-                    "Native GPU unconstrained gravity timestep overflow");
-            if(d.gyroscopic_forces_enabled && !actor.angular_inertia_available)
-                throw std::logic_error(
-                    "Native gyroscopic motion requires representable inertia");
-            // Velocity mods remain authoritative until the device solve
-            // succeeds. The frame journal restores them on rejection.
-            step_checkpoint_.save_motion(*this,accurate_island_nodes_[index]);
-            dirty_=true;
-            continue;
-        }
         // ScBodySim::updateForces runs at ScPipeline::beforeSolver:
         // per-step velocity + per-second acceleration*dt are applied
         // before Dy::bodyCoreComputeUnconstrainedVelocity damping.
@@ -13332,7 +13325,6 @@ void Scene::integrate_solver_task(
                         "Source GPU Dy integrateCore result missing");
             }
             if(gpu_dy_pose_ready_) {
-                step_checkpoint_.save_motion(*this,id);
                 if(pose_index<gpu_dy_bodies_.size()) {
                     const auto& result=gpu_dy_bodies_[pose_index];
                     actor.velocity={result.linear_delta[0],
