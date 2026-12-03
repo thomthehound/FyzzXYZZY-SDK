@@ -4801,6 +4801,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                (!plane && !pcm_box_box_enabled_))continue;
             const EdgeIndex edge=active_edge_handles_[i];
             if(dormant_pcm(pair,edge))continue;
+            const float contact_distance=a.contact_offset+b.contact_offset;
+            if(!std::isfinite(contact_distance))
+                throw std::overflow_error("Native Gu contact distance overflow");
             const auto& manager=island_edges_[edge];
             const bool previously_touching=manager.connected;
             const bool reset_cache=!manager.pcm_cache.initialized ||
@@ -4816,7 +4819,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     a.geometry==Geometry::Plane?pair.b:pair.a,
                     edge,reset_cache,
                     sphere?1u:16u,true,floor.position.y,
-                    a.contact_offset+b.contact_offset,previously_touching,true});
+                    contact_distance,previously_touching,true});
             }else {
                 const bool swapped=manager.gu_order_reversed;
                 gpu_pcm_pairs_.push_back({
@@ -5336,6 +5339,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_results_pending?1u:0u);
     const bool direct_pcm_publication=defer_device_points && gpu_results_pending &&
         gpu_pcm_pairs_.size()==previous_pairs_.size();
+    FYZZ_PROFILE_COUNTER("pcm.direct_witness_publication",direct_pcm_publication?1u:0u);
     std::size_t gpu_pcm_index=0u;
     std::size_t gu_numerical_prepared=0u;
     const bool stage_gu_actors=defer_device_points && early_device_materials;
@@ -6108,25 +6112,29 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     "Deferred GPU PCM touch disagrees with Sc history");
             if(found)next_found_contacts_.push_back(manifold.pair);
             else if(lost)next_lost_contacts_.push_back(manifold.pair);
-
         };
         if(direct_pcm_publication) {
             // The complete PCM stream publishes only touching managers.
             // No provisional CPU manifold or Gu geometry is needed.
-            std::size_t prior_index=0u;
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
                 const auto& request=gpu_pcm_pairs_[index];
                 const auto pair=previous_pairs_[request.candidate_ordinal];
-                while(prior_index<manifolds_.size() && manifolds_[prior_index].pair<pair)
-                    ++prior_index;
-                const auto* prior=request.previously_touching
-                    ?&manifolds_[prior_index]:nullptr;
+                const ContactManifold* prior=nullptr;
+                if(request.previously_touching && gpu_pcm_results_[index].count()) {
+                    if(request.edge>=manifold_by_edge_.size())
+                        throw std::logic_error("PCM witness lost its prior manifold");
+                    const auto& lookup=manifold_by_edge_[request.edge];
+                    if(lookup.generation!=manifold_lookup_generation_ ||
+                       lookup.index>=manifolds_.size() ||
+                       !(manifolds_[lookup.index].pair==pair))
+                        throw std::logic_error("PCM witness lost its prior manifold");
+                    prior=&manifolds_[lookup.index];
+                }
                 auto manifold=source_manifold(pair,request.edge,request.candidate_ordinal,prior);
                 manifold.pcm_result_index=static_cast<std::uint32_t>(index);
                 manifold.count=request.candidate_capacity==1u?1u:4u;
                 publish_witness(manifold,index);
                 if(manifold.count)next_manifolds_.push_back(manifold);
-                if(prior)++prior_index;
             }
         }else {
             std::size_t manager_end=0u;
