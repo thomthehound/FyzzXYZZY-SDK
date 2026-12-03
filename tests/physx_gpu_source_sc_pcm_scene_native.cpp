@@ -62,6 +62,10 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_pair_upload_spans() : 0u;
     }
+    static std::size_t pcm_retained_pair_routing(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->last_retained_pair_routing() : 0u;
+    }
     static bool software_adapter(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.context_.device_info().software_adapter;
     }
@@ -4570,8 +4574,10 @@ void verify_sparse_contact_stream(
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==
-                12u*sizeof(physx_gpu::SourcePcmBoxPairNative),
-        "Initial PCM reset-bit retirement did not republish all managers");
+                12u*sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_retained_pair_routing(*producer)==12u,
+        "Initial PCM reset-bit retirement lost retained pair routing");
     check_ordinals();
     // Reset only a middle Sc manager in a twelve-pair device input.
     // Its original pair ordinal and EdgeIndex stay fixed; the GPU
@@ -4582,8 +4588,10 @@ void verify_sparse_contact_stream(
     gpu.advance_collision();
     require(cpu.contacts().size()==12u && gpu.contacts().size()==12u &&
             producer->pcm_pair_upload_bytes()==
-                sizeof(physx_gpu::SourcePcmBoxPairNative),
-        "One Sc PCM cache reset retransmitted the whole pair array");
+                sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_retained_pair_routing(*producer)==11u,
+        "One Sc PCM cache reset rebuilt unrelated pair routing");
     check_ordinals();
     // The reset bit is cleared in the following forced Sc publication,
     // which must also update just that pair before the next quiet input.
@@ -4594,8 +4602,10 @@ void verify_sparse_contact_stream(
         "One Sc PCM reset-bit retirement retransmitted unrelated pairs");
     cpu.advance_collision(true);
     gpu.advance_collision(true);
-    require(producer->pcm_pair_upload_bytes()==0u,
-        "Stable PCM manager descriptors triggered a redundant upload");
+    require(producer->pcm_pair_upload_bytes()==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_retained_pair_routing(*producer)==12u,
+        "Stable PCM manager descriptors triggered redundant translation or upload");
     require(gpu.edge_rollback_journal_size()==0u,
         "Stable GPU PCM cache ownership journaled unchanged Sc edges");
     check_transitions(0u,0u);

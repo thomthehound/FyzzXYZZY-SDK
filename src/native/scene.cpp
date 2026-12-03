@@ -4852,6 +4852,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 request.friction_history_mask=0u;
                 request.friction_eligible_mask=0u;
                 request.early_host_normal=false;
+                request.routing_retained=true;
                 ++retained_descriptors;
             }else {
                 const bool sphere=a.geometry==Geometry::Sphere ||
@@ -5339,11 +5340,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
        !gpu_dy_early_islands_ && !early_device_graph_awaits_gu &&
        inverse_step>0.0f) {
         begin_gpu_dy_actor_staging();
-        for(const auto id:accurate_islands_.active_nodes)
-            append_gpu_dy_actor_source(id);
-        // Newly intersecting bodies may not yet belong to the accurate
-        // graph's active prefix. Their source PCM pairs still identify
-        // stable actor-local data before physical touch is known.
+        // The SAP overlap has already staged the accurate active prefix.
+        // Only newly intersecting PCM endpoints can extend that set.
         for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
             if(i>=gpu_dy_candidate_sources_.size() ||
                !gpu_dy_candidate_sources_[i].material.prepared)

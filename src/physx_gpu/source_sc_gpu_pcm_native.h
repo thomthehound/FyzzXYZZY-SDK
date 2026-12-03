@@ -244,6 +244,8 @@ public:
         const auto bytes=source_allocation_bytes(
             pair_count,sizeof(SourcePcmGpuContactStreamNative));
         update_transient(pairs_,pair_working_set_,0u);
+        pair_host_.clear();
+        last_retained_pair_routing_=0u;
         update_transient(dense_contacts_,dense_working_set_,bytes);
         const auto requested_edge_bytes=source_allocation_bytes(
             edge_capacity,240u);
@@ -313,6 +315,7 @@ public:
         // whether this pair buffer has usable resident input records.
         const auto previous_count=published_pair_count_;
         published_pair_count_=0u;
+        last_retained_pair_routing_=0u;
         last_pair_upload_bytes_=0u;
         last_pair_upload_spans_=0u;
         last_contact_download_bytes_=0u;
@@ -371,10 +374,13 @@ public:
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
         std::uint32_t largest_edge=0u;
         bool needs_continuation=false;
-        bool has_device_witnesses=false;
+        bool has_device_witnesses=false,has_host_witnesses=false;
+        bool has_early_normals=false;
         std::uint32_t first_face_pair=pair_count,face_pair_end=0u;
         bool full_upload=reset_manifolds_ ||
             previous_count!=pair_count || pair_host_.size()!=pair_count;
+        const auto projection=sc_.source_handle_projection_count();
+        const bool retain_routing=!full_upload && pair_handle_projection_==projection;
         std::uint32_t first_dirty=pair_count,last_dirty=0u;
         std::array<std::pair<std::uint32_t,std::uint32_t>,8> dirty_runs{};
         std::size_t dirty_run_count=0u;
@@ -384,6 +390,8 @@ public:
             const auto& request=requests[i];
             needs_continuation|=!request.candidate_complete;
             has_device_witnesses|=!request.host_generated;
+            has_host_witnesses|=request.host_generated;
+            has_early_normals|=!request.host_generated && request.early_host_normal;
             if(request.host_generated && !request.candidate_complete)
                 throw std::logic_error(
                     "CPU source Gu cannot own GPU continuation pair");
@@ -407,14 +415,6 @@ public:
             if(request.edge==std::numeric_limits<std::uint32_t>::max())
                 throw std::out_of_range("Source Sc edge watermark overflow");
             largest_edge=std::max(largest_edge,request.edge);
-            // A plane ElementSim has no finite AABB storage; only its
-            // participating box needs a device geometry and transform.
-            const auto first=request.plane_pair?0u:
-                sc_.source_element_handle(request.first);
-            const auto second=sc_.source_element_handle(request.second);
-            if((!request.plane_pair && first>=shape_capacity) ||
-               second>=shape_capacity)
-                throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
             if(request.candidate_capacity!=1u &&
                request.candidate_capacity!=4u &&
                request.candidate_capacity!=16u)
@@ -424,21 +424,47 @@ public:
             const auto reset=resetting?source_pcm_reset_cache_bit:0u;
             const auto prior=resetting && request.previously_touching
                 ? source_pcm_prior_touch_bit:0u;
-            const SourcePcmBoxPairNative next=request.plane_pair
-                ? SourcePcmBoxPairNative{
-                    std::bit_cast<std::uint32_t>(request.plane_height),
-                    second,request.edge,
-                    std::bit_cast<std::uint32_t>(request.contact_distance),
-                    source_pcm_plane_bit | reset | prior |
-                        (request.host_generated?source_pcm_host_gu_bit:0u)}
-                : SourcePcmBoxPairNative{
-                    first,second,request.edge,expand_faces?1u:0u,
-                    request.candidate_capacity | reset | prior |
-                        (request.host_generated?source_pcm_host_gu_bit:0u)};
-            // Track bounded dirty runs during the existing source walk.
-            // More than eight runs use one containing transfer interval.
-            if(!full_upload &&
-               std::memcmp(&pair_host_[i],&next,sizeof(next))!=0) {
+            const auto host=request.host_generated?source_pcm_host_gu_bit:0u;
+            auto& packed=pair_host_[i];
+            bool dirty=false;
+            // Sc owns the stable ordered pair; SAP owns the current
+            // ElementSim projection. Both must authorize retained routing.
+            if(retain_routing && request.routing_retained &&
+               !request.plane_pair && !request.reset_cache &&
+               packed.edge_handle==request.edge &&
+               !(packed.candidate_capacity&source_pcm_plane_bit) &&
+               (packed.candidate_capacity&source_pcm_candidate_capacity_mask)==
+                   request.candidate_capacity &&
+               packed.geometry_policy==(expand_faces?1u:0u) &&
+               packed.first_element<shape_capacity &&
+               packed.second_element<shape_capacity) {
+                const auto flags=request.candidate_capacity | reset | prior | host;
+                dirty=packed.candidate_capacity!=flags;
+                if(dirty)packed.candidate_capacity=flags;
+                ++last_retained_pair_routing_;
+            }else {
+                // Infinite planes have no finite AABB element.
+                const auto first=request.plane_pair?0u:
+                    sc_.source_element_handle(request.first);
+                const auto second=sc_.source_element_handle(request.second);
+                if((!request.plane_pair && first>=shape_capacity) ||
+                   second>=shape_capacity)
+                    throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
+                const SourcePcmBoxPairNative next=request.plane_pair
+                    ? SourcePcmBoxPairNative{
+                        std::bit_cast<std::uint32_t>(request.plane_height),
+                        second,request.edge,
+                        std::bit_cast<std::uint32_t>(request.contact_distance),
+                        source_pcm_plane_bit | reset | prior | host}
+                    : SourcePcmBoxPairNative{
+                        first,second,request.edge,expand_faces?1u:0u,
+                        request.candidate_capacity | reset | prior | host};
+                dirty=full_upload ||
+                    std::memcmp(&packed,&next,sizeof(next))!=0;
+                if(dirty)packed=next;
+            }
+            // Bound dirty runs without another descriptor traversal.
+            if(!full_upload && dirty) {
                 if(dirty_run_count &&
                    dirty_runs[dirty_run_count-1u].second==i)
                     dirty_runs[dirty_run_count-1u].second=i+1u;
@@ -448,8 +474,9 @@ public:
                 first_dirty=std::min(first_dirty,i);
                 last_dirty=i+1u;
             }
-            pair_host_[i]=next;
         }
+        pair_handle_projection_=projection;
+        FYZZ_PROFILE_COUNTER("pcm.retained_native_pair_routing",last_retained_pair_routing_);
         const auto edge_capacity=std::max(
             largest_edge+1u,minimum_edge_capacity);
         // Replaced pair storage has no valid resident descriptor prefix.
@@ -614,7 +641,15 @@ public:
             const auto mapped=addresses_.resolve(
                 dense_contacts_.getDevicePtr(),
                 dense_bytes+(defer_points?std::size_t(pair_count)*sizeof(PcmHeader):0u));
-            for(std::size_t i=0u;i<pair_count;) {
+            if(!has_host_witnesses && (!defer_points || !has_early_normals)) {
+                if(defer_points)
+                    gpu_downloads_.push_back({
+                        mapped.buffer,mapped.offset+dense_bytes,
+                        header_records_.data(),std::size_t(pair_count)*sizeof(PcmHeader)});
+                else
+                    gpu_downloads_.push_back({
+                        mapped.buffer,mapped.offset,output.data(),dense_bytes});
+            }else for(std::size_t i=0u;i<pair_count;) {
                 if(requests[i].host_generated) {
                     ++i;
                     continue;
@@ -648,8 +683,7 @@ public:
         journal_pair_count_=pair_count;
         journal_edge_capacity_=edge_capacity;
         journal_host_only_=!has_device_witnesses;
-        pending_host_inputs_=std::any_of(requests.begin(),requests.end(),
-            [](const auto& request){return request.host_generated;});
+        pending_host_inputs_=has_host_witnesses;
         pending_edge_span_bytes_=std::size_t(edge_capacity)*240u;
         // The DMA follows the last PCM shader immediately, while Sc
         // independently admits speculative topology and CPU Gu.
@@ -1146,6 +1180,9 @@ public:
     std::size_t last_pair_upload_spans() const noexcept {
         return last_pair_upload_spans_;
     }
+    std::size_t last_retained_pair_routing() const noexcept {
+        return last_retained_pair_routing_;
+    }
     std::size_t last_contact_download_bytes() const noexcept {
         return last_contact_download_bytes_;
     }
@@ -1370,6 +1407,7 @@ private:
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;
+    std::uint64_t pair_handle_projection_=0u;
     struct PcmHeader {
         std::uint32_t edge=0u,packed_counts=0u;
     };
@@ -1400,6 +1438,7 @@ private:
     std::uint32_t published_pair_count_=0u;
     std::size_t last_pair_upload_bytes_=0u;
     std::size_t last_pair_upload_spans_=0u;
+    std::size_t last_retained_pair_routing_=0u;
     std::size_t last_contact_download_bytes_=0u;
     std::size_t last_header_join_bytes_=0u;
     std::size_t last_deferred_point_download_bytes_=0u;

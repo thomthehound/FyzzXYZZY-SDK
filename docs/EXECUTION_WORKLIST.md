@@ -353,6 +353,13 @@ These are implementation milestones, not hardware-performance acceptance.
   mutable joint impulses across solver iterations. Capture optional DXIL
   disassembly with physical-device qualification evidence.
 
+- [x] Retain finite PCM request routing and native ElementSim descriptors
+  under stable Sc identity and SAP handle projection. Refresh reset flags
+  independently; build contiguous GPU-only witness reads directly.
+
+- [x] Reconcile active island membership during the owning node sweep.
+  Stage the accurate active actor prefix once during SAP overlap.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
