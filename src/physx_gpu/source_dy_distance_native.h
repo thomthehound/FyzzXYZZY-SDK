@@ -444,7 +444,7 @@ public:
            input_working_set_.should_contract(0u,input_upload_capacity_)) {
             stream_.retire_root(input_upload_buffer_);
             input_upload_buffer_=0u;
-            input_upload_capacity_=input_upload_initialized_=0u;
+            input_upload_capacity_=0u;
             input_working_set_.reset();
         }
         update_partition_dispatch_storage(0u);
@@ -2071,7 +2071,6 @@ public:
             }
             input_upload_buffer_=replacement;
             input_upload_capacity_=capacity;
-            input_upload_initialized_=0u;
             input_working_set_.reset();
         }
         struct InputMap {
@@ -2082,10 +2081,8 @@ public:
             void close() { context.unmap_buffer(buffer); data=nullptr; }
         } input_map{context_,input_upload_buffer_,static_cast<std::uint8_t*>(
             context_.map_buffer(input_upload_buffer_,compute::HostMapAccess::Write))};
-        if(uploaded_bytes>input_upload_initialized_)
-            std::memset(input_map.data+input_upload_initialized_,0,
-                        uploaded_bytes-input_upload_initialized_);
-        input_upload_initialized_=uploaded_bytes;
+        // Packet writers initialize live inputs; alignment gaps and
+        // zero-extent views have no numerical reader.
         const auto write_input=[&](std::size_t offset,const void* data,
                                    std::size_t size) {
             if(!size)return;
@@ -2165,13 +2162,9 @@ public:
         if(local_normal_cursor!=local_normal_managers_.size() ||
            (!local_normal_managers_.empty() && physical_normal_row!=materialized_normal_rows))
             throw std::logic_error("Packed Dy normal ownership disagrees with allocation");
-        if(prep_bytes) {
+        if(prep_bytes)
             write_input(offsets[11],contact_frame.data(),
                         source_dy_contact_frame_bytes);
-            write_input(offsets[11]+source_dy_contact_frame_bytes,
-                        packed_.data(),
-                        packed_.size()*sizeof(SourceDyPackedContactPrepNative));
-        }
         if(!cpu_gu.empty())
             write_input(offsets[11]+prep_bytes,
                         cpu_gu.data(),cpu_gu.size_bytes());
@@ -2464,31 +2457,31 @@ public:
         // Packed immovable body sources are stable actor IDs until the
         // binding's byte offset is known. Resolve them in the final
         // upload packet; no inline pose or velocity payload is needed.
+        const auto resolve_contact_body=[&](std::uint32_t& source) {
+            if((source&3u)!=3u)return;
+            const auto actor=source>>2u;
+            if(actor>=actor_state_.size() ||
+               !(actor_state_[actor]&actor_metadata_valid) ||
+               actor_local_host_[actor].inverse_mass!=0.0f)
+                throw std::logic_error(
+                    "Source Dy immovable actor has no resident input");
+            const std::uint64_t address=
+                std::uint64_t(actor_local_bias)+
+                std::uint64_t(actor)*sizeof(SourceDyActorLocalNative);
+            if(address>std::numeric_limits<std::uint32_t>::max()-144u)
+                throw std::overflow_error(
+                    "Dy immovable actor-local reference exceeds 32-bit view");
+            source=static_cast<std::uint32_t>(address)|3u;
+        };
         for(std::size_t i=0u;i<packed_.size();++i) {
-            const auto resolve=[&](std::uint32_t source,
-                                   std::size_t field) {
-                if((source&3u)!=3u)return;
-                const auto actor=source>>2u;
-                if(actor>=actor_state_.size() ||
-                   !(actor_state_[actor]&actor_metadata_valid) ||
-                   actor_local_host_[actor].inverse_mass!=0.0f)
-                    throw std::logic_error(
-                        "Source Dy immovable actor has no resident input");
-                const std::uint64_t address=
-                    std::uint64_t(actor_local_bias)+
-                    std::uint64_t(actor)*sizeof(SourceDyActorLocalNative);
-                if(address>std::numeric_limits<std::uint32_t>::max()-144u)
-                    throw std::overflow_error(
-                        "Dy immovable actor-local reference exceeds 32-bit view");
-                const auto tagged=static_cast<std::uint32_t>(address)|3u;
-                write_input(offsets[11]+
-                    source_dy_contact_frame_bytes+
-                    i*sizeof(SourceDyPackedContactPrepNative)+field,
-                    &tagged,sizeof(tagged));
-            };
-            resolve(packed_[i].body0_source,0u);
-            resolve(packed_[i].body1_source,4u);
+            if(!assigned_[i])continue;
+            resolve_contact_body(packed_[i].body0_source);
+            resolve_contact_body(packed_[i].body1_source);
         }
+        if(prep_bytes)
+            write_input(offsets[11]+source_dy_contact_frame_bytes,
+                        packed_.data(),
+                        packed_.size()*sizeof(SourceDyPackedContactPrepNative));
         // Hull integration has a reserved slot in every Dy pipeline layout.
         dispatch.buffers.push_back(source_native_view(
             addresses_,convex_vertex_count?convex_vertices:address,
@@ -4728,7 +4721,7 @@ private:
     std::size_t alignment_=0u;
     std::uint64_t max_view_=0u;
     compute::BufferId input_upload_buffer_=0u;
-    std::size_t input_upload_capacity_=0u,input_upload_initialized_=0u;
+    std::size_t input_upload_capacity_=0u;
     FrameWorkingSet input_working_set_,arena_working_set_;
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet contact_prep_working_set_,integration_working_set_,

@@ -526,26 +526,6 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     }
     return all(isfinite(position)) && all(isfinite(orientation));
 }
-void sourceDyContactVelocity(uint source,SourceDyLaneBodies owned,
-                              out float3 linearVelocity,out float3 angular) {
-    if((source&3u)==3u) {
-        const uint local=source&~3u;
-        linearVelocity=asfloat(scActorLocals.Load3(local+64u));
-        angular=asfloat(scActorLocals.Load3(local+76u));
-    }else if((source&3u)==1u) {
-        const uint input=p.integrationBias+44u+(source>>2u)*40u;
-        sourceDyPreparedVelocity(input,owned,linearVelocity,angular);
-    }else {
-        const uint base=prepBodyOffset(source,0u);
-        linearVelocity=asfloat(arena.Load3(base+12u));
-        angular=asfloat(arena.Load3(base+24u));
-    }
-}
-float prepBodyFloat(uint source,uint offset) {
-    if((source&3u)==3u)return 0.0f;
-    if((source&3u)==1u && offset==72u)return sourceDyBodyMass(source>>2u);
-    return asfloat(arena.Load(prepBodyOffset(source,offset)));
-}
 struct SourceDyContactBody {
     float3 position,velocity,angular;
     float4 orientation;
@@ -555,21 +535,37 @@ struct SourceDyContactBody {
 };
 bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
                              out SourceDyContactBody body) {
-    if(!prepBodyPose(source,body.position,body.orientation))return false;
-    sourceDyContactVelocity(source,owned,body.velocity,body.angular);
-    body.mass=prepBodyFloat(source,72u);
     body.immovable=(source&3u)==3u;
     if((source&3u)==1u) {
-        const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(source>>2u,owned);
+        const uint ordinal=source>>2u;
+        const uint input=p.integrationBias+44u+ordinal*40u;
+        const uint flags=arena.Load(input+8u);
+        const uint local=arena.Load(input+24u);
+        if(!sourceDyMassPose(input,flags,local,body.position,body.orientation))
+            return false;
+        sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);
+        body.mass=sourceDyLocalBodies()
+            ?(local==invalidBody?0.0f:asfloat(scActorLocals.Load(local+28u)))
+            :asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
+        const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
         body.inertia0=inertia.c0;
         body.inertia1=inertia.c1;
         body.inertia2=inertia.c2;
     }else if(body.immovable) {
+        if(!prepBodyPose(source,body.position,body.orientation))return false;
+        const uint local=source&~3u;
+        body.velocity=asfloat(scActorLocals.Load3(local+64u));
+        body.angular=asfloat(scActorLocals.Load3(local+76u));
+        body.mass=0.0f;
         body.inertia0=0.0f;
         body.inertia1=0.0f;
         body.inertia2=0.0f;
     }else {
+        if(!prepBodyPose(source,body.position,body.orientation))return false;
         const uint base=prepBodyOffset(source,0u);
+        body.velocity=asfloat(arena.Load3(base+12u));
+        body.angular=asfloat(arena.Load3(base+24u));
+        body.mass=asfloat(arena.Load(base+72u));
         body.inertia0=asfloat(arena.Load3(base+36u));
         body.inertia1=asfloat(arena.Load3(base+48u));
         body.inertia2=asfloat(arena.Load3(base+60u));
