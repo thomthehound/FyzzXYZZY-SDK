@@ -385,6 +385,10 @@ These are implementation milestones, not hardware-performance acceptance.
   actor generation and canonical device ordinal, without allocating
   host solver rows or enumerating a second candidate body inventory.
 
+- [x] Deduplicate free-flight actors at source admission and preserve
+  their device ordinals through task preparation. Use the completed
+  Dy readback's integrated-body count without rescanning pose results.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

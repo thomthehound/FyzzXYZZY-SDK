@@ -632,7 +632,7 @@ public:
         std::span<const GpuDyJointSource> /*joint_sources*/={}) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
-    virtual void finish_gpu_dy_distance() {
+    virtual std::size_t finish_gpu_dy_distance() {
         throw std::logic_error("Source GPU Dy result is not available");
     }
     virtual std::span<const std::uint32_t> gpu_dy_admitted_response_tokens() const {

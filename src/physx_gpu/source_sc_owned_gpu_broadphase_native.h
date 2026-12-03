@@ -472,12 +472,13 @@ public:
         FYZZ_PROFILE_COUNTER("dy.sleep_readback_bytes",schedule.sleep_readback_bytes);
 #endif
     }
-    void finish_gpu_dy_distance() override {
+    std::size_t finish_gpu_dy_distance() override {
         FYZZ_PROFILE_SCOPE("dy.device_result_join");
         if(!dy_distance_ || !dy_distance_->has_queued_solve())
             throw std::logic_error("Source GPU Dy has no queued numerical epoch");
         dy_distance_->finish();
         if(pcm_)pcm_->finish_deferred_points(true);
+        return dy_distance_->last_integrated_body_count();
     }
     std::span<const std::uint32_t>
     gpu_dy_admitted_response_tokens() const override {

@@ -5282,8 +5282,11 @@ void verify_connected_pre_witness_island_admission(
             const Vec3 position{20.f+5.f*float(i),5.f,0.f};
             free_cpu[i]=cpu.add_dynamic_box({0.25f,0.25f,0.25f},position,1.f);
             free_gpu[i]=gpu.add_dynamic_box({0.25f,0.25f,0.25f},position,1.f);
-            cpu.set_velocity(free_cpu[i],{1.f,0.f,0.f});
-            gpu.set_velocity(free_gpu[i],{1.f,0.f,0.f});
+            // Repeated authored activation must not duplicate free-body sources.
+            for(unsigned edit=0u;edit<3u;++edit) {
+                cpu.set_velocity(free_cpu[i],{1.f,0.f,0.f});
+                gpu.set_velocity(free_gpu[i],{1.f,0.f,0.f});
+            }
         }
         if(frame)
             native::GpuPcmFrictionAnchorFixture::poison_integration_scratch(gpu);
