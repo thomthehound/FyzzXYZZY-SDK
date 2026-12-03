@@ -695,22 +695,23 @@ struct GpuPcmFrictionAnchorFixture {
                 :(staged!=bytes-retained || direct!=0u)))
             throw std::runtime_error(
                 "Pre-witness Sc numerical graph used an unexpected source transfer");
+        if(scene.gpu_dy_prewitness_solve_ && !scene.solver_rows_.empty())
+            throw std::runtime_error("Submitted Dy allocated host solver rows");
         std::size_t previous_row=0u;
         bool seen_row=false;
-        for(const BodyId id:scene.gpu_dy_early_actor_ids_) {
+        for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
+            const auto id=scene.gpu_dy_early_actor_ids_[i];
             const auto& actor=scene.actors_[id];
             if(actor.solver_row_generation!=
                scene.solver_preparation_generation_)continue;
-            if(actor.solver_row_index>=scene.solver_rows_.size() ||
-               (seen_row && actor.solver_row_index<=previous_row))
+            if(scene.gpu_dy_prewitness_solve_
+                ?actor.solver_row_index!=i
+                :actor.solver_row_index>=scene.solver_rows_.size() ||
+                    (seen_row && actor.solver_row_index<=previous_row))
                 throw std::runtime_error(
-                    "Early Sc dynamic solver rows lost stable candidate order");
+                    "Early Sc solver identity lost its source ordinal");
             previous_row=actor.solver_row_index;
             seen_row=true;
-            if(scene.gpu_dy_prewitness_solve_ &&
-               scene.solver_rows_[previous_row].data.inverse_mass!=0.f)
-                throw std::runtime_error(
-                    "Submitted Dy retained host numerical body preparation");
         }
         constexpr auto veto=physx_gpu::source_sc_device_island_kinematic_awake_bit;
         std::size_t joint_row=0u;

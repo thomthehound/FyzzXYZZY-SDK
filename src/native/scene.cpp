@@ -8597,11 +8597,9 @@ void Scene::prepare_solver_bodies() {
     indexed_managers_.clear();
     indexed_joints_.clear();
     world_solver_row_ = {};
-    // The early Sc graph already has a stable, ascending BodyId stream.
-    // Assign its active contact/joint participants solver rows in that
-    // order so the device can consume the original node ordinals directly.
-    // Non-touching or dormant candidates acquire no numerical row.
-    if(gpu_dy_active() && gpu_dy_early_islands_) {
+    // A submitted solve uses its existing source ordinals. Only
+    // unsubmitted work needs a dense host row inventory.
+    if(!gpu_dy_prewitness_solve_ && gpu_dy_active() && gpu_dy_early_islands_) {
         for(const BodyId id:gpu_dy_early_actor_ids_) {
             if(id>=actors_.size() ||
                id>=accurate_islands_.node_island.size())
@@ -8627,12 +8625,12 @@ void Scene::prepare_solver_bodies() {
     // active. Stamp each participant once using existing indexed
     // island lists; never scan every historical actor.
     const auto prepare_kinematic=[&](BodyId id) {
+        if(gpu_dy_prewitness_solve_)return;
         const Actor& body=actors_[id];
         if(body.motion!=Motion::Kinematic || !body.alive)return;
         if(body.solver_row_generation==solver_preparation_generation_)return;
         auto& row=admit_solver_row(id);
         row.prepared_generation=solver_preparation_generation_;
-        if(gpu_dy_prewitness_solve_)return;
         row.data.position=mass_position(body);
         row.data.orientation=mass_orientation(body);
         row.data.linear_velocity=body.velocity;
@@ -8640,8 +8638,22 @@ void Scene::prepare_solver_bodies() {
         // A kinematic participates in Jacobian velocity without any
         // inverse mass, angular response or Dy writeback ownership.
     };
-    for(BodyId id:active_kinematic_targets_)
-        prepare_kinematic(id);
+    if(!gpu_dy_prewitness_solve_)
+        for(BodyId id:active_kinematic_targets_)
+            prepare_kinematic(id);
+    const auto admit_dynamic=[&](BodyId id,bool responds) {
+        auto& actor=actors_[id];
+        if(actor.motion!=Motion::Dynamic || actor.sleeping)return;
+        if(gpu_dy_prewitness_solve_) {
+            if(!responds || actor.solver_row_generation==solver_preparation_generation_)
+                return;
+            actor.solver_row_index=gpu_dy_source_body_index(id);
+            actor.solver_row_generation=solver_preparation_generation_;
+            return;
+        }
+        auto& row=admit_solver_row(id);
+        if(responds)row.prepared_generation=solver_preparation_generation_;
+    };
     // DyDynamicsContext::iterateIslandsIslandEdges gives pre-integration
     // the accurate ACTIVE islands' ordered contact-manager EdgeIndices.
     // Consume the same intrusive stream as setupDescTask: retained Gu
@@ -8682,13 +8694,8 @@ void Scene::prepare_solver_bodies() {
             const bool responds=std::min(
                 first.dynamics.max_contact_impulse,
                 second.dynamics.max_contact_impulse)!=0.0f;
-            for(BodyId id:{pair.a,pair.b})
-                if(actors_[id].motion==Motion::Dynamic &&
-                   !actors_[id].sleeping) {
-                    auto& row=admit_solver_row(id);
-                    if(responds)
-                        row.prepared_generation=solver_preparation_generation_;
-                }
+            admit_dynamic(pair.a,responds);
+            admit_dynamic(pair.b,responds);
         }
         if(visited!=island.contact_count)
             throw std::logic_error(
@@ -8707,10 +8714,7 @@ void Scene::prepare_solver_bodies() {
             indexed_joints_.push_back(edge);
             for(BodyId id:{joint.pair.a,joint.pair.b}) {
                 prepare_kinematic(id);
-                if(actors_[id].motion==Motion::Dynamic &&
-                   !actors_[id].sleeping)
-                    admit_solver_row(id).prepared_generation=
-                        solver_preparation_generation_;
+                admit_dynamic(id,true);
             }
         }
         if(visited!=island.constraint_count)
@@ -8719,23 +8723,19 @@ void Scene::prepare_solver_bodies() {
 }
 
 bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
-    if(actors_[id].solver_row_generation!=
-       solver_preparation_generation_)
-        return false;
-    auto& row=prepared_solver_row(id);
-    // A newly admitted row is already zero-initialized, including
-    // DyConstraintPartition's progress words for zero-capped
-    // managers. Do not clear the same large row a second time.
-    if(row.prepared_generation!=solver_preparation_generation_)
-        return false;
-    solver_active_ids_.push_back(id);
     const Actor& actor=actors_[id];
+    if(actor.solver_row_generation!=solver_preparation_generation_)
+        return false;
+    if(!gpu_dy_prewitness_solve_ &&
+       prepared_solver_row(id).prepared_generation!=solver_preparation_generation_)
+        return false;
     if(!actor.angular_inertia_available)
         throw std::logic_error(
             "Native rigid contact requires representable angular inertia");
-    row.device_world_inertia=device_inertia;
-    // Submitted device work needs only Sc's row identity for publication.
+    solver_active_ids_.push_back(id);
     if(gpu_dy_prewitness_solve_)return true;
+    auto& row=prepared_solver_row(id);
+    row.device_world_inertia=device_inertia;
     row.data.position=mass_position(actor);
     row.data.orientation=mass_orientation(actor);
     row.data.linear_velocity=actor.velocity;
@@ -8967,6 +8967,8 @@ void Scene::partition_constraints() {
         gpu_dy_source_body_order_=true;
         return;
     }
+    if(gpu_dy_prewitness_solve_)
+        throw std::logic_error("Submitted Dy solve lost its source body order");
     constexpr std::uint32_t invalid_device_node=0xffffffffu;
     constexpr std::uint32_t nonresponding_device_node=1u<<17u;
     if(prepare_device_graph) {
@@ -13300,8 +13302,9 @@ void Scene::integrate_solver_task(
             // this frame's actual contact participants own motion snapshots.
             const bool solved_contact =
                 actor.solver_row_generation==solver_preparation_generation_ &&
-                prepared_solver_row(id).prepared_generation==
-                    solver_preparation_generation_;
+                (gpu_dy_prewitness_solve_ ||
+                 prepared_solver_row(id).prepared_generation==
+                     solver_preparation_generation_);
             std::size_t pose_index=invalid_instance;
             if(gpu_dy_pose_ready_) {
                 if(solved_contact) {
@@ -13784,7 +13787,8 @@ void Scene::step(float seconds) {
     FYZZ_PROFILE_COUNTER("live_dynamic",live_dynamic_count_);
     FYZZ_PROFILE_COUNTER("accurate_islands",accurate_island_count_);
     FYZZ_PROFILE_COUNTER("solver_tasks",solver_tasks_.size());
-    FYZZ_PROFILE_COUNTER("solver_bodies",solver_rows_.size());
+    FYZZ_PROFILE_COUNTER("solver_bodies",solver_active_ids_.size());
+    FYZZ_PROFILE_COUNTER("dy.host_solver_rows",solver_rows_.size());
     FYZZ_PROFILE_COUNTER("gu_managers",indexed_managers_.size());
     FYZZ_PROFILE_COUNTER("contact_rows",prepared_contact_rows_);
     FYZZ_PROFILE_COUNTER("friction_rows",prepared_friction_rows_);

@@ -381,6 +381,10 @@ These are implementation milestones, not hardware-performance acceptance.
   traversal. Retain only solver-row identity for already-submitted Dy
   bodies; omit redundant host mass-frame and velocity preparation.
 
+- [x] Admit already-submitted Dy response participants through their
+  actor generation and canonical device ordinal, without allocating
+  host solver rows or enumerating a second candidate body inventory.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
