@@ -1195,6 +1195,13 @@ void Scene::set_contact_report_threshold(BodyId id, float force) {
     if (!rigid_node(actor.motion))
         throw std::logic_error(
             "Source contact report threshold requires PxRigidDynamic");
+    constexpr float disabled=std::numeric_limits<float>::max();
+    const bool was_enabled=actor.contact_report_threshold!=disabled;
+    const bool enabled=force!=disabled;
+    if(was_enabled!=enabled) {
+        if(enabled)++threshold_reporter_count_;
+        else --threshold_reporter_count_;
+    }
     actor.contact_report_threshold=force;
 }
 void Scene::remove(BodyId id) {
@@ -1250,6 +1257,8 @@ void Scene::remove(BodyId id) {
         else ++cursor;
     }
     if(gpu_broadphase_)gpu_broadphase_->release_rigid_actor(id);
+    if(actor.contact_report_threshold!=std::numeric_limits<float>::max())
+        --threshold_reporter_count_;
     actor.alive = false;
     broadphase_endpoint_membership_dirty_=true;
     refresh_kinematic_node(id,false);
@@ -11485,105 +11494,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     if(!solver_contact_points_.empty() ||
        gpu_dy_contact_forces_.size()!=prepared_contact_rows_)
         throw std::logic_error("GPU Dy returned mismatched contact force slots");
-    // Solved friction rows stay on device; Sc receives only the anchor
-    // world impulses needed by its existing source patch writeback.
-    // Sc retains the authoritative body-local strong-friction history.
-    // GPU PCM selected changed anchors using the same Gu point ordinals;
-    // reconstruct their local coordinates only after Dy's source task
-    // completed and its compact patch report has been fetched.
-    const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
-        return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});
-    };
-    const auto publish_friction=[&](const ContactManifold& m) {
-        if(!m.friction_patch_count || !gpu_dy_admits_contact(m))return;
-        const auto patch_begin=gpu_dy_manifolds_[m.candidate_ordinal].patch_offset;
-        const bool resident_pcm=m.pcm_result_index!=0xffffffffu;
-        for(std::size_t i=m.friction_patch_offset;
-            i<m.friction_patch_offset+m.friction_patch_count;++i) {
-            auto& patch=friction_patches_[i];
-            const auto& returned=gpu_dy_patches_[
-                patch_begin+i-m.friction_patch_offset];
-            patch.broken=returned.broken!=0u;
-            if(!resident_pcm)continue;
-            const bool reversed=island_edges_[m.edge_handle].gu_order_reversed;
-            const Actor& a=actors_[shapes_[reversed?m.pair.b:m.pair.a].body];
-            const Actor& b=actors_[shapes_[reversed?m.pair.a:m.pair.b].body];
-            const auto prep_index=gpu_dy_contact_prep_indices_[
-                m.candidate_ordinal];
-            if(prep_index>=gpu_dy_candidate_sources_.size())
-                throw std::logic_error(
-                    "GPU Dy returned an unowned friction source");
-            const auto& source=gpu_dy_candidate_sources_[prep_index];
-            if(source.retained_count!=0u) {
-                const auto choice=(returned.reserved>>19u)&63u;
-                if(choice!=0u) {
-                    const auto previous=next_friction_by_edge_[m.edge_handle];
-                    if(choice>32u || choice>previous.count ||
-                       previous.offset>next_friction_patches_.size() ||
-                       previous.count>next_friction_patches_.size()-previous.offset ||
-                       (gpu_pcm_pairs_[m.pcm_result_index].friction_eligible_mask&
-                        (1u<<(choice-1u)))==0u)
-                        throw std::logic_error(
-                            "GPU retained PCM friction selected an invalid source");
-                    const auto& old=next_friction_patches_[
-                        previous.offset+choice-1u];
-                    patch.normal=rotate(mass_orientation(a),old.body0_normal);
-                    patch.body0_normal=old.body0_normal;
-                    patch.body1_normal=old.body1_normal;
-                    patch.body0_anchors=old.body0_anchors;
-                    patch.body1_anchors=old.body1_anchors;
-                    patch.anchor_count=old.anchor_count;
-                }
-            }
-            if(returned.contact_count!=m.count)
-                throw std::logic_error(
-                    "Source PCM device patch count disagrees with published Gu");
-            patch.contact_count=
-                static_cast<std::uint16_t>(returned.contact_count);
-            const auto count=returned.anchor_count;
-            if(!patch.disable_friction && count>2u)
-                throw std::logic_error(
-                    "Source GPU PCM returned more than two friction anchors");
-            const std::uint32_t report=returned.reserved;
-            const bool update_normal=patch.anchor_count==0u ||
-                (report&0x200u)!=0u;
-            const bool update_anchors=!patch.disable_friction &&
-                ((count>0u && (report&0x38u)!=0u) ||
-                 (count>1u && (report&0x1c0u)!=0u));
-            Quat q0{},q1{};
-            if(update_normal || update_anchors) {
-                q0=mass_orientation(a);
-                q1=mass_orientation(b);
-            }
-            if(update_normal) {
-                const Vec3 normal=m.points.front().normal;
-                patch.normal=normal;
-                patch.body0_normal=rotate_inverse(q0,normal);
-                patch.body1_normal=rotate_inverse(q1,normal);
-            }
-            if(patch.disable_friction)continue;
-            Vec3 p0{},p1{};
-            if(update_anchors) {
-                p0=mass_position(a);
-                p1=mass_position(b);
-            }
-            for(std::uint32_t k=0u;k<count;++k) {
-                const std::uint32_t source=(report>>(3u+3u*k))&7u;
-                if(!source)continue;
-                const auto j=source-1u;
-                if(j>=m.count)throw std::logic_error(
-                    "Source GPU friction selected an invalid Gu witness");
-                patch.contact_ids[k]=static_cast<std::uint16_t>(j);
-                patch.body0_anchors[k]=local_point(q0,p0,m.points[j].position);
-                patch.body1_anchors[k]=local_point(q1,p1,m.points[j].position);
-            }
-            if(count==0u) {
-                patch.body0_anchors[0]={};
-                patch.body1_anchors[0]={};
-            }
-            patch.anchor_count=static_cast<std::uint8_t>(count);
-        }
-    };
     if(gpu_pcm_points_deferred_) {
         FYZZ_PROFILE_SCOPE("sc.pcm_result_publish");
         gpu_broadphase_->finish_deferred_gpu_pcm_points();
@@ -11593,13 +11503,101 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             if(manifold.prepared_friction_epoch!=friction_cache_epoch_)
                 continue;
             patch_count+=manifold.friction_patch_count;
-            publish_friction(manifold);
         }
         if(patch_count!=friction_patches_.size())
             throw std::logic_error("Sc friction publication lost a prepared patch");
         gpu_pcm_points_deferred_=false;
-    }else for(const auto manager_index:indexed_managers_)
-        publish_friction(manifolds_[manager_index]);
+    }
+}
+
+void Scene::publish_gpu_friction_patch(const ContactManifold& m,
+        std::size_t patch_index) {
+    const auto patch_begin=gpu_dy_manifolds_[m.candidate_ordinal].patch_offset;
+    auto& patch=friction_patches_[patch_index];
+    const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
+        return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});
+    };
+    const auto& returned=gpu_dy_patches_[
+        patch_begin+patch_index-m.friction_patch_offset];
+    patch.broken=returned.broken!=0u;
+    if(m.pcm_result_index==0xffffffffu)return;
+    const bool reversed=island_edges_[m.edge_handle].gu_order_reversed;
+    const Actor& a=actors_[shapes_[reversed?m.pair.b:m.pair.a].body];
+    const Actor& b=actors_[shapes_[reversed?m.pair.a:m.pair.b].body];
+    const auto prep_index=gpu_dy_contact_prep_indices_[
+        m.candidate_ordinal];
+    if(prep_index>=gpu_dy_candidate_sources_.size())
+        throw std::logic_error(
+            "GPU Dy returned an unowned friction source");
+    const auto& source=gpu_dy_candidate_sources_[prep_index];
+    if(source.retained_count!=0u) {
+        const auto choice=(returned.reserved>>19u)&63u;
+        if(choice!=0u) {
+            const auto previous=next_friction_by_edge_[m.edge_handle];
+            if(choice>32u || choice>previous.count ||
+               previous.offset>next_friction_patches_.size() ||
+               previous.count>next_friction_patches_.size()-previous.offset ||
+               (gpu_pcm_pairs_[m.pcm_result_index].friction_eligible_mask&
+                (1u<<(choice-1u)))==0u)
+                throw std::logic_error(
+                    "GPU retained PCM friction selected an invalid source");
+            const auto& old=next_friction_patches_[
+                previous.offset+choice-1u];
+            patch.normal=rotate(mass_orientation(a),old.body0_normal);
+            patch.body0_normal=old.body0_normal;
+            patch.body1_normal=old.body1_normal;
+            patch.body0_anchors=old.body0_anchors;
+            patch.body1_anchors=old.body1_anchors;
+            patch.anchor_count=old.anchor_count;
+        }
+    }
+    if(returned.contact_count!=m.count)
+        throw std::logic_error(
+            "Source PCM device patch count disagrees with published Gu");
+    patch.contact_count=
+        static_cast<std::uint16_t>(returned.contact_count);
+    const auto count=returned.anchor_count;
+    if(!patch.disable_friction && count>2u)
+        throw std::logic_error(
+            "Source GPU PCM returned more than two friction anchors");
+    const std::uint32_t report=returned.reserved;
+    const bool update_normal=patch.anchor_count==0u ||
+        (report&0x200u)!=0u;
+    const bool update_anchors=!patch.disable_friction &&
+        ((count>0u && (report&0x38u)!=0u) ||
+         (count>1u && (report&0x1c0u)!=0u));
+    Quat q0{},q1{};
+    if(update_normal || update_anchors) {
+        q0=mass_orientation(a);
+        q1=mass_orientation(b);
+    }
+    if(update_normal) {
+        const Vec3 normal=m.points.front().normal;
+        patch.normal=normal;
+        patch.body0_normal=rotate_inverse(q0,normal);
+        patch.body1_normal=rotate_inverse(q1,normal);
+    }
+    if(patch.disable_friction)return;
+    Vec3 p0{},p1{};
+    if(update_anchors) {
+        p0=mass_position(a);
+        p1=mass_position(b);
+    }
+    for(std::uint32_t k=0u;k<count;++k) {
+        const std::uint32_t source=(report>>(3u+3u*k))&7u;
+        if(!source)continue;
+        const auto j=source-1u;
+        if(j>=m.count)throw std::logic_error(
+            "Source GPU friction selected an invalid Gu witness");
+        patch.contact_ids[k]=static_cast<std::uint16_t>(j);
+        patch.body0_anchors[k]=local_point(q0,p0,m.points[j].position);
+        patch.body1_anchors[k]=local_point(q1,p1,m.points[j].position);
+    }
+    if(count==0u) {
+        patch.body0_anchors[0]={};
+        patch.body1_anchors[0]={};
+    }
+    patch.anchor_count=static_cast<std::uint8_t>(count);
 }
 
 void Scene::solve_constraint_task(std::size_t task_index) {
@@ -12117,6 +12115,7 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
         for (std::size_t p=manifold.friction_patch_offset;
              p<manifold.friction_patch_offset+
                  manifold.friction_patch_count; ++p) {
+            if(gpu_dy_pose_ready_)publish_gpu_friction_patch(manifold,p);
             const auto& source=friction_patches_[p];
             if (!(source.pair==manifold.pair) || source.anchor_count>2 ||
                 source.row_offset>friction_rows ||
@@ -12195,7 +12194,7 @@ void Scene::update_threshold_stream(float seconds) {
     // Old exceeded-force records are reconciled below independently,
     // so a once-active pair still emits LOST when it stops being solved.
     // Keep each authoritative Gu contact_offset for impulse indexing.
-    for(std::size_t index:indexed_managers_) {
+    if(threshold_reporter_count_)for(std::size_t index:indexed_managers_) {
         const auto& manifold=manifolds_[index];
         const Pair bodies=body_pair(manifold.pair);
         const Pair pair=ordered_pair(bodies.a,bodies.b);

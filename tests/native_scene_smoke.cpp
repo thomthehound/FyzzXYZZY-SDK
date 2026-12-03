@@ -14629,6 +14629,7 @@ void verify_smoke_dynamics_recovery_and_thresholds() {
                "Source threshold persistence lost across collision-only query");
         thresholds.set_contact_report_threshold(monitored,
             std::numeric_limits<float>::max());
+        thresholds.remove(unmonitored);
         thresholds.step(dt);
         changes=thresholds.force_threshold_changes();
         expect(changes.size()==1 &&

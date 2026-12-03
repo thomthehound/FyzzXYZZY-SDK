@@ -389,6 +389,9 @@ These are implementation milestones, not hardware-performance acceptance.
   their device ordinals through task preparation. Use the completed
   Dy readback's integrated-body count without rescanning pose results.
 
+- [x] Reconstruct GPU friction patches during task-owned force writeback.
+  Skip threshold candidate traversal when no live actor requests reports.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

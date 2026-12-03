@@ -1658,6 +1658,8 @@ private:
                                   std::vector<BodyId>& ready_nodes);
     void begin_contact_writeback();
     bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
+    void publish_gpu_friction_patch(const ContactManifold& manifold,
+                                    std::size_t patch_index);
     void write_back_contacts(std::size_t first,std::size_t last);
     void update_threshold_stream(float seconds);
     void publish_contact_events();
@@ -2214,6 +2216,7 @@ private:
     // Only an in-progress failure-atomic publication may journal activity.
     // Quiet collision queries mutate no rollback state and remain noexcept.
     bool activity_checkpoint_active_=false;
+    std::size_t threshold_reporter_count_=0;
     std::vector<ThresholdPair> threshold_current_;
     std::vector<ThresholdPair> threshold_previous_;
     std::uint64_t threshold_cache_epoch_=0;
