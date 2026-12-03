@@ -467,6 +467,9 @@ public:
         FYZZ_PROFILE_COUNTER("dy.numerical_arena_padding_bytes",
                              schedule.numerical_arena_padding_bytes);
         FYZZ_PROFILE_COUNTER("dy.mapped_result_bytes",schedule.mapped_result_bytes);
+        FYZZ_PROFILE_COUNTER("dy.body_result_bytes",schedule.body_result_bytes);
+        FYZZ_PROFILE_COUNTER("dy.omitted_inactive_result_bytes",
+                             schedule.omitted_inactive_result_bytes);
         FYZZ_PROFILE_COUNTER("dy.resident_poses_reused",schedule.reused_actor_local_poses);
         FYZZ_PROFILE_COUNTER("dy.resident_velocities_reused",schedule.resident_velocity_reuses);
         FYZZ_PROFILE_COUNTER("dy.sleep_readback_bytes",schedule.sleep_readback_bytes);

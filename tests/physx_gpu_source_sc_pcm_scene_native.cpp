@@ -325,6 +325,18 @@ struct GpuPcmFrictionAnchorFixture {
             scene.gpu_dy_friction_impulses_.size()*sizeof(GpuDyFrictionAnchorImpulse)+
             scene.gpu_dy_patches_.size()*sizeof(std::uint32_t);
     }
+    static void verify_compact_body_results(const Scene& scene,
+                                            const physx_gpu::SourceDyLaunchStats& stats) {
+        const auto& inputs=scene.gpu_dy_integration_inputs_;
+        const auto active=std::count_if(inputs.begin(),inputs.end(),
+            [](const auto& input) { return (input.active&1u)!=0u; });
+        constexpr auto stride=sizeof(GpuDyIntegratedPose)+
+            sizeof(physx_gpu::SourceDyPreparedVelocityNative)+sizeof(GpuDySleepState);
+        if(!scene.gpu_dy_source_body_order_ ||
+           stats.body_result_bytes!=std::size_t(active)*stride ||
+           stats.omitted_inactive_result_bytes!=(inputs.size()-std::size_t(active))*stride)
+            throw std::runtime_error("Resident Dy result extent includes inactive source rows");
+    }
     static bool actor_has_staged_source(const Scene& scene,BodyId id) {
         return id<scene.gpu_dy_actor_stage_epochs_.size() &&
             scene.gpu_dy_actor_stage_epochs_[id]==scene.gpu_dy_actor_stage_epoch_;
@@ -5453,6 +5465,7 @@ void verify_single_body_pre_witness_contact(
         empty_cpu.step(1.f/120.f);
         empty_gpu.step(1.f/120.f);
         const auto admission=empty_producer->dy_launch_stats();
+        native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(empty_gpu,admission);
         if(!native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(empty_gpu) ||
            empty_gpu.contacts().size()!=1u ||
            empty_cpu.contacts().size()!=1u ||
@@ -5677,6 +5690,8 @@ void verify_sleeping_new_touch_device_admission(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.003f,
         "Non-touching dormant PCM candidate changed motion");
 
+    native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(
+        gpu,producer->dy_launch_stats());
     const auto dormant_graph_revision=
         native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
     const Vec3 contact_pose{0.f,2.1f,0.f};

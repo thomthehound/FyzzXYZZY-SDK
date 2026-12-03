@@ -55,7 +55,9 @@ struct SourceDyPackedIntegrationNative {
     std::uint32_t lock_flags=0u;
     float seconds=0.0f;
     std::uint32_t active=0u,source_element=0xffffffffu;
-    std::uint32_t source_shape_count=0u,pose_index=0xffffffffu;
+    std::uint32_t source_shape_count=0u;
+    // Resident indexed bodies use this word for their compact result row.
+    std::uint32_t pose_index=0xffffffffu;
     std::uint32_t actor_local_offset=0xffffffffu;
     // Prepared velocities and active force modifications are compact
     // scalar streams; exact component masks live in active flags.
@@ -73,8 +75,9 @@ static_assert(sizeof(SourceDyPackedIntegrationNative)==40u &&
 inline constexpr std::uint32_t source_dy_device_inertia_flag=0x4000u;
 inline constexpr std::uint32_t source_dy_conditional_integration_flag=0x8000u;
 inline constexpr std::uint32_t source_dy_wake_integration_flag=0x10000000u;
+inline constexpr std::uint32_t source_dy_compact_result_flag=0x20000000u;
 static_assert(((source_dy_device_inertia_flag|source_dy_conditional_integration_flag|
-                source_dy_wake_integration_flag)&
+                source_dy_wake_integration_flag|source_dy_compact_result_flag)&
     ((63u<<8u)|(4095u<<16u)|1u|8u|16u|32u|64u|128u))==0u);
 struct SourceDyPreparedVelocityNative {
     float linear[3]{},angular[3]{};
@@ -143,6 +146,7 @@ struct SourceDyLaunchStats {
     std::size_t device_partition_tile_bytes=0u;
     std::size_t resident_wide_task_list_bytes=0u;
     std::size_t mapped_result_bytes=0u;
+    std::size_t body_result_bytes=0u,omitted_inactive_result_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
@@ -782,7 +786,8 @@ public:
             throw std::logic_error("Source Sc GPU integration shape buffers are missing");
         if(source_indexed_integration &&
            (!device_admission || device_admission->deferred_body_remap ||
-            !compact_contact_admission || !device_unconstrained_preparation))
+            !compact_contact_admission || !device_unconstrained_preparation ||
+            !device_world_motion))
             throw std::logic_error("Source-indexed integration requires resident Sc admission");
         const auto active_integration_count=source_indexed_integration
             ?active_bodies:ordinal_capacity+free_bodies;
@@ -1326,6 +1331,7 @@ public:
         force_mod_components_.clear();
         packed_integration_.reserve(integration.size());
         reserve_actor_local_slots(needed_actor_slots);
+        std::size_t compact_result_rows=0u;
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto& input=integration[ordinal];
             SourceDyPackedIntegrationNative record{};
@@ -1503,8 +1509,13 @@ public:
                     input.angular_velocity,input.angular_velocity+3u);
                 ++last_schedule_.prepared_velocity_updated_bodies;
             }
-            if((input.active&1u) && device_world_motion) {
-                // The BodyId pool is the pose source for every native rigid body.
+            if(source_indexed_integration) {
+                record.active|=source_dy_compact_result_flag;
+                if(input.active&1u)
+                    record.pose_index=narrow(compact_result_rows++);
+                else if(ordinal>=bodies.size())
+                    throw std::logic_error("Free Dy source is not active");
+            }else if((input.active&1u) && device_world_motion) {
                 record.pose_index=invalid;
             }else if((input.active&1u) && (input.active&2u)) {
                 if(!record.source_shape_count ||
@@ -1521,6 +1532,8 @@ public:
             }
             packed_integration_.push_back(record);
         }
+        if(source_indexed_integration && compact_result_rows!=active_bodies)
+            throw std::logic_error("Dy compact result rows disagree with active inputs");
         constexpr std::size_t integration_header_bytes=44u;
         if(integration.size()>
            (std::numeric_limits<std::uint32_t>::max()-integration_header_bytes)/
@@ -1877,7 +1890,8 @@ public:
         std::array<std::size_t,6> result_offsets{};
         std::size_t output_bytes=0u;
         for(std::size_t i=0;i<output_inputs.size();++i) {
-            const auto n=i==1u && device_admission
+            const auto n=source_indexed_integration && (i==0u || i==5u)
+                ?compact_result_rows:i==1u && device_admission
                 ?0u:i==2u?contact_forces.size():i==3u && compact_friction
                     ?anchor_impulses.size():elements[output_inputs[i]];
             if(n>(std::numeric_limits<std::uint32_t>::max()-output_bytes)/
@@ -1895,7 +1909,14 @@ public:
                        output_bytes)/52u)
             throw std::overflow_error(
                 "Source GPU free-body velocity writeback exceeds 32-bit view");
-        output_bytes+=free_velocity_bytes+free_sleep_bytes;
+        const auto free_result_bytes=source_indexed_integration
+            ?0u:free_velocity_bytes+free_sleep_bytes;
+        output_bytes+=free_result_bytes;
+        const auto pose_result_bytes=free_velocity_offset-result_offsets[5];
+        last_schedule_.body_result_bytes=result_offsets[1]-result_offsets[0]+
+            pose_result_bytes+free_result_bytes;
+        last_schedule_.omitted_inactive_result_bytes=source_indexed_integration
+            ?(integration.size()-compact_result_rows)*84u:0u;
         const std::size_t device_header_offset=output_bytes;
         if(device_admission) {
             if(output_bytes>std::numeric_limits<std::uint32_t>::max()-16u)
@@ -2574,7 +2595,8 @@ public:
             if(record.force_offset!=invalid)
                 record.force_offset=narrow(
                     force_base+std::size_t(record.force_offset)*sizeof(float));
-            if(record.pose_index!=invalid)
+            if(record.pose_index!=invalid &&
+               (record.active&source_dy_compact_result_flag)==0u)
                 record.pose_index=narrow(
                     pose_base+std::size_t(record.pose_index)*
                         sizeof(SourceDyHostPoseNative));
@@ -2964,10 +2986,10 @@ public:
                     arena_region(result_offsets[0],
                         result_offsets[1]-result_offsets[0],A::Write);
                 arena_region(result_offsets[5],
-                    elements[12]*output_strides[5],A::Write);
+                    pose_result_bytes,A::Write);
                 if(free)
                     arena_region(free_velocity_offset,
-                        free_velocity_bytes+free_sleep_bytes,A::Write);
+                        free_result_bytes,A::Write);
             }
             if(publishes && !device_admission)
                 arena_region(result_offsets[1],
@@ -3867,10 +3889,14 @@ public:
                 state|=actor_pose_valid;
             }
         };
+        const auto result_index=[&](std::size_t index) -> std::size_t {
+            return pending.source_indexed_integration
+                ?packed_integration_[index].pose_index:index;
+        };
         const auto fetch_pose=[&](std::size_t index) {
             auto& pose=integrated_poses[index];
             std::memcpy(&pose,result_data+result_offsets[5]+
-                index*sizeof(pose),sizeof(pose));
+                result_index(index)*sizeof(pose),sizeof(pose));
             if(pose.valid==native::gpu_dy_integration_inactive &&
                (integration[index].active&native::gpu_dy_conditional_integration))
                 return;
@@ -3893,7 +3919,7 @@ public:
             if((integration[index].active&native::gpu_dy_conditional_integration) &&
                integrated_poses[index].valid!=1u)return;
             if(device_unconstrained_preparation) {
-                const auto* output=result_data+result_offsets[0]+index*52u;
+                const auto* output=result_data+result_offsets[0]+result_index(index)*52u;
                 std::memcpy(&bodies[index],output,24u);
                 std::memcpy(&sleep_states[index],output+24u,
                             sizeof(native::GpuDySleepState));
@@ -3906,8 +3932,9 @@ public:
             fetch_pose(index);
             if(device_unconstrained_preparation) {
                 auto& input=integration[index];
-                const auto* output=result_data+free_velocity_offset+
-                    (index-bodies.size())*52u;
+                const auto* output=pending.source_indexed_integration
+                    ?result_data+result_offsets[0]+result_index(index)*52u
+                    :result_data+free_velocity_offset+(index-bodies.size())*52u;
                 std::memcpy(input.linear_velocity,output,12u);
                 std::memcpy(input.angular_velocity,output+12u,12u);
                 std::memcpy(&sleep_states[index],output+24u,
