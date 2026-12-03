@@ -392,6 +392,10 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Reconstruct GPU friction patches during task-owned force writeback.
   Skip threshold candidate traversal when no live actor requests reports.
 
+- [x] Consume numerical result and device task spans through leased native
+  readback mappings. Preserve independent witness publication and recycle
+  staging only after the numerical consumer releases it.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -142,7 +142,7 @@ struct SourceDyLaunchStats {
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
     std::size_t resident_wide_task_list_bytes=0u;
-    std::size_t host_staging_bytes=0u;
+    std::size_t mapped_result_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
@@ -151,7 +151,6 @@ struct SourceDyLaunchStats {
     std::size_t friction_history_bytes=0u,friction_history_capacity=0u;
     std::size_t friction_history_copy_bytes=0u;
     std::size_t retained_friction_source_capacity=0u;
-    std::size_t host_result_capacity=0u;
     std::size_t device_partition_indirect_dispatches=0u;
     std::size_t resident_fused_workgroups=0u;
     bool resident_wide_schedule=false;
@@ -448,19 +447,13 @@ public:
             input_upload_capacity_=input_upload_initialized_=0u;
             input_working_set_.reset();
         }
-        if(host_result_capacity_ &&
-           result_working_set_.should_contract(0u,host_result_capacity_)) {
-            host_.reset();
-            host_result_capacity_=0u;
-            result_working_set_.reset();
-        }
         update_partition_dispatch_storage(0u);
         upload_retained_friction_sources({});
     }
 
     // Current allocations, independently of the last completed solve's metrics.
-    std::array<std::size_t,9> transient_storage_capacities() const noexcept {
-        return {arena_.getSize(),input_upload_capacity_,host_result_capacity_,
+    std::array<std::size_t,8> transient_storage_capacities() const noexcept {
+        return {arena_.getSize(),input_upload_capacity_,
                 partition_dispatch_capacity_,
                 packed_.capacity()*sizeof(SourceDyPackedContactPrepNative),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative),
@@ -2057,21 +2050,7 @@ public:
         last_schedule_.omitted_partition_scratch_bytes=
             static_cast<std::size_t>(partition_workspace_bytes);
         const std::size_t uploaded_bytes=input_end-upload_begin;
-        // Numerical input is packed directly into transfer memory; host_
-        // owns only the unpublished numerical result.
-        const bool contract_result=result_working_set_.should_contract(
-            host_result_bytes,host_result_capacity_);
-        if(host_result_bytes>host_result_capacity_ || contract_result) {
-            const auto capacity=contract_result?host_result_bytes:
-                std::max(host_result_bytes,std::min(
-                    host_result_capacity_*2u,
-                    std::size_t(std::numeric_limits<std::uint32_t>::max())));
-            host_=std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
-            host_result_capacity_=capacity;
-            result_working_set_.reset();
-        }
-        last_schedule_.host_staging_bytes=host_result_bytes;
-        last_schedule_.host_result_capacity=host_result_capacity_;
+        last_schedule_.mapped_result_bytes=host_result_bytes;
         last_schedule_.mapped_input_bytes=uploaded_bytes;
         const bool contract_input=input_working_set_.should_contract(
             uploaded_bytes,input_upload_capacity_);
@@ -3463,7 +3442,6 @@ public:
             .readback_body_ordinals=readback_body_ordinals,
             .source_descriptors=source_descriptors,
             .device_header_offset=device_header_offset,
-            .device_task_offset=device_task_offset,
             .device_error_offset=device_error_offset,
             .free_velocity_offset=free_velocity_offset,
             .friction_count=friction_count,
@@ -3478,12 +3456,12 @@ public:
         std::array<compute::DownloadSpan,4u> downloads{};
         std::size_t download_count=0u;
         downloads[download_count++]={
-            mapped.buffer,mapped.offset,host_.get(),readback_bytes};
+            mapped.buffer,mapped.offset,nullptr,readback_bytes,true};
         if(device_admission) {
             if(device_task_bytes)
                 downloads[download_count++]={
                     device_task_buffer,device_task_source,
-                    host_.get()+device_task_offset,device_task_bytes};
+                    nullptr,device_task_bytes,true};
             if(readback_body_ordinals && ordinal_capacity!=0u)
                 downloads[download_count++]={
                     device_ordinal_buffer,device_ordinal_source,
@@ -3576,12 +3554,13 @@ public:
         const auto device_unconstrained_preparation=
             pending.device_unconstrained_preparation;
         const auto device_world_motion=pending.device_world_motion;
-        stream_.finish_numerical_fetch();
+        const auto result=stream_.finish_numerical_fetch();
+        const auto* result_data=result.view(0u).data();
         bool invalid_device_admission=false;
         if(pending.device_admission) {
             std::array<std::uint32_t,4> admitted{};
             std::memcpy(admitted.data(),
-                host_.get()+pending.device_header_offset,sizeof(admitted));
+                result_data+pending.device_header_offset,sizeof(admitted));
             invalid_device_admission=
                 admitted[0]!=0u || admitted[1]>pending.task_capacity ||
                 admitted[2]>pending.ordinal_capacity ||
@@ -3592,7 +3571,7 @@ public:
                 last_schedule_.device_admitted_descriptors=admitted[3];
                 if(last_schedule_.resident_wide_schedule) {
                     std::array<std::uint32_t,2> schedule{};
-                    std::memcpy(schedule.data(),host_.get()+output_bytes-8u,8u);
+                    std::memcpy(schedule.data(),result_data+output_bytes-8u,8u);
                     const auto wide=schedule[0]&0x7fffffffu;
                     last_schedule_.resident_schedule_reused=(schedule[0]&0x80000000u)!=0u;
                     if(wide>admitted[1] || schedule[1]>admitted[1]-wide)
@@ -3603,7 +3582,7 @@ public:
                 if(pending.readback_device_task_records) {
                     if(admitted[1])
                         std::memcpy(tasks.data(),
-                            host_.get()+pending.device_task_offset,
+                            result.view(1u).data(),
                             admitted[1]*sizeof(native::GpuDyDistanceTask));
                     for(std::size_t i=admitted[1];i<tasks.size();++i)
                         tasks[i].error=0u;
@@ -3629,7 +3608,7 @@ public:
         if(pending.device_admission) {
             std::array<std::uint32_t,2> errors{};
             std::memcpy(errors.data(),
-                host_.get()+pending.device_error_offset,sizeof(errors));
+                result_data+pending.device_error_offset,sizeof(errors));
             if(errors[0]!=0u)
                 throw std::overflow_error(
                     "Source Dy GPU solver task "+std::to_string(errors[1])+
@@ -3637,7 +3616,7 @@ public:
         }else {
             for(std::size_t i=0;i<tasks.size();++i)
                 std::memcpy(&tasks[i].error,
-                    host_.get()+result_offsets[1]+i*4u,4u);
+                    result_data+result_offsets[1]+i*4u,4u);
             for(std::size_t i=0u;i<tasks.size();++i)
                 if(tasks[i].error!=0u)
                     throw std::overflow_error(
@@ -3679,7 +3658,7 @@ public:
             if(resident_extent) {
                 admitted_pcm_rows+=capacity;
                 std::uint32_t report=0u;
-                std::memcpy(&report,host_.get()+result_offsets[4]+
+                std::memcpy(&report,result_data+result_offsets[4]+
                             manager.patch_offset*4u,sizeof(report));
                 if((report&source_dy_pcm_extent_valid_bit)==0u)
                     throw std::logic_error(
@@ -3720,7 +3699,7 @@ public:
                         throw std::logic_error("Source Dy contact writeback index invalid");
                     if(count)
                         std::memcpy(contact_forces.data()+begin,
-                            host_.get()+result_offsets[2]+begin*sizeof(float),
+                            result_data+result_offsets[2]+begin*sizeof(float),
                             count*sizeof(float));
                 }else for(std::size_t k=0u;k<count;++k) {
                     const auto index=contact_order[begin+k];
@@ -3729,7 +3708,7 @@ public:
                         throw std::logic_error(
                             "Source Dy contact writeback index invalid");
                     std::memcpy(&contact_forces[index],
-                        host_.get()+result_offsets[2]+index*4u,4u);
+                        result_data+result_offsets[2]+index*4u,4u);
                 }
                 if(resident_extent)
                     patch.contact_count=static_cast<std::uint32_t>(count);
@@ -3749,7 +3728,7 @@ public:
                 std::uint32_t report=0u;
                 if(pcm_growth || patch.anchor_count)
                     std::memcpy(&report,
-                        host_.get()+result_offsets[4]+j*4u,4u);
+                        result_data+result_offsets[4]+j*4u,4u);
                 const auto count=pcm_growth?(report>>1u)&3u:
                     patch.anchor_count;
                 const auto capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
@@ -3765,7 +3744,7 @@ public:
                     if(count) {
                         const auto first=patch.row_offset/2u;
                         std::memcpy(anchor_impulses.data()+first,
-                            host_.get()+result_offsets[3]+
+                            result_data+result_offsets[3]+
                                 first*sizeof(native::GpuDyFrictionAnchorImpulse),
                             count*sizeof(native::GpuDyFrictionAnchorImpulse));
                     }
@@ -3773,7 +3752,7 @@ public:
                     for(std::size_t k=patch.row_offset;
                         k<patch.row_offset+count*2u;++k) {
                         const auto* result=
-                            host_.get()+result_offsets[3]+k*16u;
+                            result_data+result_offsets[3]+k*16u;
                         std::memcpy(&friction[k].tangent,result,12u);
                         std::memcpy(&friction[k].applied_force,result+12u,4u);
                     }
@@ -3892,7 +3871,7 @@ public:
         };
         const auto fetch_pose=[&](std::size_t index) {
             auto& pose=integrated_poses[index];
-            std::memcpy(&pose,host_.get()+result_offsets[5]+
+            std::memcpy(&pose,result_data+result_offsets[5]+
                 index*sizeof(pose),sizeof(pose));
             if(pose.valid==native::gpu_dy_integration_inactive &&
                (integration[index].active&native::gpu_dy_conditional_integration))
@@ -3916,20 +3895,20 @@ public:
             if((integration[index].active&native::gpu_dy_conditional_integration) &&
                integrated_poses[index].valid!=1u)return;
             if(device_unconstrained_preparation) {
-                const auto* output=host_.get()+result_offsets[0]+index*52u;
+                const auto* output=result_data+result_offsets[0]+index*52u;
                 std::memcpy(&bodies[index],output,24u);
                 std::memcpy(&sleep_states[index],output+24u,
                             sizeof(native::GpuDySleepState));
             }else
                 std::memcpy(&bodies[index],
-                    host_.get()+result_offsets[0]+index*48u,48u);
+                    result_data+result_offsets[0]+index*48u,48u);
             mirror_actor(index,false);
         });
         for(std::size_t index=bodies.size();index<integration.size();++index) {
             fetch_pose(index);
             if(device_unconstrained_preparation) {
                 auto& input=integration[index];
-                const auto* output=host_.get()+free_velocity_offset+
+                const auto* output=result_data+free_velocity_offset+
                     (index-bodies.size())*52u;
                 std::memcpy(input.linear_velocity,output,12u);
                 std::memcpy(input.angular_velocity,output+12u,12u);
@@ -4127,8 +4106,7 @@ private:
         bool readback_device_task_records=true;
         bool readback_body_ordinals=true;
         bool source_descriptors=false;
-        std::size_t device_header_offset=0u,device_task_offset=0u,
-                    device_error_offset=0u;
+        std::size_t device_header_offset=0u,device_error_offset=0u;
         std::size_t free_velocity_offset=0u,friction_count=0u;
         std::size_t uploaded_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;
         std::size_t compact_anchor_bytes=0u,prep_bytes=0u;
@@ -4751,12 +4729,10 @@ private:
     std::uint64_t max_view_=0u;
     compute::BufferId input_upload_buffer_=0u;
     std::size_t input_upload_capacity_=0u,input_upload_initialized_=0u;
-    FrameWorkingSet input_working_set_,arena_working_set_,result_working_set_;
+    FrameWorkingSet input_working_set_,arena_working_set_;
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet contact_prep_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
-    std::unique_ptr<std::uint8_t[]> host_;
-    std::size_t host_result_capacity_=0u;
     std::vector<std::uint32_t> admitted_body_ordinals_;
     std::vector<std::uint32_t> admitted_response_tokens_;
     std::vector<std::uint32_t> admitted_contact_sources_;

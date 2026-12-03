@@ -189,6 +189,7 @@ struct DownloadSpan {
     std::size_t source_offset = 0;
     void* data = nullptr;
     std::size_t bytes = 0;
+    bool mapped_view = false;
 };
 
 struct CopyCommand {
@@ -344,7 +345,25 @@ using BatchCommand = std::variant<CopyCommand, UploadCommand, DispatchCommand>;
 std::vector<DeviceInfo> enumerate_devices(Backend backend);
 
 class Context final {
+    struct Impl;
 public:
+    // Owns completed staging until all requested mapped views are consumed.
+    // The originating Context implementation must outlive the lease.
+    class ReadbackLease final {
+    public:
+        ReadbackLease(const ReadbackLease&)=delete;
+        ReadbackLease& operator=(const ReadbackLease&)=delete;
+        ReadbackLease(ReadbackLease&& other) noexcept
+            :impl_(std::exchange(other.impl_,nullptr)),id_(other.id_) {}
+        ~ReadbackLease();
+        std::span<const std::uint8_t> view(std::size_t index) const;
+    private:
+        friend class Context;
+        ReadbackLease(Impl* impl,SubmissionId id) noexcept :impl_(impl),id_(id) {}
+        Impl* impl_;
+        SubmissionId id_;
+    };
+
     explicit Context(Backend backend, std::uint32_t device_ordinal = 0);
     ~Context();
 
@@ -418,6 +437,11 @@ public:
         std::vector<BatchCommand>& commands,
         std::span<const DownloadSpan> downloads);
     void finish_download_batch(SubmissionId id, bool publish = true);
+    // Mapped spans require mapped_view=true and a null destination. The
+    // join publishes ordinary destinations in caller order and retains
+    // staging for read-only views indexed by the original span order.
+    // A leased batch cannot be finished or cancelled again.
+    [[nodiscard]] ReadbackLease acquire_download_batch(SubmissionId id);
     // Detach borrowed destinations without waiting. Returns true if the
     // submission token still needs retirement by the caller.
     bool cancel_download_batch(SubmissionId id);
@@ -473,7 +497,6 @@ public:
     void wait_all();
 
 private:
-    struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 

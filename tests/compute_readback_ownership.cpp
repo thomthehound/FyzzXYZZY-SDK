@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -469,6 +470,68 @@ int main() {
         context.finish_download_batch(context.submit_download_batch(aliased),true);
         if(first[0]!=input[2] || first[1]!=input[0] || first[2]!=input[1])
             throw std::runtime_error("Readback planning changed host publication order");
+
+        // Mapped results retain their physical storage independently of
+        // later publication, cancellation and staging reuse.
+        first.fill(sentinel);
+        const std::array<DownloadSpan,3u> mapped_outputs{{
+            {gpu,8u,nullptr,16u,true},
+            {gpu,0u,first.data(),sizeof(first)},
+            {gpu,0u,nullptr,12u,true}
+        }};
+        const auto mapped_id=context.submit_download_batch(mapped_outputs);
+        bool wrong_publication=false;
+        try { context.finish_download_batch(mapped_id,true); }
+        catch(const std::logic_error&) { wrong_publication=true; }
+        if(!wrong_publication || first[0]!=sentinel)
+            throw std::runtime_error("Mapped batch accepted copied publication");
+        const auto read_word=[](std::span<const std::uint8_t> bytes,std::size_t index) {
+            std::uint32_t value=0u;
+            std::memcpy(&value,bytes.data()+index*4u,4u);
+            return value;
+        };
+        {
+            const auto lease=context.acquire_download_batch(mapped_id);
+            const auto first_view=lease.view(0u),overlap=lease.view(2u);
+            if(first_view.size()!=16u || overlap.size()!=12u ||
+               first_view.data()!=overlap.data()+8u ||
+               first[0]!=input[0] || first[2]!=input[2])
+                throw std::runtime_error("Mapped readback lost source or copied output");
+            bool rejected_view=false;
+            try { (void)lease.view(1u); }
+            catch(const std::logic_error&) { rejected_view=true; }
+            if(!rejected_view)
+                throw std::runtime_error("Copied destination exposed as a mapped view");
+            bool rejected_cancel=false;
+            try { context.cancel_download_batch(mapped_id); }
+            catch(const std::logic_error&) { rejected_cancel=true; }
+            if(!rejected_cancel)
+                throw std::runtime_error("Live readback lease allowed cancellation");
+            for(unsigned i=0u;i<6u;++i) {
+                const auto next=context.submit_download_batch(mapped_outputs);
+                const auto later=context.acquire_download_batch(next);
+                if(later.view(0u).data()==first_view.data() ||
+                   read_word(first_view,3u)!=input[5u] ||
+                   read_word(overlap,2u)!=input[2u])
+                    throw std::runtime_error("Live mapped staging was recycled");
+            }
+        }
+        // A rejected mapped epoch publishes neither the mapped nor copied outputs.
+        first.fill(sentinel);
+        context.finish_download_batch(context.submit_download_batch(mapped_outputs),false);
+        if(first[0]!=sentinel)
+            throw std::runtime_error("Discarded mapped epoch published a copied output");
+        try {
+            const auto lease=context.acquire_download_batch(
+                context.submit_download_batch(mapped_outputs));
+            throw std::runtime_error("Rejected numerical consumer");
+        }catch(const std::runtime_error&) {}
+        {
+            const auto lease=context.acquire_download_batch(
+                context.submit_download_batch(mapped_outputs));
+            if(read_word(lease.view(0u),0u)!=input[2u])
+                throw std::runtime_error("Mapped readback failed after consumer rejection");
+        }
 
         std::array<std::uint32_t,64u> peak{};
         const std::array<DownloadSpan,1u> peak_download{{

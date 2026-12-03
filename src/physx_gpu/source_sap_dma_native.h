@@ -377,13 +377,13 @@ public:
         FYZZ_PROFILE_COUNTER("source.download_bytes",bytes);
     }
 
-    void finish_numerical_fetch() {
+    [[nodiscard]] compute::Context::ReadbackLease finish_numerical_fetch() {
         FYZZ_PROFILE_SCOPE("source.numerical_download_join");
         if(!pending_numerical_fetch_)
             throw std::logic_error("Source numerical readback was not armed");
         const auto start=std::chrono::steady_clock::now();
         join_readback(pending_numerical_fetch_);
-        context_.finish_download_batch(pending_numerical_fetch_,true);
+        auto result=context_.acquire_download_batch(pending_numerical_fetch_);
         pending_numerical_fetch_=0u;
         pending_numerical_reaped_=false;
         const auto elapsed=std::chrono::steady_clock::now()-start;
@@ -395,6 +395,7 @@ public:
                 elapsed).count());
         pending_numerical_bytes_=0u;
         pending_numerical_spans_=0u;
+        return result;
     }
 
     void abandon_numerical_fetch() noexcept {

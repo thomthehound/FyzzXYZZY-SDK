@@ -29,10 +29,10 @@ struct SourceScDeviceIslandFixture {
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
-    static std::array<std::size_t,9> dy_transient_storage_capacities(
+    static std::array<std::size_t,8> dy_transient_storage_capacities(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.dy_distance_?owner.dy_distance_->transient_storage_capacities():
-            std::array<std::size_t,9>{};
+            std::array<std::size_t,8>{};
     }
     static std::uint64_t solver_heap_bytes(
             const SourceScOwnedGpuBroadphaseNative& owner) {
@@ -2787,8 +2787,7 @@ void verify_device_sc_dy_indirect_api(
     // numerical epoch, which must reconstruct only its transient views.
     const auto transient=physx_gpu::SourceScDeviceIslandFixture::
         dy_transient_storage_capacities(*producer);
-    require(transient[0]!=0u && transient[1]!=0u && transient[2]!=0u &&
-            transient[5]!=0u,
+    require(transient[0]!=0u && transient[1]!=0u && transient[4]!=0u,
             "Device admission did not exercise numerical storage");
     const auto before_idle=producer->stream_submission_stats().command_batches;
     const auto solver_heap_before=physx_gpu::SourceScDeviceIslandFixture::
@@ -2799,7 +2798,7 @@ void verify_device_sc_dy_indirect_api(
     }
     require(physx_gpu::SourceScDeviceIslandFixture::
                 dy_transient_storage_capacities(*producer)==
-                    std::array<std::size_t,9>{} &&
+                    std::array<std::size_t,8>{} &&
             producer->stream_submission_stats().command_batches==before_idle,
         "Idle numerical storage retained its peak or submitted cleanup work");
     require(solver_heap_before>=transient[0] &&
@@ -6480,8 +6479,8 @@ void verify_resident_wide_device_response(
     require(!native::GpuPcmFrictionAnchorFixture::has_host_schedule(gpu),
         "Resident Dy allocated host task or ordinal records");
     require(schedule.mapped_input_bytes==uploaded &&
-            schedule.host_staging_bytes<=downloaded &&
-            schedule.host_result_capacity>=schedule.host_staging_bytes &&
+            schedule.mapped_result_bytes!=0u &&
+            schedule.mapped_result_bytes<=downloaded &&
             schedule.numerical_arena_bytes<=schedule.numerical_arena_capacity &&
             schedule.numerical_arena_padding_bytes<=18u*16u &&
             schedule.aliased_partition_scratch_bytes==

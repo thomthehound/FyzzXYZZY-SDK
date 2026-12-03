@@ -362,6 +362,7 @@ struct Context::Impl {
     struct PendingReadback {
         ReadbackStaging staging;
         std::vector<ReadbackOutput> outputs;
+        bool has_views=false,leased=false;
     };
     std::unordered_map<SubmissionId,PendingReadback> pending_readbacks_;
     static constexpr std::size_t kMaxRecycled = 8;
@@ -1038,23 +1039,25 @@ struct Context::Impl {
         if(downloads.empty())
             throw std::invalid_argument("Empty D3D12 GPU readback batch");
         std::size_t bytes=0;
+        bool has_views=false;
         for(const auto& item:downloads) {
             const auto& source=get_buffer(item.source);
             if(source.upload_only && source.cpu_mapped)
                 throw std::invalid_argument("Mapped upload storage cannot be submitted");
             validate_range(source.bytes,item.source_offset,item.bytes);
-            if(!item.data || !item.bytes ||
+            if((item.data!=nullptr)==item.mapped_view || !item.bytes ||
                (item.source_offset&3u) || (item.bytes&3u) ||
                item.bytes>std::numeric_limits<std::size_t>::max()-bytes)
                 throw std::invalid_argument("Invalid D3D12 GPU readback span");
             bytes+=item.bytes;
+            has_views|=item.mapped_view;
         }
         auto plan=plan_readback(downloads);
         auto staging=acquire_readback(plan.bytes);
         const ReadbackTail tail{staging.resource.Get(),plan.copies};
         const auto id=next_submission;
         const auto [entry,inserted]=pending_readbacks_.emplace(
-            id,PendingReadback{staging,std::move(plan.outputs)});
+            id,PendingReadback{staging,std::move(plan.outputs),has_views});
         if(!inserted)
             throw std::logic_error("D3D12 readback ID already registered");
         try {
@@ -1073,6 +1076,8 @@ struct Context::Impl {
         const auto it=pending_readbacks_.find(id);
         if(it==pending_readbacks_.end())
             throw std::logic_error("Unknown GPU readback batch");
+        if(it->second.leased)
+            throw std::logic_error("Cannot cancel a leased GPU readback");
         it->second.outputs.clear();
         if(submissions.find(id)!=submissions.end())return true;
         recycle_cancelled_readback(id);
@@ -1087,12 +1092,14 @@ struct Context::Impl {
         recycle_readback(std::move(staging));
     }
 
-    void finish_download_batch(SubmissionId id,bool publish) {
+    void finish_download_batch(SubmissionId id,bool publish,bool borrow=false) {
         const auto it=pending_readbacks_.find(id);
         if(it==pending_readbacks_.end())
             throw std::logic_error("Unknown D3D12 GPU readback batch");
-        if(it->second.outputs.empty())
-            throw std::logic_error("Cancelled GPU readback cannot be finished");
+        if(it->second.outputs.empty() || it->second.leased)
+            throw std::logic_error("Cancelled or leased GPU readback cannot be finished");
+        if(publish && it->second.has_views!=borrow)
+            throw std::logic_error("GPU readback publication mode disagrees with its spans");
         if(submissions.find(id)!=submissions.end())
             wait_submission(id);
         auto& pending=it->second;
@@ -1101,15 +1108,30 @@ struct Context::Impl {
             // The private staging mapping lives with its cached allocation.
             FYZZ_PROFILE_SCOPE("compute.readback_copy");
             for(const auto& item:pending.outputs)
-                std::memcpy(item.data,pending.staging.mapped+item.offset,item.bytes);
+                if(item.data)std::memcpy(item.data,pending.staging.mapped+item.offset,item.bytes);
         }
-        auto staging=std::move(pending.staging);
+        if(borrow)pending.leased=true;
+        else release_readback(it);
+    }
+
+    void release_readback(decltype(pending_readbacks_)::iterator it) noexcept {
+        auto staging=std::move(it->second.staging);
         pending_readbacks_.erase(it);
         recycle_readback(std::move(staging));
+    }
+    std::span<const std::uint8_t> readback_view(SubmissionId id,std::size_t index) const {
+        const auto& pending=pending_readbacks_.at(id);
+        const auto& item=pending.outputs.at(index);
+        if(!pending.leased || item.data)
+            throw std::logic_error("GPU readback span is not a leased view");
+        return {pending.staging.mapped+item.offset,item.bytes};
     }
 
     void download_batch(std::span<const DownloadSpan> downloads) {
         if(downloads.empty())return;
+        for(const auto& item:downloads)
+            if(item.mapped_view)
+                throw std::invalid_argument("Synchronous readback requires copied destinations");
         finish_download_batch(submit_download_batch(downloads),true);
     }
 
@@ -1979,6 +2001,17 @@ SubmissionId Context::submit_batch_with_readback(
 }
 void Context::finish_download_batch(SubmissionId id,bool publish) {
     impl_->finish_download_batch(id,publish);
+}
+Context::ReadbackLease Context::acquire_download_batch(SubmissionId id) {
+    impl_->finish_download_batch(id,true,true);
+    return ReadbackLease(impl_.get(),id);
+}
+Context::ReadbackLease::~ReadbackLease() {
+    if(impl_)impl_->release_readback(impl_->pending_readbacks_.find(id_));
+}
+std::span<const std::uint8_t> Context::ReadbackLease::view(std::size_t index) const {
+    if(!impl_)throw std::logic_error("GPU readback lease has been moved");
+    return impl_->readback_view(id_,index);
 }
 bool Context::cancel_download_batch(SubmissionId id) {
     return impl_->cancel_download_batch(id);
