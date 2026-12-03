@@ -4689,7 +4689,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         indexed_manifold_generation_=1;
     }
     const auto new_lookup_generation=indexed_manifold_generation_;
-    gpu_pcm_pairs_.clear();
     gpu_dy_gu_touches_.clear();
     const bool source_gpu_pcm =
         gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
@@ -4799,6 +4798,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             !possible_wake(shapes_[pair.a].body) &&
             !possible_wake(shapes_[pair.b].body);
     };
+    std::size_t pcm_count=0u;
+    [[maybe_unused]] std::size_t retained_descriptors=0u;
+    [[maybe_unused]] bool overlap_legacy_gu=false;
+    bool device_pcm_seen=false,host_pcm_seen=false;
     if(source_gpu_pcm) {
         for(std::size_t i=0;i<previous_pairs_.size();++i) {
             const Pair pair=previous_pairs_[i];
@@ -4806,16 +4809,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             const Shape& b=shapes_[pair.b];
             const bool plane=a.geometry==Geometry::Plane ||
                 b.geometry==Geometry::Plane;
-            const bool sphere=a.geometry==Geometry::Sphere ||
-                b.geometry==Geometry::Sphere;
-            const bool convex=a.geometry==Geometry::Convex ||
-                b.geometry==Geometry::Convex;
-            // Finite cooked convex pairs enter Gu GJK/EPA on the GPU.
-            // The infinite plane has no GPU broadphase volume. Its
-            // paired box already has a resident Sc ElementSim transform.
-            if((plane && !pcm_plane_box_enabled_) ||
-               (!plane && !pcm_box_box_enabled_))continue;
             const EdgeIndex edge=active_edge_handles_[i];
+            if((plane && !pcm_plane_box_enabled_) ||
+               (!plane && !pcm_box_box_enabled_)) {
+                if(device_pcm_seen && !overlap_legacy_gu &&
+                   !dormant_pcm(pair,edge))overlap_legacy_gu=true;
+                continue;
+            }
             if(dormant_pcm(pair,edge))continue;
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
@@ -4825,33 +4825,66 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             const bool reset_cache=!manager.pcm_cache.initialized ||
                                    !manager.pcm_cache.device_history;
             if(reset_cache)step_checkpoint_.save_edge(*this,edge);
-            if(plane) {
-                const Shape& floor=a.geometry==Geometry::Plane?a:b;
-                const Shape& box=a.geometry==Geometry::Plane?b:a;
-                if(box.motion!=Motion::Dynamic)
-                    throw std::logic_error(
-                        "PCM plane-box requires the admitted dynamic box");
-                gpu_pcm_pairs_.push_back({
-                    a.geometry==Geometry::Plane?pair.a:pair.b,
-                    a.geometry==Geometry::Plane?pair.b:pair.a,
-                    edge,reset_cache,
-                    sphere?1u:16u,true,floor.position.y,
-                    contact_distance,previously_touching,true});
-            }else {
-                const bool swapped=manager.gu_order_reversed;
-                gpu_pcm_pairs_.push_back({
-                    swapped?pair.b:pair.a,swapped?pair.a:pair.b,edge,
-                    reset_cache,
-                    convex?4u:(sphere?1u:16u),false,0.f,0.f,
-                    previously_touching,sphere && !convex});
-            }
             if(i>=std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error(
                     "PCM candidate source ordinal exceeds Dy index space");
-            gpu_pcm_pairs_.back().candidate_ordinal=
-                static_cast<std::uint32_t>(i);
+            const auto ordinal=static_cast<std::uint32_t>(i);
+            const bool swapped=manager.gu_order_reversed;
+            const auto first=plane
+                ?(a.geometry==Geometry::Plane?pair.a:pair.b)
+                :(swapped?pair.b:pair.a);
+            const auto second=first==pair.a?pair.b:pair.a;
+            // Finite geometry is immutable for a live shape pair. Retain
+            // its routing only under the current manager's cache and
+            // ordered shape identity; frame-local fields are refreshed.
+            const bool retain=!plane && !reset_cache &&
+                pcm_count<gpu_pcm_pairs_.size() &&
+                gpu_pcm_pairs_[pcm_count].candidate_ordinal==ordinal &&
+                gpu_pcm_pairs_[pcm_count].edge==edge &&
+                gpu_pcm_pairs_[pcm_count].first==first &&
+                gpu_pcm_pairs_[pcm_count].second==second &&
+                !gpu_pcm_pairs_[pcm_count].plane_pair;
+            if(retain) {
+                auto& request=gpu_pcm_pairs_[pcm_count];
+                request.reset_cache=false;
+                request.previously_touching=previously_touching;
+                request.host_generated=false;
+                request.friction_history_mask=0u;
+                request.friction_eligible_mask=0u;
+                request.early_host_normal=false;
+                ++retained_descriptors;
+            }else {
+                const bool sphere=a.geometry==Geometry::Sphere ||
+                    b.geometry==Geometry::Sphere;
+                const bool convex=a.geometry==Geometry::Convex ||
+                    b.geometry==Geometry::Convex;
+                GpuPcmBoxPair request{};
+                if(plane) {
+                    const Shape& floor=a.geometry==Geometry::Plane?a:b;
+                    const Shape& box=a.geometry==Geometry::Plane?b:a;
+                    if(box.motion!=Motion::Dynamic)
+                        throw std::logic_error(
+                            "PCM plane-box requires the admitted dynamic box");
+                    request={first,second,edge,reset_cache,
+                        sphere?1u:16u,true,floor.position.y,
+                        contact_distance,previously_touching,true};
+                }else {
+                    request={first,second,edge,reset_cache,
+                        convex?4u:(sphere?1u:16u),false,0.f,0.f,
+                        previously_touching,sphere && !convex};
+                }
+                request.candidate_ordinal=ordinal;
+                if(pcm_count<gpu_pcm_pairs_.size())
+                    gpu_pcm_pairs_[pcm_count]=request;
+                else gpu_pcm_pairs_.push_back(request);
+            }
+            const auto& request=gpu_pcm_pairs_[pcm_count++];
+            device_pcm_seen|=!request.host_generated;
+            host_pcm_seen|=request.host_generated;
         }
     }
+    gpu_pcm_pairs_.resize(pcm_count);
+    FYZZ_PROFILE_COUNTER("pcm.retained_pair_descriptors",retained_descriptors);
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
         source_gpu_pcm && !gpu_pcm_pairs_.empty();
@@ -4867,25 +4900,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     const bool source_device_gu_history=gpu_broadphase_ &&
         gpu_broadphase_->has_gpu_dy_distance() &&
         (gpu_results_pending || gu_only_device_epoch);
-    // Legacy Gu after the first GPU witness can run while PCM executes.
-    // Reserve those PCM runs in the original Gu arena and publish them
-    // after the independent CPU generators have completed.
-    [[maybe_unused]] const bool overlap_legacy_gu=[&] {
-        if(!gpu_results_pending ||
-           gpu_pcm_pairs_.size()==previous_pairs_.size())return false;
-        bool device_seen=false;
-        std::size_t candidate=0u;
-        for(std::size_t i=0u;i<previous_pairs_.size();++i) {
-            if(candidate<gpu_pcm_pairs_.size() &&
-               gpu_pcm_pairs_[candidate].candidate_ordinal==i) {
-                device_seen|=!gpu_pcm_pairs_[candidate].host_generated;
-                ++candidate;
-            }else if(device_seen &&
-                     !dormant_pcm(previous_pairs_[i],active_edge_handles_[i]))
-                return true;
-        }
-        return false;
-    }();
     FYZZ_PROFILE_COUNTER("pcm_gpu_witness_pairs",gpu_pcm_pairs_.size());
     if(source_gpu_pcm && gpu_broadphase_->has_gpu_dy_distance() &&
        island_edges_.size()>std::numeric_limits<std::uint32_t>::max())
@@ -5025,8 +5039,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         if(reuse_graph) {
             early_joint_rows=gpu_dy_early_graph_joint_rows_;
             has_legacy_gu=gpu_pcm_pairs_.size()!=previous_pairs_.size();
-            early_host_pcm=std::any_of(gpu_pcm_pairs_.begin(),gpu_pcm_pairs_.end(),
-                [](const auto& pair) {return pair.host_generated;});
+            early_host_pcm=host_pcm_seen;
             bool changed=false;
             for(const auto index:gpu_dy_kinematic_graph_edges_) {
                 auto& edge=gpu_dy_island_edges_[index];
