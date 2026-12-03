@@ -533,15 +533,15 @@ struct SourceDyContactBody {
     float3 inertia0,inertia1,inertia2;
     bool immovable;
 };
-bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
-                             out SourceDyContactBody body) {
+bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady,
+                             inout SourceDyContactBody body) {
     body.immovable=(source&3u)==3u;
     if((source&3u)==1u) {
         const uint ordinal=source>>2u;
         const uint input=p.integrationBias+44u+ordinal*40u;
         const uint flags=arena.Load(input+8u);
         const uint local=arena.Load(input+24u);
-        if(!sourceDyMassPose(input,flags,local,body.position,body.orientation))
+        if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
             return false;
         sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);
         body.mass=sourceDyLocalBodies()
@@ -552,7 +552,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
         body.inertia1=inertia.c1;
         body.inertia2=inertia.c2;
     }else if(body.immovable) {
-        if(!prepBodyPose(source,body.position,body.orientation))return false;
+        if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
         const uint local=source&~3u;
         body.velocity=asfloat(scActorLocals.Load3(local+64u));
         body.angular=asfloat(scActorLocals.Load3(local+76u));
@@ -561,7 +561,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,
         body.inertia1=0.0f;
         body.inertia2=0.0f;
     }else {
-        if(!prepBodyPose(source,body.position,body.orientation))return false;
+        if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
         const uint base=prepBodyOffset(source,0u);
         body.velocity=asfloat(arena.Load3(base+12u));
         body.angular=asfloat(arena.Load3(base+24u));
@@ -586,16 +586,25 @@ struct SourceDyContactFrame {
     bool pcmGeometry;
     float3 pcmNormal;
 };
+bool sourceDyEnsurePatchPose(uint source,uint bit,inout uint poseMask,
+                             inout SourceDyContactBody body) {
+    if((poseMask&bit)!=0u)return true;
+    if(!prepBodyPose(source,body.position,body.orientation))return false;
+    poseMask|=bit;
+    return true;
+}
 bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
                                 SourceDyLaneBodies owned,
-                                inout SourceDyContactFrame frame,inout bool ready) {
+                                inout SourceDyContactFrame frame,inout bool ready,
+                                inout uint poseMask) {
     if(ready)return true;
-    if(!sourceDyLoadContactBody(arena.Load(pair),owned,frame.a) ||
-       !sourceDyLoadContactBody(arena.Load(pair+4u),owned,frame.b)) {
+    if(!sourceDyLoadContactBody(arena.Load(pair),owned,(poseMask&1u)!=0u,frame.a) ||
+       !sourceDyLoadContactBody(arena.Load(pair+4u),owned,(poseMask&2u)!=0u,frame.b)) {
         sourceDyTaskErrorOr(errorAddress,524288u);
         return false;
     }
     const float4 coefficients=asfloat(arena.Load4(pair+8u));
+    poseMask=3u;
     const uint4 settings=arena.Load4(pair+24u);
     const float4 timing=asfloat(arena.Load4(p.prepBias));
     frame.restDistance=coefficients.x;
@@ -799,7 +808,8 @@ SourceDyFrictionRow prepareFrictionRow(uint index,float3 tangent,float3 r0,float
 // Source output: broken bit 0, resulting count bits 1-2, and changed
 // Gu contact indices (+1) in bits 3-5 and 6-8. Zero means retained.
 void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
-                            uint errorAddress) {
+                            uint errorAddress,inout SourceDyContactFrame frame,
+                            inout uint poseMask) {
     uint po=p.patchBias+patchIndex*32u;
     uint4 patch=arena.Load4(po);
     uint pair=sourceDyPrepAddress(pairIndex);
@@ -854,20 +864,19 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         extent.z*extent.z;
     uint count=patch.z;
     uint retainedOrdinal=0u;
+    const float3 current=(patch.w&0x30000000u)!=0u
+        ?asfloat(pcmContacts.Load3(stream+8u)):float3(0.0f,0.0f,0.0f);
     // Multiple valid source patches share one numerical contact patch.
     // Select the first matching historical normal against PCM's current
     // resident normal, then borrow its anchors in the same EdgeIndex slot.
     if((patch.w&0x10000000u)!=0u) {
         const uint candidates=(patch.w>>8u)&63u;
         const uint first=arena.Load(po+28u);
-        float3 position0;
-        float4 orientation0;
         if(candidates==0u || candidates>32u ||
-           !prepBodyPose(body0,position0,orientation0)) {
+           !sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a)) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }
-        const float3 current=asfloat(pcmContacts.Load3(stream+8u));
         if(!all(isfinite(current))) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
@@ -876,7 +885,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         for(uint j=0u;j<candidates;++j) {
             const uint src=first+j*68u;
             const float3 local=asfloat(retainedSources.Load3(src));
-            const float3 previous=sourceRigidRotate(orientation0,local);
+            const float3 previous=sourceRigidRotate(frame.a.orientation,local);
             if(!all(isfinite(previous))) {
                 sourceDyTaskErrorOr(errorAddress,262144u);
                 return;
@@ -909,9 +918,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     }
     bool normalChanged=false;
     if((patch.w&0x20000000u)!=0u) {
-        float3 position0;
-        float4 orientation0;
-        if(!prepBodyPose(body0,position0,orientation0)) {
+        if(!sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a)) {
             sourceDyTaskErrorOr(errorAddress,524288u);
             return;
         }
@@ -926,8 +933,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
                 (1.0f-abs(xy.x))*(xy.y>=0.0f?1.0f:-1.0f));
         }
         const float3 previous=sourceRigidRotate(
-            orientation0,normalize(localNormal));
-        const float3 current=asfloat(pcmContacts.Load3(stream+8u));
+            frame.a.orientation,normalize(localNormal));
         if(!all(isfinite(previous)) || !all(isfinite(current))) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
@@ -973,15 +979,13 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     bool changed0=false,changed1=false;
     float pointDistance=0.0f;
     if(!keepPair) {
-        float3 position0,position1;
-        float4 orientation0,orientation1;
-        if(!prepBodyPose(body0,position0,orientation0) ||
-           !prepBodyPose(body1,position1,orientation1)) {
+        if(!sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a) ||
+           !sourceDyEnsurePatchPose(body1,2u,poseMask,frame.b)) {
             sourceDyTaskErrorOr(errorAddress,524288u);
             return;
         }
         if(count==1u)
-            anchor0=sourceRigidRotate(orientation0,local0)+position0;
+            anchor0=sourceRigidRotate(frame.a.orientation,local0)+frame.a.position;
         float limit=asfloat(arena.Load(pair+8u))+0.04f;
         [loop]
         for(uint j=0u;j<patch.y;++j) {
@@ -1025,8 +1029,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         for(uint k=0u;k<2u;++k) {
             if(k>=count || !(k==0u?changed0:changed1))continue;
             float3 w=k==0u?anchor0:anchor1;
-            float3 a=position0,b=position1;
-            float4 qa=orientation0,qb=orientation1;
+            float3 a=frame.a.position,b=frame.b.position;
+            float4 qa=frame.a.orientation,qb=frame.b.orientation;
             float3 da=w-a,db=w-b;
             float3 ta=cross(-qa.xyz,da)*2.0f;
             float3 tb=cross(-qb.xyz,db)*2.0f;
@@ -1056,14 +1060,15 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
 
 bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
                                 uint errorAddress,bool exclusive,
-                                inout uint4 patch,out uint frictionBase) {
+                                inout uint4 patch,out uint frictionBase,
+                                inout SourceDyContactFrame frame,inout uint poseMask) {
     frictionBase=0u;
     if(patchIndex>=p.patchCount || pairIndex>=p.prepCount) {
         sourceDyTaskErrorOr(errorAddress,16384u);
         return false;
     }
     if((patch.w&0x80000000u)!=0u) {
-        growPcmFrictionAnchors(patchIndex,pairIndex,errorAddress);
+        growPcmFrictionAnchors(patchIndex,pairIndex,errorAddress,frame,poseMask);
         patch=arena.Load4(p.patchBias+patchIndex*32u);
     }
     if(patch.z==0u)return false;

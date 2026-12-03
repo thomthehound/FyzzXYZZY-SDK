@@ -1425,11 +1425,16 @@ public:
                 const auto append_velocity=[&](const float* prepared,
                                                const float* previous,
                                                unsigned first_bit) {
-                    if(prior && std::memcmp(prepared,previous,3u*sizeof(float))==0)
+                    if(!prior) {
+                        changed|=7u<<first_bit;
+                        prepared_velocity_components_.insert(
+                            prepared_velocity_components_.end(),prepared,prepared+3u);
                         return;
+                    }
+                    if(std::memcmp(prepared,previous,3u*sizeof(float))==0)return;
                     for(unsigned axis=0u;axis<3u;++axis)
-                        if(!prior || std::memcmp(prepared+axis,previous+axis,
-                                                sizeof(float))!=0) {
+                        if(std::bit_cast<std::uint32_t>(prepared[axis])!=
+                           std::bit_cast<std::uint32_t>(previous[axis])) {
                             changed|=1u<<(first_bit+axis);
                             prepared_velocity_components_.push_back(prepared[axis]);
                         }
@@ -2551,7 +2556,12 @@ public:
             addresses_,history_bytes?friction_history_.getDevicePtr():address,
             history_bytes?history_bytes:total,alignment_,history_slot,
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
-        for(auto& record:packed_integration_) {
+        const auto integration_base=std::size_t(params[28])+offsets[12];
+        const auto velocity_base=integration_base+packed_input_bytes;
+        const auto force_base=integration_base+force_begin;
+        const auto pose_base=integration_base+host_pose_begin;
+        auto integration_destination=offsets[12]+integration_header_bytes;
+        for(auto record:packed_integration_) {
             if(record.actor_local_offset!=invalid) {
                 const auto offset=std::size_t(actor_local_bias)+
                     std::size_t(record.actor_local_offset)*
@@ -2560,22 +2570,17 @@ public:
             }
             if(record.velocity_offset!=invalid)
                 record.velocity_offset=narrow(
-                    std::size_t(params[28])+offsets[12]+packed_input_bytes+
-                    std::size_t(record.velocity_offset)*sizeof(float));
+                    velocity_base+std::size_t(record.velocity_offset)*sizeof(float));
             if(record.force_offset!=invalid)
                 record.force_offset=narrow(
-                    std::size_t(params[28])+offsets[12]+force_begin+
-                    std::size_t(record.force_offset)*sizeof(float));
+                    force_base+std::size_t(record.force_offset)*sizeof(float));
             if(record.pose_index!=invalid)
                 record.pose_index=narrow(
-                    std::size_t(params[28])+offsets[12]+host_pose_begin+
-                    std::size_t(record.pose_index)*
+                    pose_base+std::size_t(record.pose_index)*
                         sizeof(SourceDyHostPoseNative));
+            write_input(integration_destination,&record,sizeof(record));
+            integration_destination+=sizeof(record);
         }
-        if(!packed_integration_.empty())
-            write_input(offsets[12]+integration_header_bytes,
-                        packed_integration_.data(),
-                        packed_integration_.size()*sizeof(SourceDyPackedIntegrationNative));
         if(!device_generated_inertia) {
             constexpr std::array<float,9> zero_inertia{};
             for(std::size_t i=0u;i<bodies.size();++i) {

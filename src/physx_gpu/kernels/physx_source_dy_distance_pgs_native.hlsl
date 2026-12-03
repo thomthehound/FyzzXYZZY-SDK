@@ -2093,6 +2093,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     const uint pair=sourceDyPrepAddress(pairIndex);
     SourceDyContactFrame frame=(SourceDyContactFrame)0;
     bool ready=false;
+    uint poseMask=0u;
     uint covered=0u;
 #if FYZZXYZZY_DY_STAGE == 10 || FYZZXYZZY_DY_STAGE == 11 || FYZZXYZZY_DY_STAGE == 12 || FYZZXYZZY_DY_STAGE == 13 || FYZZXYZZY_DY_STAGE == 14
     {
@@ -2120,10 +2121,11 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
             else
                 hasFriction=sourceDyAdmitFrictionPatch(patchIndex,pairIndex,order,
                     endError,retainSingle && normalBegin==sourceDyLocalNormalRow,
-                    patch,frictionBase);
+                    patch,frictionBase,frame,poseMask);
         }
         if(lane<count || hasFriction) {
-            if(!sourceDyEnsureContactFrame(pair,manager.w,endError,owned,frame,ready))return;
+            if(!sourceDyEnsureContactFrame(pair,manager.w,endError,owned,
+                                           frame,ready,poseMask))return;
         }
         if(lane<count) {
 #if FYZZXYZZY_DY_STAGE == 12 || FYZZXYZZY_DY_STAGE == 13
