@@ -6468,6 +6468,10 @@ void verify_resident_wide_device_response(
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
             schedule.resident_wide_schedule &&
             schedule.wide_tasks==1u &&
+            schedule.resident_wide_task_list_bytes>=sizeof(std::uint32_t) &&
+            schedule.resident_wide_task_list_bytes<=
+                (schedule.device_initialized_bodies/native::gpu_dy_wide_task_threshold)*
+                    sizeof(std::uint32_t) &&
             schedule.device_admitted_tasks==3u+extra_singletons &&
             schedule.resident_fused_workgroups==3u &&
             schedule.compact_integration_dispatches==1u &&

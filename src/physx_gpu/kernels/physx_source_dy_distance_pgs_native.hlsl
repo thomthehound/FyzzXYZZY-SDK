@@ -1018,12 +1018,29 @@ uint sourceDyRetainedTask(uint taskId) {
     const uint taskCapacity=arena.Load(p.integrationBias+24u);
     return p.resultTaskOffset+taskCapacity*4u+taskId*20u;
 }
+uint sourceDyWideTaskHeader(uint scratch) {
+    return p.writebackBias+arena.Load(scratch+36u)+8u;
+}
+uint sourceDyWideTaskList() {
+    return p.resultTaskOffset+arena.Load(p.integrationBias+24u)*24u;
+}
 // The low 31 bits retain the prior task count for independent color
 // validation. Only the high bit rejects reuse of the shared tile pool.
 static const uint dyScheduleRebuildBit=0x80000000u;
 void sourceDyRejectScheduleReuse(uint scratch) {
     uint unused;
     arena.InterlockedOr(scratch+32u,dyScheduleRebuildBit,unused);
+}
+void sourceDyRecordWideTask(uint scratch,uint task,uint errorAddress) {
+    const uint header=sourceDyWideTaskHeader(scratch);
+    uint index;
+    arena.InterlockedAdd(header,1u,index);
+    if(index>=arena.Load(header+4u)) {
+        sourceDyTaskErrorOr(errorAddress,0x02000000u);
+        sourceDyRejectScheduleReuse(scratch);
+        return;
+    }
+    arena.Store(sourceDyWideTaskList()+index*4u,task);
 }
 void sourceDyInitializeColorState(uint4 desc,uint bodyState,uint colors,uint i) {
     const bool da=(desc.w&0x100u)!=0u;
@@ -3162,10 +3179,17 @@ void sourceDyBuildResidentTiles(uint kind,uint lane) {
         sourceDyBuildResidentFusedTiles(reservation,packedReservation,taskCount,lane);
         return;
     }
+    const uint2 wide=arena.Load2(sourceDyWideTaskHeader(scratch));
+    const bool wideValid=valid && wide.x<=wide.y && wide.x<=taskCount;
+    if(valid && !wideValid && lane==0u)
+        publishResidentTaskError(0u,0x02000000u);
+    const uint wideCount=wideValid?wide.x:0u;
+    const uint wideList=sourceDyWideTaskList();
     if(lane==0u)dyPartitionTileCount=0u;
     GroupMemoryBarrierWithGroupSync();
     uint laneGroups=0u;
-    for(uint task=lane;task<taskCount;task+=128u) {
+    for(uint item=lane;item<wideCount;item+=128u) {
+        const uint task=arena.Load(wideList+item*4u);
         uint begin,end,step,color;
         if(!sourceDyResidentTileRange(task,kind,begin,end,step,color))continue;
         const uint width=end-begin;
@@ -3211,7 +3235,8 @@ void sourceDyBuildResidentTiles(uint kind,uint lane) {
         }
         AllMemoryBarrierWithGroupSync();
         if(dyPartitionTileCount!=0u && laneGroups!=0u)
-            for(uint task=lane;task<taskCount;task+=128u) {
+            for(uint item=lane;item<wideCount;item+=128u) {
+                const uint task=arena.Load(wideList+item*4u);
                 uint begin,end,step,color;
                 if(!sourceDyResidentTileRange(task,kind,begin,end,step,color))continue;
                 const uint width=end-begin;
@@ -3345,6 +3370,10 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         return;
     }
     // Each retained color owner publishes its exact partition and stage ranges.
+    if(residentWide && lane.x==0u && dyReuseColors!=0u) {
+        if(arena.Load(p.resultTaskOffset+taskId*4u)!=0u)
+            sourceDyRecordWideTask(schedule.w,taskId,endError);
+    }
     if(residentWide && lane.x==0u && dyReuseColors==0u) {
         const uint4 ranges=sourceDyTaskLoad4(t);
         const uint2 bodyRange=sourceDyTaskLoad2(t+16u);
@@ -3392,6 +3421,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             }
         }
         arena.Store(p.resultTaskOffset+taskId*4u,stageCount);
+        if(stageCount!=0u)sourceDyRecordWideTask(schedule.w,taskId,endError);
     }
 #elif FYZZXYZZY_DY_STAGE == 5
     if((p.launchControl&0x0c000000u)==0x0c000000u)

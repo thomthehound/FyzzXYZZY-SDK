@@ -141,6 +141,7 @@ struct SourceDyLaunchStats {
     std::size_t device_contact_admission_readback_bytes=0u;
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
+    std::size_t resident_wide_task_list_bytes=0u;
     std::size_t host_staging_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
@@ -1929,6 +1930,11 @@ public:
             (!source_indexed_integration || readback_device_task_records);
         const std::size_t device_error_offset=output_bytes;
         const std::size_t readback_bytes=output_bytes+(device_admission?8u:0u);
+        const std::size_t wide_task_header_bytes=resident_wide?8u:0u;
+        const auto wide_task_capacity=resident_wide
+            ?wide_bounds.nodes/native::gpu_dy_wide_task_threshold:0u;
+        const auto wide_task_list_bytes=std::size_t(wide_task_capacity)*sizeof(std::uint32_t);
+        last_schedule_.resident_wide_task_list_bytes=wide_task_list_bytes;
         const std::size_t device_task_offset=readback_bytes;
         const std::size_t device_task_bytes=
             device_admission && readback_device_task_records
@@ -1999,8 +2005,8 @@ public:
         // Epoch errors share the result tail and the input upload prefix.
         const std::size_t upload_begin=device_admission
             ?device_error_offset:align_table(output_bytes);
-        std::size_t total=align_table(readback_bytes);
-        std::size_t padding_bytes=total-readback_bytes;
+        std::size_t total=align_table(readback_bytes+wide_task_header_bytes);
+        std::size_t padding_bytes=total-readback_bytes-wide_task_header_bytes;
         std::size_t color_alias_offset=0u;
         for(const auto i:order) {
             if((i==14u || i==15u || i==17u) && !bytes[i])continue;
@@ -2052,6 +2058,9 @@ public:
                     schedule_stride)
                 throw std::overflow_error("Resident Dy task schedule exceeds arena");
             total+=task_capacity*schedule_stride;
+            if(wide_task_list_bytes>std::numeric_limits<std::uint32_t>::max()-total)
+                throw std::overflow_error("Resident Dy wide task list exceeds arena");
+            total+=wide_task_list_bytes;
         }
         narrow(total);
         last_schedule_.numerical_arena_bytes=total;
@@ -2283,6 +2292,11 @@ public:
                         narrow(device_error_offset),0u};
                     write_input(device_error_offset,
                                 epoch_errors.data(),sizeof(epoch_errors));
+                    if(resident_wide) {
+                        const std::array<std::uint32_t,2> wide_header{
+                            0u,narrow(wide_task_capacity)};
+                        write_input(readback_bytes,wide_header.data(),sizeof(wide_header));
+                    }
                     write_input(offsets[15]+36u,
                                 error_view.data(),sizeof(error_view));
                 }
@@ -2939,8 +2953,11 @@ public:
             if(initializes)table(16u,
                 prepares || integrates?A::ReadWrite:A::Write);
             else if(prepares || (integrates && !free))table(16u,A::Read);
-            if(colors && resident_wide)
+            if(colors && resident_wide) {
                 arena_region(mode_output_offset,task_capacity*24u,A::ReadWrite);
+                arena_region(mode_output_offset+task_capacity*24u,wide_task_list_bytes,A::Write);
+                arena_region(readback_bytes,wide_task_header_bytes,A::ReadWrite);
+            }
             else if((fused || phase==Launch::Independent ||
                      phase==Launch::CompactPrepare) && resident_wide)
                 arena_region(mode_output_offset,task_capacity*4u,A::Read);
@@ -3263,7 +3280,8 @@ public:
                 const auto island_slot=7u;
                 build_region(island_slot,0u,sizeof(SourceScDeviceIslandHeader),A::Read);
                 build_region(island_slot,layout.tasks,task_bytes,A::ReadWrite);
-                build_region(0u,mode_output_offset,task_capacity*24u,A::Read);
+                build_region(0u,mode_output_offset,task_capacity*24u+wide_task_list_bytes,A::Read);
+                build_region(0u,readback_bytes,wide_task_header_bytes,A::Read);
                 const auto stage_bytes=static_cast<std::size_t>(
                     resident_stage_words*sizeof(std::uint32_t));
                 build_region(0u,offsets[17]+bytes[17]-stage_bytes,stage_bytes,A::Read);
