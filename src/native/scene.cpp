@@ -4824,6 +4824,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             const bool previously_touching=manager.connected;
             const bool reset_cache=!manager.pcm_cache.initialized ||
                                    !manager.pcm_cache.device_history;
+            if(reset_cache)step_checkpoint_.save_edge(*this,edge);
             if(plane) {
                 const Shape& floor=a.geometry==Geometry::Plane?a:b;
                 const Shape& box=a.geometry==Geometry::Plane?b:a;
@@ -5358,7 +5359,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     FYZZ_PROFILE_COUNTER("pcm.direct_witness_publication",direct_pcm_publication?1u:0u);
     std::size_t gpu_pcm_index=0u;
     std::size_t gu_numerical_prepared=0u;
-    const bool stage_gu_actors=defer_device_points && early_device_materials;
+    const bool stage_gu_actors=defer_device_points && early_device_materials &&
+        !direct_pcm_publication;
     if(stage_gu_actors)begin_gpu_dy_actor_staging();
     std::size_t old_cursor = 0;
     std::size_t old_cache_cursor=0;
@@ -5374,7 +5376,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         if(prior)manifold.collision_axis=prior->collision_axis;
         return manifold;
     };
-    for (const Pair pair : previous_pairs_) {
+    if(direct_pcm_publication) {
+        // SAP retirement is the only pre-witness touch loss in a complete PCM stream.
+        for(const Pair pair:lost_) {
+            const auto prior=std::lower_bound(manifolds_.begin(),manifolds_.end(),pair,
+                [](const ContactManifold& manager,Pair key) {
+                    return manager.pair<key;
+                });
+            if(prior!=manifolds_.end() && prior->pair==pair)
+                next_lost_contacts_.push_back(pair);
+        }
+        gpu_pcm_index=gpu_pcm_pairs_.size();
+        old_cursor=manifolds_.size();
+    }else for (const Pair pair : previous_pairs_) {
         const auto candidate_ordinal=pair_index;
         const EdgeIndex edge=active_edge_handles_[pair_index++];
         // The sorted source contact-manager stream retains its collision
@@ -5395,19 +5409,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                request.edge!=edge || request.previously_touching!=previously_touching)
                 throw std::logic_error(
                     "Source PCM admission differs from the Sc candidate");
-            // GPU PCM only publishes the host cache's ownership flags.
-            if(!island_edges_[edge].pcm_cache.initialized ||
-               !island_edges_[edge].pcm_cache.device_history)
-                step_checkpoint_.save_edge(*this,edge);
-            if(!direct_pcm_publication) {
-                const auto reservation=request.candidate_capacity==1u?1u:4u;
-                auto manifold=source_manifold(pair,edge,candidate_ordinal,prior);
-                manifold.pcm_result_index=static_cast<std::uint32_t>(gpu_pcm_index);
-                manifold.count=static_cast<std::uint8_t>(reservation);
-                if(!defer_device_points)
-                    next_contact_points_.resize(next_contact_points_.size()+reservation);
-                next_manifolds_.push_back(manifold);
-            }
+            const auto reservation=request.candidate_capacity==1u?1u:4u;
+            auto manifold=source_manifold(pair,edge,candidate_ordinal,prior);
+            manifold.pcm_result_index=static_cast<std::uint32_t>(gpu_pcm_index);
+            manifold.count=static_cast<std::uint8_t>(reservation);
+            if(!defer_device_points)
+                next_contact_points_.resize(next_contact_points_.size()+reservation);
+            next_manifolds_.push_back(manifold);
             ++gpu_pcm_index;
             if(previously_touching)++old_cursor;
             continue;
@@ -5784,6 +5792,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     }
     FYZZ_PROFILE_COUNTER("gu.prewitness_numerical_sources",
         gu_numerical_prepared);
+    FYZZ_PROFILE_COUNTER("sc.prewitness_gu_candidate_visits",pair_index);
     // Physically touching Gu endpoints enter the same ordered device
     // epoch before Sc observes the PCM witness headers.
     if(stage_gu_actors)submit_gpu_dy_actor_staging();
@@ -6153,18 +6162,21 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             // No provisional CPU manifold or Gu geometry is needed.
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
                 const auto& request=gpu_pcm_pairs_[index];
-                const auto pair=previous_pairs_[request.candidate_ordinal];
+                if(request.candidate_ordinal!=index ||
+                   request.edge!=active_edge_handles_[index])
+                    throw std::logic_error("Direct PCM publication lost its candidate");
+                const auto pair=previous_pairs_[index];
                 const ContactManifold* prior=nullptr;
-                if(request.previously_touching && gpu_pcm_results_[index].count()) {
-                    if(request.edge>=manifold_by_edge_.size())
-                        throw std::logic_error("PCM witness lost its prior manifold");
+                if(request.edge<manifold_by_edge_.size()) {
                     const auto& lookup=manifold_by_edge_[request.edge];
-                    if(lookup.generation!=manifold_lookup_generation_ ||
-                       lookup.index>=manifolds_.size() ||
-                       !(manifolds_[lookup.index].pair==pair))
-                        throw std::logic_error("PCM witness lost its prior manifold");
-                    prior=&manifolds_[lookup.index];
+                    if(lookup.generation==manifold_lookup_generation_ &&
+                       lookup.index<manifolds_.size() &&
+                       manifolds_[lookup.index].pair==pair &&
+                       manifolds_[lookup.index].edge_handle==request.edge)
+                        prior=&manifolds_[lookup.index];
                 }
+                if(request.previously_touching!=(prior!=nullptr))
+                    throw std::logic_error("PCM witness lost its prior manifold");
                 auto manifold=source_manifold(pair,request.edge,request.candidate_ordinal,prior);
                 manifold.pcm_result_index=static_cast<std::uint32_t>(index);
                 manifold.count=request.candidate_capacity==1u?1u:4u;
