@@ -8391,11 +8391,26 @@ void Scene::synchronize_active_island_nodes_for_graph(
     // removed when Sc rigid sleep is published; speculative nodes are
     // retired by their own third pass instead.
     auto& graph=accurate?accurate_islands_:speculative_islands_;
+    if(++graph.active_island_visit_stamp==0) {
+        std::fill(graph.active_island_seen.begin(),
+                  graph.active_island_seen.end(),0);
+        graph.active_island_visit_stamp=1;
+    }
+    const auto generation=graph.active_island_visit_stamp;
+    std::size_t active_island_count=0u;
+    const auto mark_active_island=[&](BodyId id) {
+        const auto owner=graph.node_island[id];
+        if(owner==IslandGraph::invalid ||
+           graph.active_island_seen[owner]==generation)return;
+        graph.active_island_seen[owner]=generation;
+        ++active_island_count;
+    };
     for(std::size_t index=0;index<graph.active_nodes.size();) {
         const BodyId id=graph.active_nodes[index];
         if(actors_[id].alive &&
            (!accurate || !actors_[id].sleeping) &&
            graph.node_island[id]!=IslandGraph::invalid) {
+            mark_active_island(id);
             ++index;
             continue;
         }
@@ -8444,28 +8459,12 @@ void Scene::synchronize_active_island_nodes_for_graph(
                graph.active_node_index[id]!=invalid_instance)continue;
             graph.active_node_index[id]=graph.active_nodes.size();
             graph.active_nodes.push_back(id);
+            mark_active_island(id);
         }
     }
     graph.activating_nodes.clear();
-    // Node admission, authored wakes, SAP edges, Gu contacts and
-    // speculative wake propagation all enqueue their source node once.
-    // No need to scan the complete accurate island-node inventory
-    // for previously dormant, unmodified bodies on every PGS step.
-    // Original IslandSim::mActiveIslands / Island::mActiveIndex use
-    // replace-with-last on a dormant island and append on activation.
-    // Reconcile only the already-owned active rigid-node stream, never
-    // the full set of dormant island handles or candidate edges.
-    if(++graph.active_island_visit_stamp==0) {
-        std::fill(graph.active_island_seen.begin(),
-                  graph.active_island_seen.end(),0);
-        graph.active_island_visit_stamp=1;
-    }
-    const auto generation=graph.active_island_visit_stamp;
-    for(BodyId id:graph.active_nodes) {
-        const auto owner_id=graph.node_island[id];
-        if(owner_id!=IslandGraph::invalid)
-            graph.active_island_seen[owner_id]=generation;
-    }
+    // Preserve swap-last retirement and first-node admission order.
+    // The existing active-node sweep also marks each live owner.
     for(std::size_t index=0;index<graph.active_islands.size();) {
         const auto id=graph.active_islands[index];
         if(id<graph.islands.size() && graph.islands[id].live &&
@@ -8482,6 +8481,8 @@ void Scene::synchronize_active_island_nodes_for_graph(
         if(index<graph.active_islands.size())
             graph.islands[moved].active_index=index;
     }
+    // Unchanged membership needs no second active-node enumeration.
+    if(active_island_count==graph.active_islands.size())return;
     for(BodyId id:graph.active_nodes) {
         const auto handle=graph.node_island[id];
         if(handle==IslandGraph::invalid)continue;
