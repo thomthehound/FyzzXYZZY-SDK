@@ -1835,11 +1835,12 @@ public:
             ?source_descriptor_tokens_.size()*sizeof(std::uint32_t)+
                 source_descriptor_full_.size()*sizeof(native::GpuDyDistanceDescriptor)
             :descriptors.size_bytes();
-        if(materialized_joint_rows>std::numeric_limits<std::uint32_t>::max()/
-                                      sizeof(native::GpuDyJointRow))
+        constexpr std::size_t native_joint_row_bytes=52u;
+        const auto joint_row_bytes=compact_joint_rows?native_joint_row_bytes:
+            sizeof(native::GpuDyJointRow);
+        if(materialized_joint_rows>std::numeric_limits<std::uint32_t>::max()/joint_row_bytes)
             throw std::overflow_error("Device Dy joint rows exceed 32-bit view");
-        const auto joint_numerical_bytes=
-            materialized_joint_rows*sizeof(native::GpuDyJointRow);
+        const auto joint_numerical_bytes=materialized_joint_rows*joint_row_bytes;
         last_schedule_.joint_numerical_bytes=joint_numerical_bytes;
         constexpr std::size_t count=18u;
         // The integration prefix describes Sc/SAP views and the launch
@@ -2622,7 +2623,7 @@ public:
                 throw std::logic_error("Packed Dy joint row extent disagrees with owner");
             const auto address=local?invalid:narrow(
                 std::size_t(params[28])+offsets[1]+
-                physical_row*sizeof(native::GpuDyJointRow));
+                physical_row*joint_row_bytes);
             if(local) {
                 ++local_cursor;
                 local_row_count+=count;
@@ -2719,8 +2720,8 @@ public:
             // Local solver state has no arena address; bit one selects lane preparation.
             params[0]=local_body_preparation?3u:1u;
         }
-        if(!local_joint_rows_.empty()) {
-            // Bit zero selects the compact physical-row map.
+        if(compact_joint_rows) {
+            // Bit zero selects generated rows and their physical-row map.
             if(params[1]&1u)
                 throw std::logic_error("Source Dy joint arena is not word aligned");
             params[1]|=1u;

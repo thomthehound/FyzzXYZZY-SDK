@@ -9993,7 +9993,8 @@ void verify_gpu_wide_island_solver(
                 schedule.joint_row_input_bytes==0u &&
                 schedule.compact_joint_source_bytes==
                     schedule.device_joint_geometry_count*32u+
-                    schedule.device_joint_input_rows*4u,
+                    schedule.device_joint_input_rows*4u &&
+                schedule.joint_numerical_bytes==schedule.device_joint_input_rows*52u,
             "Wide Dy task lost compact device joint preparation or coloring");
         // Once the assembly moves, individual supports can lose touch.
         // Joint connectivity must still supply a wide partition.
@@ -10952,13 +10953,13 @@ void verify_host_lane_packed_islands(
         if(!device_admission)
             require(schedule.local_joint_rows==10u &&
                     schedule.joint_numerical_bytes==
-                        (schedule.device_joint_input_rows-10u)*sizeof(native::GpuDyJointRow) &&
-                    schedule.joint_numerical_bytes==2u*sizeof(native::GpuDyJointRow),
+                        (schedule.device_joint_input_rows-10u)*52u &&
+                    schedule.joint_numerical_bytes==2u*52u,
                 "Mixed packed and cooperative joints lost physical row ownership");
         else
             require(schedule.local_joint_rows==0u &&
                     schedule.joint_numerical_bytes==
-                        schedule.device_joint_input_rows*sizeof(native::GpuDyJointRow),
+                        schedule.device_joint_input_rows*52u,
                 "Device-admitted joint capacity lost its conservative bound");
         if(frame==0u) {
             std::size_t contacts=0u;

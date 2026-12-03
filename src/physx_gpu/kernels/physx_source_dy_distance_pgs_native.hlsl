@@ -299,17 +299,14 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                 return false;
             }
             first=arena.Load(record+12u);
-            if(first==invalidBody) {
-                const float2 masses=asfloat(arena.Load2(record+16u));
-                state.ma=masses.x;
-                state.mb=masses.y;
-            }
-        }
-        state.jointAddress=first;
-        if(first!=invalidBody) {
+            const float2 masses=asfloat(arena.Load2(record+16u));
+            state.ma=masses.x;
+            state.mb=masses.y;
+        }else {
             state.ma=loadScalar(first+36u);
             state.mb=loadScalar(first+40u);
         }
+        state.jointAddress=first;
     } else {
         if(desc.y!=invalidBody)state.ma=sourceDyBodyMass(desc.y);
         if(desc.z!=invalidBody)state.mb=sourceDyBodyMass(desc.z);
@@ -369,12 +366,16 @@ struct SourceDyPreparedJoint {
     bool local;
 };
 
-SourceDyJointRow sourceDyLoadJointRow(uint offset) {
+uint sourceDyJointRowBytes() {
+    return (p.distanceBias&1u)!=0u?52u:64u;
+}
+
+SourceDyJointRow sourceDyLoadJointRow(uint offset,uint stride) {
     SourceDyJointRow row;
     row.axis=asfloat(arena.Load3(offset));
     row.ja=asfloat(arena.Load3(offset+12u));
     row.jb=asfloat(arena.Load3(offset+24u));
-    row.multiplier=loadScalar(offset+56u);
+    row.multiplier=loadScalar(offset+stride-8u);
     return row;
 }
 
@@ -476,9 +477,10 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
         return false;
     }
     const bool initialGenerated=dyWideInitial && sourceDyJointTable()!=0u;
+    const uint stride=sourceDyJointRowBytes();
     [loop]
     for(uint row=0u;row<desc.w;++row) {
-        const uint offset=first+row*64u;
+        const uint offset=first+row*stride;
         SourceDyJointRow data;
         uint coefficient;
         float previous;
@@ -487,16 +489,16 @@ bool solveJointRows(uint4 desc,uint errorAddress,bool biased,
             coefficient=biased?prepared.coefficients[row].x:prepared.coefficients[row].y;
             previous=sourceDyReadJointImpulse(jointImpulses,row);
         }else {
-            data=sourceDyLoadJointRow(offset);
-            coefficient=arena.Load(offset+(biased?48u:52u));
+            data=sourceDyLoadJointRow(offset,stride);
+            coefficient=arena.Load(offset+stride-(biased?16u:12u));
             previous=initialGenerated?0.0f:
-                localCount!=0u?sourceDyCachedImpulse(impulses,row):loadScalar(offset+60u);
+                localCount!=0u?sourceDyCachedImpulse(impulses,row):loadScalar(offset+stride-4u);
         }
         if(!sourceDySolveJointRow(data,coefficient,errorAddress,local,previous))
             return false;
         if(localJoint)sourceDyWriteJointImpulse(jointImpulses,row,previous);
         else if(localCount!=0u)sourceDySetCachedImpulse(impulses,row,previous);
-        else arena.Store(offset+60u,asuint(previous));
+        else arena.Store(offset+stride-4u,asuint(previous));
     }
     sourceDyCommitJointPair(desc,local,state);
     return true;
@@ -1810,7 +1812,6 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float3 c=qa.w*vb+qb.w*va;
     const uint2 masses=arena.Load2(record+16u);
     const float mass0=asfloat(masses.x),mass1=asfloat(masses.y);
-    if(first!=invalidBody)arena.Store2(first+36u,masses);
     const uint inputA=p.integrationBias+44u+desc.y*40u;
     const uint inputB=p.integrationBias+44u+desc.z*40u;
     float3 vA=0.0f,vB=0.0f,omegaA=0.0f,omegaB=0.0f;
@@ -1924,15 +1925,12 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             sourceDyWriteJointImpulse(prepared.impulses,i,0.0f);
             prepared.local=true;
         }else {
-            const uint row=first+i*64u;
+            const uint row=first+i*52u;
             arena.Store3(row,asuint(axis));
             arena.Store3(row+12u,asuint(ja));
             arena.Store3(row+24u,asuint(jb));
-            arena.Store(row+48u,asuint(constant));
-            arena.Store(row+52u,asuint(unbiased));
-            arena.Store(row+56u,asuint(multiplier));
-            if(!dyWideInitial)arena.Store(row+60u,0u);
-            arena.Store(row+44u,0u);
+            arena.Store3(row+36u,asuint(float3(constant,unbiased,multiplier)));
+            if(!dyWideInitial)arena.Store(row+48u,0u);
         }
     }
     return true;
@@ -2668,17 +2666,18 @@ void sourceDySolveExclusiveJoint(uint4 desc,uint2 iters,
     if(!sourceDyLoadSolverPair(desc,errorAddress,true,state))return;
     const bool localJoint=desc.w==1u || prepared.local;
     const uint jointOffset=state.jointAddress;
+    const uint stride=sourceDyJointRowBytes();
     if(localJoint && !prepared.local) {
         if(jointOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,1u);
             return;
         }
-        prepared.rows[0]=sourceDyLoadJointRow(jointOffset);
-        prepared.coefficients[0]=arena.Load2(jointOffset+48u);
-        prepared.impulses.low.x=loadScalar(jointOffset+60u);
+        prepared.rows[0]=sourceDyLoadJointRow(jointOffset,stride);
+        prepared.coefficients[0]=arena.Load2(jointOffset+stride-16u);
+        prepared.impulses.low.x=loadScalar(jointOffset+stride-4u);
     }
     const uint localCount=!localJoint && desc.w<=dyLocalImpulseCapacity?desc.w:0u;
-    float4 impulses=sourceDyLoadImpulses(jointOffset+60u,64u,localCount);
+    float4 impulses=sourceDyLoadImpulses(jointOffset+stride-4u,stride,localCount);
     SourceDyJointImpulses jointImpulses=prepared.impulses;
     const uint total=iters.x+max(iters.y,1u);
     [loop]
