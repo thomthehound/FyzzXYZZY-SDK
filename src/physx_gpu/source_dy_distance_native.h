@@ -1878,7 +1878,8 @@ public:
         std::size_t output_bytes=0u;
         for(std::size_t i=0;i<output_inputs.size();++i) {
             const auto n=source_indexed_integration && (i==0u || i==5u)
-                ?compact_result_rows:i==1u && device_admission
+                ?compact_result_rows:i==0u && device_unconstrained_preparation
+                ?integration.size():i==1u && device_admission
                 ?0u:i==2u?contact_forces.size():i==3u && compact_friction
                     ?anchor_impulses.size():elements[output_inputs[i]];
             if(n>(std::numeric_limits<std::uint32_t>::max()-output_bytes)/
@@ -1887,21 +1888,11 @@ public:
             result_offsets[i]=output_bytes;
             output_bytes+=n*output_strides[i];
         }
-        const std::size_t free_velocity_offset=output_bytes;
         const std::size_t free_velocity_bytes=
             device_unconstrained_preparation?free_bodies*24u:0u;
-        const std::size_t free_sleep_bytes=
-            device_unconstrained_preparation?free_bodies*28u:0u;
-        if(free_bodies>(std::numeric_limits<std::uint32_t>::max()-
-                       output_bytes)/52u)
-            throw std::overflow_error(
-                "Source GPU free-body velocity writeback exceeds 32-bit view");
-        const auto free_result_bytes=source_indexed_integration
-            ?0u:free_velocity_bytes+free_sleep_bytes;
-        output_bytes+=free_result_bytes;
-        const auto pose_result_bytes=free_velocity_offset-result_offsets[5];
-        last_schedule_.body_result_bytes=result_offsets[1]-result_offsets[0]+
-            pose_result_bytes+free_result_bytes;
+        const auto pose_result_bytes=output_bytes-result_offsets[5];
+        const auto body_result_bytes=result_offsets[1]-result_offsets[0];
+        last_schedule_.body_result_bytes=body_result_bytes+pose_result_bytes;
         last_schedule_.omitted_inactive_result_bytes=source_indexed_integration
             ?(integration.size()-compact_result_rows)*84u:0u;
         const std::size_t device_header_offset=output_bytes;
@@ -2925,14 +2916,17 @@ public:
                         result_offsets[5]-result_offsets[4],A::ReadWrite);
             }
             if(integrates) {
-                if(!free || source_indexed_integration)
-                    arena_region(result_offsets[0],
-                        result_offsets[1]-result_offsets[0],A::Write);
-                arena_region(result_offsets[5],
-                    pose_result_bytes,A::Write);
-                if(free)
-                    arena_region(free_velocity_offset,
-                        free_result_bytes,A::Write);
+                if(source_indexed_integration)
+                    arena_region(result_offsets[0],body_result_bytes,A::Write);
+                else {
+                    const auto solver_result_bytes=bodies.size()*output_strides[0];
+                    if(free)
+                        arena_region(result_offsets[0]+solver_result_bytes,
+                            body_result_bytes-solver_result_bytes,A::Write);
+                    else
+                        arena_region(result_offsets[0],solver_result_bytes,A::Write);
+                }
+                arena_region(result_offsets[5],pose_result_bytes,A::Write);
             }
             if(publishes && !device_admission)
                 arena_region(result_offsets[1],
@@ -3406,7 +3400,6 @@ public:
             .source_descriptors=source_descriptors,
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
-            .free_velocity_offset=free_velocity_offset,
             .friction_count=friction_count,
             .uploaded_bytes=uploaded_bytes,
             .cpu_gu_bytes=cpu_gu.size_bytes(),
@@ -3505,7 +3498,6 @@ public:
         };
         const auto result_offsets=pending.result_offsets;
         const auto output_bytes=pending.output_bytes;
-        const auto free_velocity_offset=pending.free_velocity_offset;
         const auto friction_count=pending.friction_count;
         const auto uploaded_bytes=pending.uploaded_bytes;
         const auto reused_pcm_rows=pending.reused_pcm_rows;
@@ -3875,9 +3867,7 @@ public:
             fetch_pose(index);
             if(device_unconstrained_preparation) {
                 auto& input=integration[index];
-                const auto* output=pending.source_indexed_integration
-                    ?result_data+result_offsets[0]+result_index(index)*52u
-                    :result_data+free_velocity_offset+(index-bodies.size())*52u;
+                const auto* output=result_data+result_offsets[0]+result_index(index)*52u;
                 std::memcpy(input.linear_velocity,output,12u);
                 std::memcpy(input.angular_velocity,output+12u,12u);
                 std::memcpy(&sleep_states[index],output+24u,
@@ -4075,7 +4065,7 @@ private:
         bool readback_body_ordinals=true;
         bool source_descriptors=false;
         std::size_t device_header_offset=0u,device_error_offset=0u;
-        std::size_t free_velocity_offset=0u,friction_count=0u;
+        std::size_t friction_count=0u;
         std::size_t uploaded_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;
         std::size_t compact_anchor_bytes=0u,prep_bytes=0u;
         std::size_t inline_body_bytes=0u;

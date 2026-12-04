@@ -2437,7 +2437,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
             arena.Store3(to+36u,asuint(angular));
         }
     }
-    if(freeSource && (ordinal<p.bodyCount || compactResult)) {
+    if(freeSource && (inputFlags&64u)!=0u) {
         const uint to=p.writebackBias+p.resultBodyOffset+resultOrdinal*52u;
         arena.Store3(to,asuint(finalLinear));
         arena.Store3(to+12u,asuint(finalAngular));
@@ -2482,24 +2482,11 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
        !sourceDyPrepareSleep(input,inputFlags,local,dt,motionLinear,angular,
                              nextQuaternion,sleepLinear,sleepAngular,
                              wakeCounter))return;
-    if((ordinal<p.bodyCount || compactResult) && (inputFlags&64u)!=0u) {
+    if((inputFlags&64u)!=0u) {
         const uint result=p.writebackBias+p.resultBodyOffset+resultOrdinal*52u;
         arena.Store3(result+24u,asuint(sleepLinear));
         arena.Store3(result+36u,asuint(sleepAngular));
         arena.Store(result+48u,asuint(wakeCounter));
-    }
-    if(!compactResult && ordinal>=p.bodyCount && (inputFlags&32u)!=0u) {
-        const uint count=arena.Load(p.integrationBias+32u);
-        const uint output=p.writebackBias+p.resultPatchOffset+
-            p.patchCount*4u+count*32u+
-            (ordinal-p.bodyCount)*((inputFlags&64u)!=0u?52u:24u);
-        arena.Store3(output,asuint(finalLinear));
-        arena.Store3(output+12u,asuint(finalAngular));
-        if((inputFlags&64u)!=0u) {
-            arena.Store3(output+24u,asuint(sleepLinear));
-            arena.Store3(output+36u,asuint(sleepAngular));
-            arena.Store(output+48u,asuint(wakeCounter));
-        }
     }
     if((inputFlags&8u)!=0u) {
         scActorLocals.Store3(local+64u,asuint(finalLinear));
