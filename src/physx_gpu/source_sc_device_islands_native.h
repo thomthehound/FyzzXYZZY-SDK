@@ -130,6 +130,7 @@ struct SourceScDeviceIslandLayout {
     std::size_t body_remap=0u,joint_remap=0u;
     bool device_contact_prefix=false;
     std::size_t radix_histogram=0u,bytes=0u;
+    std::uint32_t node_count=0u;
     static std::uint32_t radix_passes(std::uint32_t nodes) noexcept {
         // Body, joint and contact identities share root-ordered
         // keys, with 1D constraints preceding contact managers.
@@ -144,6 +145,7 @@ struct SourceScDeviceIslandLayout {
             return (value+15u)&~std::uint64_t{15u};
         };
         SourceScDeviceIslandLayout result{};
+        result.node_count=node_count;
         result.counts=static_cast<std::size_t>(
             align(std::uint64_t(result.roots)+
                   std::uint64_t(node_count)*4u));

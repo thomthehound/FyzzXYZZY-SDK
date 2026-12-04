@@ -147,6 +147,7 @@ struct SourceDyLaunchStats {
     std::size_t resident_wide_task_list_bytes=0u;
     std::size_t mapped_result_bytes=0u;
     std::size_t body_result_bytes=0u,omitted_inactive_result_bytes=0u;
+    std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
@@ -418,6 +419,7 @@ public:
         };
         observe(packed_,contact_prep_working_set_);
         observe(packed_integration_,integration_working_set_);
+        observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
         observe(force_mod_components_,force_working_set_);
         observe(host_poses_,pose_working_set_);
@@ -444,7 +446,8 @@ public:
         return {arena_.getSize(),input_upload_capacity_,
                 partition_dispatch_capacity_,
                 packed_.capacity()*sizeof(SourceDyPackedContactPrepNative),
-                packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative),
+                packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
+                    sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
                 force_mod_components_.capacity()*sizeof(float),
                 host_poses_.capacity()*sizeof(SourceDyHostPoseNative)};
@@ -705,14 +708,17 @@ public:
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
-        std::size_t active_prefix_end=0u;
+        std::size_t active_prefix_end=0u,active_prefix_count=0u;
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto& input=integration[ordinal];
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
-                if(active)active_prefix_end=ordinal+1u;
+                if(active) {
+                    active_prefix_end=ordinal+1u;
+                    ++active_prefix_count;
+                }
                 exclusively_responding_rows&=active && input.source_inverse_mass>0.0f;
                 source_indexed_integration|=
                     (input.active&native::gpu_dy_source_indexed_integration)!=0u;
@@ -755,6 +761,18 @@ public:
             !compact_contact_admission || !device_unconstrained_preparation ||
             !device_world_motion))
             throw std::logic_error("Source-indexed integration requires resident Sc admission");
+        // A sparse list earns its transfer only when it removes whole groups.
+        const bool sparse_candidates=source_indexed_integration &&
+            active_prefix_count<=active_prefix_end/2u &&
+            (active_prefix_count+free_bodies+127u)/128u<
+                (active_prefix_end+free_bodies+127u)/128u;
+        sparse_candidate_ordinals_.clear();
+        if(sparse_candidates)sparse_candidate_ordinals_.reserve(active_prefix_count);
+        const auto free_prefix=source_indexed_integration
+            ?(sparse_candidates?active_prefix_count:active_prefix_end):0u;
+        last_schedule_.free_candidate_scan_rows=free_prefix;
+        last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
+            ?active_prefix_count*sizeof(std::uint32_t):0u;
         const auto active_integration_count=source_indexed_integration
             ?active_bodies:ordinal_capacity+free_bodies;
         const auto descriptor_capacity=device_admission
@@ -1446,8 +1464,11 @@ public:
             }
             if(source_indexed_integration) {
                 record.active|=source_dy_compact_result_flag;
-                if(input.active&1u)
+                if(input.active&1u) {
                     record.pose_index=narrow(compact_result_rows++);
+                    if(sparse_candidates && ordinal<bodies.size())
+                        sparse_candidate_ordinals_.push_back(narrow(ordinal));
+                }
                 else if(ordinal>=bodies.size())
                     throw std::logic_error("Free Dy source is not active");
             }else if((input.active&1u) && device_world_motion) {
@@ -1469,6 +1490,8 @@ public:
         }
         if(source_indexed_integration && compact_result_rows!=active_bodies)
             throw std::logic_error("Dy compact result rows disagree with active inputs");
+        if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
+            throw std::logic_error("Dy free candidate list disagrees with active inputs");
         constexpr std::size_t integration_header_bytes=44u;
         if(integration.size()>
            (std::numeric_limits<std::uint32_t>::max()-integration_header_bytes)/
@@ -1517,8 +1540,14 @@ public:
         if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-
                                 joint_table_begin)
             throw std::overflow_error("Source Dy joint table exceeds address space");
-        const std::size_t integration_bytes=joint_table_begin+
+        const std::size_t sparse_candidate_begin=joint_table_begin+
             static_cast<std::size_t>(joint_table_bytes);
+        const auto sparse_candidate_bytes=
+            sparse_candidate_ordinals_.size()*sizeof(std::uint32_t);
+        if(sparse_candidate_bytes>std::numeric_limits<std::uint32_t>::max()-
+                                   sparse_candidate_begin)
+            throw std::overflow_error("Source Dy sparse candidate list exceeds address space");
+        const std::size_t integration_bytes=sparse_candidate_begin+sparse_candidate_bytes;
         last_schedule_.compact_joint_source_bytes=
             static_cast<std::size_t>(joint_table_bytes);
         last_schedule_.joint_row_input_bytes=compact_joint_rows?0u:rows.size_bytes();
@@ -1723,6 +1752,15 @@ public:
                 throw std::out_of_range(
                     "Dy deferred joint remap exceeds the Sc work allocation");
             if(layout.bytes<sizeof(SourceScDeviceIslandHeader) ||
+               layout.roots!=sizeof(SourceScDeviceIslandHeader) ||
+               layout.roots>layout.counts ||
+               layout.counts>layout.admissions ||
+               layout.admissions>layout.tasks ||
+               std::uint64_t(layout.node_count)*sizeof(std::uint32_t)>
+                   layout.counts-layout.roots ||
+               std::uint64_t(layout.node_count)*sizeof(SourceScDeviceIslandCount)>
+                   layout.admissions-layout.counts ||
+               (source_indexed_integration && active_prefix_end>layout.node_count) ||
                layout.tasks>layout.block_offsets ||
                layout.block_offsets>layout.body_order ||
                layout.body_order>layout.contact_endpoints ||
@@ -2607,6 +2645,9 @@ public:
         for(const auto& upload:actor_local_uploads_)
             last_schedule_.actor_local_upload_bytes+=upload.bytes;
         last_schedule_.actor_local_upload_spans=actor_local_uploads_.size();
+        if(sparse_candidate_bytes)
+            write_input(offsets[12]+sparse_candidate_begin,
+                        sparse_candidate_ordinals_.data(),sparse_candidate_bytes);
         write_input(offsets[12],
                     integration_header.data(),sizeof(integration_header));
         const auto previous_spans=stream_.submission_stats().upload_spans;
@@ -2740,15 +2781,21 @@ public:
                 const auto& layout=device_admission->layout;
                 sc_region(0u,sizeof(SourceScDeviceIslandHeader),A::Read);
                 if(source_indexed_integration && (initializes || free)) {
-                    sc_region(layout.roots,layout.counts-layout.roots,A::Read);
-                    sc_region(layout.counts,layout.admissions-layout.counts,A::Read);
+                    sc_region(layout.roots,
+                        std::size_t(layout.node_count)*sizeof(std::uint32_t),A::Read);
+                    sc_region(layout.counts,
+                        std::size_t(layout.node_count)*sizeof(SourceScDeviceIslandCount),A::Read);
                 }
                 if(task_access)
                     sc_region(layout.tasks,task_bytes,
                         task_writes?A::ReadWrite:A::Read);
-                if(expands)
-                    sc_region(layout.response_tokens,
-                        layout.contact_admissions-layout.response_tokens,A::Read);
+                if(expands) {
+                    const auto response_bytes=descriptor_capacity*sizeof(std::uint32_t);
+                    sc_region(layout.response_tokens,response_bytes,A::Read);
+                    sc_region(layout.response_extents,response_bytes,A::Read);
+                    if(layout.device_contact_prefix)
+                        sc_region(layout.response_prefixes,response_bytes,A::Read);
+                }
                 if(expands && pending_device_contact_references)
                     sc_region(layout.contact_endpoints,
                         manifolds.size()*2u*sizeof(std::uint32_t),A::Read);
@@ -3252,17 +3299,18 @@ public:
         }
         // Error aggregation and free flight have disjoint destinations
         // and consume the completed numerical epoch independently.
-        // Only the active candidate prefix and explicit free suffix can integrate.
-        const auto free_prefix=source_indexed_integration?active_prefix_end:0u;
+        // Terminal dispatches do not consume contact preparation parameters.
+        params[29]=sparse_candidate_bytes
+            ?narrow(integration_base+sparse_candidate_begin):0u;
+        params[30]=narrow(free_prefix);
         const auto free_groups=(free_prefix+free_bodies+127u)/128u;
         const auto error_groups=(task_capacity+127u)/128u;
         if(device_admission && error_groups && free_groups) {
-            launch(Launch::PublishAndFreeBodies,{0u,error_groups+free_groups},
-                   narrow(free_prefix));
+            launch(Launch::PublishAndFreeBodies,{0u,error_groups+free_groups});
         } else {
             if(device_admission || !wide_tasks_.empty() || resident_wide)
                 launch(Launch::PublishErrors,{0u,error_groups});
-            launch(Launch::FreeBodies,{0u,free_groups},narrow(free_prefix));
+            launch(Launch::FreeBodies,{0u,free_groups});
         }
         std::array<compute::DownloadSpan,4u> downloads{};
         std::size_t download_count=0u,download_bytes=0u,mapped_bytes=0u;
@@ -3310,6 +3358,7 @@ public:
                  std::span<const std::uint32_t>{},
             .compact_contact_admission=compact_contact_admission,
             .source_indexed_integration=source_indexed_integration,
+            .active_prefix_end=active_prefix_end,
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
@@ -3744,8 +3793,12 @@ public:
         };
         const auto each_body_source=[&](auto&& visit) {
             if(pending.source_indexed_integration) {
-                for(std::size_t index=0u;index<bodies.size();++index)
-                    if(integration[index].active&1u)visit(index);
+                if(!sparse_candidate_ordinals_.empty()) {
+                    for(const auto index:sparse_candidate_ordinals_)visit(index);
+                }else {
+                    for(std::size_t index=0u;index<pending.active_prefix_end;++index)
+                        if(packed_integration_[index].active&1u)visit(index);
+                }
             }else {
                 const auto checked_visit=[&](std::uint32_t index) {
                     if(index>=bodies.size())
@@ -4007,6 +4060,7 @@ private:
         std::span<const std::uint32_t> source_to_solver_row{};
         bool compact_contact_admission=false;
         bool source_indexed_integration=false;
+        std::size_t active_prefix_end=0u;
         std::size_t response_capacity=0u;
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         std::span<const native::GpuDyContactManifold> manifolds{};
@@ -4645,6 +4699,7 @@ private:
     std::size_t input_upload_capacity_=0u;
     FrameWorkingSet input_working_set_,arena_working_set_;
     FrameWorkingSet retained_sources_working_set_;
+    FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
@@ -4680,6 +4735,7 @@ private:
     std::size_t prewitness_retained_source_count_=0u;
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
+    std::vector<std::uint32_t> sparse_candidate_ordinals_;
     std::vector<SourceDyHostPoseNative> host_poses_;
     std::vector<SourceDyActorLocalNative> actor_local_host_;
     enum ActorState : std::uint8_t {

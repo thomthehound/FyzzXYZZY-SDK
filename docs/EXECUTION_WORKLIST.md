@@ -411,6 +411,12 @@ These are implementation milestones, not hardware-performance acceptance.
   numerical inputs without allocating or preparing CPU PGS body rows.
   CPU PGS retains its dense numerical rows and zero-response partitions.
 
+- [x] Compact sufficiently sparse free-flight candidate prefixes using
+  the active integration ordinals. Reuse the list at the result join;
+  dense prefixes retain direct indexing and no ordinal upload.
+- [x] Declare typed Sc root, count and response-stream access extents
+  without alignment padding or unused response capacity.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

@@ -330,6 +330,18 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& inputs=scene.gpu_dy_integration_inputs_;
         const auto active=std::count_if(inputs.begin(),inputs.end(),
             [](const auto& input) { return (input.active&1u)!=0u; });
+        std::size_t prefix_end=0u,prefix_count=0u;
+        for(std::size_t i=0u;i<scene.gpu_dy_bodies_.size();++i)
+            if(inputs[i].active&1u) {
+                prefix_end=i+1u;
+                ++prefix_count;
+            }
+        const auto suffix=inputs.size()-scene.gpu_dy_bodies_.size();
+        const bool sparse=prefix_count<=prefix_end/2u &&
+            (prefix_count+suffix+127u)/128u<(prefix_end+suffix+127u)/128u;
+        if(stats.free_candidate_scan_rows!=(sparse?prefix_count:prefix_end) ||
+           stats.free_candidate_ordinal_bytes!=(sparse?prefix_count*4u:0u))
+            throw std::runtime_error("Resident Dy free candidate extent differs from source activity");
         constexpr auto stride=sizeof(GpuDyIntegratedPose)+
             sizeof(physx_gpu::SourceDyPreparedVelocityNative)+sizeof(GpuDySleepState);
         if(!scene.gpu_dy_source_body_order_ ||

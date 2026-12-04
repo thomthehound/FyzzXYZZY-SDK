@@ -3579,7 +3579,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     if(freeBody) {
         // Concatenate potentially free candidates and the explicit free suffix.
         // Nonresponding trailing solver rows own no integration work.
-        freePrefix=sourceCounts!=0u && admittedBodies!=p.bodyCount?iter:0u;
+        freePrefix=sourceCounts!=0u && admittedBodies!=p.bodyCount?p.prepCount:0u;
         const uint total=arena.Load(p.integrationBias+32u);
         const uint count=freePrefix+total-p.bodyCount;
         const uint begin=index*128u;
@@ -3899,7 +3899,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             uint ordinal=i;
             [branch]
             if(freeBody) {
-                ordinal=i<freePrefix?i:p.bodyCount+(i-freePrefix);
+                if(i<freePrefix)
+                    ordinal=p.prepBias!=0u?arena.Load(p.prepBias+i*4u):i;
+                else ordinal=p.bodyCount+(i-freePrefix);
             }else {
                 ordinal=sourceDyBodyOrdinal(i);
                 if(ordinal>=p.bodyCount) {
