@@ -711,6 +711,7 @@ public:
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
+        std::size_t first_actor_slot=std::numeric_limits<std::size_t>::max();
         std::size_t active_prefix_end=0u,active_prefix_count=0u;
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
@@ -748,6 +749,12 @@ public:
                id>(invalid-128u)/sizeof(SourceDyActorLocalNative))
                 throw std::overflow_error(
                     "Source Dy rigid actor local-pose index exceeds GPU address space");
+            if(input.active&native::gpu_dy_resident_actor_metadata) {
+                if(!device_world_motion || id>=actor_state_.size() ||
+                   !(actor_state_[id]&actor_metadata_valid) ||
+                   actor_local_host_[id].inverse_mass!=input.source_inverse_mass)
+                    throw std::logic_error("Dy integration metadata is not resident");
+            }
             if(input.active&native::gpu_dy_staged_actor_local) {
                 constexpr auto required=actor_prewitness_staged|
                     actor_metadata_valid|actor_pose_valid;
@@ -757,6 +764,7 @@ public:
                     throw std::logic_error("Dy integration lacks its staged actor-local source");
             }
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
+            first_actor_slot=std::min(first_actor_slot,std::size_t(id));
         }
         if(has_shape_targets && (!shape_cache || !shape_bounds || !shape_geometry))
             throw std::logic_error("Source Sc GPU integration shape buffers are missing");
@@ -774,6 +782,8 @@ public:
         if(sparse_candidates)sparse_candidate_ordinals_.reserve(active_prefix_count);
         const auto free_prefix=source_indexed_integration
             ?(sparse_candidates?active_prefix_count:active_prefix_end):0u;
+        std::size_t first_immovable_slot=std::numeric_limits<std::size_t>::max();
+        std::size_t immovable_slot_end=0u;
         const auto active_integration_count=source_indexed_integration
             ?active_bodies:ordinal_capacity+free_bodies;
         const auto descriptor_capacity=device_admission
@@ -1040,6 +1050,8 @@ public:
                     throw std::overflow_error(
                         "Resident contact actor source exceeds tagged address space");
                 ++last_schedule_.resident_immovable_contact_bodies;
+                first_immovable_slot=std::min(first_immovable_slot,std::size_t(actor));
+                immovable_slot_end=std::max(immovable_slot_end,std::size_t(actor)+1u);
                 return (actor<<2u)|3u;
             }
             if(!inline_body)
@@ -1364,7 +1376,8 @@ public:
                     if((state&actor_prewitness_pose)==0u)
                         ++last_resident_pose_count_;
                 }else {
-                    if(refresh_actor_metadata(actor_local_host_[id],
+                    if(!(input.active&native::gpu_dy_resident_actor_metadata) &&
+                       refresh_actor_metadata(actor_local_host_[id],
                                               input,resident_valid)) {
                         state&=~actor_metadata_valid;
                         dirty|=1u;
@@ -2456,12 +2469,13 @@ public:
             integration_header[2]));
         // Stable BodyIds index one actor-local and world-motion state pool.
         // The transient body stream carries only the per-actor byte offset.
+        const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
         std::uint32_t actor_local_bias=0u;
         dispatch.buffers.push_back(source_native_view(
-            addresses_,actor_local_capacity_
+            addresses_,actor_slot_end
                 ?actor_locals_.getDevicePtr():address,
-            actor_local_capacity_
-                ?actor_local_capacity_*sizeof(SourceDyActorLocalNative):total,
+            actor_slot_end
+                ?actor_slot_end*sizeof(SourceDyActorLocalNative):total,
             alignment_,5u,compute::BufferAccess::Read,
             actor_local_bias,max_view_));
         // Packed immovable body sources are stable actor IDs until the
@@ -2928,8 +2942,25 @@ public:
                 binding(4u,A::Read);
                 if(integrates && convex_vertex_count)binding(6u,A::Read);
             }
-            if((initializes || prepares || integrates) && actor_local_capacity_)
-                binding(5u,initializes || integrates?A::ReadWrite:A::Read);
+            if(initializes || prepares || integrates) {
+                constexpr auto stride=sizeof(SourceDyActorLocalNative);
+                const auto actor_region=[&](std::size_t first,std::size_t end,A access) {
+                    if(first<end)region(5u,first*stride,(end-first)*stride,access);
+                };
+                if(initializes || integrates) {
+                    actor_region(first_actor_slot,needed_actor_slots,A::ReadWrite);
+                    if(prepares) {
+                        // Immovable endpoints outside the dynamic range are read-only.
+                        actor_region(first_immovable_slot,
+                            std::min(immovable_slot_end,first_actor_slot),A::Read);
+                        actor_region(std::max(first_immovable_slot,needed_actor_slots),
+                            immovable_slot_end,A::Read);
+                    }
+                }else {
+                    actor_region(std::min(first_actor_slot,first_immovable_slot),
+                                 actor_slot_end,A::Read);
+                }
+            }
             if(joint_phase && prepares && !joint_inputs.empty())binding(island_slot+1u,A::Read);
             if(contact_phase && prepares && retained_source_count)binding(island_slot+2u,A::Read);
         };

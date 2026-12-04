@@ -6102,11 +6102,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         gpu_dy_sleep_states_.resize(integration_count);
         gpu_dy_friction_impulses_.resize(gpu_dy_friction_anchors_.size());
         gpu_dy_integration_inputs_.resize(integration_count);
+        const auto metadata=gpu_broadphase_->gpu_dy_actor_metadata();
         for(std::size_t i=0u;i<nodes;++i) {
             const auto id=gpu_dy_early_actor_ids_[i];
             const auto& actor=actors_[id];
             auto& input=gpu_dy_integration_inputs_[i];
-            pack_gpu_dy_integration_input(id,step_seconds,input);
+            pack_gpu_dy_integration_input(id,step_seconds,input,metadata);
             input.active|=32u|gpu_dy_source_indexed_integration|
                 ((actor.sleeping || actor.ready_for_sleep)
                     ?gpu_dy_conditional_integration:0u)|
@@ -6130,7 +6131,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         }
         for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i)
             pack_gpu_dy_integration_input(gpu_dy_free_ids_[i],step_seconds,
-                gpu_dy_integration_inputs_[body_count+i]);
+                gpu_dy_integration_inputs_[body_count+i],metadata);
         gpu_broadphase_->enqueue_gpu_dy_distance(
             gpu_dy_bodies_,{},{},{},gpu_dy_body_ordinals_,gpu_dy_tasks_,
             gpu_dy_contact_forces_,gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
@@ -10922,12 +10923,14 @@ void Scene::pack_gpu_dy_actor_input(
     }
 }
 void Scene::pack_gpu_dy_integration_input(
-    BodyId id,float seconds,GpuDyBodyIntegrationInput& input) const {
+    BodyId id,float seconds,GpuDyBodyIntegrationInput& input,
+    GpuDyActorMetadataView metadata) const {
     const auto& actor=actors_[id];
     const auto pack=[](float(&out)[3],Vec3 v) {
         out[0]=v.x;out[1]=v.y;out[2]=v.z;
     };
-    pack_gpu_dy_actor_input(id,input,gpu_dy_actor_source_staged(id));
+    const bool staged=gpu_dy_actor_source_staged(id);
+    pack_gpu_dy_actor_input(id,input,staged,!staged && metadata.contains(id));
     input.counted_interactions=actor.num_counted_interactions;
     pack(input.pending_linear_velocity_delta,actor.pending_linear_velocity_delta);
     pack(input.pending_linear_acceleration,actor.pending_linear_acceleration);
@@ -11186,6 +11189,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // Only accurate integration and joint endpoint sources own active slots.
     gpu_dy_integration_inputs_.resize(integration_count);
     for(auto& input:gpu_dy_integration_inputs_)input.active=0u;
+    const auto metadata=gpu_broadphase_->gpu_dy_actor_metadata();
     const auto admit_input=[&](BodyId id,std::size_t ordinal) {
         if(ordinal>=gpu_dy_integration_inputs_.size())
             throw std::logic_error("Sc numerical body source exceeds its range");
@@ -11195,7 +11199,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         if(early_device_admission && ordinal<gpu_dy_early_actor_ids_.size() &&
            gpu_dy_early_actor_ids_[ordinal]!=id)
             throw std::logic_error("Early Sc actor source identity changed");
-        pack_gpu_dy_integration_input(id,seconds,input);
+        pack_gpu_dy_integration_input(id,seconds,input,metadata);
     };
     gpu_dy_integrated_poses_.resize(integration_count);
     gpu_dy_sleep_states_.resize(integration_count);

@@ -421,6 +421,10 @@ These are implementation milestones, not hardware-performance acceptance.
   integration record. Resolve record offsets in place and copy the complete
   input stream into the mapped packet once.
 
+- [x] Reuse authorized actor-local mass properties for late integration
+  sources and bound numerical actor views to current source slots.
+  Dynamic ranges remain writable; disjoint immovable ranges are read-only.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
