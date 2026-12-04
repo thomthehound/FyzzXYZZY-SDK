@@ -11256,8 +11256,13 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         if(ordinal<gpu_dy_bodies_.size())
             input.active|=32u|gpu_dy_source_indexed_integration;
     }
-    for(auto& input:gpu_dy_integration_inputs_)
-        if(!input.active)input={};
+    for(auto& input:gpu_dy_integration_inputs_) {
+        if(input.active)continue;
+        input.source_inverse_mass=0.f;
+        input.source_element=invalid_shape;
+        input.source_shape_count=0u;
+        input.source_actor=std::numeric_limits<BodyId>::max();
+    }
     if(!joint_rows_.empty() ||
        gpu_dy_joint_sources_.size()!=gpu_dy_joint_inputs_.size())
         throw std::logic_error(

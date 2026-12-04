@@ -898,6 +898,11 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
+        for(const auto& input:scene.gpu_dy_integration_inputs_)
+            if(!input.active &&
+               (input.source_inverse_mass!=0.f || input.source_shape_count!=0u ||
+                input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu))
+                throw std::runtime_error("Inactive Dy source retained live ownership");
         if(!std::any_of(scene.gpu_dy_integration_inputs_.begin(),
                        scene.gpu_dy_integration_inputs_.end(),
                        [](const auto& input) {
@@ -9713,6 +9718,8 @@ void verify_gpu_free_integration(
                     producer->gpu_dy_actor_metadata().contains(actual[15]),
                 "Compound mass edit did not invalidate only its own metadata");
         }
+        if(frame)
+            native::GpuPcmFrictionAnchorFixture::poison_integration_scratch(gpu);
         if(touched && !released) {
             cpu.set_position(expected.front(),{0.f,2.f,0.f});
             gpu.set_position(actual.front(),{0.f,2.f,0.f});
@@ -9726,6 +9733,8 @@ void verify_gpu_free_integration(
         const auto speculative_islands=gpu.active_speculative_islands().data();
         cpu.step(1.f/30.f);
         gpu.step(1.f/30.f);
+        if(frame)
+            native::GpuPcmFrictionAnchorFixture::verify_integration_scratch_reused(gpu);
         if(frame==1u)
             require(gpu.active_accurate_nodes().data()==accurate_nodes &&
                     gpu.active_speculative_nodes().data()==speculative_nodes &&

@@ -477,9 +477,7 @@ public:
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
         }
         reserve_actor_local_slots(needed_actor_slots);
-        constexpr auto metadata_bytes=
-            offsetof(SourceDyActorLocalNative,linear_velocity);
-        constexpr std::size_t velocity_bytes=24u,pose_bytes=28u,sleep_bytes=28u;
+        constexpr std::size_t velocity_bytes=24u,sleep_bytes=28u;
         for(const auto& input:inputs) {
             const auto id=input.source_actor;
             auto& resident=actor_local_host_[id];
@@ -494,27 +492,11 @@ public:
                     throw std::logic_error("Dy actor metadata is not resident");
                 ++prewitness_actor_metadata_reuses_;
             }else {
-                SourceDyActorLocalNative local{};
-                std::memcpy(local.position,input.mass_local_position,
-                            sizeof(local.position));
-                std::memcpy(local.orientation,input.mass_local_orientation,
-                            sizeof(local.orientation));
-                local.inverse_mass=input.source_inverse_mass;
-                local.linear_damping=input.linear_damping;
-                local.angular_damping=input.angular_damping;
-                local.max_linear_speed_squared=input.max_linear_speed_squared;
-                local.max_angular_speed_squared=input.max_angular_speed_squared;
-                std::memcpy(local.inverse_inertia_local,input.inverse_inertia_local,
-                            sizeof(local.inverse_inertia_local));
-                local.dynamics_flags=input.dynamics_flags;
-                metadata_changed=!(state&actor_metadata_valid) ||
-                    std::memcmp(&resident,&local,metadata_bytes)!=0;
-                if(metadata_changed)
-                    std::memcpy(&resident,&local,metadata_bytes);
+                metadata_changed=refresh_actor_metadata(
+                    resident,input,(state&actor_metadata_valid)!=0u);
             }
-            const bool pose_changed=!(state&actor_pose_valid) ||
-                std::memcmp(resident.world_position,input.actor_position,
-                            pose_bytes)!=0;
+            const bool pose_changed=refresh_actor_pose(
+                resident,input,(state&actor_pose_valid)!=0u);
             // Resident responding actors supply current sleep state at integration.
             const bool sleep_changed=(!resident_metadata || immovable) &&
                 (!(state&actor_metadata_valid) ||
@@ -522,9 +504,6 @@ public:
                              &input.wake_counter,sleep_bytes)!=0);
             std::uint8_t dirty=(metadata_changed?1u:0u)|
                 (sleep_changed?4u:0u)|(pose_changed?8u:0u);
-            if(pose_changed)
-                std::memcpy(resident.world_position,input.actor_position,
-                            pose_bytes);
             if(!(state&(actor_metadata_valid|actor_velocity_valid)) &&
                !immovable) {
                 std::memcpy(resident.linear_velocity,input.linear_velocity,
@@ -660,7 +639,7 @@ public:
         const std::size_t prep_count=
             contact_prep.size()+compact_contact_prep.size();
         std::array<float,4> contact_frame{};
-        bool first_contact_source=true;
+        bool first_contact_source=true,has_pcm_sources=false;
         std::size_t next_history_capacity_=friction_history_capacity_;
         const auto append_source=[&](const auto& source) {
             const std::array<float,4> coefficients{
@@ -674,6 +653,7 @@ public:
                 throw std::invalid_argument(
                     "Dy contact sources disagree on frame timestep coefficients");
             if(source.pcm_pair_index==0xffffffffu)return;
+            has_pcm_sources=true;
             if(!pcm_contacts || source.pcm_pair_index>=pcm_pair_count ||
                source.pcm_edge==0xffffffffu)
                 throw std::logic_error(
@@ -1319,6 +1299,15 @@ public:
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto& input=integration[ordinal];
             SourceDyPackedIntegrationNative record{};
+            if(device_world_motion && !input.active) {
+                if(source_indexed_integration) {
+                    if(ordinal>=bodies.size())
+                        throw std::logic_error("Free Dy source is not active");
+                    record.active=source_dy_compact_result_flag;
+                }
+                packed_integration_.push_back(record);
+                continue;
+            }
             record.lock_flags=input.lock_flags;
             record.seconds=input.seconds;
             record.active=(input.active&1u)|
@@ -1358,26 +1347,8 @@ public:
                     if((state&actor_prewitness_pose)==0u)
                         ++last_resident_pose_count_;
                 }else {
-                    SourceDyActorLocalNative local{};
-                    std::memcpy(local.position,input.mass_local_position,
-                                sizeof(local.position));
-                    std::memcpy(local.orientation,input.mass_local_orientation,
-                                sizeof(local.orientation));
-                    local.inverse_mass=input.source_inverse_mass;
-                    local.linear_damping=input.linear_damping;
-                    local.angular_damping=input.angular_damping;
-                    local.max_linear_speed_squared=input.max_linear_speed_squared;
-                    local.max_angular_speed_squared=input.max_angular_speed_squared;
-                    std::memcpy(local.inverse_inertia_local,input.inverse_inertia_local,
-                                sizeof(local.inverse_inertia_local));
-                    local.dynamics_flags=input.dynamics_flags;
-                    // Only the immutable mass-frame prefix participates in
-                    // metadata invalidation; Dy owns the trailing velocities.
-                    constexpr auto metadata_bytes=
-                        offsetof(SourceDyActorLocalNative,linear_velocity);
-                    if(!resident_valid ||
-                       std::memcmp(&actor_local_host_[id],&local,metadata_bytes)!=0) {
-                        std::memcpy(&actor_local_host_[id],&local,metadata_bytes);
+                    if(refresh_actor_metadata(actor_local_host_[id],
+                                              input,resident_valid)) {
                         state&=~actor_metadata_valid;
                         dirty|=1u;
                     }else if((state&actor_prewitness_metadata)==0u)
@@ -1385,26 +1356,12 @@ public:
                     // Authored and restored poses re-seed only their actor slot.
                     // Unchanged integrated poses remain the next device input.
                     if(device_world_motion) {
-                        const bool reused=(state&actor_pose_valid) &&
-                            std::memcmp(actor_local_host_[id].world_position,
-                                input.actor_position,
-                                sizeof(local.world_position))==0 &&
-                            std::memcmp(actor_local_host_[id].world_orientation,
-                                input.actor_orientation,
-                                sizeof(local.world_orientation))==0;
-                        if(reused) {
-                            if((state&actor_prewitness_pose)==0u)
-                                ++last_resident_pose_count_;
-                        }else {
-                            std::memcpy(actor_local_host_[id].world_position,
-                                        input.actor_position,
-                                        sizeof(local.world_position));
-                            std::memcpy(actor_local_host_[id].world_orientation,
-                                        input.actor_orientation,
-                                        sizeof(local.world_orientation));
+                        if(refresh_actor_pose(actor_local_host_[id],input,
+                                              (state&actor_pose_valid)!=0u)) {
                             state&=~actor_metadata_valid;
                             dirty|=8u;
-                        }
+                        }else if((state&actor_prewitness_pose)==0u)
+                            ++last_resident_pose_count_;
                     }
                 }
                 std::uint32_t changed=0u;
@@ -3385,6 +3342,7 @@ public:
             .readback_device_task_records=readback_device_task_records,
             .readback_body_ordinals=readback_body_ordinals,
             .source_descriptors=source_descriptors,
+            .has_pcm_sources=has_pcm_sources,
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
             .friction_count=friction_count,
@@ -3861,6 +3819,7 @@ public:
             last_reused_pcm_contact_rows_*sizeof(native::GpuDyContactPoint);
         last_cpu_gu_geometry_bytes_=pending.cpu_gu_bytes;
         last_friction_anchor_upload_bytes_=compact_anchor_bytes;
+        if(pending.has_pcm_sources)
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(!manager.patch_count || manager.prep_index>=prep_count)
@@ -3937,6 +3896,60 @@ public:
         return last_contact_prep_upload_saving_;
     }
 private:
+    // The authored mass frame and dynamics are two contiguous input ranges.
+    static bool refresh_actor_metadata(SourceDyActorLocalNative& resident,
+            const native::GpuDyBodyIntegrationInput& input,bool valid) {
+        using Input=native::GpuDyBodyIntegrationInput;
+        using Local=SourceDyActorLocalNative;
+        constexpr auto frame_begin=offsetof(Input,mass_local_position);
+        constexpr auto dynamics_begin=offsetof(Input,source_inverse_mass);
+        constexpr auto frame_bytes=offsetof(Local,inverse_mass);
+        constexpr auto metadata_bytes=offsetof(Local,linear_velocity);
+        constexpr auto dynamics_bytes=metadata_bytes-frame_bytes;
+        static_assert(offsetof(Input,source_shape_count)-frame_begin==frame_bytes &&
+                      offsetof(Input,mass_local_orientation)-frame_begin==
+                          offsetof(Local,orientation) &&
+                      offsetof(Input,pending_linear_velocity_delta)-dynamics_begin==
+                          dynamics_bytes &&
+                      offsetof(Input,linear_damping)-dynamics_begin==
+                          offsetof(Local,linear_damping)-frame_bytes &&
+                      offsetof(Input,angular_damping)-dynamics_begin==
+                          offsetof(Local,angular_damping)-frame_bytes &&
+                      offsetof(Input,max_linear_speed_squared)-dynamics_begin==
+                          offsetof(Local,max_linear_speed_squared)-frame_bytes &&
+                      offsetof(Input,max_angular_speed_squared)-dynamics_begin==
+                          offsetof(Local,max_angular_speed_squared)-frame_bytes &&
+                      offsetof(Input,inverse_inertia_local)-dynamics_begin==
+                          offsetof(Local,inverse_inertia_local)-frame_bytes &&
+                      offsetof(Input,dynamics_flags)-dynamics_begin==
+                          offsetof(Local,dynamics_flags)-frame_bytes);
+        const auto* source=reinterpret_cast<const std::byte*>(&input);
+        auto* target=reinterpret_cast<std::byte*>(&resident);
+        if(valid && std::memcmp(target,source+frame_begin,frame_bytes)==0 &&
+           std::memcmp(target+frame_bytes,source+dynamics_begin,dynamics_bytes)==0)
+            return false;
+        std::memcpy(target,source+frame_begin,frame_bytes);
+        std::memcpy(target+frame_bytes,source+dynamics_begin,dynamics_bytes);
+        return true;
+    }
+
+    static bool refresh_actor_pose(SourceDyActorLocalNative& resident,
+            const native::GpuDyBodyIntegrationInput& input,bool valid) {
+        constexpr auto source_offset=offsetof(native::GpuDyBodyIntegrationInput,
+                                              actor_position);
+        constexpr auto target_offset=offsetof(SourceDyActorLocalNative,world_position);
+        constexpr auto bytes=sizeof(SourceDyActorLocalNative)-target_offset;
+        static_assert(sizeof(native::GpuDyBodyIntegrationInput)-source_offset==bytes &&
+                      offsetof(native::GpuDyBodyIntegrationInput,actor_orientation)-
+                          source_offset==offsetof(SourceDyActorLocalNative,world_orientation)-
+                          target_offset);
+        const auto* source=reinterpret_cast<const std::byte*>(&input)+source_offset;
+        auto* target=reinterpret_cast<std::byte*>(&resident)+target_offset;
+        if(valid && std::memcmp(target,source,bytes)==0)return false;
+        std::memcpy(target,source,bytes);
+        return true;
+    }
+
     // Host updates preserve the GPU-owned dynamic velocity interval.
     void build_actor_local_uploads() {
         const auto by_actor=[](const auto& a,const auto& b){return a.first<b.first;};
@@ -4028,6 +4041,7 @@ private:
         bool readback_device_task_records=true;
         bool readback_body_ordinals=true;
         bool source_descriptors=false;
+        bool has_pcm_sources=false;
         std::size_t device_header_offset=0u,device_error_offset=0u;
         std::size_t friction_count=0u;
         std::size_t uploaded_bytes=0u,download_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;

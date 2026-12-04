@@ -3899,13 +3899,15 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             }
             if(freeBody && ordinal<p.bodyCount) {
                 const uint flags=arena.Load(p.integrationBias+52u+ordinal*40u);
-                if((flags&1u)==0u ||
-                   sourceDyRespondingSource(ordinal,sourceCounts,sourceHeaderBias))
+                if((flags&1u)==0u)continue;
+                const uint root=scIslandWork.Load(
+                    sourceHeaderBias+48u+ordinal*4u);
+                if(root<p.bodyCount &&
+                   scIslandWork.Load(sourceHeaderBias+sourceCounts+
+                                     root*24u+20u)!=invalidBody)
                     continue;
                 // Sleep-ready sources require an active accurate component.
                 if((flags&0x8000u)!=0u) {
-                    const uint root=scIslandWork.Load(
-                        sourceHeaderBias+48u+ordinal*4u);
                     if(root>=p.bodyCount ||
                        scIslandWork.Load(sourceHeaderBias+sourceCounts+
                                          root*24u+8u)==0u) {
