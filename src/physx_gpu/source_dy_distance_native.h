@@ -2054,7 +2054,8 @@ public:
         last_schedule_.omitted_partition_scratch_bytes=
             static_cast<std::size_t>(partition_workspace_bytes);
         const std::size_t uploaded_bytes=input_end-upload_begin;
-        last_schedule_.mapped_result_bytes=host_result_bytes;
+        last_schedule_.mapped_result_bytes=host_result_bytes+
+            (readback_body_ordinals?ordinal_bytes:0u);
         last_schedule_.mapped_input_bytes=uploaded_bytes;
         const bool contract_input=input_working_set_.should_contract(
             uploaded_bytes,input_upload_capacity_);
@@ -3335,8 +3336,6 @@ public:
         std::size_t device_task_source=0u,device_ordinal_source=0u;
         compute::BufferId device_response_buffer=0u;
         std::size_t device_response_source=0u;
-        admitted_body_ordinals_.resize(
-            readback_body_ordinals?ordinal_capacity:0u);
         admitted_response_tokens_.clear();
         admitted_contact_sources_.clear();
         if(device_admission) {
@@ -3421,7 +3420,7 @@ public:
             if(readback_body_ordinals && ordinal_capacity!=0u)
                 downloads[download_count++]={
                     device_ordinal_buffer,device_ordinal_source,
-                    admitted_body_ordinals_.data(),ordinal_bytes};
+                    nullptr,ordinal_bytes,true};
          }
         if(!admitted_contact_sources_.empty())
             downloads[download_count++]={
@@ -3486,7 +3485,7 @@ public:
         const auto integrated_poses=pending.integrated_poses;
         const auto sleep_states=pending.sleep_states;
         const auto descriptors=pending.descriptors;
-        std::span<const std::uint32_t> body_ordinals=pending.body_ordinals;
+        const auto body_ordinals=pending.body_ordinals;
         const auto manifolds=pending.manifolds;
         const auto contact_order=pending.contact_order;
         // Numerical sources share the pending solve's borrowed lifetime.
@@ -3511,6 +3510,20 @@ public:
         const auto device_world_motion=pending.device_world_motion;
         const auto result=stream_.finish_numerical_fetch();
         const auto* result_data=result.view(0u).data();
+        std::span<const std::uint8_t> device_ordinals;
+        const auto device_body_index=[&](std::size_t ordinal) {
+            std::uint32_t index=0u;
+            std::memcpy(&index,device_ordinals.data()+ordinal*sizeof(index),
+                        sizeof(index));
+            if(!pending.source_to_solver_row.empty()) {
+                if(index>=pending.source_to_solver_row.size())
+                    throw std::logic_error("Source Dy GPU body source ordinal invalid");
+                index=pending.source_to_solver_row[index];
+                if(index>=bodies.size())
+                    throw std::logic_error("Source Dy GPU mapped solver row invalid");
+            }
+            return index;
+        };
         bool invalid_device_admission=false;
         if(pending.device_admission) {
             std::array<std::uint32_t,4> admitted{};
@@ -3544,18 +3557,14 @@ public:
                     tasks=tasks.first(admitted[1]);
                 }
                 if(pending.readback_body_ordinals) {
-                    admitted_body_ordinals_.resize(admitted[2]);
+                    if(admitted[2])
+                        device_ordinals=result.view(1u+
+                            (pending.readback_device_task_records && pending.task_capacity!=0u))
+                            .first(admitted[2]*sizeof(std::uint32_t));
+                    // Validate remapped rows before publishing any numerical results.
                     if(!pending.source_to_solver_row.empty())
-                        for(auto& index:admitted_body_ordinals_) {
-                            if(index>=pending.source_to_solver_row.size())
-                                throw std::logic_error(
-                                    "Source Dy GPU body source ordinal invalid");
-                            index=pending.source_to_solver_row[index];
-                            if(index>=bodies.size())
-                                throw std::logic_error(
-                                    "Source Dy GPU mapped solver row invalid");
-                        }
-                    body_ordinals=admitted_body_ordinals_;
+                        for(std::size_t i=0u;i<admitted[2];++i)
+                            device_body_index(i);
                 }else if(device_world_motion)
                     last_schedule_.device_world_motion_bodies=admitted[2];
             }
@@ -3843,10 +3852,17 @@ public:
             if(pending.source_indexed_integration) {
                 for(std::size_t index=0u;index<bodies.size();++index)
                     if(integration[index].active&1u)visit(index);
-            }else for(const auto index:body_ordinals) {
-                if(index>=bodies.size())
-                    throw std::logic_error("Source Dy GPU body index invalid");
-                visit(index);
+            }else {
+                const auto checked_visit=[&](std::uint32_t index) {
+                    if(index>=bodies.size())
+                        throw std::logic_error("Source Dy GPU body index invalid");
+                    visit(index);
+                };
+                if(pending.readback_body_ordinals)
+                    for(std::size_t i=0u;i<device_ordinals.size()/sizeof(std::uint32_t);++i)
+                        checked_visit(device_body_index(i));
+                else
+                    for(const auto index:body_ordinals)checked_visit(index);
             }
         };
         each_body_source([&](std::size_t index) {
@@ -4690,7 +4706,6 @@ private:
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet contact_prep_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
-    std::vector<std::uint32_t> admitted_body_ordinals_;
     std::vector<std::uint32_t> admitted_response_tokens_;
     std::vector<std::uint32_t> admitted_contact_sources_;
     struct ContactOrigin {
