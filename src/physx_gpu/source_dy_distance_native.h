@@ -770,9 +770,6 @@ public:
         if(sparse_candidates)sparse_candidate_ordinals_.reserve(active_prefix_count);
         const auto free_prefix=source_indexed_integration
             ?(sparse_candidates?active_prefix_count:active_prefix_end):0u;
-        last_schedule_.free_candidate_scan_rows=free_prefix;
-        last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
-            ?active_prefix_count*sizeof(std::uint32_t):0u;
         const auto active_integration_count=source_indexed_integration
             ?active_bodies:ordinal_capacity+free_bodies;
         const auto descriptor_capacity=device_admission
@@ -812,6 +809,9 @@ public:
             build_resident_launch_plan(wide_bounds,bodies.size(),
                                        descriptor_capacity,task_capacity);
         }
+        last_schedule_.free_candidate_scan_rows=free_prefix;
+        last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
+            ?active_prefix_count*sizeof(std::uint32_t):0u;
         last_schedule_.host_descriptor_inputs=descriptors.size();
         last_schedule_.host_contact_source_bytes=compact_contact_prep.empty()
             ?contact_prep.size_bytes():compact_contact_prep.size_bytes();
