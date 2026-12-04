@@ -3323,10 +3323,12 @@ public:
                     launch(Launch::Color,fused_tiles_);
                 launch_compact(fused_tiles_);
             }
-            if(resident_wide)
-                launch(Launch::Fused,packed_tiles_,0u,true);
-            else if(device_admission && wide_tasks_.empty())
-                launch_device_packed();
+            if(packed_contacts || packed_joints) {
+                if(resident_wide)
+                    launch(Launch::Fused,packed_tiles_,0u,true);
+                else if(device_admission && wide_tasks_.empty())
+                    launch_device_packed();
+            }
         }
         if(!wide_tasks_.empty() || resident_wide) {
             // The existing arena write dependencies order each dispatch

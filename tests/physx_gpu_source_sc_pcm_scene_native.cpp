@@ -2798,6 +2798,7 @@ void verify_device_sc_dy_indirect_api(
                 batches_before_admission+1u &&
             producer->has_queued_gpu_dy_distance() &&
             producer->dy_launch_stats().device_island_indirect_dispatches==1u &&
+            producer->dy_launch_stats().device_packed_indirect_dispatches==0u &&
             producer->dy_launch_stats().device_generated_bytes==
                 sizeof(tasks)+sizeof(ordinals) &&
             producer->dy_launch_stats().device_source_copy_bytes==0u &&
@@ -2869,6 +2870,7 @@ void verify_device_sc_dy_indirect_api(
     require(producer->dy_launch_stats().device_admitted_tasks==1u &&
             producer->dy_launch_stats().device_admitted_bodies==1u &&
             producer->dy_launch_stats().device_admitted_descriptors==0u &&
+            producer->dy_launch_stats().device_packed_indirect_dispatches==0u &&
             tasks[0].body_begin==0u && tasks[0].body_end==1u &&
             tasks[0].error==0u && tasks[1].error==0u &&
             poses[0].valid==1u && poses[1].valid==0u &&
