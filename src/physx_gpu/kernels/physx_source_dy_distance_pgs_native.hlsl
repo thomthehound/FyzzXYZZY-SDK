@@ -3574,15 +3574,18 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     const bool fused=dyFused;
     uint taskId=0u,endError=0u;
     uint2 bodies;
+    uint freePrefix=0u;
     [branch]
     if(freeBody) {
-        const uint begin=(sourceCounts!=0u?0u:p.bodyCount)+index*128u;
-        const uint end=min(begin+128u,iter);
-        // A complete responding body order leaves only the free suffix.
-        const uint first=sourceCounts!=0u && admittedBodies==p.bodyCount
-            ?max(begin,p.bodyCount):begin;
-        if(first>=end)return;
-        bodies=uint2(first,end);
+        // Concatenate potentially free candidates and the explicit free suffix.
+        // Nonresponding trailing solver rows own no integration work.
+        freePrefix=sourceCounts!=0u && admittedBodies!=p.bodyCount?iter:0u;
+        const uint total=arena.Load(p.integrationBias+32u);
+        const uint count=freePrefix+total-p.bodyCount;
+        const uint begin=index*128u;
+        const uint end=min(begin+128u,count);
+        if(begin>=end)return;
+        bodies=uint2(begin,end);
     } else {
         uint2 iters=uint2(0u,0u),descriptors=uint2(0u,0u);
         uint2 partitions=uint2(0u,1u);
@@ -3895,7 +3898,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
         for(uint i=bodies.x+lane.x;i<bodies.y;i+=128u) {
             uint ordinal=i;
             [branch]
-            if(!freeBody) {
+            if(freeBody) {
+                ordinal=i<freePrefix?i:p.bodyCount+(i-freePrefix);
+            }else {
                 ordinal=sourceDyBodyOrdinal(i);
                 if(ordinal>=p.bodyCount) {
                     sourceDyTaskErrorOr(endError,8u);

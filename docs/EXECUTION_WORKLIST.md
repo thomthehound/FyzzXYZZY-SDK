@@ -400,6 +400,12 @@ These are implementation milestones, not hardware-performance acceptance.
   traversal. Use the resulting edge-stream ends directly for task ranges;
   preserve canonical body, manager and per-task joint order.
 
+- [x] Share the mass-frame transforms between retained Gu friction
+  validation, patch normals, anchor growth and tangent preparation.
+- [x] Schedule free integration over the active candidate prefix and
+  explicit free suffix, excluding trailing nonintegrating solver rows.
+  Device component admission resolves potentially free candidates.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

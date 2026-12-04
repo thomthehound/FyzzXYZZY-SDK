@@ -705,12 +705,14 @@ public:
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
+        std::size_t active_prefix_end=0u;
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto& input=integration[ordinal];
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
+                if(active)active_prefix_end=ordinal+1u;
                 exclusively_responding_rows&=active && input.source_inverse_mass>0.0f;
                 source_indexed_integration|=
                     (input.active&native::gpu_dy_source_indexed_integration)!=0u;
@@ -3250,17 +3252,17 @@ public:
         }
         // Error aggregation and free flight have disjoint destinations
         // and consume the completed numerical epoch independently.
-        const auto free_scan_count=source_indexed_integration
-            ?integration.size():free_bodies;
-        const auto free_groups=(free_scan_count+127u)/128u;
+        // Only the active candidate prefix and explicit free suffix can integrate.
+        const auto free_prefix=source_indexed_integration?active_prefix_end:0u;
+        const auto free_groups=(free_prefix+free_bodies+127u)/128u;
         const auto error_groups=(task_capacity+127u)/128u;
         if(device_admission && error_groups && free_groups) {
             launch(Launch::PublishAndFreeBodies,{0u,error_groups+free_groups},
-                   narrow(integration.size()));
+                   narrow(free_prefix));
         } else {
             if(device_admission || !wide_tasks_.empty() || resident_wide)
                 launch(Launch::PublishErrors,{0u,error_groups});
-            launch(Launch::FreeBodies,{0u,free_groups},narrow(integration.size()));
+            launch(Launch::FreeBodies,{0u,free_groups},narrow(free_prefix));
         }
         std::array<compute::DownloadSpan,4u> downloads{};
         std::size_t download_count=0u,download_bytes=0u,mapped_bytes=0u;

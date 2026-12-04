@@ -9567,21 +9567,6 @@ void Scene::prepare_contact_constraints(
     };
     constexpr float same_normal = 0.999f;
     constexpr float friction_offset_threshold = 0.04f;
-    const auto local_point = [this](const Actor& actor, Vec3 world) {
-        const Quat q = mass_orientation(actor);
-        const Vec3 p=mass_position(actor);
-        return rotate(Quat{-q.x,-q.y,-q.z,q.w},
-            {world.x-p.x,world.y-p.y,world.z-p.z});
-    };
-    const auto local_normal = [this](const Actor& actor, Vec3 world_normal) {
-        const Quat q = mass_orientation(actor);
-        return rotate(Quat{-q.x,-q.y,-q.z,q.w}, world_normal);
-    };
-    const auto world_point = [this](const Actor& actor, Vec3 local) {
-        const Vec3 r=rotate(mass_orientation(actor),local);
-        const Vec3 p=mass_position(actor);
-        return Vec3{r.x+p.x,r.y+p.y,r.z+p.z};
-    };
     const auto squared_length = [](Vec3 v) {
         return v.x*v.x + v.y*v.y + v.z*v.z;
     };
@@ -9635,6 +9620,39 @@ void Scene::prepare_contact_constraints(
     manifold.friction_patch_count = 0;
     const Actor& actor0 = actors_[id0];
     const Actor& actor1 = actors_[id1];
+    FrictionCorrelationFrame frame;
+    const auto ensure_orientations=[&] {
+        if(frame.orientations_valid)return;
+        frame.q0=mass_orientation(actor0);
+        frame.q1=mass_orientation(actor1);
+        frame.orientations_valid=true;
+    };
+    const auto ensure_positions=[&] {
+        if(frame.positions_valid)return;
+        frame.p0=mass_position(actor0);
+        frame.p1=mass_position(actor1);
+        frame.positions_valid=true;
+    };
+    const auto local_point=[&](bool second,Vec3 world) {
+        ensure_orientations();
+        ensure_positions();
+        const auto& q=second?frame.q1:frame.q0;
+        const auto& p=second?frame.p1:frame.p0;
+        return rotate(Quat{-q.x,-q.y,-q.z,q.w},
+            {world.x-p.x,world.y-p.y,world.z-p.z});
+    };
+    const auto local_normal=[&](bool second,Vec3 world) {
+        ensure_orientations();
+        const auto& q=second?frame.q1:frame.q0;
+        return rotate(Quat{-q.x,-q.y,-q.z,q.w},world);
+    };
+    const auto world_point=[&](Vec3 local) {
+        ensure_orientations();
+        ensure_positions();
+        const auto r=rotate(frame.q0,local);
+        const auto& p=frame.p0;
+        return Vec3{r.x+p.x,r.y+p.y,r.z+p.z};
+    };
     const bool resident_pcm_material=gpu_normal_prep &&
         manifold.pcm_result_index!=
             std::numeric_limits<std::uint32_t>::max();
@@ -9787,7 +9805,6 @@ void Scene::prepare_contact_constraints(
            history.count && history.pair==manifold.pair &&
            history.offset<=friction_patches_.size() &&
            history.count<=friction_patches_.size()-history.offset) {
-            FrictionCorrelationFrame frame;
             const bool checked_before_gu=
                 manifold.pcm_result_index<gpu_pcm_pairs_.size();
             for(std::size_t previous=history.offset;
@@ -9803,8 +9820,8 @@ void Scene::prepare_contact_constraints(
                     throw std::overflow_error(
                         "Native source cached friction exceeds 32 patches");
                 FrictionPatch copied=old;
-                copied.normal=rotate(frame.orientations_valid?frame.q0:
-                    mass_orientation(actor0),old.body0_normal);
+                ensure_orientations();
+                copied.normal=rotate(frame.q0,old.body0_normal);
                 copied.contact_count=0;
                 copied.contact_ids.fill(0xffff);
                 copied.bounds_min={
@@ -9849,8 +9866,8 @@ void Scene::prepare_contact_constraints(
             patch.acceleration_spring=acceleration_spring;
             patch.disable_friction=disable_friction;
             patch.disable_strong_friction=disable_strong_friction;
-            patch.body0_normal=local_normal(actor0,cp.normal);
-            patch.body1_normal=local_normal(actor1,cp.normal);
+            patch.body0_normal=local_normal(false,cp.normal);
+            patch.body1_normal=local_normal(true,cp.normal);
             patch.contact_ids.fill(0xffff);
             next_friction_patches_.push_back(patch);
             ++manifold.friction_patch_count;
@@ -10198,7 +10215,7 @@ void Scene::prepare_contact_constraints(
         std::uint8_t count=patch.anchor_count;
         if(!keep_pair) {
             if(count==1)
-                anchors[0]=world_point(actor0,patch.body0_anchors[0]);
+                anchors[0]=world_point(patch.body0_anchors[0]);
             float point_dist_sq=0.0f;
             // The correlation linked list prepends each contact
             // patch, so source growPatches sees its runs in reverse
@@ -10248,8 +10265,8 @@ void Scene::prepare_contact_constraints(
             }
             for(std::size_t k=0;k<count;++k) {
                 if(!changed[k])continue;
-                patch.body0_anchors[k]=local_point(actor0,anchors[k]);
-                patch.body1_anchors[k]=local_point(actor1,anchors[k]);
+                patch.body0_anchors[k]=local_point(false,anchors[k]);
+                patch.body1_anchors[k]=local_point(true,anchors[k]);
             }
             if(count==0) {
                 patch.body0_anchors[0]={};
@@ -10292,9 +10309,12 @@ void Scene::prepare_contact_constraints(
         t0={t0.x*inv_l,t0.y*inv_l,t0.z*inv_l};
         const Vec3 t1=cross(n,t0);
         for (std::size_t k=0;k<count;++k) {
-            const Vec3 ra=rotate(mass_orientation(actor0),patch.body0_anchors[k]);
-            const Vec3 rb=rotate(mass_orientation(actor1),patch.body1_anchors[k]);
-            const Vec3 center0=mass_position(actor0),center1=mass_position(actor1);
+            ensure_orientations();
+            ensure_positions();
+            const Vec3 ra=rotate(frame.q0,patch.body0_anchors[k]);
+            const Vec3 rb=rotate(frame.q1,patch.body1_anchors[k]);
+            const auto& center0=frame.p0;
+            const auto& center1=frame.p1;
             const Vec3 error=suppress_slop(sub(
                 {ra.x+center0.x,ra.y+center0.y,ra.z+center0.z},
                 {rb.x+center1.x,rb.y+center1.y,rb.z+center1.z}),pair_slop);
