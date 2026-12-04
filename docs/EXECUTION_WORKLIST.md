@@ -396,6 +396,10 @@ These are implementation milestones, not hardware-performance acceptance.
   readback mappings. Preserve independent witness publication and recycle
   staging only after the numerical consumer releases it.
 
+- [x] Admit contact and joint participants within the accurate-island task
+  traversal. Use the resulting edge-stream ends directly for task ranges;
+  preserve canonical body, manager and per-task joint order.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

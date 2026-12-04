@@ -1625,8 +1625,7 @@ private:
     void queue_node_activation(BodyId id);
     bool lost_island_edges_retain_routes(bool accurate);
     void split_lost_island(bool accurate,BodyId seed);
-    void prepare_solver_bodies();
-    void partition_constraints();
+    void prepare_solver_tasks();
     void prepare_constraints(float seconds);
     void append_gpu_pcm_public_patch(ContactManifold& manifold,
         std::size_t prep_slot,const Actor& actor0,bool source_body_order,

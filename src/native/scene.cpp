@@ -8586,11 +8586,65 @@ Scene::SolverBodyRow& Scene::prepared_solver_row(BodyId id) {
     return solver_rows_[actor.solver_row_index];
 }
 
-void Scene::prepare_solver_bodies() {
-    FYZZ_PROFILE_SCOPE("dy.prepare_bodies");
-    // DyDynamics::preIntegrationParallel -> Dy::copyToSolverBodyData.
-    // Retain allocation capacity, but hold rows only for admitted bodies.
-    // Retired actors and free-flight dynamics do not consume GPU-bound rows.
+bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
+    const Actor& actor=actors_[id];
+    if(actor.solver_row_generation!=solver_preparation_generation_)
+        return false;
+    if(!gpu_dy_prewitness_solve_ &&
+       prepared_solver_row(id).prepared_generation!=solver_preparation_generation_)
+        return false;
+    if(!actor.angular_inertia_available)
+        throw std::logic_error(
+            "Native rigid contact requires representable angular inertia");
+    solver_active_ids_.push_back(id);
+    if(gpu_dy_prewitness_solve_)return true;
+    auto& row=prepared_solver_row(id);
+    row.device_world_inertia=device_inertia;
+    row.data.position=mass_position(actor);
+    row.data.orientation=mass_orientation(actor);
+    row.data.linear_velocity=actor.velocity;
+    row.data.angular_velocity=actor.angular_velocity;
+    lock_angular_axes(row.data.angular_velocity,
+                      actor.dynamics.lock_flags);
+    row.data.inverse_mass=actor.inverse_mass;
+    if(device_inertia)return true;
+
+    // CmUtils.h::transformInertiaTensor(sqrt(invInertia), pose.q).
+    // Reuse the six unique terms of the symmetric world tensor.
+    const Vec3 local{
+        std::sqrt(actor.inverse_inertia_local.x),
+        std::sqrt(actor.inverse_inertia_local.y),
+        std::sqrt(actor.inverse_inertia_local.z)};
+    const Quat q=row.data.orientation;
+    if(q.x==0.0f && q.y==0.0f && q.z==0.0f && q.w==1.0f) {
+        row.data.sqrt_inverse_inertia={
+            Vec3{local.x,0.0f,0.0f},Vec3{0.0f,local.y,0.0f},
+            Vec3{0.0f,0.0f,local.z}};
+        return true;
+    }
+    const Vec3 rx=rotate(q,{1.0f,0.0f,0.0f});
+    const Vec3 ry=rotate(q,{0.0f,1.0f,0.0f});
+    const Vec3 rz=rotate(q,{0.0f,0.0f,1.0f});
+    const float xx=local.x*rx.x*rx.x + local.y*ry.x*ry.x +
+                   local.z*rz.x*rz.x;
+    const float yy=local.x*rx.y*rx.y + local.y*ry.y*ry.y +
+                   local.z*rz.y*rz.y;
+    const float zz=local.x*rx.z*rx.z + local.y*ry.z*ry.z +
+                   local.z*rz.z*rz.z;
+    const float xy=local.x*rx.x*rx.y + local.y*ry.x*ry.y +
+                   local.z*rz.x*rz.y;
+    const float xz=local.x*rx.x*rx.z + local.y*ry.x*ry.z +
+                   local.z*rz.x*rz.z;
+    const float yz=local.x*rx.y*rx.z + local.y*ry.y*ry.z +
+                   local.z*rz.y*rz.z;
+    row.data.sqrt_inverse_inertia={
+        Vec3{xx,xy,xz},Vec3{xy,yy,yz},Vec3{xz,yz,zz}};
+    return true;
+}
+
+void Scene::prepare_solver_tasks() {
+    FYZZ_PROFILE_SCOPE("dy.prepare_tasks");
+    // Only admitted participants own solver rows.
     solver_rows_.clear();
     // StepCheckpoint may restore frame_index_ after rejected work. The
     // independent generation invalidates actor-to-row mappings on retry.
@@ -8623,12 +8677,7 @@ void Scene::prepare_solver_bodies() {
             admit_solver_row(id);
         }
     }
-    // Kinematic rigid nodes are not accurate-island solver bodies,
-    // but all active contacts/1D constraints referencing them need a
-    // current-frame, infinite-mass SolverBodyData row. A settled target
-    // may have left active_kinematic_targets_ while its edge remains
-    // active. Stamp each participant once using existing indexed
-    // island lists; never scan every historical actor.
+    // Shared kinematic endpoints own one nonresponding row per frame.
     const auto prepare_kinematic=[&](BodyId id) {
         if(gpu_dy_prewitness_solve_)return;
         const Actor& body=actors_[id];
@@ -8659,132 +8708,7 @@ void Scene::prepare_solver_bodies() {
         auto& row=admit_solver_row(id);
         if(responds)row.prepared_generation=solver_preparation_generation_;
     };
-    // DyDynamicsContext::iterateIslandsIslandEdges gives pre-integration
-    // the accurate ACTIVE islands' ordered contact-manager EdgeIndices.
-    // Consume the same intrusive stream as setupDescTask: retained Gu
-    // managers in dormant islands are not solver-body admission work.
-    // A zero maxContactImpulse still retains the accurate edge but
-    // DyContactPrepShared::extractContacts admits no response rows.
-    for(std::size_t batch:active_accurate_island_batches_) {
-        const BodyId root=accurate_island_nodes_[
-            accurate_island_offsets_[batch]];
-        const auto handle=accurate_islands_.node_island[root];
-        const auto& island=accurate_islands_.islands[handle];
-        if(island.node_type_counts[rigid_node_type_index]!=island.count)
-            throw std::logic_error(
-                "Non-rigid island node requires its own solver admission");
-        std::size_t visited=0;
-        for(EdgeIndex edge=island.first_contact;edge!=invalid_edge;
-            edge=island_edges_[edge].island_next) {
-            if(++visited>island.contact_count)
-                throw std::logic_error(
-                    "PhysX active contact-manager chain contains a cycle");
-            const auto& manager=island_edges_[edge];
-            if(!manager.live || !manager.connected || manager.retiring)
-                throw std::logic_error(
-                    "PhysX active island contains an inactive contact manager");
-            // Resolve the Gu index while admitting the edge's bodies.
-            if(edge>=manifold_by_edge_.size() ||
-               manifold_by_edge_[edge].generation!=manifold_lookup_generation_ ||
-               manifold_by_edge_[edge].index>=manifolds_.size() ||
-               !(manifolds_[manifold_by_edge_[edge].index].pair==manager.shapes))
-                throw std::logic_error(
-                    "Active PhysX island has an unindexed contact manager");
-            indexed_managers_.push_back(manifold_by_edge_[edge].index);
-            const Pair pair=manager.pair;
-            prepare_kinematic(pair.a);
-            prepare_kinematic(pair.b);
-            const Actor& first=actors_[pair.a];
-            const Actor& second=actors_[pair.b];
-            const bool responds=std::min(
-                first.dynamics.max_contact_impulse,
-                second.dynamics.max_contact_impulse)!=0.0f;
-            admit_dynamic(pair.a,responds);
-            admit_dynamic(pair.b,responds);
-        }
-        if(visited!=island.contact_count)
-            throw std::logic_error(
-                "PhysX active contact-manager chain is truncated");
-        // Source iterateIslandsConstraintEdges admits solver-body rows
-        // even when Gu has no contact manager for the same two actors.
-        visited=0;
-        for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
-            edge=island_edges_[edge].island_next) {
-            if(++visited>island.constraint_count)
-                throw std::logic_error("Source 1D constraint island list cycle");
-            const auto& joint=island_edges_[edge];
-            if(!joint.live || !joint.connected ||
-               joint.constraint_id==invalid_edge)
-                throw std::logic_error("Source 1D constraint is not admitted");
-            indexed_joints_.push_back(edge);
-            for(BodyId id:{joint.pair.a,joint.pair.b}) {
-                prepare_kinematic(id);
-                admit_dynamic(id,true);
-            }
-        }
-        if(visited!=island.constraint_count)
-            throw std::logic_error("Source 1D constraint island list truncated");
-    }
-}
 
-bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
-    const Actor& actor=actors_[id];
-    if(actor.solver_row_generation!=solver_preparation_generation_)
-        return false;
-    if(!gpu_dy_prewitness_solve_ &&
-       prepared_solver_row(id).prepared_generation!=solver_preparation_generation_)
-        return false;
-    if(!actor.angular_inertia_available)
-        throw std::logic_error(
-            "Native rigid contact requires representable angular inertia");
-    solver_active_ids_.push_back(id);
-    if(gpu_dy_prewitness_solve_)return true;
-    auto& row=prepared_solver_row(id);
-    row.device_world_inertia=device_inertia;
-    row.data.position=mass_position(actor);
-    row.data.orientation=mass_orientation(actor);
-    row.data.linear_velocity=actor.velocity;
-    row.data.angular_velocity=actor.angular_velocity;
-    lock_angular_axes(row.data.angular_velocity,
-                      actor.dynamics.lock_flags);
-    row.data.inverse_mass=actor.inverse_mass;
-    if(device_inertia)return true;
-
-    // CmUtils.h::transformInertiaTensor(sqrt(invInertia), pose.q).
-    // Reuse the six unique terms of the symmetric world tensor.
-    const Vec3 local{
-        std::sqrt(actor.inverse_inertia_local.x),
-        std::sqrt(actor.inverse_inertia_local.y),
-        std::sqrt(actor.inverse_inertia_local.z)};
-    const Quat q=mass_orientation(actor);
-    if(q.x==0.0f && q.y==0.0f && q.z==0.0f && q.w==1.0f) {
-        row.data.sqrt_inverse_inertia={
-            Vec3{local.x,0.0f,0.0f},Vec3{0.0f,local.y,0.0f},
-            Vec3{0.0f,0.0f,local.z}};
-        return true;
-    }
-    const Vec3 rx=rotate(q,{1.0f,0.0f,0.0f});
-    const Vec3 ry=rotate(q,{0.0f,1.0f,0.0f});
-    const Vec3 rz=rotate(q,{0.0f,0.0f,1.0f});
-    const float xx=local.x*rx.x*rx.x + local.y*ry.x*ry.x +
-                   local.z*rz.x*rz.x;
-    const float yy=local.x*rx.y*rx.y + local.y*ry.y*ry.y +
-                   local.z*rz.y*rz.y;
-    const float zz=local.x*rx.z*rx.z + local.y*ry.z*ry.z +
-                   local.z*rz.z*rz.z;
-    const float xy=local.x*rx.x*rx.y + local.y*ry.x*ry.y +
-                   local.z*rz.x*rz.y;
-    const float xz=local.x*rx.x*rx.z + local.y*ry.x*ry.z +
-                   local.z*rz.x*rz.z;
-    const float yz=local.x*rx.y*rx.z + local.y*ry.y*ry.z +
-                   local.z*rz.y*rz.z;
-    row.data.sqrt_inverse_inertia={
-        Vec3{xx,xy,xz},Vec3{xy,yy,yz},Vec3{xz,yz,zz}};
-    return true;
-}
-
-void Scene::partition_constraints() {
-    FYZZ_PROFILE_SCOPE("dy.partition");
     // DyConstraintPartition.cpp rigid-body classification and source
     // static-contact reservation across both 1D and contact descriptors.
     // Contact patches remain indivisible; no new solver or island owner.
@@ -8820,17 +8744,17 @@ void Scene::partition_constraints() {
          !active_constraint_handles_.empty());
     // Device Sc expands compact grouped source ranges into distinct
     // accurate-island numerical tasks using its resident touch graph.
-    std::size_t admitted_manager_end=0u,admitted_joint_end=0u,joint_task_begin=0u;
+    std::size_t joint_task_begin=0u;
     const auto sort_constraints=[&] {
         // DyDynamicsBase::ConstraintLess compares Dy::Constraint::index
         // descending, not graph EdgeIndex or body-pair identity.
         auto first=indexed_joints_.begin()+joint_task_begin;
-        std::sort(first,indexed_joints_.begin()+admitted_joint_end,
+        std::sort(first,indexed_joints_.end(),
             [&](EdgeIndex a,EdgeIndex b) {
                 return island_edges_[a].constraint_id >
                        island_edges_[b].constraint_id;
             });
-        joint_task_begin=admitted_joint_end;
+        joint_task_begin=indexed_joints_.size();
     };
     std::size_t task_body_count=0;
     std::size_t task_constraint_count=0;
@@ -8847,9 +8771,9 @@ void Scene::partition_constraints() {
         prior_task_bodies=prepared_solver_bodies;
         sort_constraints();
         solver_tasks_.push_back({task_first_batch,batch_end,
-            admitted_manager_end,0,0,prepared_solver_bodies,
+            indexed_managers_.size(),0,0,prepared_solver_bodies,
             task_pos_iters,task_vel_iters,
-            admitted_joint_end,gpu_dy_free_ids_.size()});
+            indexed_joints_.size(),gpu_dy_free_ids_.size()});
         task_first_batch=batch_end;
         task_body_count=0;
         task_constraint_count=0;
@@ -8868,11 +8792,61 @@ void Scene::partition_constraints() {
         const BodyId root=accurate_island_nodes_[offset];
         const auto handle=accurate_islands_.node_island[root];
         const auto& island=accurate_islands_.islands[handle];
-        if(island.contact_count>indexed_managers_.size()-admitted_manager_end ||
-           island.constraint_count>indexed_joints_.size()-admitted_joint_end)
-            throw std::logic_error("Sc admitted island edge range exceeds source stream");
-        admitted_manager_end+=island.contact_count;
-        admitted_joint_end+=island.constraint_count;
+        // Responding endpoints belong to this accurate island; complete
+        // its edge admission before preparing its numerical bodies.
+        if(island.node_type_counts[rigid_node_type_index]!=island.count)
+            throw std::logic_error(
+                "Non-rigid island node requires its own solver admission");
+        std::size_t visited=0;
+        for(EdgeIndex edge=island.first_contact;edge!=invalid_edge;
+            edge=island_edges_[edge].island_next) {
+            if(++visited>island.contact_count)
+                throw std::logic_error(
+                    "PhysX active contact-manager chain contains a cycle");
+            const auto& manager=island_edges_[edge];
+            if(!manager.live || !manager.connected || manager.retiring)
+                throw std::logic_error(
+                    "PhysX active island contains an inactive contact manager");
+            // Resolve the Gu index while admitting the edge's bodies.
+            if(edge>=manifold_by_edge_.size() ||
+               manifold_by_edge_[edge].generation!=manifold_lookup_generation_ ||
+               manifold_by_edge_[edge].index>=manifolds_.size() ||
+               !(manifolds_[manifold_by_edge_[edge].index].pair==manager.shapes))
+                throw std::logic_error(
+                    "Active PhysX island has an unindexed contact manager");
+            indexed_managers_.push_back(manifold_by_edge_[edge].index);
+            const Pair pair=manager.pair;
+            prepare_kinematic(pair.a);
+            prepare_kinematic(pair.b);
+            const Actor& first=actors_[pair.a];
+            const Actor& second=actors_[pair.b];
+            const bool responds=std::min(
+                first.dynamics.max_contact_impulse,
+                second.dynamics.max_contact_impulse)!=0.0f;
+            admit_dynamic(pair.a,responds);
+            admit_dynamic(pair.b,responds);
+        }
+        if(visited!=island.contact_count)
+            throw std::logic_error(
+                "PhysX active contact-manager chain is truncated");
+        // Joint-only participants also require solver rows.
+        visited=0;
+        for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
+            edge=island_edges_[edge].island_next) {
+            if(++visited>island.constraint_count)
+                throw std::logic_error("Source 1D constraint island list cycle");
+            const auto& joint=island_edges_[edge];
+            if(!joint.live || !joint.connected ||
+               joint.constraint_id==invalid_edge)
+                throw std::logic_error("Source 1D constraint is not admitted");
+            indexed_joints_.push_back(edge);
+            for(BodyId id:{joint.pair.a,joint.pair.b}) {
+                prepare_kinematic(id);
+                admit_dynamic(id,true);
+            }
+        }
+        if(visited!=island.constraint_count)
+            throw std::logic_error("Source 1D constraint island list truncated");
         task_body_count+=island.count;
         task_constraint_count+=island.contact_count+island.constraint_count;
         // Only islands with prepared numerical bodies can gain a Dy task
@@ -8919,9 +8893,6 @@ void Scene::partition_constraints() {
     }
     if(task_body_count)
         emit_task(active_accurate_island_batches_.size());
-    if(admitted_manager_end!=indexed_managers_.size() ||
-       admitted_joint_end!=indexed_joints_.size())
-        throw std::logic_error("Sc island tasks do not cover admitted edge streams");
     bool prepare_device_graph=device_sc_grouping &&
         !gpu_dy_early_islands_ &&
         gpu_dy_responding_island_count_>responding_task_count &&
@@ -13623,8 +13594,7 @@ void Scene::step(float seconds) {
     retire_destroyed_contact_edges();
     join.finish_lost_contacts();
     if(!dy_prepared)prepare_unconstrained_velocities(seconds);
-    prepare_solver_bodies();
-    partition_constraints();
+    prepare_solver_tasks();
     // Dispatch is over the ACTUAL Dy::updatePostKinematic task-group
     // descriptors, including groups without contact rows. No task
     // allocations or second island registry are introduced.
