@@ -629,7 +629,6 @@ public:
         // share one GPU completion boundary.
         gpu_downloads_.clear();
         deferred_point_downloads_.clear();
-        if(defer_points && has_device_witnesses)header_records_.resize(pair_count);
         constexpr auto stride=sizeof(native::GpuPcmBoxResult);
         if(has_device_witnesses) {
             const auto dense_bytes=std::size_t(pair_count)*stride;
@@ -640,7 +639,7 @@ public:
                 if(defer_points)
                     gpu_downloads_.push_back({
                         mapped.buffer,mapped.offset+dense_bytes,
-                        header_records_.data(),std::size_t(pair_count)*sizeof(PcmHeader)});
+                        nullptr,std::size_t(pair_count)*sizeof(PcmHeader),true});
                 else
                     gpu_downloads_.push_back({
                         mapped.buffer,mapped.offset,output.data(),dense_bytes});
@@ -662,7 +661,7 @@ public:
                     gpu_downloads_.push_back({
                         mapped.buffer,mapped.offset+dense_bytes+
                             first*sizeof(PcmHeader),
-                        header_records_.data()+first,(i-first)*sizeof(PcmHeader)});
+                        nullptr,(i-first)*sizeof(PcmHeader),true});
                 else
                     gpu_downloads_.push_back({
                         mapped.buffer,mapped.offset+first*stride,
@@ -1058,13 +1057,19 @@ public:
         // witness DMA; only the earlier GPU result is a host dependency.
         // CPU-origin witnesses are already available to Sc. Their
         // device upload and touch journal remain ordered for Dy and commit.
-        if(!gpu_downloads_.empty())stream_.finish_fetch();
+        const auto defer=deferred_points_pending_;
+        std::optional<compute::Context::ReadbackLease> headers;
+        if(!gpu_downloads_.empty()) {
+            if(defer)headers.emplace(stream_.acquire_fetch());
+            else stream_.finish_fetch();
+        }
         for(const auto& span:gpu_downloads_) {
             last_contact_download_bytes_+=span.bytes;
             if(deferred_points_pending_)
                 last_header_join_bytes_+=span.bytes;
         }
-        const auto defer=deferred_points_pending_;
+        std::size_t header_span=0u;
+        std::span<const std::uint8_t> header_bytes;
         std::size_t run_begin=journal_pair_count_;
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==journal_pair_count_)return;
@@ -1088,7 +1093,18 @@ public:
             auto& stored=output[i];
             const auto& request=requests[i];
             if(defer && !request.host_generated) {
-                std::memcpy(&stored,&header_records_[i],sizeof(PcmHeader));
+                if(header_bytes.empty()) {
+                    while(header_span<gpu_downloads_.size() &&
+                          !gpu_downloads_[header_span].mapped_view)
+                        ++header_span;
+                    if(header_span==gpu_downloads_.size())
+                        throw std::logic_error("Source PCM witness headers are incomplete");
+                    header_bytes=headers->view(header_span++);
+                }
+                if(header_bytes.size()<sizeof(PcmHeader))
+                    throw std::logic_error("Source PCM witness header extent is invalid");
+                std::memcpy(&stored,header_bytes.data(),sizeof(PcmHeader));
+                header_bytes=header_bytes.subspan(sizeof(PcmHeader));
                 if(!request.early_host_normal)stored.normal={};
             }
             const auto selected_count=
@@ -1127,6 +1143,10 @@ public:
             }
         }
         if(defer) {
+            if(!header_bytes.empty() ||
+               std::any_of(gpu_downloads_.begin()+header_span,gpu_downloads_.end(),
+                           [](const auto& span) { return span.mapped_view; }))
+                throw std::logic_error("Source PCM witness headers exceed source managers");
             finish_run(journal_pair_count_);
             deferred_points_pending_=!deferred_point_downloads_.empty();
         }
@@ -1407,7 +1427,6 @@ private:
         std::uint32_t edge=0u,packed_counts=0u;
     };
     static_assert(sizeof(PcmHeader)==8u);
-    std::vector<PcmHeader> header_records_;
     std::vector<compute::DownloadSpan> gpu_downloads_,deferred_point_downloads_;
     bool deferred_points_pending_=false,deferred_points_in_numerical_=false;
     bool reset_manifolds_=false;

@@ -15,6 +15,7 @@
 #include <iterator>
 #include <limits>
 #include <new>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -295,25 +296,11 @@ public:
     // the ordered Context queue. Reap those tokens and the readback with
     // one fence wait; later device continuations remain outstanding.
     void finish_fetch() {
-        FYZZ_PROFILE_SCOPE("source.download_join");
-        if(!pending_fetch_)
-            throw std::logic_error("Source GPU readback was not armed");
-        const auto start=std::chrono::steady_clock::now();
-        join_readback(pending_fetch_);
-        // Retiring the GPU ticket does not publish Sc's borrowed witnesses.
-        context_.finish_download_batch(pending_fetch_,true);
-        pending_fetch_=0u;
-        pending_fetch_reaped_=false;
-        stats_.deferred_submissions_after_fetch+=tokens_.size();
-        const auto elapsed=std::chrono::steady_clock::now()-start;
-        ++stats_.fetch_batches;
-        stats_.fetch_spans+=pending_fetch_spans_;
-        stats_.fetch_bytes+=pending_fetch_bytes_;
-        stats_.fetch_wall_ns+=static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                elapsed).count());
-        pending_fetch_spans_=0;
-        pending_fetch_bytes_=0;
+        complete_witness_fetch(false);
+    }
+
+    [[nodiscard]] compute::Context::ReadbackLease acquire_fetch() {
+        return std::move(*complete_witness_fetch(true));
     }
 
     void abandon_fetch() noexcept {
@@ -454,6 +441,31 @@ public:
     }
 
 private:
+    std::optional<compute::Context::ReadbackLease> complete_witness_fetch(bool mapped) {
+        FYZZ_PROFILE_SCOPE("source.download_join");
+        if(!pending_fetch_)
+            throw std::logic_error("Source GPU readback was not armed");
+        const auto start=std::chrono::steady_clock::now();
+        join_readback(pending_fetch_);
+        std::optional<compute::Context::ReadbackLease> result;
+        if(mapped)result.emplace(context_.acquire_download_batch(pending_fetch_));
+        else context_.finish_download_batch(pending_fetch_,true);
+        pending_fetch_=0u;
+        pending_fetch_reaped_=false;
+        stats_.deferred_submissions_after_fetch+=tokens_.size();
+        const auto elapsed=std::chrono::steady_clock::now()-start;
+        ++stats_.fetch_batches;
+        stats_.fetch_spans+=pending_fetch_spans_;
+        stats_.fetch_bytes+=pending_fetch_bytes_;
+        stats_.fetch_wall_ns+=static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                elapsed).count());
+        pending_fetch_spans_=0;
+        pending_fetch_bytes_=0;
+        return result;
+    }
+
+
     struct UploadPage {
         compute::BufferId buffer=0u;
         std::size_t capacity=0u,used=0u;
