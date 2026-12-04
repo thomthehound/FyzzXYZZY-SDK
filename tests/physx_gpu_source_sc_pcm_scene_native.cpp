@@ -9455,7 +9455,8 @@ void verify_host_primitive_pcm_solver(
             require(stats.device_packed_only &&
                     stats.device_island_indirect_dispatches==0u &&
                     stats.device_packed_indirect_dispatches==1u &&
-                    stats.device_admitted_descriptors==2u,
+                    stats.device_admitted_descriptors==2u &&
+                    stats.dispatches==2u,
                 "Primitive-only contacts lost packed device numerical admission");
             constexpr std::int64_t expected_saving=
                 2*std::int64_t(sizeof(native::GpuDyContactPrepPair)-
@@ -9814,7 +9815,7 @@ void verify_gpu_free_integration(
             "Contact-only native Dy skipped resident world-inertia preparation");
         if(contacts) {
             require(!released &&
-                    schedule.dispatches==2u+schedule.compact_color_dispatches+
+                    schedule.dispatches==1u+schedule.compact_color_dispatches+
                         schedule.device_packed_indirect_dispatches+
                         schedule.compact_integration_dispatches+
                         schedule.compact_preparation_dispatches+schedule.independent_dispatches &&

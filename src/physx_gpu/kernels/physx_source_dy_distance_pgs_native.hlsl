@@ -927,6 +927,38 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 return false;
             }
             const uint prep=sourceDyPrepAddress(prepIndex);
+            uint2 refs=arena.Load2(prep);
+            const bool pendingA=refs.x==0xfffffffdu;
+            const bool pendingB=refs.y==0xfffffffdu;
+            if(pendingA || pendingB) {
+                if(!sourceDyDeviceAdmission()) {
+                    sourceDyTaskErrorOr(errorAddress,1048576u);
+                    return false;
+                }
+                const uint scratch=arena.Load(p.integrationBias+28u);
+                const uint endpointOffset=arena.Load(scratch+40u);
+                if(endpointOffset==0u) {
+                    sourceDyTaskErrorOr(errorAddress,1048576u);
+                    return false;
+                }
+                const uint2 endpoints=scIslandWork.Load2(
+                    p.ordinalBias+endpointOffset+index*8u);
+                if((pendingA && endpoints.x>=p.bodyCount) ||
+                   (pendingB && endpoints.y>=p.bodyCount)) {
+                    sourceDyTaskErrorOr(errorAddress,1048576u);
+                    return false;
+                }
+                if((pendingA &&
+                    (arena.Load(p.integrationBias+52u+endpoints.x*40u)&1u)==0u) ||
+                   (pendingB &&
+                    (arena.Load(p.integrationBias+52u+endpoints.y*40u)&1u)==0u)) {
+                    sourceDyTaskErrorOr(errorAddress,1048576u);
+                    return false;
+                }
+                if(pendingA)refs.x=(endpoints.x<<2u)|1u;
+                if(pendingB)refs.y=(endpoints.y<<2u)|1u;
+                arena.Store2(prep,refs);
+            }
             const uint pcmIndex=arena.Load(prep+32u);
             if(pcmIndex!=invalidBody) {
                 const uint source=p.pcmBias+pcmIndex*84u;
@@ -986,8 +1018,8 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     arena.Store(p.writebackBias+p.resultPatchOffset+
                                 (first+i)*4u,0u);
             }
-            const uint refA=arena.Load(prep);
-            const uint refB=arena.Load(prep+4u);
+            const uint refA=refs.x;
+            const uint refB=refs.y;
             const bool dynamicA=(refA&3u)==1u;
             const bool dynamicB=(refB&3u)==1u;
             const uint ordinalA=dynamicA?(refA>>2u):

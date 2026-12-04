@@ -230,8 +230,7 @@ public:
     SourceDyDistanceNativeStage(compute::Context& context,
         CudaDeviceAddressMap& addresses,SourceSapDmaNative& stream,
         physx::PxgHeapMemoryAllocator& allocator,NativeGpuDyShaders shaders,
-        std::optional<NativeGpuDyShaders> convex_shaders=std::nullopt,
-        std::optional<compute::ShaderBinary> contact_endpoints_shader=std::nullopt)
+        std::optional<NativeGpuDyShaders> convex_shaders=std::nullopt)
         : context_(context),addresses_(addresses),stream_(stream),
           arena_(allocator,physx::PxsHeapStats::eSOLVER),
           friction_history_(allocator,physx::PxsHeapStats::eSOLVER),
@@ -263,25 +262,10 @@ public:
                 if(!hull_integration(static_cast<NativeGpuDyStage>(i)))
                     (*convex_shaders_)[i]=compute::ShaderBinary{};
         }
-        if(contact_endpoints_shader) {
-            compute::ComputePipelineDesc refs{};
-            refs.shader=std::move(*contact_endpoints_shader);
-            refs.storage_buffer_binding_count=2u;
-            refs.storage_buffer_views.assign(
-                2u,compute::StorageBufferViewKind::RawReadWrite);
-            refs.push_constant_bytes=40u;
-            contact_endpoints_pipeline_=context_.create_compute_pipeline(refs);
-#if defined(FYZZXYZZY_PROFILE_GPU)
-            context_.set_pipeline_profile_label(
-                contact_endpoints_pipeline_,"dy.contact_endpoints");
-#endif
-        }
     }
     SourceDyDistanceNativeStage(const SourceDyDistanceNativeStage&)=delete;
     SourceDyDistanceNativeStage& operator=(const SourceDyDistanceNativeStage&)=delete;
     ~SourceDyDistanceNativeStage() {
-        if(contact_endpoints_pipeline_)
-            context_.destroy_compute_pipeline(contact_endpoints_pipeline_);
         for(const auto pipeline:pipelines_)
             if(pipeline)context_.destroy_compute_pipeline(pipeline);
         for(const auto pipeline:convex_pipelines_)
@@ -1149,11 +1133,11 @@ public:
             if(ordinal==native::gpu_dy_unresolved_solver_ordinal) {
                 if(!device_admission || !device_world_motion ||
                    device_admission->deferred_body_remap ||
-                   !contact_endpoints_pipeline_ || actor==invalid ||
+                   !source_descriptors || actor==invalid ||
                    !std::isfinite(inverse_mass) || inverse_mass<0.f)
                     throw std::logic_error(
                         "Device contact source cannot defer its numerical body");
-                // The device patches this tagged reference before PGS.
+                // Descriptor expansion resolves the admitted source endpoint.
                 pending_device_contact_references=true;
                 return 0xfffffffdu;
             }
@@ -1765,6 +1749,9 @@ public:
                 "Source Dy device island admission requires resident numerical task launch");
         if(device_admission) {
             const auto& layout=device_admission->layout;
+            if(pending_device_contact_references &&
+               device_admission->contact_manager_capacity!=manifolds.size())
+                throw std::logic_error("Sc device endpoints require a complete Dy source table");
             if(compact_contact_admission &&
                (layout.contact_admissions>layout.bytes ||
                 ((std::size_t(device_admission->contact_manager_capacity)+31u)/32u)*
@@ -2272,8 +2259,11 @@ public:
                                 &counts,sizeof(counts));
                     const std::array<std::uint32_t,2> epoch_errors{
                         0u,std::numeric_limits<std::uint32_t>::max()};
-                    const std::array<std::uint32_t,2> error_view{
-                        narrow(device_error_offset),0u};
+                    const std::array<std::uint32_t,2> error_and_endpoints{
+                        narrow(device_error_offset),
+                        pending_device_contact_references
+                            ?narrow(device_admission->layout.contact_endpoints-
+                                    device_admission->layout.body_order):0u};
                     write_input(device_error_offset,
                                 epoch_errors.data(),sizeof(epoch_errors));
                     if(resident_wide) {
@@ -2282,7 +2272,7 @@ public:
                         write_input(readback_bytes,wide_header.data(),sizeof(wide_header));
                     }
                     write_input(offsets[15]+36u,
-                                error_view.data(),sizeof(error_view));
+                                error_and_endpoints.data(),sizeof(error_and_endpoints));
                 }
                 const auto table=offsets[15]+partition_header_bytes+
                     host_token_count*4u;
@@ -2756,57 +2746,6 @@ public:
         const auto resident_mode_bias=resident_wide
             ?narrow(std::size_t(params[28])+mode_output_offset):params[23];
         if(resident_wide)params[23]=resident_mode_bias;
-        if(pending_device_contact_references) {
-            if(!contact_endpoints_pipeline_ ||
-               device_admission->contact_manager_capacity!=manifolds.size())
-                throw std::logic_error(
-                    "Sc device contact endpoints require a complete Dy source table");
-            const auto& layout=device_admission->layout;
-            std::uint32_t work_base=0u;
-            compute::DispatchCommand refs{};
-            refs.pipeline=contact_endpoints_pipeline_;
-            refs.buffers.push_back(dispatch.buffers[0]);
-            refs.buffers.push_back(source_native_view(
-                addresses_,device_admission->work,layout.bytes,
-                alignment_,1u,compute::BufferAccess::ReadWrite,
-                work_base,max_view_));
-            std::array<std::uint32_t,10> arguments{
-                params[15],params[29],work_base,
-                narrow(std::size_t(work_base)+layout.contact_endpoints),
-                narrow(std::size_t(work_base)+layout.contact_admissions),
-                narrow(manifolds.size()),narrow(prep_count),narrow(bodies.size()),
-                0u,params[11]};
-            const auto ref_access=[&](std::uint32_t slot,std::size_t offset,
-                                      std::size_t size,compute::BufferAccess access) {
-                if(size)
-                    refs.accesses.push_back({slot,
-                        {refs.buffers[slot].accessed_extent().offset+offset,size},
-                        access});
-            };
-            using A=compute::BufferAccess;
-            ref_access(0u,offsets[9],bytes[9],A::Read);
-            ref_access(0u,offsets[11]+source_dy_contact_frame_bytes,
-                prep_count*sizeof(SourceDyPackedContactPrepNative),A::ReadWrite);
-            ref_access(0u,offsets[12]+integration_header_bytes,
-                packed_integration_.size()*sizeof(SourceDyPackedIntegrationNative),
-                A::Read);
-            ref_access(1u,0u,sizeof(std::uint32_t),A::ReadWrite);
-            ref_access(1u,layout.contact_endpoints,
-                manifolds.size()*2u*sizeof(std::uint32_t),A::Read);
-            ref_access(1u,layout.contact_admissions,
-                ((manifolds.size()+31u)/32u)*sizeof(std::uint32_t),A::Read);
-            refs.share_resources();
-            for(std::size_t first=0u;first<manifolds.size();) {
-                const auto groups=std::min<std::size_t>(
-                    max_groups,(manifolds.size()-first+127u)/128u);
-                arguments[8]=narrow(first);
-                refs.groups={narrow(groups),1u,1u};
-                refs.append_parameters(parameter_storage,arguments);
-                stream_.commands().emplace_back(refs);
-                ++last_schedule_.dispatches;
-                first+=groups*128u;
-            }
-        }
         const auto declare_phase_accesses=[&](compute::DispatchResources& declaration,
                                               Launch phase,bool packed,
                                               bool prepare_partition,bool independent_joint) {
@@ -2888,6 +2827,9 @@ public:
                 if(expands)
                     sc_region(layout.response_tokens,
                         layout.contact_admissions-layout.response_tokens,A::Read);
+                if(expands && pending_device_contact_references)
+                    sc_region(layout.contact_endpoints,
+                        manifolds.size()*2u*sizeof(std::uint32_t),A::Read);
                 if(expands && device_admission->deferred_joint_remap)
                     sc_region(layout.joint_remap,
                         device_admission->joint_source_count*sizeof(std::uint32_t),
@@ -2943,7 +2885,8 @@ public:
                         friction_row_map_.size()*sizeof(std::uint32_t),A::Read);
                     table(9u,admits_extents?A::ReadWrite:A::Read);
                     table(10u,expands && device_admission?A::ReadWrite:A::Read);
-                    table(11u,A::Read);
+                    table(11u,expands && pending_device_contact_references
+                        ?A::ReadWrite:A::Read);
                 }
                 if(prepares) {
                     table(13u,A::Read);
@@ -4686,7 +4629,6 @@ private:
     std::optional<NativeGpuDyShaders> convex_shaders_;
     std::array<compute::PipelineId,static_cast<std::size_t>(NativeGpuDyStage::Count)>
         pipelines_{},convex_pipelines_{};
-    compute::PipelineId contact_endpoints_pipeline_=0;
 
     static constexpr bool hull_integration(NativeGpuDyStage stage) noexcept {
         return stage==NativeGpuDyStage::PackedContact ||
