@@ -425,6 +425,12 @@ These are implementation milestones, not hardware-performance acceptance.
   sources and bound numerical actor views to current source slots.
   Dynamic ranges remain writable; disjoint immovable ranges are read-only.
 
+- [x] Reconcile resident joint inputs with one content comparison and
+  restrict numerical joint views and body remap accesses to live extents.
+  Constrained result writes exclude the independent free-body suffix.
+- [x] Report integration record, candidate ordinal, actor and joint view
+  extents in the existing frame trace.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

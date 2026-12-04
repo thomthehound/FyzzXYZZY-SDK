@@ -458,6 +458,13 @@ public:
             schedule.late_retained_friction_direct_bytes);
         FYZZ_PROFILE_COUNTER("dy.upload_batches",schedule.device_upload_batches);
         FYZZ_PROFILE_COUNTER("dy.mapped_input_bytes",schedule.mapped_input_bytes);
+        FYZZ_PROFILE_COUNTER("dy.integration_record_bytes",schedule.integration_record_bytes);
+        FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
+        FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);
+        FYZZ_PROFILE_COUNTER("dy.actor_view_bytes",schedule.actor_view_bytes);
+        FYZZ_PROFILE_COUNTER("dy.joint_view_bytes",schedule.joint_view_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_joint_metadata_reuses",schedule.device_joint_metadata_reuses);
+        FYZZ_PROFILE_COUNTER("dy.prewitness_actor_local_upload_bytes",schedule.prewitness_actor_local_upload_bytes);
         FYZZ_PROFILE_COUNTER("dy.numerical_arena_capacity",schedule.numerical_arena_capacity);
         FYZZ_PROFILE_COUNTER("dy.numerical_arena_bytes",schedule.numerical_arena_bytes);
         FYZZ_PROFILE_COUNTER("dy.numerical_arena_padding_bytes",

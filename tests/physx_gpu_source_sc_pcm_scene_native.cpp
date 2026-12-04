@@ -9764,6 +9764,13 @@ void verify_gpu_free_integration(
                 "GPU Dy did not integrate every active body in one upload");
         const auto resident=producer->dy_resident_pose_count();
         const auto metadata=producer->dy_launch_stats();
+        require(metadata.actor_view_bytes==
+                    (std::size_t(*std::max_element(actual.begin(),actual.end()))+1u)*
+                        sizeof(physx_gpu::SourceDyActorLocalNative) &&
+                metadata.joint_view_bytes==0u &&
+                metadata.integration_record_bytes==
+                    actual.size()*sizeof(physx_gpu::SourceDyPackedIntegrationNative),
+            "Free integration view exceeds its current actor sources");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
                 metadata.sleep_readback_bytes==

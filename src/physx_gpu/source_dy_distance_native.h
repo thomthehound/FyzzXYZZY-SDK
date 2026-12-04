@@ -150,6 +150,7 @@ struct SourceDyLaunchStats {
     std::size_t mapped_result_bytes=0u;
     std::size_t body_result_bytes=0u,omitted_inactive_result_bytes=0u;
     std::size_t integration_record_bytes=0u;
+    std::size_t actor_view_bytes=0u,joint_view_bytes=0u;
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
@@ -937,13 +938,15 @@ public:
             throw std::overflow_error(
                 "Source GPU friction history exceeds address space");
         const std::size_t history_bytes=next_history_capacity_*64u;
-        std::size_t next_joint_capacity=joint_source_capacity_;
+        std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
+        std::size_t joint_slot_end=0u;
         for(const auto& joint:joint_inputs) {
             if(joint.source_slot==0xffffffffu)
                 throw std::logic_error("Native Dy joint has no live Sc constraint slot");
-            next_joint_capacity=std::max(next_joint_capacity,
-                                         std::size_t(joint.source_slot)+1u);
+            first_joint_slot=std::min(first_joint_slot,std::size_t(joint.source_slot));
+            joint_slot_end=std::max(joint_slot_end,std::size_t(joint.source_slot)+1u);
         }
+        const auto next_joint_capacity=std::max(joint_source_capacity_,joint_slot_end);
         if(next_joint_capacity>
                (std::numeric_limits<std::uint32_t>::max()-127u)/
                    sizeof(native::GpuDyJointInput) ||
@@ -957,20 +960,23 @@ public:
         joint_source_late_upload_slots_.clear();
         for(const auto& joint:joint_inputs) {
             const auto slot=joint.source_slot;
-            const bool matches_staged=
+            const bool valid=joint_source_valid_[slot]!=0u;
+            const bool staged=!valid &&
                 std::binary_search(prewitness_joint_source_slots_.begin(),
-                                   prewitness_joint_source_slots_.end(),slot) &&
+                                   prewitness_joint_source_slots_.end(),slot);
+            const bool unchanged=(valid || staged) &&
                 std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))==0;
-            if(!joint_source_valid_[slot] ||
-               std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))!=0) {
-                // A rejected frame never commits source-slot residency.
-                joint_source_valid_[slot]=0u;
-                joint_source_host_[slot]=joint;
-                joint_source_dirty_.push_back(slot);
-                if(!matches_staged)
-                    joint_source_late_upload_slots_.push_back(slot);
-            }else
+            if(valid && unchanged) {
                 ++last_schedule_.device_joint_metadata_reuses;
+                continue;
+            }
+            // A rejected frame never commits source-slot residency.
+            joint_source_valid_[slot]=0u;
+            joint_source_dirty_.push_back(slot);
+            if(!unchanged) {
+                joint_source_host_[slot]=joint;
+                joint_source_late_upload_slots_.push_back(slot);
+            }
         }
         std::sort(joint_source_dirty_.begin(),joint_source_dirty_.end());
         std::sort(joint_source_late_upload_slots_.begin(),
@@ -1758,8 +1764,10 @@ public:
                     "Source Sc device contact admission exceeds its view");
             if(device_admission->deferred_body_remap &&
                (layout.body_remap<=layout.body_order ||
-                layout.body_remap>layout.bytes ||
-                layout.bytes-layout.body_remap<sizeof(std::uint32_t)))
+                layout.body_remap>layout.joint_remap ||
+                layout.joint_remap>layout.bytes ||
+                std::uint64_t(layout.node_count)*sizeof(std::uint32_t)>
+                    layout.joint_remap-layout.body_remap))
                 throw std::out_of_range(
                     "Dy deferred body remap exceeds the Sc work allocation");
             if(device_admission->deferred_joint_remap &&
@@ -2470,6 +2478,8 @@ public:
         // Stable BodyIds index one actor-local and world-motion state pool.
         // The transient body stream carries only the per-actor byte offset.
         const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
+        last_schedule_.actor_view_bytes=actor_slot_end*sizeof(SourceDyActorLocalNative);
+        last_schedule_.joint_view_bytes=joint_slot_end*sizeof(native::GpuDyJointInput);
         std::uint32_t actor_local_bias=0u;
         dispatch.buffers.push_back(source_native_view(
             addresses_,actor_slot_end
@@ -2535,10 +2545,10 @@ public:
         }
         std::uint32_t joint_source_bias=0u;
         dispatch.buffers.push_back(source_native_view(
-            addresses_,joint_source_capacity_
+            addresses_,joint_slot_end
                 ?joint_sources_.getDevicePtr():address,
-            joint_source_capacity_
-                ?joint_source_capacity_*sizeof(native::GpuDyJointInput):total,
+            joint_slot_end
+                ?last_schedule_.joint_view_bytes:total,
             alignment_,8u,
             compute::BufferAccess::Read,joint_source_bias,max_view_));
         std::uint32_t retained_bias=0u;
@@ -2826,7 +2836,7 @@ public:
                     sc_region(layout.body_order,ordinal_bytes,A::Read);
                     if(device_admission->deferred_body_remap)
                         sc_region(layout.body_remap,
-                                  layout.joint_remap-layout.body_remap,A::Read);
+                                  std::size_t(layout.node_count)*sizeof(std::uint32_t),A::Read);
                 }
             }else {
                 if(task_access)table(5u,task_writes?A::ReadWrite:A::Read);
@@ -2915,9 +2925,15 @@ public:
             if(integrates) {
                 const auto result_region=[&](std::size_t slot,std::size_t bytes) {
                     const auto offset=result_offsets[slot];
-                    if(source_indexed_integration)
-                        arena_region(offset,bytes,A::Write);
-                    else {
+                    if(source_indexed_integration) {
+                        const auto prefix_bytes=active_prefix_count*output_strides[slot];
+                        if(!free)
+                            arena_region(offset,prefix_bytes,A::Write);
+                        else if(!free_prefix)
+                            arena_region(offset+prefix_bytes,bytes-prefix_bytes,A::Write);
+                        else
+                            arena_region(offset,bytes,A::Write);
+                    }else {
                         const auto solver_bytes=bodies.size()*output_strides[slot];
                         if(free)
                             arena_region(offset+solver_bytes,bytes-solver_bytes,A::Write);
@@ -2961,7 +2977,9 @@ public:
                                  actor_slot_end,A::Read);
                 }
             }
-            if(joint_phase && prepares && !joint_inputs.empty())binding(island_slot+1u,A::Read);
+            if(joint_phase && prepares && first_joint_slot<joint_slot_end)
+                region(island_slot+1u,first_joint_slot*sizeof(native::GpuDyJointInput),
+                    (joint_slot_end-first_joint_slot)*sizeof(native::GpuDyJointInput),A::Read);
             if(contact_phase && prepares && retained_source_count)binding(island_slot+2u,A::Read);
         };
         // Phase declarations are frame-local; launches own only their parameters.

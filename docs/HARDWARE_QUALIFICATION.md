@@ -217,6 +217,30 @@ the evidence directory. The build's configured DXC performs the dump
 before any timed scene execution. DXIL is compiler IR, not native ISA;
 driver register allocation, spills and occupancy require native profiling.
 
+## Targeted execution comparison
+
+Run the packed, mixed-admission, free-flight and 10K production cases on
+both backends with instrumented Release builds. Compare against evidence
+from the same scenarios, adapter and instrumentation mode.
+
+```powershell
+foreach ($scenario in @('host_packed', 'device_admission_mixed_scene',
+                        'free_integration', 'hardware_scene_10k')) {
+    pwsh -NoProfile -File tools/hardware/qualify.ps1 -Backend Both `
+      -Scenario $scenario -Benchmark -Samples 3 -WarmupRuns 1
+    if ($LASTEXITCODE -ne 0) { throw "Qualification failed: $scenario" }
+}
+```
+
+Inspect `dy.integration_record_bytes`, `dy.free_candidate_scan_rows`,
+`dy.free_candidate_ordinal_bytes`, `dy.actor_view_bytes` and
+`dy.joint_view_bytes` alongside mapped input/result sizes, actor-local and
+joint upload traffic, CPU preparation and result-join spans. View bytes
+describe binding extents, not physical residency or bytes transferred.
+Use the 10K whole-frame metrics rather than process wall time for the
+steady-state comparison. Run the complete scaled correctness suite before
+accepting the physical baseline.
+
 ## Acceptance and next measurements
 
 A passing appliance establishes real-device execution of its covered
