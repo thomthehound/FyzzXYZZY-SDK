@@ -344,6 +344,8 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Resident Dy free candidate extent differs from source activity");
         constexpr auto stride=sizeof(GpuDyIntegratedPose)+
             sizeof(physx_gpu::SourceDyPreparedVelocityNative)+sizeof(GpuDySleepState);
+        if(stats.integration_record_bytes!=inputs.size()*36u)
+            throw std::runtime_error("Resident Dy integration input extent changed");
         if(!scene.gpu_dy_source_body_order_ ||
            stats.body_result_bytes!=std::size_t(active)*stride ||
            stats.omitted_inactive_result_bytes!=(inputs.size()-std::size_t(active))*stride)

@@ -502,7 +502,7 @@ float3 prepSlop(float3 value,float slop) {
 uint prepBodyOffset(uint source,uint offset) {
     if((source&3u)==0u)return p.prepBias+source+offset;
     const uint ordinal=source>>2u;
-    const uint base=p.integrationBias+44u+ordinal*40u;
+    const uint base=p.integrationBias+44u+ordinal*36u;
     return base+offset;
 }
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
@@ -521,7 +521,7 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
         position=asfloat(arena.Load3(base));
         orientation=asfloat(arena.Load4(base+80u));
     } else {
-        const uint input=p.integrationBias+44u+(source>>2u)*40u;
+        const uint input=p.integrationBias+44u+(source>>2u)*36u;
         return sourceDyMassPose(input,position,orientation);
     }
     return all(isfinite(position)) && all(isfinite(orientation));
@@ -538,9 +538,9 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
     body.immovable=(source&3u)==3u;
     if((source&3u)==1u) {
         const uint ordinal=source>>2u;
-        const uint input=p.integrationBias+44u+ordinal*40u;
+        const uint input=p.integrationBias+44u+ordinal*36u;
         const uint flags=arena.Load(input+8u);
-        const uint local=arena.Load(input+24u);
+        const uint local=arena.Load(input+20u);
         if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
             return false;
         sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);

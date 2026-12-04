@@ -52,10 +52,10 @@ inline constexpr std::size_t source_dy_contact_frame_bytes=16u;
 // authorized Sc device poses omit the host pose entirely; authored edits
 // and bodies without eligible device shapes retain an explicit 28-byte pose.
 struct SourceDyPackedIntegrationNative {
-    std::uint32_t lock_flags=0u;
+    // Six rigid lock bits and a shape count bounded by the 64-byte geometry view.
+    std::uint32_t shape_count_and_locks=0u;
     float seconds=0.0f;
     std::uint32_t active=0u,source_element=0xffffffffu;
-    std::uint32_t source_shape_count=0u;
     // Resident indexed bodies use this word for their compact result row.
     std::uint32_t pose_index=0xffffffffu;
     std::uint32_t actor_local_offset=0xffffffffu;
@@ -65,13 +65,15 @@ struct SourceDyPackedIntegrationNative {
     std::uint32_t force_offset=0xffffffffu;
     std::uint32_t counted_interactions=0u;
 };
-static_assert(sizeof(SourceDyPackedIntegrationNative)==40u &&
+static_assert(sizeof(SourceDyPackedIntegrationNative)==36u &&
               offsetof(SourceDyPackedIntegrationNative,seconds)==4u &&
-              offsetof(SourceDyPackedIntegrationNative,pose_index)==20u &&
-              offsetof(SourceDyPackedIntegrationNative,actor_local_offset)==24u &&
-              offsetof(SourceDyPackedIntegrationNative,velocity_offset)==28u &&
-              offsetof(SourceDyPackedIntegrationNative,force_offset)==32u &&
-              offsetof(SourceDyPackedIntegrationNative,counted_interactions)==36u);
+              offsetof(SourceDyPackedIntegrationNative,active)==8u &&
+              offsetof(SourceDyPackedIntegrationNative,source_element)==12u &&
+              offsetof(SourceDyPackedIntegrationNative,pose_index)==16u &&
+              offsetof(SourceDyPackedIntegrationNative,actor_local_offset)==20u &&
+              offsetof(SourceDyPackedIntegrationNative,velocity_offset)==24u &&
+              offsetof(SourceDyPackedIntegrationNative,force_offset)==28u &&
+              offsetof(SourceDyPackedIntegrationNative,counted_interactions)==32u);
 inline constexpr std::uint32_t source_dy_device_inertia_flag=0x4000u;
 inline constexpr std::uint32_t source_dy_conditional_integration_flag=0x8000u;
 inline constexpr std::uint32_t source_dy_wake_integration_flag=0x10000000u;
@@ -147,6 +149,7 @@ struct SourceDyLaunchStats {
     std::size_t resident_wide_task_list_bytes=0u;
     std::size_t mapped_result_bytes=0u;
     std::size_t body_result_bytes=0u,omitted_inactive_result_bytes=0u;
+    std::size_t integration_record_bytes=0u;
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
@@ -732,7 +735,8 @@ public:
             if(input.active && input.source_shape_count) {
                 if(input.source_element==invalid ||
                    input.source_element>=shape_capacity ||
-                   input.source_shape_count>shape_capacity)
+                   input.source_shape_count>shape_capacity ||
+                   input.source_shape_count>(std::numeric_limits<std::uint32_t>::max()>>6u))
                     throw std::out_of_range(
                         "Source Dy attached shape span exceeds AABB capacity");
                 has_shape_targets=true;
@@ -809,6 +813,7 @@ public:
             build_resident_launch_plan(wide_bounds,bodies.size(),
                                        descriptor_capacity,task_capacity);
         }
+        last_schedule_.integration_record_bytes=integration.size()*sizeof(SourceDyPackedIntegrationNative);
         last_schedule_.free_candidate_scan_rows=free_prefix;
         last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
             ?active_prefix_count*sizeof(std::uint32_t):0u;
@@ -1320,7 +1325,8 @@ public:
                 packed_integration_.push_back(record);
                 continue;
             }
-            record.lock_flags=input.lock_flags;
+            record.shape_count_and_locks=(input.lock_flags&63u)|
+                ((input.active&1u)?input.source_shape_count<<6u:0u);
             record.seconds=input.seconds;
             record.active=(input.active&1u)|
                 (device_world_motion && (input.active&1u) ?(8u|128u):0u)|
@@ -1341,7 +1347,6 @@ public:
             if((record.active&source_dy_device_inertia_flag)!=0u)
                 ++last_schedule_.device_world_inertia_bodies;
             record.source_element=input.source_element;
-            record.source_shape_count=input.source_shape_count;
             record.counted_interactions=input.counted_interactions;
             if(device_unconstrained_preparation && (input.active&1u))
                 record.active|=64u;
@@ -1474,7 +1479,7 @@ public:
             }else if((input.active&1u) && device_world_motion) {
                 record.pose_index=invalid;
             }else if((input.active&1u) && (input.active&2u)) {
-                if(!record.source_shape_count ||
+                if(!input.source_shape_count ||
                    record.source_element==invalid)
                     throw std::logic_error("Source Dy resident pose lacks Sc ElementSim");
                 record.pose_index=invalid;
@@ -2563,8 +2568,7 @@ public:
         const auto velocity_base=integration_base+packed_input_bytes;
         const auto force_base=integration_base+force_begin;
         const auto pose_base=integration_base+host_pose_begin;
-        auto integration_destination=offsets[12]+integration_header_bytes;
-        for(auto record:packed_integration_) {
+        for(auto& record:packed_integration_) {
             if(record.actor_local_offset!=invalid) {
                 const auto offset=std::size_t(actor_local_bias)+
                     std::size_t(record.actor_local_offset)*
@@ -2582,9 +2586,10 @@ public:
                 record.pose_index=narrow(
                     pose_base+std::size_t(record.pose_index)*
                         sizeof(SourceDyHostPoseNative));
-            write_input(integration_destination,&record,sizeof(record));
-            integration_destination+=sizeof(record);
         }
+        write_input(offsets[12]+integration_header_bytes,
+                    packed_integration_.data(),
+                    packed_integration_.size()*sizeof(SourceDyPackedIntegrationNative));
         if(!device_generated_inertia) {
             constexpr std::array<float,9> zero_inertia{};
             for(std::size_t i=0u;i<bodies.size();++i) {

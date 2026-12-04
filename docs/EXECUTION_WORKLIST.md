@@ -417,6 +417,10 @@ These are implementation milestones, not hardware-performance acceptance.
 - [x] Declare typed Sc root, count and response-stream access extents
   without alignment padding or unused response capacity.
 
+- [x] Pack rigid lock flags with the bounded shape count in each 36-byte
+  integration record. Resolve record offsets in place and copy the complete
+  input stream into the mapped packet once.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,
