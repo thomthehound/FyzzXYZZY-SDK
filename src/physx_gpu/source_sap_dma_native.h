@@ -42,6 +42,11 @@ struct SourceSapUpload {
 // Completion permits page reuse independently of token retirement and
 // host result publication at the source fetch boundary.
 class SourceSapDmaNative final {
+    struct Readback {
+        compute::SubmissionId ticket=0u;
+        std::size_t bytes=0u,spans=0u;
+        bool reaped=false;
+    };
 public:
     struct SubmissionStats {
         std::size_t upload_batches = 0; // Source enqueue groups, not queue submissions.
@@ -61,9 +66,9 @@ public:
         std::size_t deferred_submissions_after_fetch = 0;
     };
     const SubmissionStats& submission_stats() const noexcept { return stats_; }
-    bool has_pending_fetch() const noexcept { return pending_fetch_!=0u; }
+    bool has_pending_fetch() const noexcept { return witness_.ticket!=0u; }
     bool fetch_fence_retired() const noexcept {
-        return pending_fetch_!=0u && pending_fetch_reaped_;
+        return witness_.ticket!=0u && witness_.reaped;
     }
     std::size_t submitted_token_count() const noexcept { return tokens_.size(); }
     bool has_unjoined_commands() const noexcept {
@@ -94,30 +99,33 @@ public:
         FYZZ_PROFILE_SCOPE("source.upload_enqueue");
         resolved_uploads_.clear();
         resolved_uploads_.reserve(uploads.size());
+        std::size_t upload_bytes=0u;
         for (const auto& upload : uploads) {
             // CUDA zero-byte HtoD copies enqueue no transfer.
             if (!upload.bytes) continue;
             if (!upload.data)
                 throw std::invalid_argument("PhysX source HtoD upload has no host data");
             const auto target = addresses_.resolve(upload.destination, upload.bytes);
+            if(target.offset%4u || upload.bytes%4u)
+                throw std::invalid_argument(
+                    "PhysX source upload requires aligned buffer bytes");
+            if(upload.bytes>std::numeric_limits<std::size_t>::max()-upload_bytes)
+                throw std::overflow_error("Source upload extent overflow");
+            upload_bytes+=upload.bytes;
             resolved_uploads_.push_back({target.buffer, target.offset,
                                          upload.data, upload.bytes});
         }
         if (resolved_uploads_.empty() && staged.empty()) return;
-        std::size_t upload_bytes=0u;
-        for(const auto& span:resolved_uploads_) {
-            if(span.destination_offset%4u || span.bytes%4u)
-                throw std::invalid_argument(
-                    "PhysX source upload requires aligned buffer bytes");
-            if(span.bytes>std::numeric_limits<std::size_t>::max()-upload_bytes)
-                throw std::overflow_error("Source upload extent overflow");
-            upload_bytes+=span.bytes;
-        }
-        for(const auto& copy:staged)
+        auto total_bytes=upload_bytes;
+        for(const auto& copy:staged) {
             if(!copy.source || !copy.destination || copy.source==copy.destination ||
                !copy.bytes || copy.source_offset%4u || copy.destination_offset%4u ||
                copy.bytes%4u)
                 throw std::invalid_argument("Invalid staged source upload");
+            if(copy.bytes>std::numeric_limits<std::size_t>::max()-total_bytes)
+                throw std::overflow_error("Source upload extent overflow");
+            total_bytes+=copy.bytes;
+        }
         const auto original_size=pending_.size();
         pending_.reserve(original_size+resolved_uploads_.size()+staged.size());
         UploadPage* page=nullptr;
@@ -167,16 +175,9 @@ public:
         }
         ++stats_.upload_batches;
         stats_.upload_spans += resolved_uploads_.size()+staged.size();
-#if defined(FYZZXYZZY_PROFILE_GPU)
-        const auto previous_bytes=stats_.upload_bytes;
-#endif
-        for (const auto& span : resolved_uploads_) stats_.upload_bytes += span.bytes;
-        for(const auto& copy:staged)stats_.upload_bytes+=copy.bytes;
-#if defined(FYZZXYZZY_PROFILE_GPU)
+        stats_.upload_bytes+=total_bytes;
         FYZZ_PROFILE_COUNTER("source.upload_spans",resolved_uploads_.size()+staged.size());
-        FYZZ_PROFILE_COUNTER("source.upload_bytes",
-            stats_.upload_bytes-previous_bytes);
-#endif
+        FYZZ_PROFILE_COUNTER("source.upload_bytes",total_bytes);
     }
 
     // Original PxgCudaBuffer::allocateCopyOldDataAsync copies RAW mPtr
@@ -265,56 +266,27 @@ public:
     // later GPU continuations can remain queued independently.
     void begin_fetch(std::span<const compute::DownloadSpan> outputs) {
         FYZZ_PROFILE_SCOPE("source.download_enqueue");
-        if(pending_fetch_)
-            throw std::logic_error("Source GPU readback already pending");
-        if(outputs.empty())
-            throw std::invalid_argument("Source asynchronous fetch is empty");
-        std::size_t bytes=0;
-        for(const auto& output:outputs) {
-            if(output.bytes>std::numeric_limits<std::size_t>::max()-bytes)
-                throw std::overflow_error("Source GPU fetch size overflow");
-            bytes+=output.bytes;
-        }
-        tokens_.reserve(tokens_.size()+2u);
-        if(pending_.empty()) {
-            pending_fetch_=context_.submit_download_batch(outputs);
-            ++stats_.readback_submissions;
-        }else {
-            FYZZ_PROFILE_COUNTER("source.batch_ops",pending_.size());
-            pending_fetch_=context_.submit_batch_with_readback(pending_,outputs);
-            accept_recorded_commands(pending_fetch_);
-            ++stats_.command_batches;
-            ++stats_.fused_readbacks;
-        }
-        pending_fetch_reaped_=false;
-        pending_fetch_bytes_=bytes;
-        pending_fetch_spans_=outputs.size();
-        FYZZ_PROFILE_COUNTER("source.download_bytes",bytes);
+        begin_readback(witness_,outputs);
     }
 
     // The readback completion covers every preceding source command on
     // the ordered Context queue. Reap those tokens and the readback with
     // one fence wait; later device continuations remain outstanding.
     void finish_fetch() {
-        complete_witness_fetch(false);
+        FYZZ_PROFILE_SCOPE("source.download_join");
+        complete_readback(witness_,false);
     }
 
     [[nodiscard]] compute::Context::ReadbackLease acquire_fetch() {
-        return std::move(*complete_witness_fetch(true));
+        FYZZ_PROFILE_SCOPE("source.download_join");
+        return std::move(*complete_readback(witness_,true));
     }
 
-    void abandon_fetch() noexcept {
-        if(!pending_fetch_)return;
-        cancel_readback(pending_fetch_);
-        pending_fetch_=0;
-        pending_fetch_reaped_=false;
-        pending_fetch_spans_=0;
-        pending_fetch_bytes_=0;
-    }
+    void abandon_fetch() noexcept { abandon_readback(witness_); }
 
     // Existing synchronous fetches use the same staging/transfer path.
     void fetch(std::span<const compute::DownloadSpan> outputs) {
-        if(pending_fetch_)
+        if(witness_.ticket)
             throw std::logic_error("Source fetch overlaps another readback");
         if(outputs.empty()) {
             const auto start=std::chrono::steady_clock::now();
@@ -334,65 +306,15 @@ public:
     // independently owned from Sc's earlier witness publication.
     void begin_numerical_fetch(std::span<const compute::DownloadSpan> outputs) {
         FYZZ_PROFILE_SCOPE("source.numerical_download_enqueue");
-        if(pending_numerical_fetch_)
-            throw std::logic_error("Source numerical readback already pending");
-        if(outputs.empty())
-            throw std::invalid_argument("Source numerical readback is empty");
-        std::size_t bytes=0u;
-        for(const auto& output:outputs) {
-            if(output.bytes>std::numeric_limits<std::size_t>::max()-bytes)
-                throw std::overflow_error(
-                    "Source numerical readback size overflow");
-            bytes+=output.bytes;
-        }
-        tokens_.reserve(tokens_.size()+2u);
-        compute::SubmissionId ticket=0u;
-        if(pending_.empty()) {
-            ticket=context_.submit_download_batch(outputs);
-            ++stats_.readback_submissions;
-        }else {
-            FYZZ_PROFILE_COUNTER("source.batch_ops",pending_.size());
-            ticket=context_.submit_batch_with_readback(pending_,outputs);
-            accept_recorded_commands(ticket);
-            ++stats_.command_batches;
-            ++stats_.fused_readbacks;
-        }
-        pending_numerical_fetch_=ticket;
-        pending_numerical_reaped_=false;
-        pending_numerical_bytes_=bytes;
-        pending_numerical_spans_=outputs.size();
-        FYZZ_PROFILE_COUNTER("source.download_bytes",bytes);
+        begin_readback(numerical_,outputs);
     }
 
     [[nodiscard]] compute::Context::ReadbackLease finish_numerical_fetch() {
         FYZZ_PROFILE_SCOPE("source.numerical_download_join");
-        if(!pending_numerical_fetch_)
-            throw std::logic_error("Source numerical readback was not armed");
-        const auto start=std::chrono::steady_clock::now();
-        join_readback(pending_numerical_fetch_);
-        auto result=context_.acquire_download_batch(pending_numerical_fetch_);
-        pending_numerical_fetch_=0u;
-        pending_numerical_reaped_=false;
-        const auto elapsed=std::chrono::steady_clock::now()-start;
-        ++stats_.fetch_batches;
-        stats_.fetch_spans+=pending_numerical_spans_;
-        stats_.fetch_bytes+=pending_numerical_bytes_;
-        stats_.fetch_wall_ns+=static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                elapsed).count());
-        pending_numerical_bytes_=0u;
-        pending_numerical_spans_=0u;
-        return result;
+        return std::move(*complete_readback(numerical_,true));
     }
 
-    void abandon_numerical_fetch() noexcept {
-        if(!pending_numerical_fetch_)return;
-        cancel_readback(pending_numerical_fetch_);
-        pending_numerical_fetch_=0u;
-        pending_numerical_reaped_=false;
-        pending_numerical_bytes_=0u;
-        pending_numerical_spans_=0u;
-    }
+    void abandon_numerical_fetch() noexcept { abandon_readback(numerical_); }
 
     // Readiness of the most recent source-ordered GPU submission. The caller
     // must first submit the pending source stage commands (the completion
@@ -402,10 +324,10 @@ public:
             throw std::logic_error("PhysX source GPU commands not submitted");
         // Any outstanding readback or command may own the newest fence.
         auto newest=tokens_.empty()?0u:tokens_.back();
-        if(!pending_numerical_reaped_)
-            newest=std::max(newest,pending_numerical_fetch_);
-        if(!pending_fetch_reaped_)
-            newest=std::max(newest,pending_fetch_);
+        if(!numerical_.reaped)
+            newest=std::max(newest,numerical_.ticket);
+        if(!witness_.reaped)
+            newest=std::max(newest,witness_.ticket);
         return !newest || context_.submission_complete(newest);
     }
 
@@ -441,30 +363,60 @@ public:
     }
 
 private:
-    std::optional<compute::Context::ReadbackLease> complete_witness_fetch(bool mapped) {
-        FYZZ_PROFILE_SCOPE("source.download_join");
-        if(!pending_fetch_)
+    void begin_readback(Readback& readback,
+                        std::span<const compute::DownloadSpan> outputs) {
+        if(readback.ticket)
+            throw std::logic_error("Source GPU readback already pending");
+        if(outputs.empty())
+            throw std::invalid_argument("Source GPU readback is empty");
+        std::size_t bytes=0u;
+        for(const auto& output:outputs) {
+            if(output.bytes>std::numeric_limits<std::size_t>::max()-bytes)
+                throw std::overflow_error("Source GPU readback size overflow");
+            bytes+=output.bytes;
+        }
+        tokens_.reserve(tokens_.size()+2u);
+        compute::SubmissionId ticket=0u;
+        if(pending_.empty()) {
+            ticket=context_.submit_download_batch(outputs);
+            ++stats_.readback_submissions;
+        }else {
+            FYZZ_PROFILE_COUNTER("source.batch_ops",pending_.size());
+            ticket=context_.submit_batch_with_readback(pending_,outputs);
+            accept_recorded_commands(ticket);
+            ++stats_.command_batches;
+            ++stats_.fused_readbacks;
+        }
+        readback={ticket,bytes,outputs.size(),false};
+        FYZZ_PROFILE_COUNTER("source.download_bytes",bytes);
+    }
+
+    std::optional<compute::Context::ReadbackLease> complete_readback(
+            Readback& readback,bool mapped) {
+        if(!readback.ticket)
             throw std::logic_error("Source GPU readback was not armed");
         const auto start=std::chrono::steady_clock::now();
-        join_readback(pending_fetch_);
+        join_readback(readback.ticket);
         std::optional<compute::Context::ReadbackLease> result;
-        if(mapped)result.emplace(context_.acquire_download_batch(pending_fetch_));
-        else context_.finish_download_batch(pending_fetch_,true);
-        pending_fetch_=0u;
-        pending_fetch_reaped_=false;
-        stats_.deferred_submissions_after_fetch+=tokens_.size();
+        if(mapped)result.emplace(context_.acquire_download_batch(readback.ticket));
+        else context_.finish_download_batch(readback.ticket,true);
+        if(&readback==&witness_)
+            stats_.deferred_submissions_after_fetch+=tokens_.size();
         const auto elapsed=std::chrono::steady_clock::now()-start;
         ++stats_.fetch_batches;
-        stats_.fetch_spans+=pending_fetch_spans_;
-        stats_.fetch_bytes+=pending_fetch_bytes_;
+        stats_.fetch_spans+=readback.spans;
+        stats_.fetch_bytes+=readback.bytes;
         stats_.fetch_wall_ns+=static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                elapsed).count());
-        pending_fetch_spans_=0;
-        pending_fetch_bytes_=0;
+            std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+        readback={};
         return result;
     }
 
+    void abandon_readback(Readback& readback) noexcept {
+        if(!readback.ticket)return;
+        cancel_readback(readback.ticket);
+        readback={};
+    }
 
     struct UploadPage {
         compute::BufferId buffer=0u;
@@ -556,19 +508,19 @@ private:
     void join_readback(compute::SubmissionId ticket) {
         const auto end=std::upper_bound(tokens_.begin(),tokens_.end(),ticket);
         fetch_wait_tokens_.assign(tokens_.begin(),end);
-        const bool witness=pending_fetch_ && pending_fetch_<=ticket &&
-            !pending_fetch_reaped_;
-        const bool numerical=pending_numerical_fetch_ &&
-            pending_numerical_fetch_<=ticket && !pending_numerical_reaped_;
-        if(witness)fetch_wait_tokens_.push_back(pending_fetch_);
-        if(numerical)fetch_wait_tokens_.push_back(pending_numerical_fetch_);
+        const bool witness=witness_.ticket && witness_.ticket<=ticket &&
+            !witness_.reaped;
+        const bool numerical=numerical_.ticket &&
+            numerical_.ticket<=ticket && !numerical_.reaped;
+        if(witness)fetch_wait_tokens_.push_back(witness_.ticket);
+        if(numerical)fetch_wait_tokens_.push_back(numerical_.ticket);
         if(fetch_wait_tokens_.empty())return;
         if(witness || numerical)
             std::sort(fetch_wait_tokens_.begin(),fetch_wait_tokens_.end());
         context_.wait_submissions(fetch_wait_tokens_);
         tokens_.erase(tokens_.begin(),end);
-        if(witness)pending_fetch_reaped_=true;
-        if(numerical)pending_numerical_reaped_=true;
+        if(witness)witness_.reaped=true;
+        if(numerical)numerical_.reaped=true;
         reclaim_upload_pages(ticket);
     }
 
@@ -593,11 +545,7 @@ private:
     std::vector<UploadPage> upload_pages_;
     std::vector<compute::BufferId> recorded_roots_;
     std::vector<compute::SubmissionId> tokens_,fetch_wait_tokens_;
-    compute::SubmissionId pending_fetch_=0;
-    compute::SubmissionId pending_numerical_fetch_=0;
-    bool pending_fetch_reaped_=false,pending_numerical_reaped_=false;
-    std::size_t pending_numerical_bytes_=0u,pending_numerical_spans_=0u;
-    std::size_t pending_fetch_bytes_=0,pending_fetch_spans_=0;
+    Readback witness_,numerical_;
     SubmissionStats stats_;
 };
 

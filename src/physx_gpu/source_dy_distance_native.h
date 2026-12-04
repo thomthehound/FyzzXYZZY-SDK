@@ -1592,8 +1592,53 @@ public:
         };
         const bool host_lane_packing=source_descriptors && !device_admission &&
             task_capacity>1u && wide_tasks_.empty();
-        last_schedule_.host_lane_packed_tasks=host_lane_packing
-            ?std::count_if(tasks.begin(),tasks.end(),lane_task):0u;
+        // Classify each host-packed task once; its descriptor owns either
+        // a joint row block or a contact manager's normal rows.
+        last_schedule_.host_lane_packed_tasks=0u;
+        local_joint_rows_.clear();
+        local_normal_managers_.clear();
+        std::size_t local_joint_row_count=0u,host_local_normal_rows=0u;
+        if(host_lane_packing) {
+            for(const auto& task:tasks) {
+                if(!lane_task(task))continue;
+                ++last_schedule_.host_lane_packed_tasks;
+                if(task.descriptor_begin>=descriptors.size())
+                    throw std::logic_error("Packed Dy task exceeds descriptor inputs");
+                const auto& desc=descriptors[task.descriptor_begin];
+                const auto joint_count=desc.row_count&255u;
+                if(joint_count!=0u) {
+                    if(!compact_joint_rows)continue;
+                    if(joint_count>6u || desc.index>=logical_joint_rows ||
+                       joint_count>logical_joint_rows-desc.index ||
+                       joint_count>logical_joint_rows-local_joint_row_count)
+                        throw std::logic_error("Packed Dy joint row extent exceeds native capacity");
+                    local_joint_rows_.push_back(desc.index);
+                    local_joint_row_count+=joint_count;
+                    continue;
+                }
+                if(desc.index>=manifolds.size())
+                    throw std::logic_error("Packed Dy contact manager is invalid");
+                const auto& manager=manifolds[desc.index];
+                if(manager.patch_count!=1u)continue;
+                const auto& patch=patches[manager.patch_offset];
+                const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
+                const auto count=pcm?patch.contact_count:manager.contact_count;
+                if(count!=0u && count<=4u &&
+                   (pcm || (count==1u && patch.contact_count==1u))) {
+                    local_normal_managers_.push_back(desc.index);
+                    host_local_normal_rows+=count;
+                }
+            }
+            std::sort(local_joint_rows_.begin(),local_joint_rows_.end());
+            if(std::adjacent_find(local_joint_rows_.begin(),local_joint_rows_.end())!=
+                   local_joint_rows_.end())
+                throw std::logic_error("Packed Dy joint has multiple numerical owners");
+            std::sort(local_normal_managers_.begin(),local_normal_managers_.end());
+            if(std::adjacent_find(local_normal_managers_.begin(),local_normal_managers_.end())!=
+                   local_normal_managers_.end() ||
+               host_local_normal_rows>numerical_contact_rows)
+                throw std::logic_error("Packed Dy contact has multiple numerical owners");
+        }
         const bool packed_only=host_lane_packing &&
             last_schedule_.host_lane_packed_tasks==task_capacity;
         // Single-capacity tasks keep the combined color/body initialization.
@@ -1612,57 +1657,6 @@ public:
         const auto inertia_bytes=local_world_inertia?0u:
             device_generated_inertia?symmetric_inertia_bytes:full_inertia_bytes;
         last_schedule_.world_inertia_numerical_bytes=inertia_bytes;
-        // Packed native joints own their complete numerical row block.
-        local_joint_rows_.clear();
-        std::size_t local_joint_row_count=0u;
-        if(host_lane_packing && compact_joint_rows) {
-            for(const auto& task:tasks) {
-                if(!lane_task(task))continue;
-                if(task.descriptor_begin>=descriptors.size())
-                    throw std::logic_error("Packed Dy task exceeds descriptor inputs");
-                const auto& desc=descriptors[task.descriptor_begin];
-                const auto count=desc.row_count&255u;
-                if(count==0u)continue;
-                if(count>6u || desc.index>=logical_joint_rows ||
-                   count>logical_joint_rows-desc.index ||
-                   count>logical_joint_rows-local_joint_row_count)
-                    throw std::logic_error("Packed Dy joint row extent exceeds native capacity");
-                local_joint_rows_.push_back(desc.index);
-                local_joint_row_count+=count;
-            }
-            std::sort(local_joint_rows_.begin(),local_joint_rows_.end());
-            if(std::adjacent_find(local_joint_rows_.begin(),local_joint_rows_.end())!=
-                   local_joint_rows_.end())
-                throw std::logic_error("Packed Dy joint has multiple numerical owners");
-        }
-        local_normal_managers_.clear();
-        std::size_t host_local_normal_rows=0u;
-        if(host_lane_packing) {
-            for(const auto& task:tasks) {
-                if(!lane_task(task))continue;
-                if(task.descriptor_begin>=descriptors.size())
-                    throw std::logic_error("Packed Dy task exceeds descriptor inputs");
-                const auto& desc=descriptors[task.descriptor_begin];
-                if((desc.row_count&255u)!=0u)continue;
-                if(desc.index>=manifolds.size())
-                    throw std::logic_error("Packed Dy contact manager is invalid");
-                const auto& manager=manifolds[desc.index];
-                if(manager.patch_count!=1u)continue;
-                const auto& patch=patches[manager.patch_offset];
-                const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
-                const auto count=pcm?patch.contact_count:manager.contact_count;
-                if(count!=0u && count<=4u &&
-                   (pcm || (count==1u && patch.contact_count==1u))) {
-                    local_normal_managers_.push_back(desc.index);
-                    host_local_normal_rows+=count;
-                }
-            }
-            std::sort(local_normal_managers_.begin(),local_normal_managers_.end());
-            if(std::adjacent_find(local_normal_managers_.begin(),local_normal_managers_.end())!=
-                   local_normal_managers_.end() ||
-               host_local_normal_rows>numerical_contact_rows)
-                throw std::logic_error("Packed Dy contact has multiple numerical owners");
-        }
         const auto materialized_normal_rows=numerical_contact_rows-host_local_normal_rows;
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
@@ -1672,6 +1666,8 @@ public:
             friction_row_map_.assign(anchors.size()+1u,0u);
             std::fill_n(friction_row_map_.begin()+1u,local_friction_rows/2u,0xfffffffeu);
         };
+        std::size_t host_local_cursor=0u;
+        if(device_admission || !local_normal_managers_.empty())
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(manager.patch_count!=1u)continue;
@@ -1681,8 +1677,9 @@ public:
                 i<device_admission->exclusive_contacts.size() &&
                 device_admission->exclusive_contacts[i]!=0u &&
                 (pcm?patch.contact_count!=0u:manager.contact_count==1u);
-            const bool host_local=std::binary_search(local_normal_managers_.begin(),
-                                                     local_normal_managers_.end(),narrow(i));
+            const bool host_local=host_local_cursor<local_normal_managers_.size() &&
+                local_normal_managers_[host_local_cursor]==i;
+            if(host_local)++host_local_cursor;
             if(!resident_local && !host_local)continue;
             const auto capacity=(patch.broken&0x80000000u)!=0u
                 ?((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u?2u:4u)
@@ -1701,6 +1698,8 @@ public:
             }
             local_friction_rows+=capacity;
         }
+        if(host_local_cursor!=local_normal_managers_.size())
+            throw std::logic_error("Packed Dy friction source ownership is invalid");
         const auto materialized_friction_rows=friction_count-local_friction_rows;
         if(local_friction_rows && friction_row_map_.empty()) {
             if(materialized_friction_rows==0u)friction_row_map_.push_back(0u);
@@ -2054,8 +2053,6 @@ public:
         last_schedule_.omitted_partition_scratch_bytes=
             static_cast<std::size_t>(partition_workspace_bytes);
         const std::size_t uploaded_bytes=input_end-upload_begin;
-        last_schedule_.mapped_result_bytes=host_result_bytes+
-            (readback_body_ordinals?ordinal_bytes:0u);
         last_schedule_.mapped_input_bytes=uploaded_bytes;
         const bool contract_input=input_working_set_.should_contract(
             uploaded_bytes,input_upload_capacity_);
@@ -2809,7 +2806,7 @@ public:
                     arena_region(device_error_offset,8u,A::ReadWrite);
                 const auto& layout=device_admission->layout;
                 sc_region(0u,sizeof(SourceScDeviceIslandHeader),A::Read);
-                if(initializes || free) {
+                if(source_indexed_integration && (initializes || free)) {
                     sc_region(layout.roots,layout.counts-layout.roots,A::Read);
                     sc_region(layout.counts,layout.admissions-layout.counts,A::Read);
                 }
@@ -3331,48 +3328,39 @@ public:
                 launch(Launch::PublishErrors,{0u,error_groups});
             launch(Launch::FreeBodies,{0u,free_groups},narrow(integration.size()));
         }
-        const auto mapped=addresses_.resolve(address,readback_bytes);
-        compute::BufferId device_task_buffer=0u,device_ordinal_buffer=0u;
-        std::size_t device_task_source=0u,device_ordinal_source=0u;
-        compute::BufferId device_response_buffer=0u;
-        std::size_t device_response_source=0u;
+        std::array<compute::DownloadSpan,4u> downloads{};
+        std::size_t download_count=0u,download_bytes=0u,mapped_bytes=0u;
+        const auto append_download=[&](CudaDeviceAddressMap::Address source,
+                                       std::size_t bytes,void* destination) {
+            if(!bytes)return;
+            const auto mapped=addresses_.resolve(source,bytes);
+            downloads[download_count++]={mapped.buffer,mapped.offset,
+                destination,bytes,destination==nullptr};
+            download_bytes+=bytes;
+            if(!destination)mapped_bytes+=bytes;
+        };
+        append_download(address,readback_bytes,nullptr);
         admitted_response_tokens_.clear();
         admitted_contact_sources_.clear();
         if(device_admission) {
-            if(device_task_bytes) {
-                const auto device_tasks=addresses_.resolve(
-                    device_admission->work+
-                        device_admission->layout.tasks,device_task_bytes);
-                device_task_buffer=device_tasks.buffer;
-                device_task_source=device_tasks.offset;
-            }
-            if(readback_body_ordinals && ordinal_capacity!=0u) {
-                const auto device_ordinals=addresses_.resolve(
-                    device_admission->work+
-                        device_admission->layout.body_order,
-                    ordinal_bytes);
-                device_ordinal_buffer=device_ordinals.buffer;
-                device_ordinal_source=device_ordinals.offset;
-            }
-            if(descriptor_capacity || compact_contact_admission) {
-                const auto& view=*device_admission;
-                const auto bytes=compact_contact_admission
-                    ?last_schedule_.device_contact_admission_readback_bytes
-                    :descriptor_capacity*sizeof(std::uint32_t);
-                if(bytes) {
-                    const auto responses=addresses_.resolve(
-                        view.work+(compact_contact_admission
-                            ?view.layout.contact_admissions
-                            :view.layout.response_tokens),bytes);
-                    device_response_buffer=responses.buffer;
-                    device_response_source=responses.offset;
-                }
-                if(compact_contact_admission)
-                    admitted_contact_sources_.resize(
-                        (std::size_t(view.contact_manager_capacity)+31u)/32u);
-                else admitted_response_tokens_.resize(descriptor_capacity);
+            const auto& view=*device_admission;
+            append_download(view.work+view.layout.tasks,device_task_bytes,nullptr);
+            if(readback_body_ordinals)
+                append_download(view.work+view.layout.body_order,ordinal_bytes,nullptr);
+            if(compact_contact_admission) {
+                admitted_contact_sources_.resize(
+                    (std::size_t(view.contact_manager_capacity)+31u)/32u);
+                append_download(view.work+view.layout.contact_admissions,
+                    admitted_contact_sources_.size()*sizeof(std::uint32_t),
+                    admitted_contact_sources_.data());
+            }else {
+                admitted_response_tokens_.resize(descriptor_capacity);
+                append_download(view.work+view.layout.response_tokens,
+                    admitted_response_tokens_.size()*sizeof(std::uint32_t),
+                    admitted_response_tokens_.data());
             }
         }
+        last_schedule_.mapped_result_bytes=mapped_bytes;
         // The final readback shares the numerical dispatch submission.
         // Neither its staging nor Sc's preceding witness DMA is joined.
         pending_solve_.emplace(PendingSolve{
@@ -3400,7 +3388,7 @@ public:
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
             .friction_count=friction_count,
-            .uploaded_bytes=uploaded_bytes,
+            .uploaded_bytes=uploaded_bytes,.download_bytes=download_bytes,
             .cpu_gu_bytes=cpu_gu.size_bytes(),
             .reused_pcm_rows=reused_pcm_rows,
             .compact_anchor_bytes=compact_anchor_bytes,
@@ -3408,30 +3396,6 @@ public:
             .compact_friction=compact_friction,
             .device_unconstrained_preparation=device_unconstrained_preparation,
             .device_world_motion=device_world_motion});
-        std::array<compute::DownloadSpan,4u> downloads{};
-        std::size_t download_count=0u;
-        downloads[download_count++]={
-            mapped.buffer,mapped.offset,nullptr,readback_bytes,true};
-        if(device_admission) {
-            if(device_task_bytes)
-                downloads[download_count++]={
-                    device_task_buffer,device_task_source,
-                    nullptr,device_task_bytes,true};
-            if(readback_body_ordinals && ordinal_capacity!=0u)
-                downloads[download_count++]={
-                    device_ordinal_buffer,device_ordinal_source,
-                    nullptr,ordinal_bytes,true};
-         }
-        if(!admitted_contact_sources_.empty())
-            downloads[download_count++]={
-                device_response_buffer,device_response_source,
-                admitted_contact_sources_.data(),
-                admitted_contact_sources_.size()*sizeof(std::uint32_t)};
-        else if(!admitted_response_tokens_.empty())
-            downloads[download_count++]={
-                device_response_buffer,device_response_source,
-                admitted_response_tokens_.data(),
-                admitted_response_tokens_.size()*sizeof(std::uint32_t)};
         if(defer_result_dma) {
             if(!extra_downloads.empty())
                 throw std::logic_error("Deferred Dy readback already has PCM spans");
@@ -3604,10 +3568,10 @@ public:
             if(manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
-            const bool resident_extent=pending.source_descriptors &&
-                manager.patch_count==1u &&
-                manager.prep_index<prep_count &&
+            const bool resident=manager.prep_index<prep_count &&
                 contact_origin(manager.prep_index).pcm_pair_index!=0xffffffffu;
+            const bool resident_extent=pending.source_descriptors &&
+                manager.patch_count==1u && resident;
             const std::size_t capacity=resident_extent
                 ?patches[manager.patch_offset].contact_count
                 :manager.contact_count;
@@ -3619,15 +3583,15 @@ public:
             // PCM's patch reserves a window; its exact count comes
             // from the GPU result rather than the host manifold.
             std::size_t exact_contacts=capacity;
+            std::uint32_t extent_report=0u;
             if(resident_extent) {
                 admitted_pcm_rows+=capacity;
-                std::uint32_t report=0u;
-                std::memcpy(&report,result_data+result_offsets[4]+
-                            manager.patch_offset*4u,sizeof(report));
-                if((report&source_dy_pcm_extent_valid_bit)==0u)
+                std::memcpy(&extent_report,result_data+result_offsets[4]+
+                            manager.patch_offset*4u,sizeof(extent_report));
+                if((extent_report&source_dy_pcm_extent_valid_bit)==0u)
                     throw std::logic_error(
                         "Source Dy resident PCM contact extent was not published");
-                exact_contacts=(report>>source_dy_pcm_extent_shift)&
+                exact_contacts=(extent_report>>source_dy_pcm_extent_shift)&
                     source_dy_pcm_extent_count_mask;
                 if(exact_contacts>capacity || exact_contacts>4u)
                     throw std::logic_error(
@@ -3639,9 +3603,6 @@ public:
                 ++patch_index) {
                 auto& patch=patches[patch_index];
                 constexpr std::uint32_t direct=0x80000000u;
-                const bool resident=
-                    manager.prep_index<prep_count &&
-                    contact_origin(manager.prep_index).pcm_pair_index!=0xffffffffu;
                 const std::size_t begin=resident
                     ?manager.source_order_offset:patch.order_offset&~direct;
                 if(!resident && (patch.order_offset&direct)!=0u)
@@ -3677,44 +3638,37 @@ public:
                 if(resident_extent)
                     patch.contact_count=static_cast<std::uint32_t>(count);
                 written+=count;
-            }
-            if(written!=exact_contacts)
-                throw std::logic_error(
-                    "Source Dy contact writeback omitted Gu rows");
-            for(std::size_t j=manager.patch_offset;
-                j<manager.patch_offset+manager.patch_count;++j) {
-                auto& patch=patches[j];
                 const bool pcm_growth=(patch.broken&0x80000000u)!=0u;
                 // The GPU selects new PCM anchors before source PGS.
                 // One original four-byte patch report conveys its
                 // resulting count and changed Gu indices, without
                 // transferring a second device anchor array.
-                std::uint32_t report=0u;
-                if(pcm_growth || patch.anchor_count)
+                std::uint32_t report=extent_report;
+                if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
-                        result_data+result_offsets[4]+j*4u,4u);
-                const auto count=pcm_growth?(report>>1u)&3u:
+                        result_data+result_offsets[4]+patch_index*4u,4u);
+                const auto anchor_count=pcm_growth?(report>>1u)&3u:
                     patch.anchor_count;
-                const auto capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
+                const auto anchor_capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
                     ?1u:2u;
-                if(count>capacity || patch.row_offset>friction_count ||
-                   count*2u>friction_count-patch.row_offset)
+                if(anchor_count>anchor_capacity || patch.row_offset>friction_count ||
+                   anchor_count*2u>friction_count-patch.row_offset)
                     throw std::logic_error(
                         "Source Dy friction writeback range invalid");
                 if(compact_friction) {
                     if(patch.row_offset&1u)
                         throw std::logic_error(
                             "Source Dy friction anchor range is misaligned");
-                    if(count) {
+                    if(anchor_count) {
                         const auto first=patch.row_offset/2u;
                         std::memcpy(anchor_impulses.data()+first,
                             result_data+result_offsets[3]+
                                 first*sizeof(native::GpuDyFrictionAnchorImpulse),
-                            count*sizeof(native::GpuDyFrictionAnchorImpulse));
+                            anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse));
                     }
                 }else {
                     for(std::size_t k=patch.row_offset;
-                        k<patch.row_offset+count*2u;++k) {
+                        k<patch.row_offset+anchor_count*2u;++k) {
                         const auto* result=
                             result_data+result_offsets[3]+k*16u;
                         std::memcpy(&friction[k].tangent,result,12u);
@@ -3722,11 +3676,14 @@ public:
                     }
                 }
                 if(pcm_growth) {
-                    patch.anchor_count=count;
+                    patch.anchor_count=anchor_count;
                     patch.reserved=report;
                     patch.broken=report&1u;
-                }else if(count)patch.broken=report&1u;
+                }else if(anchor_count)patch.broken=report&1u;
             }
+            if(written!=exact_contacts)
+                throw std::logic_error(
+                    "Source Dy contact writeback omitted Gu rows");
         };
         if(pending.device_admission) {
             if(pending.compact_contact_admission) {
@@ -3897,16 +3854,7 @@ public:
         }
         for(const auto& dirty:pending_actor_locals_)
             actor_state_[dirty.first]|=actor_metadata_valid;
-        last_transfer_bytes_={uploaded_bytes,
-            output_bytes+(pending.device_admission
-                ?(pending.readback_device_task_records
-                        ?pending.task_capacity*sizeof(native::GpuDyDistanceTask):0u)+
-                    (pending.readback_body_ordinals
-                        ?pending.ordinal_capacity*sizeof(std::uint32_t):0u)+8u+
-                    (pending.compact_contact_admission
-                        ?admitted_contact_sources_.size()*sizeof(std::uint32_t)
-                        :pending.response_capacity*sizeof(std::uint32_t))
-                    :0u)};
+        last_transfer_bytes_={uploaded_bytes,pending.download_bytes};
         last_reused_pcm_contact_rows_=pending.compact_contact_admission
             ?admitted_pcm_rows:reused_pcm_rows;
         last_omitted_pcm_upload_bytes_=
@@ -4082,7 +4030,7 @@ private:
         bool source_descriptors=false;
         std::size_t device_header_offset=0u,device_error_offset=0u;
         std::size_t friction_count=0u;
-        std::size_t uploaded_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;
+        std::size_t uploaded_bytes=0u,download_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;
         std::size_t compact_anchor_bytes=0u,prep_bytes=0u;
         std::size_t inline_body_bytes=0u;
         bool compact_friction=false;

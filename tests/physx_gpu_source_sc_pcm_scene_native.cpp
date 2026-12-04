@@ -6495,7 +6495,8 @@ void verify_resident_wide_device_response(
         "Resident Dy allocated host task or ordinal records");
     require(schedule.mapped_input_bytes==uploaded &&
             schedule.mapped_result_bytes!=0u &&
-            schedule.mapped_result_bytes<=downloaded &&
+            schedule.mapped_result_bytes+
+                schedule.device_contact_admission_readback_bytes==downloaded &&
             schedule.numerical_arena_bytes<=schedule.numerical_arena_capacity &&
             schedule.numerical_arena_padding_bytes<=18u*16u &&
             schedule.aliased_partition_scratch_bytes==
