@@ -3577,7 +3577,7 @@ struct ContactCorrelationSourceFixture {
         stale.data.inverse_mass=9;
         scene.step(dt);
         const auto& row=scene.prepared_solver_row(kinematic);
-        if(row.prepared_generation!=scene.solver_preparation_generation_ ||
+        if(!scene.actors_[kinematic].solver_row_prepared ||
            row.data.inverse_mass!=0.0f ||
            row.solver.linear_velocity_delta.x!=0.0f ||
            row.solver.angular_state.x!=0.0f ||
@@ -6072,7 +6072,7 @@ struct ContactCorrelationSourceFixture {
                     "Zero-capped dynamic pair lost source Gu manager or created Dy rows");
             for(const BodyId id:{a,b}) {
                 const auto& row=scene.prepared_solver_row(id);
-                if(row.prepared_generation==scene.solver_preparation_generation_ ||
+                if(scene.actors_[id].solver_row_prepared ||
                    row.solver.partition_mask!=1 ||
                    row.solver.max_dynamic_partition!=1 ||
                    row.solver.static_constraint_count!=0)
@@ -6101,10 +6101,10 @@ struct ContactCorrelationSourceFixture {
         if(scene.manifolds_.size()!=1 ||
            scene.solver_contact_points_.empty() ||
            scene.solver_active_ids_.size()!=2 ||
-           scene.prepared_solver_row(a).prepared_generation!=
-               scene.solver_preparation_generation_ ||
-           scene.prepared_solver_row(b).prepared_generation!=
-               scene.solver_preparation_generation_)
+           !scene.actors_[a].solver_row_prepared ||
+           !scene.actors_[b].solver_row_prepared ||
+           scene.actors_[a].solver_row_generation!=scene.solver_preparation_generation_ ||
+           scene.actors_[b].solver_row_generation!=scene.solver_preparation_generation_)
             throw std::runtime_error(
                 "Zero-capped dynamic pair did not reenter source PGS");
         scene.set_dynamics(a,capped);
@@ -6769,7 +6769,7 @@ struct SolverIterationSourceFixture {
                     "Final-pass fixture lost source 128+2 task isolation");
             const BodyId last=body_count;
             const auto& row=tested.prepared_solver_row(last);
-            if(row.prepared_generation!=tested.solver_preparation_generation_)
+            if(!tested.actors_[last].solver_row_prepared)
                 throw std::runtime_error(
                     "Final-pass fixture omitted second-task solver body");
             FinalPassSample sample{};

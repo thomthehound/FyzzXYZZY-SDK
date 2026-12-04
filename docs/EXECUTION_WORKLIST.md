@@ -406,6 +406,11 @@ These are implementation milestones, not hardware-performance acceptance.
   explicit free suffix, excluding trailing nonintegrating solver rows.
   Device component admission resolves potentially free candidates.
 
+- [x] Separate Sc solver ordinal admission from CPU numerical storage.
+  Joined and pre-witness GPU Dy use actor admission state and resident
+  numerical inputs without allocating or preparing CPU PGS body rows.
+  CPU PGS retains its dense numerical rows and zero-response partitions.
+
 ## Execution and lifetime work
 
 - [ ] Audit the frame critical path using existing profiling: producer,

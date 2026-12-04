@@ -8565,15 +8565,13 @@ void Scene::prepare_active_accurate_island_batches() {
 // The all-awake rigid island-node order is active here. Incremental island
 // retirement, sleep/wake, task joins, joints, CCD, and exact packed ABI
 // remain separate N1 requirements.
-Scene::SolverBodyRow& Scene::admit_solver_row(BodyId id) {
+void Scene::admit_solver_ordinal(BodyId id,bool gpu_integration) {
     auto& actor=actors_[id];
-    if(actor.solver_row_generation!=solver_preparation_generation_) {
-        const auto index=solver_rows_.size();
-        solver_rows_.emplace_back();
-        actor.solver_row_index=index;
-        actor.solver_row_generation=solver_preparation_generation_;
-    }
-    return solver_rows_[actor.solver_row_index];
+    if(actor.solver_row_generation==solver_preparation_generation_)return;
+    if(!gpu_integration)solver_rows_.emplace_back();
+    actor.solver_row_index=solver_ordinal_count_++;
+    actor.solver_row_generation=solver_preparation_generation_;
+    actor.solver_row_prepared=false;
 }
 
 Scene::SolverBodyRow& Scene::prepared_solver_row(BodyId id) {
@@ -8582,24 +8580,21 @@ Scene::SolverBodyRow& Scene::prepared_solver_row(BodyId id) {
     const auto& actor=actors_[id];
     if(actor.solver_row_generation!=solver_preparation_generation_ ||
        actor.solver_row_index>=solver_rows_.size())
-        throw std::logic_error("Dy solver body has no current source row");
+        throw std::logic_error("Dy solver body has no current CPU row");
     return solver_rows_[actor.solver_row_index];
 }
 
-bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
+bool Scene::prepare_solver_body(BodyId id,bool gpu_integration) {
     const Actor& actor=actors_[id];
-    if(actor.solver_row_generation!=solver_preparation_generation_)
-        return false;
-    if(!gpu_dy_prewitness_solve_ &&
-       prepared_solver_row(id).prepared_generation!=solver_preparation_generation_)
+    if(actor.solver_row_generation!=solver_preparation_generation_ ||
+       !actor.solver_row_prepared)
         return false;
     if(!actor.angular_inertia_available)
         throw std::logic_error(
             "Native rigid contact requires representable angular inertia");
     solver_active_ids_.push_back(id);
-    if(gpu_dy_prewitness_solve_)return true;
+    if(gpu_integration)return true;
     auto& row=prepared_solver_row(id);
-    row.device_world_inertia=device_inertia;
     row.data.position=mass_position(actor);
     row.data.orientation=mass_orientation(actor);
     row.data.linear_velocity=actor.velocity;
@@ -8607,7 +8602,6 @@ bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
     lock_angular_axes(row.data.angular_velocity,
                       actor.dynamics.lock_flags);
     row.data.inverse_mass=actor.inverse_mass;
-    if(device_inertia)return true;
 
     // CmUtils.h::transformInertiaTensor(sqrt(invInertia), pose.q).
     // Reuse the six unique terms of the symmetric world tensor.
@@ -8644,8 +8638,10 @@ bool Scene::prepare_solver_body(BodyId id,bool device_inertia) {
 
 void Scene::prepare_solver_tasks() {
     FYZZ_PROFILE_SCOPE("dy.prepare_tasks");
-    // Only admitted participants own solver rows.
+    // GPU admission owns ordinals; CPU PGS alone owns numerical rows.
+    const bool gpu_integration=gpu_dy_active();
     solver_rows_.clear();
+    solver_ordinal_count_=0u;
     // StepCheckpoint may restore frame_index_ after rejected work. The
     // independent generation invalidates actor-to-row mappings on retry.
     if(++solver_preparation_generation_==0) {
@@ -8656,9 +8652,8 @@ void Scene::prepare_solver_tasks() {
     indexed_managers_.clear();
     indexed_joints_.clear();
     world_solver_row_ = {};
-    // A submitted solve uses its existing source ordinals. Only
-    // unsubmitted work needs a dense host row inventory.
-    if(!gpu_dy_prewitness_solve_ && gpu_dy_active() && gpu_dy_early_islands_) {
+    // Preserve canonical source ordinals for joined device admission.
+    if(!gpu_dy_prewitness_solve_ && gpu_integration && gpu_dy_early_islands_) {
         for(const BodyId id:gpu_dy_early_actor_ids_) {
             if(id>=actors_.size() ||
                id>=accurate_islands_.node_island.size())
@@ -8674,17 +8669,19 @@ void Scene::prepare_solver_tasks() {
             if(!island.live || island.active_index==invalid_instance ||
                (!island.contact_count && !island.constraint_count))
                 continue;
-            admit_solver_row(id);
+            admit_solver_ordinal(id,gpu_integration);
         }
     }
     // Shared kinematic endpoints own one nonresponding row per frame.
     const auto prepare_kinematic=[&](BodyId id) {
         if(gpu_dy_prewitness_solve_)return;
-        const Actor& body=actors_[id];
+        auto& body=actors_[id];
         if(body.motion!=Motion::Kinematic || !body.alive)return;
         if(body.solver_row_generation==solver_preparation_generation_)return;
-        auto& row=admit_solver_row(id);
-        row.prepared_generation=solver_preparation_generation_;
+        admit_solver_ordinal(id,gpu_integration);
+        body.solver_row_prepared=true;
+        if(gpu_integration)return;
+        auto& row=prepared_solver_row(id);
         row.data.position=mass_position(body);
         row.data.orientation=mass_orientation(body);
         row.data.linear_velocity=body.velocity;
@@ -8703,10 +8700,11 @@ void Scene::prepare_solver_tasks() {
                 return;
             actor.solver_row_index=gpu_dy_source_body_index(id);
             actor.solver_row_generation=solver_preparation_generation_;
+            actor.solver_row_prepared=true;
             return;
         }
-        auto& row=admit_solver_row(id);
-        if(responds)row.prepared_generation=solver_preparation_generation_;
+        admit_solver_ordinal(id,gpu_integration);
+        if(responds)actor.solver_row_prepared=true;
     };
 
     // DyConstraintPartition.cpp rigid-body classification and source
@@ -8736,7 +8734,6 @@ void Scene::prepare_solver_tasks() {
     gpu_dy_free_ordinals_.clear();
     gpu_dy_source_body_order_=false;
     gpu_dy_responding_island_count_=0u;
-    const bool gpu_integration=gpu_dy_active();
     const bool device_sc_grouping=gpu_integration &&
         gpu_dy_device_admission_enabled_ &&
         gpu_broadphase_->has_gpu_pcm_box() &&
@@ -8963,7 +8960,7 @@ void Scene::prepare_solver_tasks() {
     constexpr std::uint32_t nonresponding_device_node=1u<<17u;
     if(prepare_device_graph) {
         gpu_dy_island_node_flags_.assign(
-            solver_rows_.size(),nonresponding_device_node);
+            solver_ordinal_count_,nonresponding_device_node);
         for(const BodyId id:solver_active_ids_) {
             const auto& actor=actors_[id];
             if(actor.motion!=Motion::Dynamic || actor.sleeping ||
@@ -9041,7 +9038,7 @@ void Scene::prepare_solver_tasks() {
             const auto& actor=actors_[id];
             if(!rigid_node(actor.motion))return invalid_solver_row;
             if(actor.solver_row_generation!=solver_preparation_generation_ ||
-               actor.solver_row_index>=solver_rows_.size() ||
+               actor.solver_row_index>=solver_ordinal_count_ ||
                actor.solver_row_index>=invalid_solver_row)
                 throw std::logic_error(
                     "Native device partition references an unprepared solver body");
@@ -9272,7 +9269,7 @@ void Scene::prepare_solver_tasks() {
         const auto& actor=actors_[id];
         if(!rigid_node(actor.motion))return invalid_solver_row;
         if(actor.solver_row_generation!=solver_preparation_generation_ ||
-           actor.solver_row_index>=solver_rows_.size() ||
+           actor.solver_row_index>=solver_ordinal_count_ ||
            actor.solver_row_index>=invalid_solver_row)
             throw std::logic_error(
                 "Native Dy partition references an unprepared solver body");
@@ -9412,7 +9409,7 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                 return static_cast<std::uint32_t>(index);
             }
             if(actor.solver_row_generation!=solver_preparation_generation_ ||
-               actor.solver_row_index>=solver_rows_.size() ||
+               actor.solver_row_index>=solver_ordinal_count_ ||
                actor.solver_row_index>=invalid_solver_row)
                 throw std::logic_error(
                     "Device joint source lacks a prepared solver row");
@@ -9611,9 +9608,9 @@ void Scene::prepare_contact_constraints(
     const Shape& shape0=shapes_[reversed?manifold.pair.b:manifold.pair.a];
     const Shape& shape1=shapes_[reversed?manifold.pair.a:manifold.pair.b];
     const BodyId id0=shape0.body,id1=shape1.body;
-    const auto& a = !prewitness && rigid_node(actors_[id0].motion)
+    const auto& a = !gpu_normal_prep && rigid_node(actors_[id0].motion)
         ? prepared_solver_row(id0).data : world_solver_row_.data;
-    const auto& b = !prewitness && rigid_node(actors_[id1].motion)
+    const auto& b = !gpu_normal_prep && rigid_node(actors_[id1].motion)
         ? prepared_solver_row(id1).data : world_solver_row_.data;
     manifold.solver_offset = prepared_contact_rows_;
     manifold.friction_patch_offset = next_friction_patches_.size();
@@ -9969,8 +9966,8 @@ void Scene::prepare_contact_constraints(
         const bool resident1=actor1.motion==Motion::Dynamic &&
             !actor1.sleeping;
         if(!prewitness) {
-            prep.inverse_mass0=resident0?actor0.inverse_mass:a.inverse_mass;
-            prep.inverse_mass1=resident1?actor1.inverse_mass:b.inverse_mass;
+            prep.inverse_mass0=resident0?actor0.inverse_mass:0.0f;
+            prep.inverse_mass1=resident1?actor1.inverse_mass:0.0f;
         }
         // Early device graphs resolve responding endpoints from source admission.
         if(!source_body_order &&
@@ -9978,7 +9975,7 @@ void Scene::prepare_contact_constraints(
             const auto pack_ordinal=[&](const Actor& actor) {
                 if(!rigid_node(actor.motion))return invalid_solver_row;
                 if(actor.solver_row_generation!=solver_preparation_generation_ ||
-                   actor.solver_row_index>=solver_rows_.size() ||
+                   actor.solver_row_index>=solver_ordinal_count_ ||
                    actor.solver_row_index>=invalid_solver_row)
                     throw std::logic_error(
                         "GPU Dy contact preparation lacks a solver row");
@@ -10825,7 +10822,7 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
         throw std::out_of_range(
             "Resident Sc island admission exceeds device task capacity");
     if(task_capacity<gpu_dy_responding_island_count_ ||
-       gpu_dy_island_node_flags_.size()!=solver_rows_.size() ||
+       gpu_dy_island_node_flags_.size()!=solver_ordinal_count_ ||
        gpu_dy_island_edges_.size()!=
            indexed_joints_.size()+indexed_managers_.size())
         throw std::logic_error(
@@ -11172,7 +11169,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // host-authored mass stream.
     gpu_dy_bodies_.resize(gpu_dy_source_body_order_
         ?gpu_dy_early_actor_ids_.size()+gpu_dy_joint_kinematic_ids_.size()
-        :solver_rows_.size());
+        :solver_ordinal_count_);
     std::size_t integration_count=gpu_dy_bodies_.size();
     gpu_dy_free_ordinals_.resize(gpu_dy_free_ids_.size());
     for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i) {
@@ -11203,21 +11200,11 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     gpu_dy_integrated_poses_.resize(integration_count);
     gpu_dy_sleep_states_.resize(integration_count);
     for(const BodyId id:solver_active_ids_) {
-        const auto& actor=actors_[id];
-        const auto& row=solver_rows_[actor.solver_row_index];
         const auto ordinal=gpu_dy_body_index(id);
         admit_input(id,ordinal);
         auto& input=gpu_dy_integration_inputs_[ordinal];
-        pack(input.linear_velocity,row.data.linear_velocity);
-        if(row.device_world_inertia)input.active|=32u;
+        input.active|=32u;
         if(early_device_admission)input.active|=gpu_dy_source_indexed_integration;
-        if(!row.device_world_inertia)
-            for(std::size_t axis=0;axis<3u;++axis) {
-                const auto& inertia=row.data.sqrt_inverse_inertia[axis];
-                input.sqrt_inverse_inertia[axis*3u]=inertia.x;
-                input.sqrt_inverse_inertia[axis*3u+1u]=inertia.y;
-                input.sqrt_inverse_inertia[axis*3u+2u]=inertia.z;
-            }
     }
     // Kinematic 1D endpoints contribute authored velocities but are
     // not integrated or treated as dynamic solver-body owners.
@@ -11227,7 +11214,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             const auto& actor=actors_[id];
             if(actor.motion!=Motion::Kinematic)continue;
             if(actor.solver_row_generation!=solver_preparation_generation_ ||
-               actor.solver_row_index>=solver_rows_.size())
+               actor.solver_row_index>=solver_ordinal_count_)
                 throw std::logic_error(
                     "Source GPU 1D kinematic lacks its prepared row");
             auto& input=gpu_dy_integration_inputs_[gpu_dy_body_index(id)];
@@ -11342,7 +11329,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                 const auto& actor=actors_[id];
                 if(!rigid_node(actor.motion))return invalid_solver_row;
                 if(actor.solver_row_generation!=solver_preparation_generation_ ||
-                   actor.solver_row_index>=solver_rows_.size() ||
+                   actor.solver_row_index>=solver_ordinal_count_ ||
                    actor.solver_row_index>=invalid_solver_row)
                     throw std::logic_error(
                         "Source zero-response manager lacks a prepared solver row");
@@ -13290,9 +13277,7 @@ void Scene::integrate_solver_task(
             // this frame's actual contact participants own motion snapshots.
             const bool solved_contact =
                 actor.solver_row_generation==solver_preparation_generation_ &&
-                (gpu_dy_prewitness_solve_ ||
-                 prepared_solver_row(id).prepared_generation==
-                     solver_preparation_generation_);
+                actor.solver_row_prepared;
             std::size_t pose_index=invalid_instance;
             if(gpu_dy_pose_ready_) {
                 if(solved_contact) {

@@ -1362,6 +1362,7 @@ private:
         // sleep-to-wake transition; consumed by wakeIslands after Gu
         // publication. Active nodes do not reawaken peers every frame.
         bool activating=false;
+        bool solver_row_prepared=false;
         // Transient Dy row mapping; generation survives frame rollback so
         // rejected rows can never be revived by reused Sc frame indices.
         std::size_t solver_row_index=0;
@@ -1431,12 +1432,10 @@ private:
         // while the final solver deltas write back next-frame velocity.
         Vec3 motion_linear_delta{};
         Vec3 motion_angular_state{};
-        std::uint64_t prepared_generation = 0;
-        bool device_world_inertia = false;
     };
-    SolverBodyRow& admit_solver_row(BodyId id);
+    void admit_solver_ordinal(BodyId id,bool gpu_integration);
     SolverBodyRow& prepared_solver_row(BodyId id);
-    bool prepare_solver_body(BodyId id,bool device_inertia);
+    bool prepare_solver_body(BodyId id,bool gpu_integration);
     // Source: DySolverContact.h::SolverContactPoint and
     // DySolverConstraintsShared.h::solveDynamicContacts. Each generated
     // contact owns its individual effective mass, angular Jacobians,
@@ -2025,6 +2024,7 @@ private:
     // Actor generation-stamped indices resolve their owning rows without
     // allocating transient state for retired or free-flight actors.
     std::vector<SolverBodyRow> solver_rows_;
+    std::size_t solver_ordinal_count_=0u;
     // A failed frame restores the published frame index but deliberately
     // retains scratch rows. Unique preparation generations prevent those
     // rejected rows from being mistaken for current contact participants.

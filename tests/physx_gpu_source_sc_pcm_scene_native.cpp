@@ -707,8 +707,8 @@ struct GpuPcmFrictionAnchorFixture {
                 :(staged!=bytes-retained || direct!=0u)))
             throw std::runtime_error(
                 "Pre-witness Sc numerical graph used an unexpected source transfer");
-        if(scene.gpu_dy_prewitness_solve_ && !scene.solver_rows_.empty())
-            throw std::runtime_error("Submitted Dy allocated host solver rows");
+        if(!scene.solver_rows_.empty())
+            throw std::runtime_error("GPU Dy allocated CPU numerical rows");
         std::size_t previous_row=0u;
         bool seen_row=false;
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
@@ -718,7 +718,7 @@ struct GpuPcmFrictionAnchorFixture {
                scene.solver_preparation_generation_)continue;
             if(scene.gpu_dy_prewitness_solve_
                 ?actor.solver_row_index!=i
-                :actor.solver_row_index>=scene.solver_rows_.size() ||
+                :actor.solver_row_index>=scene.solver_ordinal_count_ ||
                     (seen_row && actor.solver_row_index<=previous_row))
                 throw std::runtime_error(
                     "Early Sc solver identity lost its source ordinal");
@@ -913,10 +913,12 @@ struct GpuPcmFrictionAnchorFixture {
                 "Native Dy integration reset unused source storage");
     }
     static void verify_resident_mass_inputs(const Scene& scene) {
+        if(!scene.solver_rows_.empty())
+            throw std::runtime_error("GPU world motion retained CPU solver rows");
         if(scene.gpu_dy_bodies_.size()!=(scene.gpu_dy_source_body_order_
                ?scene.gpu_dy_early_actor_ids_.size()+
                     scene.gpu_dy_joint_kinematic_ids_.size()
-               :scene.solver_rows_.size()))
+               :scene.solver_ordinal_count_))
             throw std::runtime_error(
                 "GPU world-motion results lack the admitted body count");
         for(const auto& body:scene.gpu_dy_bodies_)
@@ -981,7 +983,8 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& edges=scene.gpu_dy_island_edges_;
         if(edges.size()!=
                scene.indexed_joints_.size()+scene.indexed_managers_.size() ||
-           scene.gpu_dy_island_node_flags_.size()!=scene.solver_rows_.size() ||
+           scene.gpu_dy_island_node_flags_.size()!=scene.solver_ordinal_count_ ||
+           !scene.solver_rows_.empty() ||
            !scene.ordered_constraints_.empty())
             throw std::runtime_error(
                 "Source Dy partition retained host numerical descriptors");
