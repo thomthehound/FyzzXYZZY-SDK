@@ -5545,8 +5545,7 @@ struct ContactCorrelationSourceFixture {
         // task input before probing the ordinary correlation/force
         // stages; otherwise the test would correlate zero managers.
         scene.prepare_active_accurate_island_batches();
-        scene.prepare_solver_bodies();
-        scene.partition_constraints();
+        scene.prepare_solver_tasks();
         if(scene.indexed_managers_.size()!=1)
             throw std::runtime_error(
                 "Quiet cache fixture did not rebuild the active PhysX manager");
@@ -9613,7 +9612,7 @@ void verify_island_contact_manager_order() {
         // in the *failed* frame so the transient indexed manager sequence
         // has four entries while the published sequence still has three.
         // The source material-combination overflow occurs in
-        // prepare_constraints(), after partition_constraints() has rebuilt
+        // prepare_constraints(), after prepare_solver_tasks() has rebuilt
         // this four-manager descriptor input.
         const auto published_pointer=initial.data();
         const auto published_contacts=contacts.data();
