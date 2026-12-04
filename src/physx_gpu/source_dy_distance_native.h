@@ -944,141 +944,6 @@ public:
                               joint_source_dirty_.end())!=joint_source_dirty_.end())
             throw std::logic_error("Native Dy joint slot admitted more than once");
         history_epochs_.resize(next_history_capacity_,0u);
-        // Validate source ownership and determine host friction inputs together.
-        std::size_t compact_anchor_count=0u;
-        constexpr auto anchor_stride=sizeof(native::GpuDyFrictionAnchorInput);
-        constexpr auto max_anchor_count=
-            std::numeric_limits<std::uint32_t>::max()/anchor_stride;
-        const bool early_retained=prewitness_retained_source_data_!=nullptr;
-        if(early_retained &&
-           (retained_candidates.data()!=prewitness_retained_source_data_ ||
-            retained_candidates.size()!=prewitness_retained_source_count_))
-            throw std::logic_error(
-                "Pre-witness retained friction source changed before Dy admission");
-        retained_patch_inputs_.clear();
-        packed_retained_candidates_.clear();
-        std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
-        bool single_patch_managers=true,single_point_managers=true,has_cpu_gu_managers=false;
-        for(const auto& manager:manifolds) {
-            if(!manager.patch_count)continue;
-            single_patch_managers &= manager.patch_count==1u;
-            if(manager.prep_index>=prep_count ||
-               manager.patch_offset>patches.size() ||
-               manager.patch_count>patches.size()-manager.patch_offset)
-                throw std::logic_error(
-                    "Source Dy contact preparation has invalid source bounds");
-            const auto pair=contact_origin(manager.prep_index);
-            const bool pcm=pair.pcm_pair_index!=0xffffffffu;
-            if(pcm && (manager.patch_count!=1u ||
-                       manager.patch_offset>=patches.size() ||
-                       manager.contact_count!=0u ||
-                       manager.order_offset!=0xffffffffu))
-                throw std::logic_error(
-                    "Source PCM numerical count must be device-authored");
-            const auto capacity=pcm
-                ?patches[manager.patch_offset].contact_count
-                :manager.contact_count;
-            single_point_managers &= capacity<=1u;
-            const auto manager_index=std::size_t(&manager-manifolds.data());
-            const bool exclusive=device_admission && capacity!=0u &&
-                (pcm || capacity==1u) && manager.patch_count==1u &&
-                manager_index<device_admission->exclusive_contacts.size() &&
-                device_admission->exclusive_contacts[manager_index]!=0u;
-            const auto source_begin=pcm
-                ?manager.source_order_offset:manager.order_offset;
-            if(source_begin>contact_forces.size() ||
-               capacity>contact_forces.size()-source_begin)
-                throw std::logic_error(
-                    "Source Dy Gu contact preparation range invalid");
-            if(pcm) {
-                if(pair.cpu_gu_offset!=0xffffffffu)
-                    throw std::logic_error(
-                        "Source PCM pair unexpectedly owns CPU Gu geometry");
-                reused_pcm_rows+=capacity;
-                pcm_numerical_bound+=std::min<std::size_t>(capacity,4u);
-                if(exclusive)exclusive_pcm_rows+=std::min<std::size_t>(capacity,4u);
-            } else {
-                if(pair.cpu_gu_offset==0xffffffffu ||
-                   pair.cpu_gu_offset>cpu_gu.size() ||
-                   capacity>cpu_gu.size()-pair.cpu_gu_offset)
-                    throw std::logic_error(
-                        "Source CPU Gu contact inputs are incomplete");
-                has_cpu_gu_managers=true;
-                cpu_gu_rows+=capacity;
-                exclusive_gu_rows+=exclusive;
-            }
-            for(std::size_t i=manager.patch_offset;
-                i<manager.patch_offset+manager.patch_count;++i) {
-                auto& patch=patches[i];
-                if(pcm && (patch.broken&0x80000000u)!=0u &&
-                   patch.anchor_count!=0u &&
-                   history_epochs_[pair.pcm_edge]!=history_epoch_)
-                    patch.broken|=0x40000000u;
-                if((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u) {
-                    if(!pcm || (patch.broken&0x80000000u)==0u ||
-                       (patch.broken&0x30000000u)!=0u ||
-                       patch.contact_count!=1u || patch.anchor_count!=0u ||
-                       patch.row_offset>friction_count ||
-                       2u>friction_count-patch.row_offset)
-                        throw std::logic_error("Source PCM single-anchor capacity invalid");
-                    ++last_schedule_.single_anchor_pcm_patches;
-                }
-                if(patch.anchor_count>2u || patch.row_offset%2u ||
-                   patch.row_offset/2u>anchors.size() ||
-                   patch.anchor_count>anchors.size()-patch.row_offset/2u)
-                    throw std::logic_error(
-                        "Source GPU friction patch has invalid anchor rows");
-                if(!pcm || (patch.broken&0x40000000u)!=0u) {
-                    if(patch.anchor_count>max_anchor_count-compact_anchor_count)
-                        throw std::overflow_error(
-                            "Source GPU compact friction input count exceeds address space");
-                    compact_anchor_count+=patch.anchor_count;
-                }
-                if(!retained_candidates.empty() && (patch.broken&0x10000000u)!=0u) {
-                    const auto count=(patch.broken>>8u)&63u;
-                    const auto first=patch.reserved;
-                    if((patch.broken&0x80000000u)==0u ||
-                       count==0u || count>32u ||
-                       first>retained_candidates.size() ||
-                       count>retained_candidates.size()-first)
-                        throw std::logic_error(
-                            "Device PCM retained candidates have invalid bounds");
-                    const auto packed_first=early_retained
-                        ?std::size_t(first):packed_retained_candidates_.size();
-                    std::uint32_t prior=0xffffffffu;
-                    for(std::size_t j=first;j<first+count;++j) {
-                        const auto& candidate=retained_candidates[j];
-                        if(candidate.source_ordinal>=32u ||
-                           (prior!=0xffffffffu &&
-                            candidate.source_ordinal<=prior) ||
-                           candidate.anchor_count==0u ||
-                           candidate.anchor_count>2u)
-                            throw std::logic_error(
-                                "Device PCM retained candidate is invalid");
-                        prior=candidate.source_ordinal;
-                        if(!early_retained)
-                            packed_retained_candidates_.push_back(candidate);
-                    }
-                    selected_retained+=count;
-                    retained_patch_inputs_.push_back({i,narrow(packed_first)});
-                }
-            }
-        }
-        // Device-admitted PCM source windows may contain non-touching
-        // candidates. Only admitted responses use working rows.
-        const auto source_rows=reused_pcm_rows+cpu_gu_rows;
-        if(cpu_gu_rows!=cpu_gu.size() ||
-           source_rows>contact_forces.size() ||
-           ((!device_admission || !compact_contact_admission) &&
-            source_rows!=contact_forces.size()))
-            throw std::logic_error(
-                "Source Gu contact preparation exceeds numerical row capacity");
-        // Device prefixes address compact normal rows independently of
-        // source force windows. PCM emits at most four rows per response.
-        const auto numerical_contact_rows=device_admission
-            ?cpu_gu_rows-exclusive_gu_rows+
-                std::min(pcm_numerical_bound-exclusive_pcm_rows,descriptor_capacity*4u)
-            :contact_forces.size();
         // Reuse resident Dy body inputs and share identical timestep
         // coefficients across the source contact-preparation records.
         if(prep_count>
@@ -1215,13 +1080,31 @@ public:
                 std::memcpy(target.constants.data()+20u,coeffs+36u,20u);
             }
         };
-        if(device_admission) {
-            // Device contact tokens use stable source identities.
-            // Responding references resolve from Sc's resident topology.
-            for(const auto& manager:manifolds) {
-                if(!manager.patch_count)continue;
-                if(manager.prep_index>=prep_count)
-                    throw std::logic_error("Device contact source has no preparation");
+        // Validate source ownership and pack device-admitted contact inputs.
+        std::size_t compact_anchor_count=0u;
+        constexpr auto anchor_stride=sizeof(native::GpuDyFrictionAnchorInput);
+        constexpr auto max_anchor_count=
+            std::numeric_limits<std::uint32_t>::max()/anchor_stride;
+        const bool early_retained=prewitness_retained_source_data_!=nullptr;
+        if(early_retained &&
+           (retained_candidates.data()!=prewitness_retained_source_data_ ||
+            retained_candidates.size()!=prewitness_retained_source_count_))
+            throw std::logic_error(
+                "Pre-witness retained friction source changed before Dy admission");
+        retained_patch_inputs_.clear();
+        packed_retained_candidates_.clear();
+        std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
+        bool single_patch_managers=true,single_point_managers=true,has_cpu_gu_managers=false;
+        for(const auto& manager:manifolds) {
+            if(!manager.patch_count)continue;
+            single_patch_managers &= manager.patch_count==1u;
+            if(manager.prep_index>=prep_count ||
+               manager.patch_offset>patches.size() ||
+               manager.patch_count>patches.size()-manager.patch_offset)
+                throw std::logic_error(
+                    "Source Dy contact preparation has invalid source bounds");
+            if(device_admission) {
+                // Sc owns the stable manager identity and resolves responding endpoints.
                 const auto first=compact_contact_prep.empty()
                     ?contact_prep[manager.prep_index].body0.solver_ordinal
                     :compact_contact_prep[manager.prep_index].solver_ordinal0;
@@ -1230,7 +1113,119 @@ public:
                     :compact_contact_prep[manager.prep_index].solver_ordinal1;
                 pack_manager(manager,first,second);
             }
-        }else {
+            const auto pair=contact_origin(manager.prep_index);
+            const bool pcm=pair.pcm_pair_index!=0xffffffffu;
+            if(pcm && (manager.patch_count!=1u ||
+                       manager.patch_offset>=patches.size() ||
+                       manager.contact_count!=0u ||
+                       manager.order_offset!=0xffffffffu))
+                throw std::logic_error(
+                    "Source PCM numerical count must be device-authored");
+            const auto capacity=pcm
+                ?patches[manager.patch_offset].contact_count
+                :manager.contact_count;
+            single_point_managers &= capacity<=1u;
+            const auto manager_index=std::size_t(&manager-manifolds.data());
+            const bool exclusive=device_admission && capacity!=0u &&
+                (pcm || capacity==1u) && manager.patch_count==1u &&
+                manager_index<device_admission->exclusive_contacts.size() &&
+                device_admission->exclusive_contacts[manager_index]!=0u;
+            const auto source_begin=pcm
+                ?manager.source_order_offset:manager.order_offset;
+            if(source_begin>contact_forces.size() ||
+               capacity>contact_forces.size()-source_begin)
+                throw std::logic_error(
+                    "Source Dy Gu contact preparation range invalid");
+            if(pcm) {
+                if(pair.cpu_gu_offset!=0xffffffffu)
+                    throw std::logic_error(
+                        "Source PCM pair unexpectedly owns CPU Gu geometry");
+                reused_pcm_rows+=capacity;
+                pcm_numerical_bound+=std::min<std::size_t>(capacity,4u);
+                if(exclusive)exclusive_pcm_rows+=std::min<std::size_t>(capacity,4u);
+            } else {
+                if(pair.cpu_gu_offset==0xffffffffu ||
+                   pair.cpu_gu_offset>cpu_gu.size() ||
+                   capacity>cpu_gu.size()-pair.cpu_gu_offset)
+                    throw std::logic_error(
+                        "Source CPU Gu contact inputs are incomplete");
+                has_cpu_gu_managers=true;
+                cpu_gu_rows+=capacity;
+                exclusive_gu_rows+=exclusive;
+            }
+            for(std::size_t i=manager.patch_offset;
+                i<manager.patch_offset+manager.patch_count;++i) {
+                auto& patch=patches[i];
+                if(pcm && (patch.broken&0x80000000u)!=0u &&
+                   patch.anchor_count!=0u &&
+                   history_epochs_[pair.pcm_edge]!=history_epoch_)
+                    patch.broken|=0x40000000u;
+                if((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u) {
+                    if(!pcm || (patch.broken&0x80000000u)==0u ||
+                       (patch.broken&0x30000000u)!=0u ||
+                       patch.contact_count!=1u || patch.anchor_count!=0u ||
+                       patch.row_offset>friction_count ||
+                       2u>friction_count-patch.row_offset)
+                        throw std::logic_error("Source PCM single-anchor capacity invalid");
+                    ++last_schedule_.single_anchor_pcm_patches;
+                }
+                if(patch.anchor_count>2u || patch.row_offset%2u ||
+                   patch.row_offset/2u>anchors.size() ||
+                   patch.anchor_count>anchors.size()-patch.row_offset/2u)
+                    throw std::logic_error(
+                        "Source GPU friction patch has invalid anchor rows");
+                if(!pcm || (patch.broken&0x40000000u)!=0u) {
+                    if(patch.anchor_count>max_anchor_count-compact_anchor_count)
+                        throw std::overflow_error(
+                            "Source GPU compact friction input count exceeds address space");
+                    compact_anchor_count+=patch.anchor_count;
+                }
+                if(!retained_candidates.empty() && (patch.broken&0x10000000u)!=0u) {
+                    const auto count=(patch.broken>>8u)&63u;
+                    const auto first=patch.reserved;
+                    if((patch.broken&0x80000000u)==0u ||
+                       count==0u || count>32u ||
+                       first>retained_candidates.size() ||
+                       count>retained_candidates.size()-first)
+                        throw std::logic_error(
+                            "Device PCM retained candidates have invalid bounds");
+                    const auto packed_first=early_retained
+                        ?std::size_t(first):packed_retained_candidates_.size();
+                    std::uint32_t prior=0xffffffffu;
+                    for(std::size_t j=first;j<first+count;++j) {
+                        const auto& candidate=retained_candidates[j];
+                        if(candidate.source_ordinal>=32u ||
+                           (prior!=0xffffffffu &&
+                            candidate.source_ordinal<=prior) ||
+                           candidate.anchor_count==0u ||
+                           candidate.anchor_count>2u)
+                            throw std::logic_error(
+                                "Device PCM retained candidate is invalid");
+                        prior=candidate.source_ordinal;
+                        if(!early_retained)
+                            packed_retained_candidates_.push_back(candidate);
+                    }
+                    selected_retained+=count;
+                    retained_patch_inputs_.push_back({i,narrow(packed_first)});
+                }
+            }
+        }
+        // Device-admitted PCM source windows may contain non-touching
+        // candidates. Only admitted responses use working rows.
+        const auto source_rows=reused_pcm_rows+cpu_gu_rows;
+        if(cpu_gu_rows!=cpu_gu.size() ||
+           source_rows>contact_forces.size() ||
+           ((!device_admission || !compact_contact_admission) &&
+            source_rows!=contact_forces.size()))
+            throw std::logic_error(
+                "Source Gu contact preparation exceeds numerical row capacity");
+        // Device prefixes address compact normal rows independently of
+        // source force windows. PCM emits at most four rows per response.
+        const auto numerical_contact_rows=device_admission
+            ?cpu_gu_rows-exclusive_gu_rows+
+                std::min(pcm_numerical_bound-exclusive_pcm_rows,descriptor_capacity*4u)
+            :contact_forces.size();
+        if(!device_admission) {
             for(const auto& desc:descriptors) {
                 if((desc.row_count&255u)!=0u)continue;
                 if(desc.index>=manifolds.size())
@@ -1240,9 +1235,6 @@ public:
                     pack_manager(manager,desc.row0,desc.row1);
             }
         }
-        if(device_admission)
-            for(std::size_t i=0u;i<packed_.size();++i)
-                if(!assigned_[i])packed_[i]={};
         const auto compact_anchor_bytes=compact_anchor_count*anchor_stride;
         if(compact_anchor_bytes>
            std::numeric_limits<std::uint32_t>::max()-prep_bytes-
@@ -1728,20 +1720,31 @@ public:
                     (layout.bytes-layout.joint_remap)/sizeof(std::uint32_t)))
                 throw std::out_of_range(
                     "Dy deferred joint remap exceeds the Sc work allocation");
-            if(layout.tasks>layout.block_offsets ||
-               task_bytes>layout.block_offsets-layout.tasks ||
+            if(layout.bytes<sizeof(SourceScDeviceIslandHeader) ||
+               layout.tasks>layout.block_offsets ||
+               layout.block_offsets>layout.body_order ||
                layout.body_order>layout.contact_endpoints ||
                layout.contact_endpoints>layout.response_tokens ||
-               layout.response_tokens>layout.bytes ||
+               layout.response_tokens>layout.response_extents ||
+               layout.response_extents>layout.response_prefixes ||
+               layout.response_prefixes>layout.contact_admissions ||
+               layout.contact_admissions>layout.bytes ||
+               task_bytes>layout.block_offsets-layout.tasks ||
+               ordinal_bytes>layout.contact_endpoints-layout.body_order ||
                std::size_t(device_admission->contact_manager_capacity)*8u>
                    layout.response_tokens-layout.contact_endpoints ||
-               ordinal_bytes>
-                   layout.response_tokens-layout.body_order ||
                descriptor_capacity>
-                   (layout.bytes-layout.response_tokens)/
-                       sizeof(std::uint32_t))
+                   (layout.response_extents-layout.response_tokens)/
+                       sizeof(std::uint32_t) ||
+               descriptor_capacity>
+                   (layout.response_prefixes-layout.response_extents)/
+                       sizeof(std::uint32_t) ||
+               (layout.device_contact_prefix &&
+                descriptor_capacity>
+                   (layout.contact_admissions-layout.response_prefixes)/
+                       sizeof(std::uint32_t)))
                 throw std::out_of_range(
-                    "Source Sc resident body and response views exceed capacity");
+                    "Source Sc device admission capacity exceeds its typed stream");
         }
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
@@ -2436,7 +2439,10 @@ public:
             source=static_cast<std::uint32_t>(address)|3u;
         };
         for(std::size_t i=0u;i<packed_.size();++i) {
-            if(!assigned_[i])continue;
+            if(!assigned_[i]) {
+                if(device_admission)packed_[i]={};
+                continue;
+            }
             resolve_contact_body(packed_[i].body0_source);
             resolve_contact_body(packed_[i].body1_source);
         }
@@ -2629,38 +2635,6 @@ public:
         prewitness_actor_slots_.clear();
         last_schedule_.device_upload_batches=
             stream_.submission_stats().upload_batches-previous_batches;
-        // Sc and Dy use one ordered source stream. The admission header,
-        // task, ordinal and response-token inputs remain in the same
-        // transient Sc device allocation.
-        if(device_admission) {
-            const auto& view=*device_admission;
-            const auto& layout=view.layout;
-            const auto in_range=[&](std::size_t offset,std::size_t bytes) {
-                return offset<=layout.bytes && bytes<=layout.bytes-offset;
-            };
-            if(!in_range(0u,16u) ||
-               layout.tasks>layout.block_offsets ||
-               layout.body_order>layout.response_tokens ||
-               layout.response_tokens>layout.response_extents ||
-               layout.response_extents>layout.response_prefixes ||
-               layout.response_prefixes>layout.contact_admissions ||
-               layout.contact_admissions>layout.bytes ||
-               task_bytes>layout.block_offsets-layout.tasks ||
-               ordinal_bytes>
-                   layout.response_tokens-layout.body_order ||
-               descriptor_capacity>
-                   (layout.response_extents-layout.response_tokens)/
-                       sizeof(std::uint32_t) ||
-               descriptor_capacity>
-                   (layout.response_prefixes-layout.response_extents)/
-                       sizeof(std::uint32_t) ||
-               (layout.device_contact_prefix &&
-                descriptor_capacity>
-                   (layout.contact_admissions-layout.response_prefixes)/
-                       sizeof(std::uint32_t)))
-                throw std::out_of_range(
-                    "Source Sc device admission capacity exceeds its typed stream");
-        }
         last_upload_spans_=stream_.submission_stats().upload_spans-
                            previous_spans-joint_source_uploads_.size()-
                            actor_local_uploads_.size();
@@ -2871,17 +2845,20 @@ public:
                         result_offsets[5]-result_offsets[4],A::ReadWrite);
             }
             if(integrates) {
-                if(source_indexed_integration)
-                    arena_region(result_offsets[0],body_result_bytes,A::Write);
-                else {
-                    const auto solver_result_bytes=bodies.size()*output_strides[0];
-                    if(free)
-                        arena_region(result_offsets[0]+solver_result_bytes,
-                            body_result_bytes-solver_result_bytes,A::Write);
-                    else
-                        arena_region(result_offsets[0],solver_result_bytes,A::Write);
-                }
-                arena_region(result_offsets[5],pose_result_bytes,A::Write);
+                const auto result_region=[&](std::size_t slot,std::size_t bytes) {
+                    const auto offset=result_offsets[slot];
+                    if(source_indexed_integration)
+                        arena_region(offset,bytes,A::Write);
+                    else {
+                        const auto solver_bytes=bodies.size()*output_strides[slot];
+                        if(free)
+                            arena_region(offset+solver_bytes,bytes-solver_bytes,A::Write);
+                        else
+                            arena_region(offset,solver_bytes,A::Write);
+                    }
+                };
+                result_region(0u,body_result_bytes);
+                result_region(5u,pose_result_bytes);
             }
             if(publishes && !device_admission)
                 arena_region(result_offsets[1],

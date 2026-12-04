@@ -3577,7 +3577,12 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     [branch]
     if(freeBody) {
         const uint begin=(sourceCounts!=0u?0u:p.bodyCount)+index*128u;
-        bodies=uint2(begin,min(begin+128u,iter));
+        const uint end=min(begin+128u,iter);
+        // A complete responding body order leaves only the free suffix.
+        const uint first=sourceCounts!=0u && admittedBodies==p.bodyCount
+            ?max(begin,p.bodyCount):begin;
+        if(first>=end)return;
+        bodies=uint2(first,end);
     } else {
         uint2 iters=uint2(0u,0u),descriptors=uint2(0u,0u);
         uint2 partitions=uint2(0u,1u);
