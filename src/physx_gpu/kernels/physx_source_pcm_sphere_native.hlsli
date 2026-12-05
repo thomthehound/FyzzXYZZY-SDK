@@ -141,23 +141,37 @@ void sourcePcmRoundedPair(uint i,uint a,uint b,uint edge,uint limit,uint result,
        !(contactDistance>=0.f) || !isfinite(contactDistance)) {
         status=1u;
     }else {
-        const float3 axisA=rotateSource(relative,float3(1.f,0.f,0.f));
         const float3 axisB=float3(1.f,0.f,0.f);
+        const float3 axisA=ha>0.f?rotateSource(relative,axisB):axisB;
         const float3 a0=center-axisA*ha,a1=center+axisA*ha;
-        const float3 b0=-axisB*hb,b1=axisB*hb;
-        const float3 u=a1-a0,v=b1-b0,w=a0-b0;
-        float3 pa=a0,pb=roundedProject(a0,b0,v);
-        float best=dot(pa-pb,pa-pb);
-        roundedConsider(a1,roundedProject(a1,b0,v),best,pa,pb);
-        roundedConsider(roundedProject(b0,a0,u),b0,best,pa,pb);
-        roundedConsider(roundedProject(b1,a0,u),b1,best,pa,pb);
-        const float3 perpendicular=cross(u,v);
-        const float determinant=dot(perpendicular,perpendicular);
-        if(determinant>0.f) {
-            const float s=dot(cross(v,w),perpendicular)/determinant;
-            const float t=dot(cross(u,w),perpendicular)/determinant;
-            if(s>=0.f && s<=1.f && t>=0.f && t<=1.f)
-                roundedConsider(a0+u*s,b0+v*t,best,pa,pb);
+        const float3 u=a1-a0;
+        float3 pa,pb;
+        float best;
+        if(ha==0.f) {
+            pa=center;
+            pb=float3(clamp(center.x,-hb,hb),0.f,0.f);
+            best=dot(pa-pb,pa-pb);
+        }else if(hb==0.f) {
+            pb=float3(0.f,0.f,0.f);
+            pa=roundedProject(pb,a0,u);
+            best=dot(pa-pb,pa-pb);
+        }else {
+            const float3 b0=-axisB*hb,b1=axisB*hb;
+            const float3 v=b1-b0,w=a0-b0;
+            pa=a0;
+            pb=float3(clamp(a0.x,-hb,hb),0.f,0.f);
+            best=dot(pa-pb,pa-pb);
+            roundedConsider(a1,float3(clamp(a1.x,-hb,hb),0.f,0.f),best,pa,pb);
+            roundedConsider(roundedProject(b0,a0,u),b0,best,pa,pb);
+            roundedConsider(roundedProject(b1,a0,u),b1,best,pa,pb);
+            const float3 perpendicular=cross(u,v);
+            const float determinant=dot(perpendicular,perpendicular);
+            if(determinant>0.f) {
+                const float s=dot(cross(v,w),perpendicular)/determinant;
+                const float t=dot(cross(u,w),perpendicular)/determinant;
+                if(s>=0.f && s<=1.f && t>=0.f && t<=1.f)
+                    roundedConsider(a0+u*s,b0+v*t,best,pa,pb);
+            }
         }
         const float distance=sqrt(best);
         if(!isfinite(distance))status=1u;

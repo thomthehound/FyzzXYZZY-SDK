@@ -29,15 +29,21 @@ inline void capsule_contact_matrix(World& world,bool cooked) {
     const auto parallel_capsule=world.create_static_body({{24.f,0.f,0.f},{}});
     world.attach_capsule_shape(parallel_capsule,0.5f,0.75f);
     const auto embedded_box=world.add_static_box({1.f,1.f,1.f},{30.f,0.f,0.f});
-    const std::array<BodyId,6> supports{
-        fixed_box,fixed_hull,fixed_sphere,fixed_capsule,parallel_capsule,embedded_box};
-    std::array<BodyId,6> moving{};
-    std::array<ShapeId,6> shapes{};
+    const auto end_sphere=world.add_static_sphere(0.5f,{36.f,0.f,0.f});
+    const auto end_capsule=world.create_static_body({{42.f,0.f,0.f},{}});
+    world.attach_capsule_shape(end_capsule,0.5f,0.75f);
+    const std::array<BodyId,8> supports{
+        fixed_box,fixed_hull,fixed_sphere,fixed_capsule,parallel_capsule,embedded_box,
+        end_sphere,end_capsule};
+    std::array<BodyId,8> moving{};
+    std::array<ShapeId,8> shapes{};
     for(unsigned i=0u;i<moving.size();++i) {
-        const float y=i<2u?1.4f:(i==5u?0.9f:0.85f);
-        moving[i]=world.create_dynamic_body({{6.f*float(i),y,0.f},{}});
+        const float y=i<2u?1.4f:(i==5u?0.9f:i>=6u?0.8f:0.85f);
+        const float x=6.f*float(i)+(i>=6u?1.05f:0.f);
+        moving[i]=world.create_dynamic_body({{x,y,0.f},{}});
         const Quat orientation=i==3u?Quat{0.f,q,0.f,q}:Quat{};
-        shapes[i]=world.attach_capsule_shape(moving[i],0.5f,0.75f,{{},orientation});
+        shapes[i]=i==7u?world.attach_sphere_shape(moving[i],0.5f):
+            world.attach_capsule_shape(moving[i],0.5f,0.75f,{{},orientation});
         world.update_mass_properties(moving[i],1.f);
         RigidBodyDynamics dynamics{};
         dynamics.gravity_enabled=false;
@@ -57,10 +63,24 @@ inline void capsule_contact_matrix(World& world,bool cooked) {
             event->kind==ContactEventKind::Found && event->contact_count>0u,
             "Capsule finite pair lost manager identity");
         const auto& point=points[event->point_offset];
-        capsule_near(point.separation,i<2u?-0.1:(i==5u?-0.6:-0.15),0.02,
-            "Capsule finite pair penetration");
-        compound_require(std::abs(point.normal.y)>0.95f && event->normal_impulse>0.0,
-            "Capsule finite pair lost contact normal or Dy response");
+        if(i>=6u) {
+            const double distance=std::sqrt(0.3*0.3+0.8*0.8);
+            compound_require(event->contact_count==1u,
+                "Capsule end contact did not produce one witness");
+            capsule_near(point.separation,distance-1.0,0.02,
+                "Capsule end penetration");
+            capsule_near(std::abs(point.normal.x),0.3/distance,0.02,
+                "Capsule end axial normal");
+            capsule_near(std::abs(point.normal.y),0.8/distance,0.02,
+                "Capsule end radial normal");
+        }else {
+            capsule_near(point.separation,i<2u?-0.1:(i==5u?-0.6:-0.15),0.02,
+                "Capsule finite pair penetration");
+            compound_require(std::abs(point.normal.y)>0.95f,
+                "Capsule finite pair lost contact normal");
+        }
+        compound_require(event->normal_impulse>0.0,
+            "Capsule finite pair lost Dy response");
         if(i<2u || i==4u) {
             compound_require(event->contact_count==2u,
                 "Capsule face or parallel pair collapsed its contact span");
