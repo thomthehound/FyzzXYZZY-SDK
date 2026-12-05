@@ -793,6 +793,7 @@ struct PcmFiniteShape {
     std::span<const Vec3> hull_vertices{};
     std::span<const ConvexFace> hull_faces{};
     std::span<const std::uint32_t> hull_face_indices{};
+    float capsule_half_height=0.f;
 };
 std::array<std::uint8_t,4> source_pcm_box_batch_selection(
     std::span<const PcmContactCandidate> contacts,float tolerance_length);
@@ -903,6 +904,7 @@ public:
     BodyId create_body(Transform pose,bool dynamic);
     ShapeId attach_box(BodyId body,Vec3 half_extents,Transform local_pose);
     ShapeId attach_sphere(BodyId body,float radius,Transform local_pose);
+    ShapeId attach_capsule(BodyId body,float radius,float half_height,Transform local_pose);
     ShapeId attach_convex(BodyId body,
         std::shared_ptr<const ConvexMesh> mesh,Transform local_pose);
     void detach_shape(ShapeId shape);
@@ -1296,7 +1298,7 @@ private:
     friend struct NativeSapTimingFixture;
     friend struct NativeThirdPassTimingFixture;
     enum class Motion : std::uint8_t { Static, Dynamic, Kinematic };
-    enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex };
+    enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex, Capsule };
     // Node::NodeType is independent of actor kind. Kinematics retain
     // rigid node identity but no island assignment. Other node classes
     // require their own non-rigid simulation owners, not rigid Actor
@@ -1388,6 +1390,7 @@ private:
         bool query_shape_enabled=true;
         Vec3 half_extents{};
         float radius=0.0f;
+        float capsule_half_height=0.0f;
         std::shared_ptr<const ConvexMesh> convex;
         std::uint32_t convex_vertex_offset=0;
         std::uint32_t convex_vertex_count=0;

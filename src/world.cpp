@@ -126,6 +126,15 @@ ShapeId World::attach_sphere_shape(BodyId body,float radius,Transform local) {
         throw std::invalid_argument("Sphere radius must be finite and positive");
     return impl_->attach_sphere_shape(body,radius,validated_transform(local));
 }
+ShapeId World::attach_capsule_shape(BodyId body,float radius,float half_height,
+                                    Transform local) {
+    if(!std::isfinite(radius) || !(radius>0.f) ||
+       !std::isfinite(half_height) || !(half_height>0.f) ||
+       !std::isfinite(radius+half_height))
+        throw std::invalid_argument("Capsule radius and half-height must be finite and positive");
+    return impl_->attach_capsule_shape(body,radius,half_height,
+                                       validated_transform(local));
+}
 ShapeId World::attach_convex_shape(
     BodyId body,std::shared_ptr<const ConvexMesh> mesh,Transform local) {
     if(!mesh)throw std::invalid_argument("Cooked convex mesh is null");

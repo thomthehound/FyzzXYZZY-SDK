@@ -326,6 +326,52 @@ void verify_slanted_convex_cast() {
     require(!world.sweep_sphere({0.8f,0.8f,2.f},0.1f,{0.f,0.f,-1.f},4.f),
         "Convex cast crossed only the enclosing AABB");
 }
+void verify_capsule_targets() {
+    World world({.execution=ExecutionMode::NativeCpu});
+    const auto body=world.create_static_body({});
+    const auto shape=world.attach_capsule_shape(body,0.5f,1.f);
+    auto ray=world.raycast({-3.f,0.f,0.f},{1.f,0.f,0.f},10.f);
+    require(ray && ray->shape==shape,"Capsule axial ray missed");
+    near(ray->distance,1.5f,1.e-5f,"Capsule end-cap ray distance");
+    near(ray->normal.x,-1.f,1.e-5f,"Capsule end-cap ray normal");
+    ray=world.raycast({0.f,-3.f,0.f},{0.f,1.f,0.f},10.f);
+    require(ray && ray->shape==shape,"Capsule side ray missed");
+    near(ray->distance,2.5f,1.e-5f,"Capsule cylinder ray distance");
+    near(ray->normal.y,-1.f,1.e-5f,"Capsule cylinder ray normal");
+    require(!world.raycast({1.4f,-3.f,0.4f},{0.f,1.f,0.f},10.f),
+        "Capsule ray hit only the enclosing bounds");
+    auto sweep=world.sweep_sphere({0.f,-3.f,0.f},0.25f,{0.f,1.f,0.f},10.f);
+    require(sweep && sweep->shape==shape,"Swept sphere missed capsule cylinder");
+    near(sweep->distance,2.25f,1.e-5f,"Capsule cylinder sweep distance");
+    near(sweep->position.y,-0.5f,1.e-5f,"Capsule cylinder sweep witness");
+    sweep=world.sweep_sphere({-3.f,0.f,0.f},0.25f,{1.f,0.f,0.f},10.f);
+    require(sweep && sweep->shape==shape,"Swept sphere missed capsule cap");
+    near(sweep->distance,1.25f,1.e-5f,"Capsule cap sweep distance");
+    near(sweep->position.x,-1.5f,1.e-5f,"Capsule cap sweep witness");
+    require(world.overlap_sphere({0.f,0.75f,0.f},0.25f).size()==1u,
+        "Capsule side tangency missed");
+    require(world.overlap_sphere({1.4f,0.4f,0.f},0.05f).empty(),
+        "Capsule end-cap false overlap");
+    require(world.overlap_capsule({0.f,-2.f,0.f},{0.f,2.f,0.f},0.2f).size()==1u,
+        "Crossing capsule axes failed overlap");
+    require(world.overlap_capsule({-1.f,0.8f,0.f},{1.f,0.8f,0.f},0.25f).empty(),
+        "Separated parallel capsules overlapped");
+
+    constexpr float q=0.7071067811865475f;
+    world.set_shape_local_pose(shape,{{4.f,2.f,0.f},{0.f,0.f,q,q}});
+    ray=world.raycast({4.f,-2.f,0.f},{0.f,1.f,0.f},10.f);
+    require(ray && ray->shape==shape,"Rotated capsule ray missed");
+    near(ray->distance,2.5f,1.e-5f,"Rotated capsule cap distance");
+    world.set_shape_simulation_enabled(shape,false);
+    require(world.overlap_sphere({4.f,2.f,0.f},0.1f).size()==1u,
+        "Simulation-disabled capsule lost queries");
+    world.set_shape_query_enabled(shape,false);
+    require(world.overlap_sphere({4.f,2.f,0.f},0.1f).empty(),
+        "Query-disabled capsule remained visible");
+    world.detach_shape(shape);
+    require(!world.raycast({4.f,-2.f,0.f},{0.f,1.f,0.f},10.f),
+        "Retired capsule remained visible");
+}
 void verify_input_validation() {
     World world({.execution=ExecutionMode::NativeCpu});
     bool rejected=false;
@@ -364,5 +410,6 @@ int main() {
     verify_sphere_overlap();
     verify_sphere_casts();
     verify_slanted_convex_cast();
+    verify_capsule_targets();
     verify_input_validation();
 }

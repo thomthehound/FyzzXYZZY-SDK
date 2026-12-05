@@ -376,6 +376,10 @@ struct PhysXCpuWorld final : WorldBackend, physx::PxSimulationEventCallback {
     ShapeId attach_sphere_shape(BodyId body,float radius,Transform pose) override {
         return attach(body,physx::PxSphereGeometry(radius),pose);
     }
+    ShapeId attach_capsule_shape(BodyId body,float radius,float half_height,
+                                 Transform pose) override {
+        return attach(body,physx::PxCapsuleGeometry(radius,half_height),pose);
+    }
     void detach_shape(ShapeId id) override {
         auto& shape=require_shape(id);
         if(contact_notifications) {

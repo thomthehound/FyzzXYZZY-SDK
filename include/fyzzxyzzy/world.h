@@ -256,6 +256,9 @@ public:
     virtual ShapeId attach_sphere_shape(BodyId,float,Transform) {
         throw std::logic_error("This backend cannot attach sphere shapes");
     }
+    virtual ShapeId attach_capsule_shape(BodyId,float,float,Transform) {
+        throw std::logic_error("This backend cannot attach capsule shapes");
+    }
     virtual ShapeId attach_convex_shape(
         BodyId,std::shared_ptr<const ConvexMesh>,Transform) {
         throw std::logic_error("This backend cannot attach cooked convex shapes");
@@ -440,6 +443,9 @@ public:
     BodyId create_dynamic_body(Transform pose={});
     ShapeId attach_box_shape(BodyId body,Vec3 half_extents,Transform local_pose={});
     ShapeId attach_sphere_shape(BodyId body,float radius,Transform local_pose={});
+    // Capsule axis is local X; half_height excludes the hemispheres.
+    ShapeId attach_capsule_shape(BodyId body,float radius,float half_height,
+                                 Transform local_pose={});
     ShapeId attach_convex_shape(BodyId body,
         std::shared_ptr<const ConvexMesh> mesh,Transform local_pose={});
     void detach_shape(ShapeId shape);

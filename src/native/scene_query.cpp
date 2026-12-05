@@ -241,6 +241,29 @@ std::optional<QueryHit> ball_entry(
     return QueryHit{entry,unit(closest-d*offset)};
 }
 
+std::optional<QueryHit> cast_capsule(
+    QueryVec o,QueryVec d,double half_height,double radius,double limit) noexcept {
+    const QueryVec nearest{std::clamp(o.x,-half_height,half_height),0.0,0.0};
+    const auto gap=o-nearest;
+    if(dot(gap,gap)<=radius*radius)return QueryHit{0.0,d*(-1.0)};
+    if(limit==0.0)return std::nullopt;
+    std::optional<QueryHit> hit;
+    const auto accept=[&](QueryHit candidate) {
+        if(!hit || candidate.distance<hit->distance) {
+            hit=candidate;
+            limit=candidate.distance;
+        }
+    };
+    const auto side=ball_entry({0.0,o.y,o.z},{0.0,d.y,d.z},radius,limit);
+    if(side && side->distance>0.0 &&
+       std::abs(o.x+d.x*side->distance)<=half_height)
+        accept(*side);
+    for(const double x:{-half_height,half_height})
+        if(const auto cap=ball_entry(o-QueryVec{x,0.0,0.0},d,radius,limit))
+            accept(*cap);
+    return hit;
+}
+
 std::optional<QueryHit> cast_polyhedron(
     PolyhedronView hull,QueryVec o,QueryVec d,double radius,double limit) noexcept {
     std::optional<QueryHit> hit;
@@ -365,6 +388,11 @@ struct Scene::QuerySphereCast {
         case Geometry::Sphere:
             return ball_entry(origin-query_vec(shape.position),direction,
                               radius+shape.radius,limit);
+        case Geometry::Capsule:
+            return local_cast([&](QueryVec o,QueryVec d) {
+                return cast_capsule(o,d,shape.capsule_half_height,
+                                    radius+shape.radius,limit);
+            });
         case Geometry::Box:
             return local_cast([&](QueryVec o,QueryVec d) {
                 return cast_box(o,d,shape.half_extents,radius,limit);
@@ -425,6 +453,13 @@ std::optional<RaycastHit> Scene::raycast(
             case Geometry::Sphere:
                 local=ray_sphere(local_origin,local_direction,shape.radius,limit);
                 break;
+            case Geometry::Capsule: {
+                const auto hit=cast_capsule(query_vec(local_origin),
+                    query_vec(local_direction),shape.capsule_half_height,
+                    shape.radius,limit);
+                if(hit)local=LocalHit{float(hit->distance),narrow_vec(hit->normal)};
+                break;
+            }
             case Geometry::Convex:
                 if(cast_bounds(query_vec(local_origin),query_vec(local_direction),
                         query_vec(shape.convex->bounds_min()),

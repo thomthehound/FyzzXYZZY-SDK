@@ -300,6 +300,23 @@ ShapeId Scene::attach_sphere(BodyId body,float radius,Transform pose) {
     shape.local_pose=pose;
     return attach(body,shape);
 }
+ShapeId Scene::attach_capsule(BodyId body,float radius,float half_height,Transform pose) {
+    if(!std::isfinite(radius) || !(radius>0.f) ||
+       !std::isfinite(half_height) || !(half_height>0.f) ||
+       !std::isfinite(radius+half_height) || !finite(pose.position))
+        throw std::invalid_argument("Capsule geometry invalid");
+    if(gpu_broadphase_)
+        throw std::logic_error("Native GPU capsule geometry is not supported");
+    if(!pcm_plane_box_enabled_ || !pcm_box_box_enabled_)
+        throw std::logic_error("Capsule contacts require PCM");
+    Shape shape;
+    shape.geometry=Geometry::Capsule;
+    shape.radius=radius;
+    shape.capsule_half_height=half_height;
+    shape.half_extents={radius+half_height,radius,radius};
+    shape.local_pose=pose;
+    return attach(body,shape);
+}
 ShapeId Scene::attach_convex(
     BodyId body,std::shared_ptr<const ConvexMesh> mesh,Transform pose) {
     if(!mesh || mesh->vertices().empty())
@@ -1302,6 +1319,11 @@ void Scene::update_shape_bounds(Shape& actor) {
                 std::abs(x.y)*h.x + std::abs(y.y)*h.y + std::abs(z.y)*h.z,
                 std::abs(x.z)*h.x + std::abs(y.z)*h.y + std::abs(z.z)*h.z
             };
+        }
+        if(actor.geometry==Geometry::Capsule) {
+            const auto axis=rotate(q,{actor.capsule_half_height,0.f,0.f});
+            extent={std::abs(axis.x)+actor.radius,std::abs(axis.y)+actor.radius,
+                    std::abs(axis.z)+actor.radius};
         }
         if(actor.geometry==Geometry::Convex) {
             Vec3 lower{
@@ -3825,7 +3847,8 @@ std::uint8_t Scene::generate_pcm_convex_pair(
                          -second.orientation.z,second.orientation.w};
     const Quat rotation=multiply(inverse_b,first.orientation);
     const auto margin=[](const Shape& shape) {
-        const float extent=shape.geometry==Geometry::Sphere
+        const float extent=(shape.geometry==Geometry::Sphere ||
+                            shape.geometry==Geometry::Capsule)
             ? shape.radius
             : shape.geometry==Geometry::Convex
                 ? [&] {
@@ -3839,8 +3862,11 @@ std::uint8_t Scene::generate_pcm_convex_pair(
         return std::min(0.15f*extent,0.15f);
     };
     const float min_margin=std::min(margin(first),margin(second));
+    const bool capsule_pair=first.geometry==Geometry::Capsule ||
+                            second.geometry==Geometry::Capsule;
     const auto previous_count=cache.count;
-    refresh_pcm_contact_points(cache,relative,rotation,min_margin*0.8f);
+    if(!capsule_pair)
+        refresh_pcm_contact_points(cache,relative,rotation,min_margin*0.8f);
     const float translation=cache.initialized
         ?std::max({std::abs(relative.x-cache.relative_position.x),
                    std::abs(relative.y-cache.relative_position.y),
@@ -3852,7 +3878,7 @@ std::uint8_t Scene::generate_pcm_convex_pair(
     const float qa=quaternion_dot(first.orientation,cache.orientation_a);
     const float qb=quaternion_dot(second.orientation,cache.orientation_b);
     const float threshold=min_margin*(cache.count==0u?0.5f:0.125f);
-    bool regenerate=!cache.initialized || cache.count!=previous_count ||
+    bool regenerate=capsule_pair || !cache.initialized || cache.count!=previous_count ||
         translation>threshold || qa<0.9999f || qb<0.9999f;
     if(!regenerate) {
         const auto angular_travel=[](float q,Vec3 extents) {
@@ -3877,6 +3903,10 @@ std::uint8_t Scene::generate_pcm_convex_pair(
             if(shape.geometry==Geometry::Sphere) {
                 descriptor.sphere_radius=shape.radius;
                 descriptor.half_extents={shape.radius,shape.radius,shape.radius};
+            }
+            if(shape.geometry==Geometry::Capsule) {
+                descriptor.sphere_radius=shape.radius;
+                descriptor.capsule_half_height=shape.capsule_half_height;
             }
             if(shape.geometry==Geometry::Convex) {
                 descriptor.hull_vertices=shape.convex->vertices();
@@ -3924,9 +3954,9 @@ std::uint8_t Scene::generate_pcm_convex_pair(
             second.position.z+local.z},normal,point.separation};
         if(!finite(contact.position) || !finite(contact.normal) ||
            !std::isfinite(contact.separation))
-            throw std::overflow_error("Cooked convex PCM contact invalid");
+            throw std::overflow_error("Finite support PCM contact invalid");
         if(emitted>=output.size())
-            throw std::logic_error("Cooked convex Gu contact arena exhausted");
+            throw std::logic_error("Finite support Gu contact arena exhausted");
         output[emitted++]=contact;
     }
     return emitted;
@@ -3959,7 +3989,8 @@ std::uint8_t Scene::generate_pcm_plane_box(
         return a.x*b.x+a.y*b.y+a.z*b.z;
     };
     const auto previous_count=cache.count;
-    refresh_pcm_contact_points(cache,relative,box.orientation,project_break);
+    if(box.geometry!=Geometry::Capsule)
+        refresh_pcm_contact_points(cache,relative,box.orientation,project_break);
     const float max_delta=cache.initialized
         ? std::max({std::abs(relative.x-cache.relative_position.x),
                     std::abs(relative.y-cache.relative_position.y),
@@ -3968,7 +3999,7 @@ std::uint8_t Scene::generate_pcm_plane_box(
     const Quat& q=box.orientation;
     const Quat& old=cache.relative_rotation;
     const float rotation_dot=q.x*old.x+q.y*old.y+q.z*old.z+q.w*old.w;
-    const bool regenerate=!cache.initialized ||
+    const bool regenerate=box.geometry==Geometry::Capsule || !cache.initialized ||
         cache.count!=previous_count ||
         max_delta>project_break || rotation_dot<0.99996f;
     if(regenerate) {
@@ -3988,7 +4019,7 @@ std::uint8_t Scene::generate_pcm_plane_box(
         candidates.clear();
         if(box.geometry==Geometry::Convex)
             candidates.reserve(box.convex->vertices().size());
-        else candidates.reserve(8u);
+        else candidates.reserve(box.geometry==Geometry::Capsule?2u:8u);
         const auto admit=[&](Vec3 local) {
             const Vec3 r=rotate(q,local);
             const Vec3 in_plane{relative.x+r.x,relative.y+r.y,
@@ -4000,6 +4031,10 @@ std::uint8_t Scene::generate_pcm_plane_box(
         };
         if(box.geometry==Geometry::Convex) {
             for(const auto vertex:box.convex->vertices())admit(vertex);
+        }else if(box.geometry==Geometry::Capsule) {
+            const auto radial=rotate_inverse(q,{0.f,-box.radius,0.f});
+            admit({radial.x-box.capsule_half_height,radial.y,radial.z});
+            admit({radial.x+box.capsule_half_height,radial.y,radial.z});
         }else {
             for(unsigned corner=0;corner<8u;++corner)
                 admit({
@@ -5470,17 +5505,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
         const Shape& second=plane_pair
             ? (a.geometry==Geometry::Plane?b:a)
             : (reversed?a:b);
-        const bool convex_pair=a.geometry==Geometry::Convex ||
-                               b.geometry==Geometry::Convex;
-        const bool pcm_sphere=!convex_pair &&
+        const bool support_pair=a.geometry==Geometry::Convex ||
+                                b.geometry==Geometry::Convex ||
+                                a.geometry==Geometry::Capsule ||
+                                b.geometry==Geometry::Capsule;
+        const bool pcm_sphere=!support_pair &&
             (a.geometry==Geometry::Sphere || b.geometry==Geometry::Sphere);
-        if(convex_pair &&
+        if(support_pair &&
            (plane_pair?!pcm_plane_box_enabled_:!pcm_box_box_enabled_))
             throw std::logic_error(
-                "Cooked convex contacts require the source PCM generator");
+                "Convex and capsule contacts require PCM");
         const bool pcm_plane=pcm_plane_box_enabled_ && plane_pair && !pcm_sphere;
         const bool pcm_box=pcm_box_box_enabled_ && !plane_pair &&
-            (!pcm_sphere || convex_pair);
+            !pcm_sphere;
         const bool gpu_pcm_plane=source_gpu_pcm && plane_pair &&
             pcm_plane_box_enabled_;
         // Gu's PxcCacheLocalContacts pose and collision-axis record
@@ -5538,7 +5575,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 if(source_gpu_pcm)
                     throw std::logic_error(
                         "Source PCM admission differs from the Sc candidate");
-                manifold.count=convex_pair
+                manifold.count=support_pair
                     ?generate_pcm_convex_pair(
                         first,second,contact_distance,
                         island_edges_[edge].pcm_cache,
@@ -14033,6 +14070,10 @@ public:
     }
     ShapeId attach_sphere_shape(BodyId body,float radius,Transform pose) override {
         return scene_.attach_sphere(body,radius,pose);
+    }
+    ShapeId attach_capsule_shape(BodyId body,float radius,float half_height,
+                                 Transform pose) override {
+        return scene_.attach_capsule(body,radius,half_height,pose);
     }
     ShapeId attach_convex_shape(
         BodyId body,std::shared_ptr<const ConvexMesh> mesh,

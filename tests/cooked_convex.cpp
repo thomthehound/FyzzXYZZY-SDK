@@ -447,6 +447,72 @@ void verify_finite_pair_matrix() {
             "Finite convex manager lifetime lost separation or persistence");
 }
 
+void verify_capsule_contact_matrix() {
+    World world({.execution=ExecutionMode::NativeCpu,
+                 .contact_notifications=true});
+    const auto mesh=cook_convex_mesh(cube_vertices,cube_faces);
+    const auto fixed_box=world.add_static_box({1.f,1.f,1.f},{});
+    const auto fixed_hull=world.create_static_body({{6.f,0.f,0.f},{}});
+    world.attach_convex_shape(fixed_hull,mesh);
+    const auto fixed_sphere=world.add_static_sphere(0.5f,{12.f,0.f,0.f});
+    const auto fixed_capsule=world.create_static_body({{18.f,0.f,0.f},{}});
+    world.attach_capsule_shape(fixed_capsule,0.5f,0.75f);
+    constexpr float q=0.7071067811865475f;
+    const auto parallel_capsule=world.create_static_body({{24.f,0.f,0.f},{}});
+    world.attach_capsule_shape(parallel_capsule,0.5f,0.75f);
+    const auto embedded_box=world.add_static_box({1.f,1.f,1.f},{30.f,0.f,0.f});
+    const std::array<BodyId,6> supports{
+        fixed_box,fixed_hull,fixed_sphere,fixed_capsule,parallel_capsule,embedded_box};
+    std::array<BodyId,6> moving{};
+    std::array<ShapeId,6> shapes{};
+    for(unsigned i=0u;i<moving.size();++i) {
+        const float y=i<2u?1.4f:(i==5u?0.9f:0.85f);
+        moving[i]=world.create_dynamic_body({{6.f*float(i),y,0.f},{}});
+        const Quat orientation=i==3u?Quat{0.f,q,0.f,q}:Quat{};
+        shapes[i]=world.attach_capsule_shape(moving[i],0.5f,0.75f,{{},orientation});
+        world.update_mass_properties(moving[i],1.f);
+        RigidBodyDynamics dynamics{};
+        dynamics.gravity_enabled=false;
+        dynamics.position_iterations=24u;
+        world.set_body_dynamics(moving[i],dynamics);
+        world.set_body_velocity(moving[i],{0.f,-0.5f,0.f});
+    }
+    world.step(1.f/120.f);
+    const auto events=world.contact_events();
+    const auto points=world.contact_event_points();
+    require(events.size()==moving.size(),"Capsule finite pair contact count");
+    for(unsigned i=0u;i<moving.size();++i) {
+        const auto event=std::find_if(events.begin(),events.end(),[&](const auto& e) {
+            return e.body0==supports[i] && e.body1==moving[i];
+        });
+        require(event!=events.end() && event->shape1==shapes[i] &&
+            event->kind==ContactEventKind::Found && event->contact_count>0u,
+            "Capsule finite pair lost manager identity");
+        const auto& point=points[event->point_offset];
+        near(point.separation,i<2u?-0.1:(i==5u?-0.6:-0.15),0.02,
+            "Capsule finite pair penetration");
+        require(std::abs(point.normal.y)>0.95f && event->normal_impulse>0.0,
+            "Capsule finite pair lost contact normal or Dy response");
+        if(i<2u || i==4u) {
+            require(event->contact_count==2u,
+                "Capsule face or parallel pair collapsed its contact span");
+            const auto& other=points[event->point_offset+1u];
+            near(std::abs(point.position.x-other.position.x),1.5,0.005,
+                "Capsule manifold lost its axial span");
+            near(other.separation,point.separation,0.005,
+                "Capsule manifold endpoint separation");
+        }
+    }
+    world.detach_shape(shapes[2]);
+    world.set_body_position(moving[3],{18.f,5.f,0.f});
+    world.step(1.f/120.f);
+    unsigned lost=0u;
+    for(const auto& event:world.contact_events())
+        if(event.kind==ContactEventKind::Lost &&
+           (event.body1==moving[2] || event.body1==moving[3]))++lost;
+    require(lost==2u,"Capsule pair retirement lost its contact transition");
+}
+
 void verify_invalid() {
     auto open=tetra_faces;
     rejects([&]{cook_convex_mesh(tetra_vertices,
@@ -498,6 +564,7 @@ int main() {
         verify_convex_face_manifold();
         verify_translated_face_manifold();
         verify_finite_pair_matrix();
+        verify_capsule_contact_matrix();
         verify_scaled_convex_epa();
         std::cout<<"Cooked convex volume, inertia and topology OK\n";
         return 0;
