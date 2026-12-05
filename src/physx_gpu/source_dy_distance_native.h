@@ -164,6 +164,8 @@ struct SourceDyLaunchStats {
     std::size_t mapped_input_bytes=0u;
     std::size_t contact_material_bytes=0u;
     std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
+    std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
+    std::size_t cpu_gu_manager_fixups=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -436,6 +438,8 @@ public:
         observe(contact_materials_,contact_material_working_set_);
         observe(immovable_contact_preps_,immovable_contact_working_set_);
         observe(prior_pcm_history_candidates_,prior_pcm_history_working_set_);
+        observe(host_anchor_inputs_,host_anchor_working_set_);
+        observe(cpu_gu_managers_,cpu_gu_manager_working_set_);
         observe(packed_integration_,integration_working_set_);
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
@@ -466,7 +470,9 @@ public:
                 packed_.capacity()*sizeof(SourceDyPackedContactPrepNative)+
                     contact_materials_.capacity()*sizeof(SourceDyContactMaterialNative)+
                     immovable_contact_preps_.capacity()*sizeof(std::uint32_t)+
-                    prior_pcm_history_candidates_.capacity()*sizeof(std::pair<std::uint32_t,std::uint32_t>),
+                    prior_pcm_history_candidates_.capacity()*sizeof(std::pair<std::uint32_t,std::uint32_t>)+
+                    host_anchor_inputs_.capacity()*sizeof(HostAnchorInput)+
+                    cpu_gu_managers_.capacity()*sizeof(std::uint32_t),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
@@ -1171,7 +1177,36 @@ public:
         packed_retained_candidates_.clear();
         prior_pcm_history_candidates_.clear();
         std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
-        bool single_patch_managers=true,single_point_managers=true,has_cpu_gu_managers=false;
+        bool single_patch_managers=true,single_point_managers=true;
+        host_anchor_inputs_.clear();
+        cpu_gu_managers_.clear();
+        // The anchor source window owns publication, not transient tangent rows.
+        friction_row_map_.clear();
+        std::size_t local_friction_rows=0u;
+        // A contiguous local prefix needs no per-anchor address until a gap appears.
+        const auto materialize_friction_map=[&]() {
+            friction_row_map_.assign(anchors.size()+1u,0u);
+            std::fill_n(friction_row_map_.begin()+1u,local_friction_rows/2u,0xfffffffeu);
+        };
+        const auto reserve_local_friction=[&](const native::GpuDyContactPatch& patch) {
+            ++last_schedule_.local_friction_source_visits;
+            const auto capacity=(patch.broken&0x80000000u)!=0u
+                ?((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u?2u:4u)
+                :patch.anchor_count*2u;
+            if(capacity!=2u && capacity!=4u)return;
+            if(patch.row_offset%2u || patch.row_offset>=friction_count ||
+               capacity>friction_count-patch.row_offset)
+                throw std::logic_error("Exclusive Dy friction source range invalid");
+            if(!friction_row_map_.empty() || patch.row_offset!=local_friction_rows) {
+                if(friction_row_map_.empty())materialize_friction_map();
+                for(std::uint32_t row=0u;row<capacity;row+=2u) {
+                    auto& entry=friction_row_map_[1u+(patch.row_offset+row)/2u];
+                    if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
+                    entry=0xfffffffeu;
+                }
+            }
+            local_friction_rows+=capacity;
+        };
         for(const auto& manager:manifolds) {
             if(!manager.patch_count)continue;
             single_patch_managers &= manager.patch_count==1u;
@@ -1226,7 +1261,7 @@ public:
                    capacity>cpu_gu.size()-pair.cpu_gu_offset)
                     throw std::logic_error(
                         "Source CPU Gu contact inputs are incomplete");
-                has_cpu_gu_managers=true;
+                cpu_gu_managers_.push_back(narrow(manager_index));
                 cpu_gu_rows+=capacity;
                 exclusive_gu_rows+=exclusive;
             }
@@ -1259,7 +1294,11 @@ public:
                         throw std::overflow_error(
                             "Source GPU compact friction input count exceeds address space");
                     compact_anchor_count+=patch.anchor_count;
+                    if(patch.anchor_count)
+                        host_anchor_inputs_.push_back({narrow(i),
+                            pcm?manager.prep_index:invalid});
                 }
+                if(exclusive)reserve_local_friction(patch);
                 if(!retained_candidates.empty() && (patch.broken&0x10000000u)!=0u) {
                     const auto count=(patch.broken>>8u)&63u;
                     const auto first=patch.reserved;
@@ -1699,48 +1738,10 @@ public:
             device_generated_inertia?symmetric_inertia_bytes:full_inertia_bytes;
         last_schedule_.world_inertia_numerical_bytes=inertia_bytes;
         const auto materialized_normal_rows=numerical_contact_rows-host_local_normal_rows;
-        // The anchor source window owns publication, not transient tangent rows.
-        friction_row_map_.clear();
-        std::size_t local_friction_rows=0u;
-        // A contiguous local prefix needs no per-anchor address until a gap appears.
-        const auto materialize_friction_map=[&]() {
-            friction_row_map_.assign(anchors.size()+1u,0u);
-            std::fill_n(friction_row_map_.begin()+1u,local_friction_rows/2u,0xfffffffeu);
-        };
-        std::size_t host_local_cursor=0u;
-        if(device_admission || !local_normal_managers_.empty())
-        for(std::size_t i=0u;i<manifolds.size();++i) {
-            const auto& manager=manifolds[i];
-            if(manager.patch_count!=1u)continue;
-            const auto& patch=patches[manager.patch_offset];
-            const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
-            const bool resident_local=device_admission &&
-                i<device_admission->exclusive_contacts.size() &&
-                device_admission->exclusive_contacts[i]!=0u &&
-                (pcm?patch.contact_count!=0u:manager.contact_count==1u);
-            const bool host_local=host_local_cursor<local_normal_managers_.size() &&
-                local_normal_managers_[host_local_cursor]==i;
-            if(host_local)++host_local_cursor;
-            if(!resident_local && !host_local)continue;
-            const auto capacity=(patch.broken&0x80000000u)!=0u
-                ?((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u?2u:4u)
-                :patch.anchor_count*2u;
-            if(capacity!=2u && capacity!=4u)continue;
-            if(patch.row_offset%2u || patch.row_offset>=friction_count ||
-               capacity>friction_count-patch.row_offset)
-                throw std::logic_error("Exclusive Dy friction source range invalid");
-            if(!friction_row_map_.empty() || patch.row_offset!=local_friction_rows) {
-                if(friction_row_map_.empty())materialize_friction_map();
-                for(std::uint32_t row=0u;row<capacity;row+=2u) {
-                    auto& entry=friction_row_map_[1u+(patch.row_offset+row)/2u];
-                    if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
-                    entry=0xfffffffeu;
-                }
-            }
-            local_friction_rows+=capacity;
-        }
-        if(host_local_cursor!=local_normal_managers_.size())
-            throw std::logic_error("Packed Dy friction source ownership is invalid");
+        // Host-packed tasks identify their local managers after classification.
+        // Resident admission already reserved its local friction in source order.
+        for(const auto i:local_normal_managers_)
+            reserve_local_friction(patches[manifolds[i].patch_offset]);
         const auto materialized_friction_rows=friction_count-local_friction_rows;
         if(local_friction_rows && friction_row_map_.empty()) {
             if(materialized_friction_rows==0u)friction_row_map_.push_back(0u);
@@ -2158,25 +2159,18 @@ public:
         // Pack only host-owned anchors directly into the mapped input.
         // Their backward offsets address the adjacent contact-row arena.
         std::size_t anchor_cursor=0u;
-        if(compact_anchor_count)for(const auto& manager:manifolds) {
-            if(!manager.patch_count)continue;
-            const auto pair=contact_origin(manager.prep_index);
-            const bool pcm=pair.pcm_pair_index!=invalid;
-            for(std::size_t j=manager.patch_offset;
-                j<manager.patch_offset+manager.patch_count;++j) {
-                auto& patch=patches[j];
-                if(!patch.anchor_count ||
-                   (pcm && (patch.broken&0x40000000u)==0u))continue;
-                const auto distance=narrow(
-                    (compact_anchor_count-anchor_cursor)*anchor_stride);
-                write_input(offsets[13]+anchor_cursor*anchor_stride,
-                            anchors.data()+patch.row_offset/2u,
-                            patch.anchor_count*anchor_stride);
-                anchor_cursor+=patch.anchor_count;
-                if(pcm)
-                    packed_[manager.prep_index].cpu_gu_offset=distance;
-                else patch.reserved=distance;
-            }
+        last_schedule_.host_anchor_input_patches=host_anchor_inputs_.size();
+        for(const auto& input:host_anchor_inputs_) {
+            auto& patch=patches[input.patch];
+            const auto distance=narrow(
+                (compact_anchor_count-anchor_cursor)*anchor_stride);
+            write_input(offsets[13]+anchor_cursor*anchor_stride,
+                        anchors.data()+patch.row_offset/2u,
+                        patch.anchor_count*anchor_stride);
+            anchor_cursor+=patch.anchor_count;
+            if(input.prep!=invalid)
+                packed_[input.prep].cpu_gu_offset=distance;
+            else patch.reserved=distance;
         }
         if(anchor_cursor!=compact_anchor_count)
             throw std::logic_error("Dy compact anchor packing disagrees with allocation");
@@ -2199,19 +2193,20 @@ public:
             }
         }
         // Source order is independent of the physical normal row base.
+        last_schedule_.cpu_gu_manager_fixups=cpu_gu_managers_.size();
+        for(const auto i:cpu_gu_managers_) {
+            const auto source=manifolds[i].order_offset;
+            write_input(offsets[9]+std::size_t(i)*sizeof(native::GpuDyContactManifold)+
+                        offsetof(native::GpuDyContactManifold,source_order_offset),
+                        &source,sizeof(source));
+        }
         std::size_t local_normal_cursor=0u,physical_normal_row=0u;
-        if(has_cpu_gu_managers || !local_normal_managers_.empty())
+        if(!local_normal_managers_.empty())
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(!manager.patch_count)continue;
             const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
             const auto address=offsets[9]+i*sizeof(native::GpuDyContactManifold);
-            if(!pcm) {
-                const auto source=manager.order_offset;
-                write_input(address+offsetof(native::GpuDyContactManifold,source_order_offset),
-                            &source,sizeof(source));
-            }
-            if(local_normal_managers_.empty())continue;
             const bool local=local_normal_cursor<local_normal_managers_.size() &&
                 local_normal_managers_[local_normal_cursor]==i;
             const auto count=pcm?patches[manager.patch_offset].contact_count:
@@ -4803,6 +4798,7 @@ private:
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
                     immovable_contact_working_set_,prior_pcm_history_working_set_,
+                    host_anchor_working_set_,cpu_gu_manager_working_set_,
                     integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
@@ -4834,6 +4830,11 @@ private:
         std::uint32_t candidate;
     };
     std::vector<RetainedPatchInput> retained_patch_inputs_;
+    struct HostAnchorInput {
+        std::uint32_t patch,prep;
+    };
+    std::vector<HostAnchorInput> host_anchor_inputs_;
+    std::vector<std::uint32_t> cpu_gu_managers_;
     std::vector<native::GpuDyRetainedFrictionCandidate> packed_retained_candidates_;
     const native::GpuDyRetainedFrictionCandidate* prewitness_retained_source_data_=nullptr;
     std::size_t prewitness_retained_source_count_=0u;

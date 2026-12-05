@@ -461,6 +461,9 @@ public:
         FYZZ_PROFILE_COUNTER("dy.contact_material_bytes",schedule.contact_material_bytes);
         FYZZ_PROFILE_COUNTER("dy.immovable_contact_fixups",schedule.immovable_contact_fixups);
         FYZZ_PROFILE_COUNTER("dy.pcm_history_rechecks",schedule.pcm_history_rechecks);
+        FYZZ_PROFILE_COUNTER("dy.local_friction_source_visits",schedule.local_friction_source_visits);
+        FYZZ_PROFILE_COUNTER("dy.host_anchor_input_patches",schedule.host_anchor_input_patches);
+        FYZZ_PROFILE_COUNTER("dy.cpu_gu_manager_fixups",schedule.cpu_gu_manager_fixups);
         FYZZ_PROFILE_COUNTER("dy.integration_record_bytes",schedule.integration_record_bytes);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);

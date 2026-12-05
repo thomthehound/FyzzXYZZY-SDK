@@ -6519,6 +6519,10 @@ void verify_low_degree_resident_schedule(
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u,
         "Low-degree resident island reserved excess partition launches");
+    require(schedule.local_friction_source_visits==0u &&
+            schedule.host_anchor_input_patches==0u &&
+            schedule.cpu_gu_manager_fixups==0u,
+        "Connected PCM island retained irrelevant host numerical fixups");
     require(schedule.contact_material_bytes==2u*sizeof(physx_gpu::SourceDyContactMaterialNative),
         "Resident contact managers did not share exact numerical materials");
     require(gpu.contacts().size()==count && cpu.contacts().size()==count,
@@ -9252,6 +9256,7 @@ void verify_exclusive_resident_normals(
         require(schedule.local_normal_rows==count &&
                 schedule.normal_numerical_bytes==0u &&
                 schedule.local_friction_rows==count*2u &&
+                schedule.local_friction_source_visits==count &&
                 schedule.friction_numerical_bytes==0u &&
                 schedule.friction_row_map_bytes==sizeof(std::uint32_t) &&
                 cpu.contacts().size()==count && gpu.contacts().size()==count,
