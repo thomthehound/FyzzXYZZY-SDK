@@ -295,6 +295,9 @@ std::optional<RaycastHit> World::raycast(
     Vec3 origin,Vec3 direction,float max_distance) const {
     return impl_->raycast(origin,direction,max_distance);
 }
+std::vector<OverlapHit> World::overlap_sphere(Vec3 center,float radius) const {
+    return impl_->overlap_sphere(center,radius);
+}
 std::span<const ContactEvent> World::contact_events() const {
     return impl_->contact_events();
 }

@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace fyzz {
 
@@ -224,6 +225,11 @@ struct RaycastHit {
     float distance=0.0f;
 };
 
+struct OverlapHit {
+    BodyId body=0;
+    ShapeId shape=0;
+};
+
 // SDK simulation backend. Each World owns exactly one implementation.
 // Additional backends must reject unsupported scene operations explicitly.
 class WorldBackend {
@@ -334,6 +340,9 @@ public:
     virtual std::optional<RaycastHit> raycast(
         Vec3,Vec3,float) const {
         throw std::logic_error("This backend has no scene queries");
+    }
+    virtual std::vector<OverlapHit> overlap_sphere(Vec3,float) const {
+        throw std::logic_error("This backend has no sphere overlap queries");
     }
     virtual std::span<const ContactEvent> contact_events() const {
         return {};
@@ -471,6 +480,9 @@ public:
     // internally. Queries use the last published scene pose.
     std::optional<RaycastHit> raycast(
         Vec3 origin,Vec3 direction,float max_distance) const;
+    // All intersecting query-enabled attachments, including tangencies.
+    // Floors occupy their lower half-space. Result order is unspecified.
+    std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const;
     // Events are valid until the next completed World::step.
     std::span<const ContactEvent> contact_events() const;
     std::span<const ContactEventPoint> contact_event_points() const;

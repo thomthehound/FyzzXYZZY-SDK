@@ -105,6 +105,14 @@ inline void compound_mass_and_motion(World& world,World* reference) {
         }
         compound_require(world.contact_events().empty(),"Sibling shapes generated self contacts");
     }
+    const auto published=world.body_state(ids[0]);
+    const auto offset=compound_rotate(published.orientation,{-0.8f,0.1f,0.2f});
+    const Vec3 center{published.position.x+offset.x,published.position.y+offset.y,
+                      published.position.z+offset.z};
+    const auto overlaps=world.overlap_sphere(center,0.05f);
+    compound_require(std::any_of(overlaps.begin(),overlaps.end(),[&](const auto& hit) {
+        return hit.body==ids[0] && hit.shape==ids[1];
+    }),"Overlap did not consume the published compound pose");
     world.set_body_kinematic(ids[0],true);
     if(reference)reference->set_body_kinematic(ref[0],true);
     const Transform target{{0.2f,8.5f,-0.1f},{0,0,0.14943813f,0.98877108f}};

@@ -961,6 +961,7 @@ public:
     BodyState body_state(BodyId id) const;
     std::optional<RaycastHit> raycast(
         Vec3 origin,Vec3 direction,float max_distance) const;
+    std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const;
     // Live source broadphase proxy ownership, excluding retired actor IDs.
     // Simulation-disabled actors retain their proxy identity but are not
     // admitted into an active SAP endpoint until re-enabled.

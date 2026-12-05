@@ -4,6 +4,7 @@
 #include "fyzzxyzzy/convex.h"
 #include "fyzzxyzzy/world.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -146,6 +147,58 @@ void verify_cooked_convex() {
     require(hit.has_value(),"Inside convex ray missed");
     near(hit->distance,0.f,1.e-6f,"Inside convex hit distance");
     near(hit->normal.z,-1.f,1.e-5f,"Inside convex hit normal");
+    const auto contains=[&](Vec3 center,float radius) {
+        const auto hits=world.overlap_sphere(center,radius);
+        return hits.size()==1u && hits[0].body==body && hits[0].shape==shape;
+    };
+    require(contains({0.f,0.f,0.f},0.1f),"Sphere inside convex missed");
+    require(contains({1.5f,0.f,0.f},0.5f),"Convex face tangency missed");
+    require(!contains({1.4f,1.4f,0.f},0.5f),"Expanded convex planes reported a false edge overlap");
+    require(contains({1.3f,1.3f,0.f},0.5f),"Convex edge overlap missed");
+    require(!contains({1.3f,1.3f,1.3f},0.5f),"Convex corner false overlap");
+    require(contains({1.25f,1.25f,1.25f},0.5f),"Convex vertex overlap missed");
+}
+void verify_sphere_overlap() {
+    World world({.execution=ExecutionMode::NativeCpu});
+    const auto body=world.create_static_body({});
+    const auto box=world.attach_box_shape(body,{1.f,1.f,1.f});
+    const auto sphere=world.attach_sphere_shape(body,0.5f,{{2.f,0.f,0.f},{}});
+    const auto has=[](const auto& hits,ShapeId shape) {
+        return std::any_of(hits.begin(),hits.end(),[&](const auto& h) {
+            return h.shape==shape;
+        });
+    };
+    auto hits=world.overlap_sphere({1.25f,0.f,0.f},0.5f);
+    require(hits.size()==2u && has(hits,box) && has(hits,sphere) &&
+        hits[0].body==body && hits[1].body==body,"Compound overlap lost shape identity");
+    require(world.overlap_sphere({1.4f,1.4f,0.f},0.5f).empty(),
+        "Box corner overlap used inflated bounds");
+    world.set_shape_simulation_enabled(box,false);
+    require(has(world.overlap_sphere({},0.25f),box),"Simulation flag excluded query shape");
+    world.set_shape_query_enabled(box,false);
+    require(world.overlap_sphere({},0.25f).empty(),"Disabled query shape remained visible");
+    world.set_shape_query_enabled(box,true);
+    constexpr float s=0.7071067811865475f;
+    world.set_shape_local_pose(box,{{4.f,0.f,0.f},{0.f,0.f,s,s}});
+    require(world.overlap_sphere({},0.25f).empty(),"Overlap used stale shape pose");
+    require(has(world.overlap_sphere({4.f,0.f,0.f},0.25f),box),"Moved box overlap missed");
+    world.detach_shape(box);
+    require(world.overlap_sphere({4.f,0.f,0.f},0.25f).empty(),"Detached box remained visible");
+    world.remove_body(body);
+    require(world.overlap_sphere({2.f,0.f,0.f},0.25f).empty(),"Retired actor remained visible");
+    const auto floor=world.add_static_floor(1.f);
+    hits=world.overlap_sphere({0.f,1.5f,0.f},0.5f);
+    require(hits.size()==1u && hits[0].body==floor,"Floor tangency missed");
+    require(world.overlap_sphere({0.f,1.51f,0.f},0.5f).empty(),"Separated floor overlap");
+    require(world.overlap_sphere({0.f,-5.f,0.f},0.1f).size()==1u,"Floor solid half-space missed");
+    bool rejected=false;
+    try {world.overlap_sphere({},0.f);}
+    catch(const std::invalid_argument&) {rejected=true;}
+    require(rejected,"Zero overlap radius admitted");
+    rejected=false;
+    try {world.overlap_sphere({0.f,std::numeric_limits<float>::infinity(),0.f},1.f);}
+    catch(const std::invalid_argument&) {rejected=true;}
+    require(rejected,"Nonfinite overlap center admitted");
 }
 void verify_input_validation() {
     World world({.execution=ExecutionMode::NativeCpu});
@@ -170,5 +223,6 @@ int main() {
     verify_closest_shape();
     verify_planes();
     verify_cooked_convex();
+    verify_sphere_overlap();
     verify_input_validation();
 }

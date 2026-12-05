@@ -38,20 +38,21 @@ these conditions by itself.
 This table describes native production coverage. Reference-backend
 features do not count as native coverage. The compound rigid scene now supports independent box/sphere attachments,
 shape-keyed contacts, mass-frame dynamics and compound GPU broadphase/Dy.
-GPU sphere contact generation, general shape authoring, and hardware
-performance acceptance remain open.
+GPU sphere/box/plane contacts, cooked convex geometry, basic hard joint
+families and native geometry queries are implemented. General shape
+authoring and workload-specific performance acceptance remain open.
 
 | Capability | Native behavior and evidence | Remaining coverage |
 | --- | --- | --- |
 | Public construction | Explicit NativeCpu and shader-bundle GPU factories; `src/world.cpp`, `native_gpu_world.h`, `native_boundary_smoke.cpp` | Ordinary World defaults to reference CPU; direct NativePortableGpu construction rejects; full scene configuration/API absent |
 | Actors, shapes, mass | Independent box/sphere attachments with local poses and explicit mass-center/principal-inertia recomputation in the native CPU/GPU scene | Shared/exclusive geometry resources, full shape flags and broad geometry dispatch |
 | Broadphase/aggregates | Persistent CPU SAP and Vulkan/D3D12 AABB/SAP/aggregate reports with separate shape elements and actor-owned filtering identity | Other source broadphase modes, general shape/node categories and full public controls |
-| Contacts | CPU box/box, sphere/sphere, sphere/box and plane Gu/PCM; GPU box PCM/GJK/EPA and shape-keyed contact histories connected to Sc | Device sphere/capsule contacts, mesh midphase, general dispatch and full contact/material forms |
+| Contacts | CPU/GPU box, sphere and plane contacts, finite convex GJK/EPA and shape-keyed contact histories connected to Sc | Capsule contacts, mesh midphase, general dispatch and full contact/material forms |
 | PGS/dynamics | CPU and explicit GPU contact/distance prep, friction, solve, integration, body controls and sleep for admitted rigid scenes | Full source solver forms, batching, mixed nodes and scalable GPU execution |
 | GPU frame | Shared source heap/stream, independent witness and numerical publication, resident Sc task admission and reused actor/joint/contact data | Reduce remaining host observation, topology preparation and result-publication costs |
 | Events/filtering | Bounded touch, threshold, material, simulation-flag and island lifecycle coverage | Shape-level callbacks, triggers, general filtering, reporting and scene publication API |
-| General rigid physics | Limited distance constraints and discrete collision | Full joint families, TGS, CCD, contact modification and remaining rigid controls |
-| Queries/cooking | No general native production API | Geometry queries, scene queries, acceleration structures and all cooked geometry |
+| General rigid physics | Hard distance, fixed, spherical, revolute and prismatic constraints; discrete collision | Limits, drives, general joint families, TGS, CCD, contact modification and remaining rigid controls |
+| Queries/cooking | Cooked convex hulls, native closest raycasts and sphere overlaps across attached box/sphere/plane/convex geometry | General overlap and sweep queries, spatial pruning, mesh cooking and remaining geometry |
 | Articulations | Island node categories reserved | No integrated articulation topology, dynamics, drives, tendons or inverse dynamics |
 | FEM surfaces/volumes | Island node categories reserved | No integrated deformable solver, material, attachment, self-contact or coupling |
 | Particles/fluids | Island node category reserved | No integrated PBD system, buffers, phases, neighborhood/collision or fluid behavior |
@@ -144,13 +145,12 @@ linear/angular body response. Mutate and remove one shape, reuse its slot,
 change motion/filter state, reject a frame, and continue simulation without
 reviving contacts or losing the body. Compare the independent CPU reference
 and execute compound box contact solving on both GPU APIs. Mixed sphere
-contacts also run end to end; CPU sphere generation in a GPU scene is recorded
-as hybrid until the Geometry delivery supplies its device producer.
+contacts also run end to end, including device PCM and Dy.
 
 Compound rigid bodies and independent shape lifetimes are implemented in
 the native scene. The complete workload remains open for shared shape
-authoring, filter/trigger semantics, device-generated sphere contacts and
-cross-API physical hardware qualification.
+authoring and filter/trigger semantics. Box/sphere device contacts and
+compound rigid execution have cross-API physical qualification.
 
 ### Accelerated execution foundation — hybrid CPU/GPU scene
 
@@ -219,11 +219,18 @@ software Vulkan validate functional behavior, not native GPU throughput.
 
 ### Geometry — primitives, convex, meshes and queries
 
-Deliver sphere/capsule device contacts, general convex/support mapping,
+Extend the existing device sphere contacts, convex/support mapping and
+native scene queries. Deliver capsule geometry and contacts,
 convex-core/custom geometry where source-supported, triangle-mesh midphase,
 heightfields and SDF geometry. Port cooking, BVH construction/refit, mesh
 scaling, face/material identity and applicable geometry query operations
 with the collision users. Reject unsupported pairs explicitly.
+
+Delivery order: complete primitive and convex geometry queries (overlap,
+sweep and shared spatial pruning); add capsule geometry with mass properties,
+CPU/GPU contact generation and query dispatch; add triangle meshes, cooking
+and midphase; extend to heightfields, SDF and custom geometry. Each slice
+uses the existing Scene ownership and execution graph.
 
 **Exit workloads:** mixed compound primitives and convex bodies on cooked
 terrain, moving concave/SDF geometry where supported, and authored mesh

@@ -14116,6 +14116,9 @@ public:
     std::optional<RaycastHit> raycast(Vec3 origin,Vec3 direction,float max_distance) const override {
         return scene_.raycast(origin,direction,max_distance);
     }
+    std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const override {
+        return scene_.overlap_sphere(center,radius);
+    }
     void set_body_position(BodyId id, Vec3 p) override {
         scene_.set_position(id, p);
     }

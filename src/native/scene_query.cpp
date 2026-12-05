@@ -107,6 +107,64 @@ std::optional<LocalHit> ray_sphere(
     if(!(length>0.f))return std::nullopt;
     return LocalHit{distance,{point.x/length,point.y/length,point.z/length}};
 }
+double query_dot(Vec3 a,Vec3 b) noexcept {
+    return double(a.x)*b.x+double(a.y)*b.y+double(a.z)*b.z;
+}
+
+bool sphere_box_overlap(Vec3 center,Vec3 half,double radius_squared) noexcept {
+    const Vec3 outside{
+        std::max(0.f,std::abs(center.x)-half.x),
+        std::max(0.f,std::abs(center.y)-half.y),
+        std::max(0.f,std::abs(center.z)-half.z)};
+    return query_dot(outside,outside)<=radius_squared;
+}
+
+bool sphere_segment_overlap(
+    Vec3 center,Vec3 a,Vec3 b,double radius_squared) noexcept {
+    const auto edge=subtract(b,a);
+    const auto offset=subtract(center,a);
+    const double length_squared=query_dot(edge,edge);
+    const double t=length_squared>0.0
+        ?std::clamp(query_dot(offset,edge)/length_squared,0.0,1.0):0.0;
+    const double x=double(offset.x)-t*edge.x;
+    const double y=double(offset.y)-t*edge.y;
+    const double z=double(offset.z)-t*edge.z;
+    return x*x+y*y+z*z<=radius_squared;
+}
+
+bool sphere_convex_overlap(Vec3 center,const ConvexMesh& mesh,float radius,
+                           double radius_squared) noexcept {
+    const auto vertices=mesh.vertices();
+    const auto indices=mesh.face_indices();
+    const auto faces=mesh.faces();
+    const auto signed_distance=[&](const ConvexFace& face) {
+        return query_dot(face.normal,
+            subtract(center,vertices[indices[face.first_index]]));
+    };
+    bool outside=false;
+    for(const auto& face:faces) {
+        const double distance=signed_distance(face);
+        if(distance>radius)return false;
+        outside|=distance>0.0;
+    }
+    if(!outside)return true;
+    // Expanded planes alone overestimate the rounded edge and vertex regions.
+    // The nearest hull point lies on a face interior or a boundary segment.
+    for(const auto& face:faces) {
+        if(std::abs(signed_distance(face))>radius)continue;
+        bool interior=true;
+        for(std::uint32_t i=0;i<face.index_count;++i) {
+            const auto a=vertices[indices[face.first_index+i]];
+            const auto b=vertices[indices[face.first_index+
+                (i+1u)%face.index_count]];
+            if(query_dot(face.normal,cross(subtract(b,a),subtract(center,a)))<0.0)
+                interior=false;
+            if(sphere_segment_overlap(center,a,b,radius_squared))return true;
+        }
+        if(interior)return true;
+    }
+    return false;
+}
 } // namespace
 
 void Scene::set_attached_shape_query_enabled(ShapeId id,bool enabled) {
@@ -175,5 +233,40 @@ std::optional<RaycastHit> Scene::raycast(
             local->normal,local->distance};
     }
     return closest;
+}
+std::vector<OverlapHit> Scene::overlap_sphere(Vec3 center,float radius) const {
+    if(!std::isfinite(center.x) || !std::isfinite(center.y) ||
+       !std::isfinite(center.z) || !std::isfinite(radius) || !(radius>0.f))
+        throw std::invalid_argument("Sphere overlap requires a finite center and positive radius");
+    const double radius_squared=double(radius)*radius;
+    std::vector<OverlapHit> hits;
+    for(const ShapeId id:live_shape_ids_) {
+        const Shape& shape=shapes_[id];
+        if(!shape.query_shape_enabled)continue;
+        bool hit=false;
+        switch(shape.geometry) {
+        case Geometry::Plane:
+            hit=double(center.y)-shape.position.y<=radius;
+            break;
+        case Geometry::Sphere: {
+            const double x=double(center.x)-shape.position.x;
+            const double y=double(center.y)-shape.position.y;
+            const double z=double(center.z)-shape.position.z;
+            const double sum=double(radius)+shape.radius;
+            hit=x*x+y*y+z*z<=sum*sum;
+            break;
+        }
+        case Geometry::Box:
+            hit=sphere_box_overlap(rotate_inverse(shape.orientation,
+                subtract(center,shape.position)),shape.half_extents,radius_squared);
+            break;
+        case Geometry::Convex:
+            hit=sphere_convex_overlap(rotate_inverse(shape.orientation,
+                subtract(center,shape.position)),*shape.convex,radius,radius_squared);
+            break;
+        }
+        if(hit)hits.push_back({shape.body,id});
+    }
+    return hits;
 }
 } // namespace fyzz::native
