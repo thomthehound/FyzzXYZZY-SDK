@@ -11441,6 +11441,26 @@ int main(int argc,char** argv) {
         }
         if(dense_scene) {
             using namespace fyzz;
+            const auto width=test::dense::width_for(scenario);
+            // The lattice admits up to 26 neighboring AABBs per sphere,
+            // plus wall pairs; reserve additional capacity for frame churn.
+            const auto report_capacity=32u*width*width*width;
+            if(scenario=="hardware_dense_smoke") {
+                auto bounded=create_native_gpu_world(backend,
+                    load_native_gpu_sap_shaders(backend,argv[1]),
+                    {.execution=ExecutionMode::NativePortableGpu,
+                     .gpu_sap_report_capacity=1u});
+                for(unsigned i=0u;i<3u;++i)
+                    bounded.add_dynamic_sphere(0.5f,{0.9f*float(i),0.f,0.f},1.f);
+                bool rejected=false;
+                try {bounded.step(1.f/120.f);}
+                catch(const std::overflow_error& error) {
+                    const std::string_view message{error.what()};
+                    rejected=message.find("report capacity overflow: required ")!=std::string_view::npos &&
+                        message.ends_with(", capacity 1");
+                }
+                require(rejected,"GPU world did not enforce its SAP report budget");
+            }
             const bool gpu_first=argc==7 && std::string_view(argv[6])=="gpu-first";
             const auto run=[&](bool gpu_dy,bool device_admission,std::string_view executor) {
                 auto world=create_native_gpu_world(
@@ -11449,7 +11469,8 @@ int main(int argc,char** argv) {
                         .pcm=load_native_gpu_pcm_shaders(backend,argv[2]),
                         .dy=load_native_gpu_dy_shaders(backend,argv[3])},
                     {.execution=ExecutionMode::NativePortableGpu,
-                     .gpu_device_island_admission=device_admission});
+                     .gpu_device_island_admission=device_admission,
+                     .gpu_sap_report_capacity=report_capacity});
                 world.set_gpu_dy_enabled(gpu_dy);
                 test::dense::run(world,scenario,executor,gpu_dy,device_admission);
             };

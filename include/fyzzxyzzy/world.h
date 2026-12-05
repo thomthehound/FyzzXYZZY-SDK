@@ -71,6 +71,9 @@ struct WorldOptions {
     // NativePortableGpu admits responding Sc islands on the device.
     // Sc retains contact publication and rollback ownership.
     bool gpu_device_island_admission = true;
+    // Maximum found or lost broadphase pairs per GPU update, including
+    // noncontacting AABB overlaps. Each stream has its own capacity.
+    std::uint32_t gpu_sap_report_capacity = 32768u;
 };
 
 // Provider-neutral noncompliant contact material, matching PhysX

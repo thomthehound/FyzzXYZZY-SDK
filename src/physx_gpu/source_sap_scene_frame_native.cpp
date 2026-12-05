@@ -11,6 +11,7 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace fyzz::physx_gpu {
@@ -252,7 +253,9 @@ SourceSapSceneFrameNativeResult fetch_source_sap_scene_frame_native(
         [&](const SourceSapFetchedCounts& counts) {
             if(counts.overflow)
                 throw std::overflow_error(
-                    "Original GPU SAP found/lost report capacity overflow");
+                    "Original GPU SAP found/lost report capacity overflow: required "+
+                    std::to_string(counts.pairs_needed)+", capacity "+
+                    std::to_string(members.dma.broadphase_descriptor.max_found_lost_pairs));
             const std::span<const physx::PxgBroadPhasePair> source_found{
                 members.found_pairs.data,counts.found_actors};
             const std::span<const physx::PxgBroadPhasePair> source_lost{
