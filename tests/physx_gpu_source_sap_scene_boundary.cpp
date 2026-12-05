@@ -414,6 +414,18 @@ void test_gpu_box_records() {
             scratch.dirty_indices==std::vector<std::size_t>{0u,1u},
             "Overlapping source GPU create and changed bits duplicated transforms");
 
+    // A sparse indexed publication borrows the original geometry roster.
+    // An unchanged peer is neither copied nor validated as dirty input.
+    scratch.dirty_indices={0u};
+    boxes[1].half_extents.x=-1.f;
+    (void)prepare_source_sap_scene_update(
+        boxes,handles,arrays,{{},{},{},changed},filter,true,true,
+        scratch,true,&records,nullptr,true);
+    require(records.size()==1u && records[0].element_index==36u &&
+            scratch.dirty_indices==std::vector<std::size_t>{0u},
+            "Indexed source SAP geometry admitted an unchanged peer");
+    boxes[1].half_extents.x=1.f;
+
     resident.reused_records=0u;
     (void)prepare_source_sap_scene_update(
         boxes,handles,arrays,{{},{},{}},filter,false,false,

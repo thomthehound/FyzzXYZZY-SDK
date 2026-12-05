@@ -81,7 +81,8 @@ inline void write_source_sap_scene_bounds(
     const SourceSapSceneFrameChanges* changes = nullptr,
     bool preserve_source_owned_metadata = false,
     std::vector<SourceScBoxTransformInputNative>* gpu_records = nullptr,
-    SourceSapDeviceCachedPoseNative* cached_poses = nullptr) {
+    SourceSapDeviceCachedPoseNative* cached_poses = nullptr,
+    bool indexed_dirty = false) {
 
     if(boxes.size()!=source_handles.size() ||
        output.bounds.size()!=output.contact_distances.size() ||
@@ -93,7 +94,9 @@ inline void write_source_sap_scene_bounds(
     // source handle population each frame. All writes remain deferred
     // until every geometry and group value has passed validation.
     scratch.visit_epochs.resize(output.bounds.size(),0u);
-    scratch.dirty_indices.clear();
+    if(!indexed_dirty)scratch.dirty_indices.clear();
+    else if(!changes)
+        throw std::invalid_argument("Source SAP indexed geometry requires delta streams");
     if(!gpu_records)scratch.prepared_bounds.resize(boxes.size());
     // Reserve the following stamp for created/updated volumes in this
     // frame. Both stamps are distinct from every previous frame.
@@ -134,7 +137,9 @@ inline void write_source_sap_scene_bounds(
         scratch.prepared_bounds[i]=bounds;
     };
 
-    for(std::size_t i=0;i<boxes.size();++i) {
+    const auto validate=[&](std::size_t i) {
+        if(i>=boxes.size())
+            throw std::out_of_range("Source SAP selected geometry index is invalid");
         const auto handle=source_handles[i];
         const auto& box=boxes[i];
         if(handle>=output.bounds.size() ||
@@ -148,7 +153,10 @@ inline void write_source_sap_scene_bounds(
               (changes->changed_bitmap_words[handle>>5u] &
                (1u<<(handle&31u)))));
         scratch.visit_epochs[handle]=scratch.epoch;
-        if(delta_dirty)scratch.dirty_indices.push_back(i);
+        if(indexed_dirty) {
+            if(!delta_dirty)
+                throw std::invalid_argument("Source SAP indexed geometry is not dirty");
+        }else if(delta_dirty)scratch.dirty_indices.push_back(i);
         const auto finite=[](float x){return std::isfinite(x);};
         const auto& p=box.position;
         const auto& e=box.half_extents;
@@ -175,7 +183,10 @@ inline void write_source_sap_scene_bounds(
            box.id>=((std::numeric_limits<physx::PxU32>::max()>>3)-1u))
             throw std::out_of_range("Source SAP rigid group ID exceeds encoded range");
         if(!changes && !gpu_records)stage_bounds(i);
-    }
+    };
+    if(indexed_dirty) {
+        for(const auto i:scratch.dirty_indices)validate(i);
+    }else for(std::size_t i=0;i<boxes.size();++i)validate(i);
 
     if(changes) {
         // Bp::BroadPhaseUpdateData requires ascending, mutually exclusive
@@ -270,10 +281,11 @@ inline physx::Bp::BroadPhaseUpdateData prepare_source_sap_scene_update(
     SourceSapSceneBoundsScratch& scratch,
     bool preserve_source_owned_metadata = false,
     std::vector<SourceScBoxTransformInputNative>* gpu_records = nullptr,
-    SourceSapDeviceCachedPoseNative* cached_poses = nullptr) {
+    SourceSapDeviceCachedPoseNative* cached_poses = nullptr,
+    bool indexed_dirty = false) {
     write_source_sap_scene_bounds(
         live_boxes,live_source_handles,arrays,scratch,&changes,
-        preserve_source_owned_metadata,gpu_records,cached_poses);
+        preserve_source_owned_metadata,gpu_records,cached_poses,indexed_dirty);
     return physx::Bp::BroadPhaseUpdateData(
         changes.created.data(),static_cast<physx::PxU32>(changes.created.size()),
         changes.updated.data(),static_cast<physx::PxU32>(changes.updated.size()),

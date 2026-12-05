@@ -20,7 +20,7 @@ template<class T> CudaDeviceAddressMap::Address addr(T* value) {
     return static_cast<CudaDeviceAddressMap::Address>(
         reinterpret_cast<std::uintptr_t>(value));
 }
-constexpr std::uint32_t kRadixBlocks=32u, kSortAxes=3u, kRadixThreads=1024u;
+constexpr std::uint32_t kRadixBlocks=32u, kSortAxes=3u, kRadixThreads=256u;
 constexpr std::uint32_t kRankBlocks=64u, kRankThreads=256u;
 constexpr std::size_t kCountWords=16u*kRadixBlocks;
 struct alignas(16) RankParams {
@@ -73,7 +73,7 @@ SourceSapRadixNativeStage::SourceSapRadixNativeStage(
        gpu.max_workgroup_count[0]<kRankBlocks ||
        gpu.max_workgroup_count[1]<kSortAxes ||
        !gpu.max_storage_buffer_range)
-        throw std::runtime_error("Original source SAP radix 32x3x1024/64x256 GPU launch unsupported");
+        throw std::runtime_error("Source SAP radix 32x3x256/64x256 GPU launch unsupported");
     using_wave_count_=!force_portable && !count_wave.bytes.empty() &&
         gpu.supports_wave_arithmetic && gpu.subgroup_size>=4u &&
         kRadixThreads%gpu.subgroup_size==0u;
@@ -90,21 +90,35 @@ SourceSapRadixNativeStage::SourceSapRadixNativeStage(
     try {
         desc.shader=std::move(initialize);
         init_pipeline_=context_.create_compute_pipeline(desc);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        context_.set_pipeline_profile_label(init_pipeline_,"sap.radix_init");
+#endif
         desc.shader=using_wave_count_?std::move(count_wave):std::move(count);
         desc.storage_buffer_binding_count=6u;
         desc.storage_buffer_views.assign(6u,compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=sizeof(CountParams);
         count_pipeline_=context_.create_compute_pipeline(desc);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        context_.set_pipeline_profile_label(count_pipeline_,
+            using_wave_count_?"sap.radix_count_wave":"sap.radix_count");
+#endif
         desc.shader=using_wave_scatter_?std::move(scatter_wave):std::move(scatter);
         desc.storage_buffer_binding_count=15u;
         desc.storage_buffer_views.assign(15u,compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=sizeof(ScatterParams);
         scatter_pipeline_=context_.create_compute_pipeline(desc);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        context_.set_pipeline_profile_label(scatter_pipeline_,
+            using_wave_scatter_?"sap.radix_scatter_wave":"sap.radix_scatter");
+#endif
         desc.shader=std::move(gather);
         desc.storage_buffer_binding_count=9u;
         desc.storage_buffer_views.assign(9u,compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=sizeof(GatherParams);
         gather_pipeline_=context_.create_compute_pipeline(desc);
+#if defined(FYZZXYZZY_PROFILE_GPU)
+        context_.set_pipeline_profile_label(gather_pipeline_,"sap.radix_gather");
+#endif
     } catch(...) {
         if(gather_pipeline_)context_.destroy_compute_pipeline(gather_pipeline_);
         if(scatter_pipeline_)context_.destroy_compute_pipeline(scatter_pipeline_);
@@ -196,11 +210,11 @@ void SourceSapRadixNativeStage::append_wr(
     const physx::PxgBroadPhaseDesc& source,
     std::span<const physx::PxgRadixSortDesc,6> radix,
     const CudaDeviceAddressMap& addresses,
-    std::uint32_t previous_boxes) const {
+    std::uint32_t previous_boxes,bool order_retained) const {
     if(!previous_boxes)return;
     const auto keys=padded_keys(previous_boxes);
     std::vector<compute::BatchCommand> staged;
-    staged.reserve(18u);
+    staged.reserve(order_retained?2u:18u);
     RankParams init{};
     init.boxes=previous_boxes;
     compute::DispatchCommand initialize;
@@ -215,7 +229,8 @@ void SourceSapRadixNativeStage::append_wr(
     initialize.push_constants.resize(sizeof(init));
     std::memcpy(initialize.push_constants.data(),&init,sizeof(init));
     staged.emplace_back(std::move(initialize));
-    append_sort(staged,radix,addresses,keys);
+    if(!order_retained)
+        append_sort(staged,radix,addresses,keys);
     GatherParams gather{};
     gather.boxes=previous_boxes;
     compute::DispatchCommand update;

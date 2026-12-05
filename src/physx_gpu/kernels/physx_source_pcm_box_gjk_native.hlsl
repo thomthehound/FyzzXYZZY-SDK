@@ -22,40 +22,44 @@ RWByteAddressBuffer results : register(u3,space0);
 #ifdef __spirv__
 [[vk::binding(4,0)]]
 #endif
-RWByteAddressBuffer candidates : register(u4,space0);
+RWByteAddressBuffer edgeCaches : register(u4,space0);
 #ifdef __spirv__
 [[vk::binding(5,0)]]
 #endif
-RWByteAddressBuffer edgeCaches : register(u5,space0);
+RWByteAddressBuffer work : register(u5,space0);
 #ifdef __spirv__
 [[vk::binding(6,0)]]
 #endif
-RWByteAddressBuffer work : register(u6,space0);
+RWByteAddressBuffer streamContacts : register(u6,space0);
 #ifdef __spirv__
 [[vk::binding(7,0)]]
 #endif
-RWByteAddressBuffer streamContacts : register(u7,space0);
+RWByteAddressBuffer hullVertices : register(u7,space0);
+#ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
 #ifdef __spirv__
 [[vk::binding(8,0)]]
 #endif
-RWByteAddressBuffer hullVertices : register(u8,space0);
+RWByteAddressBuffer dispatchArgs : register(u8,space0);
+#endif
 struct Parameters {
     uint pairCount;
     uint transformBias;
     uint geometryBias;
     uint pairBias;
     uint resultBias;
-    uint candidateBias;
     uint edgeCacheBias;
     uint workBias;
     uint shapeCapacity;
-    uint candidateCapacity;
     uint edgeCapacity;
     uint outputBias;
     uint hullBias;
     uint hullCount;
 #ifdef FYZZXYZZY_GJK_STAGED_ADVANCE
     uint gjkPass;
+#endif
+    uint headerBias;
+#ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
+    uint argsBias;
 #endif
 };
 #ifdef __spirv__
@@ -88,10 +92,10 @@ void main(uint3 thread : SV_DispatchThreadID) {
     uint source=p.pairBias+i*20u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
-    uint first=pairs.Load(source+12u);
-    uint limit=pairs.Load(source+16u)&0x1fffffffu;
+    const uint geometryPolicy=pairs.Load(source+12u);
+    uint limit=pairs.Load(source+16u)&0x0fffffffu;
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || edge>=p.edgeCapacity ||
-       first>p.candidateCapacity || limit>p.candidateCapacity-first)return;
+       limit>16u || geometryPolicy>1u)return;
     uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
     float3 pa=asfloat(transforms.Load3(ta+16u));
     float3 pb=asfloat(transforms.Load3(tb+16u));
@@ -135,8 +139,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     float distance=asfloat(geometry.Load(ga+12u))+
                    asfloat(geometry.Load(gb+12u));
     GjkWitness contact=(GjkWitness)0;
-    GjkSupportPoint simplex[4];
-    uint simplexCount=0u;
+    GjkSimplex simplex;
 #ifdef FYZZXYZZY_GJK_STAGED_ADVANCE
     const uint cacheBase=p.edgeCacheBias+edge*240u;
     GjkGpuState state;
@@ -202,40 +205,36 @@ void main(uint3 thread : SV_DispatchThreadID) {
                 gjkContact(boxPair,nearest,state.simplex,contact) &&
                 contact.separation<=distance?1u:0u;
     }
-    simplexCount=state.simplex.count;
-    [unroll]
-    for(uint j=0u;j<4u;++j)simplex[j]=(GjkSupportPoint)0;
-    if(outcome==3u) {
-        if(simplexCount>0u)simplex[0]=gjkRestoreSupport(boxPair,state.simplex.point0);
-        if(simplexCount>1u)simplex[1]=gjkRestoreSupport(boxPair,state.simplex.point1);
-        if(simplexCount>2u)simplex[2]=gjkRestoreSupport(boxPair,state.simplex.point2);
-        if(simplexCount>3u)simplex[3]=gjkRestoreSupport(boxPair,state.simplex.point3);
-    }
+    simplex=state.simplex;
 #else
-    const uint outcome=gjkBoxContinuation(
-        boxPair,distance,contact,simplex,simplexCount);
+    const uint outcome=gjkBoxContinuationState(
+        boxPair,distance,contact,simplex);
 #endif
     if(outcome==3u) {
         const uint pending=p.edgeCacheBias+edge*240u;
-        if(simplexCount==0u || simplexCount>4u) {
+        if(simplex.count==0u || simplex.count>4u) {
             results.Store(result+8u,5u);
-            publishScContacts(i,a,b,edge,result,p.outputBias,
+            publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                 p.transformBias,p.geometryBias,p.edgeCacheBias,
                 p.shapeCapacity,p.edgeCapacity);
             return;
         }
-        // The Sc manager has no live contacts while EPA is pending.
-        // Reuse its four 40-byte witness slots for the four simplex
-        // supports, retaining both local points and exact feature IDs.
-        for(uint j=0u;j<simplexCount;++j) {
-            const uint slot=pending+80u+j*40u;
-            edgeCaches.Store3(slot,asuint(simplex[j].a));
-            edgeCaches.Store3(slot+12u,asuint(simplex[j].b));
-            edgeCaches.Store(slot+24u,simplex[j].ai);
-            edgeCaches.Store(slot+28u,simplex[j].bi);
-        }
-        results.Store(result+24u,simplexCount);
+        // EPA reconstructs the simplex from immutable shape feature IDs.
+        // The inactive contact slots hold only the admitted feature pairs.
+        edgeCaches.Store2(pending+80u,uint2(simplex.point0.ai,simplex.point0.bi));
+        if(simplex.count>1u)
+            edgeCaches.Store2(pending+88u,uint2(simplex.point1.ai,simplex.point1.bi));
+        if(simplex.count>2u)
+            edgeCaches.Store2(pending+96u,uint2(simplex.point2.ai,simplex.point2.bi));
+        if(simplex.count>3u)
+            edgeCaches.Store2(pending+104u,uint2(simplex.point3.ai,simplex.point3.bi));
+        results.Store(result+24u,simplex.count);
         results.Store(result+8u,4u);
+#ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
+        uint destination;
+        dispatchArgs.InterlockedAdd(p.argsBias,1u,destination);
+        work.Store(p.workBias+destination*4u,i);
+#endif
         return;
     }
     const bool admitted=outcome==1u;
@@ -246,17 +245,12 @@ void main(uint3 thread : SV_DispatchThreadID) {
         edgeCaches.Store(cache+12u,0u);
         edgeCaches.Store(cache+64u,0u);
         edgeCaches.Store(cache+68u,0u);
-        publishScContacts(i,a,b,edge,result,p.outputBias,
+        publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
         p.transformBias,p.geometryBias,p.edgeCacheBias,
         p.shapeCapacity,p.edgeCapacity);
         return;
     }
     if(admitted) {
-        const uint destination=p.candidateBias+first*40u;
-        candidates.Store3(destination,asuint(contact.localA));
-        candidates.Store3(destination+12u,asuint(contact.localB));
-        candidates.Store3(destination+24u,asuint(contact.normalB));
-        candidates.Store(destination+36u,asuint(contact.separation));
         const uint persistent=cache+80u;
         edgeCaches.Store3(persistent,asuint(contact.localA));
         edgeCaches.Store3(persistent+12u,asuint(contact.localB));
@@ -275,7 +269,14 @@ void main(uint3 thread : SV_DispatchThreadID) {
     }
     edgeCaches.Store(cache+68u,0u);
     results.Store(result+8u,0u);
-    publishScContacts(i,a,b,edge,result,p.outputBias,
+    if(admitted && geometryPolicy!=0u &&
+       boxPair.kindA!=1u && boxPair.kindB!=1u &&
+       (boxPair.kindA==2u || boxPair.kindB==2u) &&
+       results.Load(result+28u)!=0u) {
+        results.Store(result+16u,1u);
+        return;
+    }
+    publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
         p.transformBias,p.geometryBias,p.edgeCacheBias,
         p.shapeCapacity,p.edgeCapacity);
 }

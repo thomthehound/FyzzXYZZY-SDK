@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 if(FYZZXYZZY_BUILD_VULKAN)
-  find_package(Vulkan REQUIRED)
+  find_package(Vulkan 1.3 REQUIRED)
 
   # The Vulkan SDK DXC emits SPIR-V; another DXC in PATH may not.
   function(fyzzxyzzy_require_spirv_dxc)
@@ -42,6 +42,12 @@ if(FYZZXYZZY_BUILD_VULKAN)
   )
   target_link_libraries(fyzzxyzzy_compute PRIVATE Vulkan::Vulkan)
   set_target_properties(fyzzxyzzy_compute PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  if(BUILD_TESTING)
+    fyzzxyzzy_add_gpu_test(fyzzxyzzy_compute_readback_ownership_vulkan
+      SOURCES tests/compute_readback_ownership.cpp
+      INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      LIBRARIES FyzzXYZZY::Compute)
+  endif()
 
   # These independent physics demonstrations are not translations of PhysX
   # GPU algorithms or orchestration. Do not link them into the SDK by default.
@@ -246,6 +252,18 @@ if(FYZZXYZZY_BUILD_VULKAN)
       LIBRARIES fyzzxyzzy_source_gpu_primitives
       DEPENDS fyzzxyzzy_owned_sap_sort_shaders
       ARGS "${FYZZXYZZY_OWNED_RADIX_INIT_SPV}" "${FYZZXYZZY_OWNED_RADIX_COUNT_SPV}" "${FYZZXYZZY_OWNED_RADIX_SCATTER_SPV}" "${FYZZXYZZY_OWNED_RADIX_GATHER_SPV}" "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}" "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}")
+    add_custom_target(fyzzxyzzy_owned_sap_radix_profile
+      COMMAND "${CMAKE_COMMAND}" -E env FYZZXYZZY_VULKAN_REQUIRE_HARDWARE=1
+        "$<TARGET_FILE:fyzzxyzzy_owned_sap_radix>"
+        "${FYZZXYZZY_OWNED_RADIX_INIT_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_COUNT_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_SCATTER_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_GATHER_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}"
+        "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}"
+        --benchmark-alternating
+      DEPENDS fyzzxyzzy_owned_sap_radix
+      USES_TERMINAL VERBATIM)
     # Original source GPU region create and histogram kernels.
     set(FYZZXYZZY_OWNED_REGION_CREATE_SPV "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_region_create_native.spv")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_OWNED_REGION_CREATE_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_region_create_native.hlsl" cs_6_0 main)
@@ -538,20 +556,47 @@ if(FYZZXYZZY_BUILD_VULKAN)
         "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_pcm_sc_contact_publish_native.hlsli")
     add_custom_target(fyzzxyzzy_source_pcm_convex_contacts_shader
       DEPENDS "${FYZZXYZZY_SOURCE_PCM_FACE_SPV}")
-    set(FYZZXYZZY_SOURCE_DY_DISTANCE_SPV
-      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_distance_pgs_native.spv")
-    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl" cs_6_6 main
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
-    add_custom_target(fyzzxyzzy_source_dy_distance_shader
-      DEPENDS "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}")
-    set(FYZZXYZZY_SOURCE_DY_CONVEX_SPV
-      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_dy_convex_native.spv")
-    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl" cs_6_6 main
-      FLAGS -DFYZZXYZZY_CONVEX=1
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
-    add_custom_target(fyzzxyzzy_source_dy_convex_shader
-      DEPENDS "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}")
+    set(_dy_shared_outputs)
+    foreach(_dy_kind IN ITEMS distance convex)
+      set(_dy_manifest "FYZZXYZZY_SOURCE_DY SPIRV\n")
+      set(_dy_outputs)
+      set(_dy_mode 0)
+      foreach(_dy_stage IN ITEMS Fused PackedContact Wide Auxiliary Color TileSchedule PackedJoint Independent Prepare WideInitial PackedLocalContact PackedHostContact PackedLocalPoint PackedHostPoint PackedSinglePatch IndependentJoint)
+        string(TOLOWER "${_dy_stage}" _dy_stage_name)
+        if(_dy_stage MATCHES "^(PackedContact|PackedJoint|Auxiliary|PackedLocalContact|PackedHostContact|PackedLocalPoint|PackedHostPoint|PackedSinglePatch)$")
+          set(_dy_asset_kind "${_dy_kind}")
+        else()
+          set(_dy_asset_kind "shared")
+        endif()
+        set(_dy_filename "physx_source_dy_${_dy_asset_kind}_${_dy_stage_name}.spv")
+        set(_dy_output "${CMAKE_CURRENT_BINARY_DIR}/kernels/${_dy_filename}")
+        if(NOT (_dy_asset_kind STREQUAL "shared" AND _dy_kind STREQUAL "convex"))
+          set(_dy_flags -DFYZZXYZZY_DY_STAGE=${_dy_mode})
+          if(_dy_asset_kind STREQUAL "convex")
+            list(APPEND _dy_flags -DFYZZXYZZY_CONVEX=1)
+          endif()
+          fyzzxyzzy_compile_hlsl("${_dy_output}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_distance_pgs_native.hlsl"
+            cs_6_6 main FLAGS ${_dy_flags}
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_dy_contact_pgs_native.hlsli")
+          if(_dy_asset_kind STREQUAL "shared")
+            list(APPEND _dy_shared_outputs "${_dy_output}")
+          else()
+            list(APPEND _dy_outputs "${_dy_output}")
+          endif()
+        endif()
+        string(APPEND _dy_manifest "${_dy_stage} ${_dy_filename}\n")
+        math(EXPR _dy_mode "${_dy_mode}+1")
+      endforeach()
+      set(_dy_manifest_path "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_dy_${_dy_kind}_spv.manifest")
+      file(GENERATE OUTPUT "${_dy_manifest_path}" CONTENT "${_dy_manifest}")
+      string(TOUPPER "${_dy_kind}" _dy_kind_upper)
+      set(FYZZXYZZY_SOURCE_DY_${_dy_kind_upper}_SPV "${_dy_manifest_path}")
+      add_custom_target(fyzzxyzzy_source_dy_${_dy_kind}_shader DEPENDS ${_dy_outputs})
+    endforeach()
+    add_custom_target(fyzzxyzzy_source_dy_shared_shader DEPENDS ${_dy_shared_outputs})
+    add_dependencies(fyzzxyzzy_source_dy_distance_shader fyzzxyzzy_source_dy_shared_shader)
+    add_dependencies(fyzzxyzzy_source_dy_convex_shader fyzzxyzzy_source_dy_shared_shader)
     set(FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV
       "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_contact_history_native.spv")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}"
@@ -567,6 +612,20 @@ if(FYZZXYZZY_BUILD_VULKAN)
       ARGS "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}" "${FYZZXYZZY_SOURCE_PCM_BOX_SPV}" "${FYZZXYZZY_SOURCE_PCM_EPA_WORK_SPV_COMPACT}" "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}" "${FYZZXYZZY_SOURCE_PCM_EPA_SPV}" "${FYZZXYZZY_SOURCE_PCM_GJK_REDUCE_SPV}" "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_SPV}" "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_SPV}" "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}")
 
 
+    # Source Sc device accurate-island graph and ordered Dy admission.
+    set(FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_device_islands_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main)
+    add_custom_target(fyzzxyzzy_source_sc_device_island_shader
+      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}")
+    fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_sc_device_islands
+      SOURCES tests/physx_gpu_source_sc_device_islands_native.cpp
+      INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
+      LIBRARIES FyzzXYZZY::Compute fyzzxyzzy_source_gpu_primitives
+      DEPENDS fyzzxyzzy_source_sc_device_island_shader
+      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}")
     # Source aggregate.cu::updateAggregateBounds, original 32-lane
     # aggregate member reduction (4 warps per native workgroup).
     set(FYZZXYZZY_SOURCE_AGGREGATE_BOUNDS_SPV
@@ -807,10 +866,12 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_OWNED_COUNT_SECOND_SPV}"
       "${FYZZXYZZY_OWNED_INCREMENTAL_PAIRS_SPV}"
       "${FYZZXYZZY_OWNED_CLEAR_NEW_SPV}"
-      "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}")
+      "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}"
+      "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}"
+      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}")
     list(LENGTH FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES _sap_shader_count)
-    if(NOT _sap_shader_count EQUAL 35)
-      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 35 stages")
+    if(NOT _sap_shader_count EQUAL 37)
+      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 37 stages")
     endif()
     set(_sap_names
       TranslateAabbs
@@ -848,9 +909,11 @@ if(FYZZXYZZY_BUILD_VULKAN)
       IncrementalPairs
       ClearNewFlags
       BoxTransformBounds
+      RadixCountWave
+      RadixScatterWave
     )
     set(_sap_manifest "FYZZXYZZY_SOURCE_SAP_1 SPIRV\n")
-    foreach(_idx RANGE 0 34)
+    foreach(_idx RANGE 0 36)
       list(GET _sap_names ${_idx} _stage)
       list(GET FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES ${_idx} _binary)
       get_filename_component(_filename "${_binary}" NAME)
@@ -871,10 +934,12 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_SOURCE_PCM_GJK_PUBLISH_SPV}"
       "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_SPV}"
       "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}"
-      "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}")
-    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal)
+      "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}"
+       "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}")
+    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused)
     set(_pcm_manifest "FYZZXYZZY_SOURCE_PCM_1 SPIRV\n")
-    foreach(_idx RANGE 0 9)
+    foreach(_idx RANGE 0 11)
       list(GET _pcm_stages ${_idx} _stage)
       list(GET _pcm_binaries ${_idx} _binary)
       get_filename_component(_name "${_binary}" NAME)
@@ -889,8 +954,79 @@ if(FYZZXYZZY_BUILD_VULKAN)
       SOURCES tests/physx_gpu_source_sc_pcm_scene_native.cpp
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_port"
       LIBRARIES FyzzXYZZY::NativeGpuWorld
-      DEPENDS fyzzxyzzy_native_gpu_sap_shaders fyzzxyzzy_native_gpu_pcm_shaders fyzzxyzzy_source_dy_distance_shader fyzzxyzzy_source_dy_convex_shader
-      ARGS "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest" "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest" "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}" "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}")
+      DEPENDS fyzzxyzzy_native_gpu_sap_shaders fyzzxyzzy_native_gpu_aggregate_shaders fyzzxyzzy_native_gpu_pcm_shaders fyzzxyzzy_source_dy_distance_shader fyzzxyzzy_source_dy_convex_shader
+      ARGS "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest" "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest" "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}" "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" scene)
+    foreach(_scene_case IN ITEMS
+        compound_shapes sap_overlap compound_solver sphere_solver
+        convex_plane convex_finite sparse_contacts coupled_stack
+        coupled_solver legacy_gu_solver mixed_solver distance_solver
+        host_packed free_integration wide_islands indirect_api)
+      add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_${_scene_case}
+        COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+          "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+          "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+          "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+          "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" "${_scene_case}")
+    endforeach()
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_aggregate_coupled
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" aggregate_coupled
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_aggregate_spirv.manifest")
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_plane_only_pcm
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" plane_only_pcm)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_dy_switch
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" dy_switch)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_single_island
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" single_island)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_friction_normal
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" friction_normal)
+    set_tests_properties(fyzzxyzzy_source_sc_gpu_pcm_scene_friction_normal
+      PROPERTIES TIMEOUT 180)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_device_admission
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" device_admission)
+    set_tests_properties(fyzzxyzzy_source_sc_gpu_pcm_scene_device_admission
+      PROPERTIES TIMEOUT 180)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_device_admission_scene
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" device_admission_scene)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_device_admission_mixed_scene
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" device_admission_mixed_scene)
+    add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_device_admission_joint_scene
+      COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"
+        "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest"
+        "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}"
+        "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" device_admission_joint_scene)
     add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_dual_hub
       COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
         "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"

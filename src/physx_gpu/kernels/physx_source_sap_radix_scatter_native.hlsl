@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 thomthehound
 // SPDX-License-Identifier: Apache-2.0
 // PxgCudaBroadPhaseSap::runRadixSort / RS_CALCULATERANKS_MULTIBLOCK_COUNT.
-// Stable 4-bit LSD radix, source 32x3x1024 work distribution. Original
+// Stable 4-bit LSD radix, source 32x3x256 work distribution. Original
 // key/payload ping-pong pointers; histograms stay in the source allocation.
 #ifdef __spirv__
 [[vk::binding(0,0)]]
@@ -99,8 +99,8 @@ void store_key(uint axis,uint byteOffset,uint value) {if(axis==0u)outKeyX.Store(
 void store_rank(uint axis,uint byteOffset,uint value) {if(axis==0u)outRankX.Store(byteOffset,value);else if(axis==1u)outRankY.Store(byteOffset,value);else outRankZ.Store(byteOffset,value);}
 groupshared uint bucketBase[16];
 groupshared uint carriedCount[16];
-groupshared uint scanValues[2048];
-[numthreads(1024,1,1)]
+groupshared uint scanValues[512];
+[numthreads(256,1,1)]
 void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
     const uint block=group.x,axis=group.y;
     const uint kIn=axis==0u?p.ikx:(axis==1u?p.iky:p.ikz);
@@ -109,9 +109,9 @@ void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
     const uint rOut=axis==0u?p.orx:(axis==1u?p.ory:p.orz);
     const uint hist=axis==0u?p.cx:(axis==1u?p.cy:p.cz);
     const uint vectors=(p.numKeys+3u)/4u;
-    const uint required=(vectors+1023u)/1024u;
+    const uint required=(vectors+255u)/256u;
     const uint iterations=(required+31u)/32u;
-    if(iterations*block*1024u>=vectors)return;
+    if(iterations*block*256u>=vectors)return;
     if(thread.x<16u) {
         uint prefix=0u;
         for(uint digit=0u;digit<thread.x;++digit)
@@ -124,7 +124,7 @@ void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
     }
     GroupMemoryBarrierWithGroupSync();
     for(uint iteration=0u;iteration<iterations;++iteration) {
-        const uint vectorIndex=iterations*block*1024u+iteration*1024u+thread.x;
+        const uint vectorIndex=iterations*block*256u+iteration*256u+thread.x;
         const bool valid=vectorIndex<vectors;
         uint4 keys=uint4(0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu);
         uint4 ranks=uint4(0u,0u,0u,0u);
@@ -146,8 +146,8 @@ void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
             }
             scanValues[thread.x]=mine;
             GroupMemoryBarrierWithGroupSync();
-            uint sourceBank=0u,targetBank=1024u;
-            [unroll]for(uint distance=1u;distance<1024u;distance<<=1u) {
+            uint sourceBank=0u,targetBank=256u;
+            [unroll]for(uint distance=1u;distance<256u;distance<<=1u) {
                 uint sum=scanValues[sourceBank+thread.x];
                 if(thread.x>=distance)sum+=scanValues[sourceBank+thread.x-distance];
                 scanValues[targetBank+thread.x]=sum;
@@ -172,7 +172,7 @@ void main(uint3 group:SV_GroupID,uint3 thread:SV_GroupThreadID) {
             }
             GroupMemoryBarrierWithGroupSync();
             if(thread.x==0u)
-                carriedCount[digit]+=scanValues[sourceBank+1023u];
+                carriedCount[digit]+=scanValues[sourceBank+255u];
             GroupMemoryBarrierWithGroupSync();
         }
     }

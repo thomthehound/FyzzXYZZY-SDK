@@ -5,8 +5,7 @@
 #include "fyzzxyzzy/convex.h"
 #include <algorithm>
 #include <array>
-#include <fstream>
-#include <iterator>
+#include "fyzzxyzzy/native_gpu_world.h"
 
 inline void verify_convex_finite_gpu_solver(
     fyzz::compute::Backend backend,const char* sap,
@@ -45,23 +44,12 @@ inline void verify_convex_finite_gpu_solver(
         vertex.z*=0.001f;
     }
     const auto smallCube=cook_convex_mesh(smallCubeVertices,cubeFaces);
-    const auto load=[backend](const char* path) {
-        std::ifstream input(path,std::ios::binary);
-        if(!input)throw std::runtime_error("Finite convex Dy shader missing");
-        compute::ShaderBinary shader{};
-        shader.format=backend==compute::Backend::Vulkan
-            ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-        const std::vector<char> binary{
-            std::istreambuf_iterator<char>{input},
-            std::istreambuf_iterator<char>{}};
-        shader.bytes.assign(binary.begin(),binary.end());
-        return shader;
-    };
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
         std::nullopt,load_native_gpu_pcm_shaders(backend,pcm),
-        load(dy_shader),load(convex_dy_shader));
+        load_native_gpu_dy_shaders(backend,dy_shader),
+        load_native_gpu_dy_shaders(backend,convex_dy_shader));
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
     const auto assemble=[&](native::Scene& scene) {
@@ -152,8 +140,13 @@ inline void verify_convex_finite_gpu_solver(
                 " gpu_found="+std::to_string(gpu.found_pairs().size())+
                 " gpu_readback="+
                 std::to_string(producer->pcm_contact_readback_bytes()));
-        if(producer->pcm_contact_readback_bytes()!=
-              9u*sizeof(physx_gpu::SourcePcmGpuContactStreamNative) ||
+        constexpr auto pcm_stride=
+            sizeof(physx_gpu::SourcePcmGpuContactStreamNative);
+        constexpr auto header_stride=2u*sizeof(std::uint32_t);
+        if(producer->pcm_header_join_bytes()!=9u*header_stride ||
+           producer->pcm_deferred_point_bytes()!=9u*pcm_stride-header_stride ||
+           producer->pcm_contact_readback_bytes()!=
+               9u*(pcm_stride+header_stride)-header_stride ||
            producer->dy_cpu_gu_geometry_bytes()!=0u ||
            producer->dy_pcm_device_contact_rows()<9u)
             throw std::runtime_error(
@@ -309,12 +302,18 @@ inline void verify_convex_face_dispatch_window(
                managers*sizeof(physx_gpu::SourcePcmGpuContactStreamNative))
             throw std::runtime_error(
                 "Convex face GPU dispatch did not respect Sc pair range");
+        const auto cf=cpu.found_contacts(),gf=gpu.found_contacts();
+        const auto cl=cpu.lost_contacts(),gl=gpu.lost_contacts();
+        if(!std::equal(cf.begin(),cf.end(),gf.begin(),gf.end()) ||
+           !std::equal(cl.begin(),cl.end(),gl.begin(),gl.end()))
+            throw std::runtime_error("Convex face publication changed physical touch transitions");
         for(std::size_t i=0u;i<managers;++i)
             if(cpu.contacts()[i].pair!=gpu.contacts()[i].pair ||
                cpu.contacts()[i].count!=gpu.contacts()[i].count)
                 throw std::runtime_error(
                     "Bounded convex face dispatch changed source Gu contacts");
     };
+    check(3u,1u);
     check(3u,1u);
     // Cooked vertices remain device-resident while only the two
     // box contacts are active; no convex face shader should execute.
@@ -324,6 +323,49 @@ inline void verify_convex_face_dispatch_window(
     cpu.set_position(cpu_hull,{4.f,0.f,0.f});
     gpu.set_position(gpu_hull,{4.f,0.f,0.f});
     check(3u,1u);
+
+    // A sphere core inside a many-sided convex cap requires penetration
+    // support searches. Coplanar cap vertices exercise feature ties.
+    constexpr std::uint32_t sides=32u;
+    std::array<Vec3,2u*sides> prism_vertices{};
+    std::vector<ConvexTriangle> prism_triangles;
+    for(std::uint32_t i=0u;i<sides;++i) {
+        const float angle=6.283185307179586f*float(i)/float(sides);
+        const float x=std::cos(angle),y=std::sin(angle);
+        prism_vertices[i]={x,y,-1.f};
+        prism_vertices[i+sides]={x,y,1.f};
+        const auto next=(i+1u)%sides;
+        prism_triangles.push_back({i,next,next+sides});
+        prism_triangles.push_back({i,next+sides,i+sides});
+    }
+    for(std::uint32_t i=1u;i+1u<sides;++i) {
+        prism_triangles.push_back({0u,i+1u,i});
+        prism_triangles.push_back({sides,sides+i,sides+i+1u});
+    }
+    const auto prism=cook_convex_mesh(prism_vertices,prism_triangles);
+    const auto add_prism_contact=[&](native::Scene& scene) {
+        const auto fixed=scene.create_body({{16.f,0.f,0.f},{}},false);
+        scene.attach_convex(fixed,prism,{});
+        const auto sphere=scene.add_dynamic_sphere(
+            0.2f,{16.13f,0.19f,0.92f},1.f);
+        scene.advance_collision(true);
+        for(const auto& manager:scene.contacts())
+            if((manager.pair.a==fixed && manager.pair.b==sphere) ||
+               (manager.pair.a==sphere && manager.pair.b==fixed)) {
+                if(manager.count!=1u)
+                    throw std::runtime_error("Convex cap sphere lost its contact");
+                return manager.points[0];
+            }
+        throw std::runtime_error("Convex cap sphere lost penetration admission");
+    };
+    const auto cpu_cap=add_prism_contact(cpu);
+    const auto gpu_cap=add_prism_contact(gpu);
+    if(std::abs(cpu_cap.separation+0.28f)>0.015f ||
+       std::abs(gpu_cap.separation-cpu_cap.separation)>0.015f ||
+       std::abs(gpu_cap.normal.x-cpu_cap.normal.x)>0.02f ||
+       std::abs(gpu_cap.normal.y-cpu_cap.normal.y)>0.02f ||
+       std::abs(gpu_cap.normal.z-cpu_cap.normal.z)>0.02f)
+        throw std::runtime_error("Cooperative convex support changed penetration");
 }
 
 inline void verify_convex_plane_gpu_solver(
@@ -353,22 +395,8 @@ inline void verify_convex_plane_gpu_solver(
         {0,2,1},{0,3,2},{0,4,3},
         {0,1,5},{1,2,5},{2,3,5},{3,4,5},{4,0,5}}};
     const auto pyramid=cook_convex_mesh(pyramidVertices,pyramidFaces);
-    std::ifstream stream(dy_shader,std::ios::binary);
-    check(bool(stream),"Convex GPU Dy shader bundle missing");
-    std::vector<char> bytes(std::istreambuf_iterator<char>{stream},
-                            std::istreambuf_iterator<char>{});
-    compute::ShaderBinary shader{};
-    shader.format=backend==compute::Backend::Vulkan
-        ?compute::ShaderFormat::Spirv:compute::ShaderFormat::Dxil;
-    shader.bytes.assign(bytes.begin(),bytes.end());
-    std::ifstream convex_stream(convex_dy_shader,std::ios::binary);
-    check(bool(convex_stream),"Convex-integrating GPU Dy shader bundle missing");
-    std::vector<char> convex_bytes(
-        std::istreambuf_iterator<char>{convex_stream},
-        std::istreambuf_iterator<char>{});
-    compute::ShaderBinary convex_shader{};
-    convex_shader.format=shader.format;
-    convex_shader.bytes.assign(convex_bytes.begin(),convex_bytes.end());
+    auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
+    auto convex_shader=load_native_gpu_dy_shaders(backend,convex_dy_shader);
     native::Scene cpu,gpu;
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,
@@ -439,9 +467,18 @@ inline void verify_convex_plane_gpu_solver(
                 "Cooked hull contact managers lost tetrahedron, wedge, polygon or compound witnesses");
             check(producer->dy_cpu_gu_geometry_bytes()==0u &&
                   producer->dy_pcm_device_contact_rows()==17u &&
-                  producer->pcm_contact_readback_bytes()==
-                      5u*sizeof(physx_gpu::SourcePcmGpuContactStreamNative),
+                  producer->dy_launch_stats().normal_numerical_bytes+
+                    producer->dy_launch_stats().local_normal_rows*44u==17u*44u,
                 "Convex plane bypassed device PCM and Dy contact geometry");
+            constexpr auto header_bytes=5u*2u*sizeof(std::uint32_t);
+            constexpr auto deferred_bytes=
+                4u*sizeof(native::GpuPcmBoxResult)+sizeof(Vec3)+
+                3u*sizeof(native::GpuPcmBoxWorldPoint);
+            check(producer->pcm_header_join_bytes()==header_bytes &&
+                  producer->pcm_deferred_point_bytes()==deferred_bytes &&
+                  producer->pcm_contact_readback_bytes()==
+                      header_bytes+deferred_bytes,
+                "Convex plane deferred witness transfer extent mismatch");
         }
         for(std::size_t j=0u;j<cpu.contacts().size();++j) {
             const auto& c=cpu.contacts()[j];

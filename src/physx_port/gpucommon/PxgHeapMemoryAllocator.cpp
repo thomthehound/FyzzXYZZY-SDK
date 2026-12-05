@@ -183,7 +183,9 @@ PxgHeapMemoryAllocator::PxgHeapMemoryAllocator(
 		mTotalMem = 0;
 		mBitfield = 0;
 	}
-
+#if defined(FYZZXYZZY_PROFILE_GPU)
+	mProfilePeaks.reservedBytes = mTotalMem;
+#endif
 }
 
 PxgHeapMemoryAllocator::~PxgHeapMemoryAllocator()
@@ -328,6 +330,9 @@ void* PxgHeapMemoryAllocator::allocate(const size_t byteSize, const int group, c
 #endif
 
 		mHeapStats.stats[group] += byteSize;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+		profileAllocation(byteSize);
+#endif
 		return memorys;
 	}
 
@@ -409,6 +414,9 @@ void* PxgHeapMemoryAllocator::allocate(const size_t byteSize, const int group, c
 #endif
 
 		mHeapStats.stats[group] += byteSize;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+		profileAllocation(byteSize);
+#endif
 		return freeAddress;
 	}
 	else
@@ -441,6 +449,9 @@ void* PxgHeapMemoryAllocator::allocate(const size_t byteSize, const int group, c
 #endif
 
 		mHeapStats.stats[group] += byteSize;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+		profileAllocation(byteSize);
+#endif
 		return address;
 	}
 }
@@ -490,6 +501,9 @@ void PxgHeapMemoryAllocator::deallocate(void* ptr)
 	const AllocationValue value = entry->second;
 
 	mHeapStats.stats[value.mGroup] -= value.mByteSize;
+#if defined(FYZZXYZZY_PROFILE_GPU)
+	mProfileLiveBytes -= value.mByteSize;
+#endif
 
 	mHashMap.erase(ptr);
 
@@ -561,6 +575,23 @@ void PxgHeapMemoryAllocator::deallocate(void* ptr)
 	mMemTracker.unregisterMemory(ptr, true);
 #endif
 }
+
+#if defined(FYZZXYZZY_PROFILE_GPU)
+void PxgHeapMemoryAllocator::profileAllocation(PxU64 bytes) noexcept
+{
+	mProfileLiveBytes += bytes;
+	mProfilePeaks.liveBytes = PxMax(mProfilePeaks.liveBytes, mProfileLiveBytes);
+	mProfilePeaks.reservedBytes = PxMax(mProfilePeaks.reservedBytes, mTotalMem);
+}
+
+PxgHeapMemoryAllocator::ProfilePeaks PxgHeapMemoryAllocator::takeProfilePeaks() noexcept
+{
+	PxMutex::ScopedLock lock(mMutex);
+	const auto peaks = mProfilePeaks;
+	mProfilePeaks = {mProfileLiveBytes, mTotalMem};
+	return peaks;
+}
+#endif
 
 PxU64 PxgHeapMemoryAllocator::getTotalSize()
 {

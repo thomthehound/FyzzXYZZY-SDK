@@ -83,8 +83,7 @@ void verify(Context& context,const char* advance_dxil,
     constexpr std::size_t geometry_offset=aligned(transforms_offset+sizeof(transforms));
     constexpr std::size_t pair_offset=aligned(geometry_offset+sizeof(geometry));
     constexpr std::size_t result_offset=aligned(pair_offset+sizeof(pair));
-    constexpr std::size_t candidate_offset=aligned(result_offset+sizeof(result));
-    constexpr std::size_t edge_offset=aligned(candidate_offset+40u);
+    constexpr std::size_t edge_offset=aligned(result_offset+sizeof(result));
     constexpr std::size_t work_offset=aligned(edge_offset+sizeof(edge));
     constexpr std::size_t output_offset=aligned(work_offset+8u);
     constexpr std::size_t total_bytes=output_offset+84u;
@@ -113,7 +112,6 @@ void verify(Context& context,const char* advance_dxil,
         root,geometry_offset,sizeof(geometry));
     const auto pair_address=addresses.register_slice(root,pair_offset,sizeof(pair));
     const auto result_address=addresses.register_slice(root,result_offset,sizeof(result));
-    const auto candidate_address=addresses.register_slice(root,candidate_offset,40u);
     const auto edge_address=addresses.register_slice(root,edge_offset,sizeof(edge));
     const auto work_address=addresses.register_slice(root,work_offset,8u);
     const auto output_address=addresses.register_slice(root,output_offset,84u);
@@ -126,9 +124,9 @@ void verify(Context& context,const char* advance_dxil,
                                const char* name) {
             SourceSapDmaNative stream(context,addresses);
             stage.append(stream,addresses,transforms_address,geometry_address,
-                         pair_address,result_address,candidate_address,
+                         pair_address,result_address,
                          edge_address,work_address,indirect_address,output_address,
-                         transforms_address,0u,1u,2u,1u,1u);
+                         transforms_address,0u,1u,2u,1u);
             std::clog<<"GJK stage: submitting "<<name<<"\n"<<std::flush;
             stream.submit();
             std::clog<<"GJK stage: waiting for "<<name<<"\n"<<std::flush;
@@ -173,7 +171,6 @@ void verify(Context& context,const char* advance_dxil,
     addresses.unregister_slice(output_address);
     addresses.unregister_slice(work_address);
     addresses.unregister_slice(edge_address);
-    addresses.unregister_slice(candidate_address);
     addresses.unregister_slice(result_address);
     addresses.unregister_slice(pair_address);
     addresses.unregister_slice(geometry_address);

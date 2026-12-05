@@ -31,7 +31,7 @@ struct SourceSapUpdateHeadNative {
 };
 
 // translateAABBs -> markRemovedPairs -> markUpdatedPairs (GPU state gate)
-// -> sortProjectionAndHandlesWR: rank init, stable eight-pass radix,
+// -> WR rank initialization, radix sorting of changed projections,
 // previous-handle gather. The incremental histograms and pair producer
 // append AFTER this function, on the very same SourceSapDmaNative stream.
 // No new allocations, CPU upload/readback, submission or wait.
@@ -55,7 +55,10 @@ inline void append_source_sap_update_head_native(
     deletion.append_mark_removed(prepared,source,addresses,frame.removed);
     if(frame.gpu_state_changed)
         changed.append(prepared,source,addresses,frame.updated);
-    sort.append_wr(prepared,source,wr_radix,addresses,frame.previous_boxes);
+    // Only the changed-volume stage writes previous projection keys.
+    // Admission and removal edit endpoint membership after WR.
+    sort.append_wr(prepared,source,wr_radix,addresses,frame.previous_boxes,
+                   !frame.gpu_state_changed);
     // If any late source descriptor is invalid, none of the commands
     // above are committed to mStream. Existing queued source DMA stays
     // untouched, preserving PhysX's original transfer/dependency order.

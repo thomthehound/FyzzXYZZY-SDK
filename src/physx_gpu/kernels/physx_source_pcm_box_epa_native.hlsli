@@ -127,23 +127,120 @@ groupshared float epa_distances[64];
 groupshared GjkSupportPoint epa_next_support;
 groupshared GjkWitness epa_finished_witness;
 
+// Large hulls use independent 16-lane searches per shape. Each partial
+// retains the first feature on a projection tie.
+static const uint epaSupportLanes=16u;
+static const uint epaSupportThreshold=64u;
+groupshared uint epa_support_mask;
+groupshared uint4 epa_support_hulls;
+groupshared uint epa_support_facet;
+groupshared float3 epa_support_direction_a,epa_support_direction_b;
+groupshared float epa_support_scores[32];
+groupshared uint epa_support_indices[32];
+
+void epaSearchSupport(uint lane) {
+    const uint shape=lane/epaSupportLanes;
+    if(shape>=2u || (epa_support_mask&(1u<<shape))==0u)return;
+    const uint first=shape==0u?epa_support_hulls.x:epa_support_hulls.z;
+    const uint count=shape==0u?epa_support_hulls.y:epa_support_hulls.w;
+    const float3 direction=shape==0u?epa_support_direction_a:
+                                      epa_support_direction_b;
+    float best=asfloat(0xff800000u);
+    uint index=0xffffffffu;
+    for(uint i=lane%epaSupportLanes;i<count;i+=epaSupportLanes) {
+        const float3 vertex=asfloat(hullVertices.Load3(
+            p.hullBias+(first+i)*12u));
+        const float score=gjkDot(vertex,direction);
+        if(score>best || (score==best && i<index)) {
+            best=score;
+            index=i;
+        }
+    }
+    epa_support_scores[lane]=best;
+    epa_support_indices[lane]=index;
+}
+
+uint epaSelectSupport(uint shape,uint first,float3 direction) {
+    // The serial scan starts at feature zero even if its score is NaN.
+    const float zero=gjkDot(asfloat(hullVertices.Load3(
+        p.hullBias+first*12u)),direction);
+    if(isnan(zero))return 0u;
+    float best=zero;
+    uint index=0u;
+    for(uint i=0u;i<epaSupportLanes;++i) {
+        const uint slot=shape*epaSupportLanes+i;
+        const float score=epa_support_scores[slot];
+        const uint feature=epa_support_indices[slot];
+        if(score>best || (score==best && feature<index)) {
+            best=score;
+            index=feature;
+        }
+    }
+    return index;
+}
+
+GjkSupportPoint epaCollectSupport(GjkBoxPair pair,float3 direction) {
+    GjkSupportPoint support;
+    float3 localA;
+    if((epa_support_mask&1u)!=0u) {
+        support.ai=epaSelectSupport(0u,pair.firstA,epa_support_direction_a);
+        localA=gjkVertex(pair.kindA,pair.halfA,pair.firstA,support.ai);
+    }else {
+        localA=gjkShapeSupport(pair.kindA,pair.halfA,
+            rotateSource(conjugate(pair.relative),direction),
+            pair.firstA,pair.countA,support.ai);
+    }
+    if((epa_support_mask&2u)!=0u) {
+        support.bi=epaSelectSupport(1u,pair.firstB,epa_support_direction_b);
+        support.b=gjkVertex(pair.kindB,pair.halfB,pair.firstB,support.bi);
+    }else {
+        support.b=gjkShapeSupport(pair.kindB,pair.halfB,-direction,
+            pair.firstB,pair.countB,support.bi);
+    }
+    support.a=pair.aInB+rotateSource(pair.relative,localA);
+    support.q=support.a-support.b;
+    return support;
+}
+
 bool epaBoxContinuation(GjkBoxPair pair,
-                        GjkSupportPoint simplex[4],uint simplexCount,
-                        uint lane,out GjkWitness witness) {
+                        uint simplexAddress,uint simplexCount,
+                        bool admitted,uint lane,out GjkWitness witness) {
     witness=(GjkWitness)0;
     if(lane==0u) {
         uint vertices=simplexCount,facets=0u;
-        for(uint i=0u;i<simplexCount;++i)epa_vertices[i]=simplex[i];
-        const bool ready=epaInitialize(pair,vertices,facets);
+        const uint countA=pair.kindA==2u?pair.countA:(pair.kindA==1u?1u:8u);
+        const uint countB=pair.kindB==2u?pair.countB:(pair.kindB==1u?1u:8u);
+        bool valid=admitted && simplexCount>0u && simplexCount<=4u;
+        for(uint i=0u;valid && i<simplexCount;++i) {
+            const uint2 features=edgeCaches.Load2(simplexAddress+i*8u);
+            if(features.x>=countA || features.y>=countB) {
+                valid=false;
+                break;
+            }
+            GjkCompactPoint compact;
+            compact.q=float3(0.f,0.f,0.f);
+            compact.ai=features.x;
+            compact.bi=features.y;
+            GjkSupportPoint support=gjkRestoreSupport(pair,compact);
+            support.q=support.a-support.b;
+            epa_vertices[i]=support;
+        }
+        bool ready=false;
+        if(valid)ready=epaInitialize(pair,vertices,facets);
         epa_vertex_count=vertices;
         epa_facet_count=facets;
         epa_finished=ready?0u:1u;
         epa_succeeded=0u;
+        epa_support_mask=(pair.kindA==2u && pair.countA>=epaSupportThreshold?1u:0u) |
+                         (pair.kindB==2u && pair.countB>=epaSupportThreshold?2u:0u);
+        epa_support_hulls=uint4(pair.firstA,pair.countA,pair.firstB,pair.countB);
     }
     GroupMemoryBarrierWithGroupSync();
-    const float epsilon=0.005f*min(
-        min(pair.halfA.x,min(pair.halfA.y,pair.halfA.z)),
-        min(pair.halfB.x,min(pair.halfB.y,pair.halfB.z)));
+    float epsilon=0.f;
+    if(lane==0u)
+        epsilon=0.005f*min(
+            min(pair.halfA.x,min(pair.halfA.y,pair.halfA.z)),
+            min(pair.halfB.x,min(pair.halfB.y,pair.halfB.z)));
     float upperBound=3.402823466e+38f;
     [loop]
     for(uint iteration=0u;iteration<60u && epa_finished==0u;++iteration) {
@@ -156,21 +253,41 @@ bool epaBoxContinuation(GjkBoxPair pair,
         }
         epa_distances[lane]=distance;
         GroupMemoryBarrierWithGroupSync();
+        uint closest=0xffffffffu;
         if(lane==0u) {
-            int closest=-1;
             float best=3.402823466e+38f;
             for(uint i=0u;i<facetCount;++i)
                 if(epa_distances[i]<best) {
-                    closest=int(i);
+                    closest=i;
                     best=epa_distances[i];
                 }
-            if(closest<0) {
+            if(epa_support_mask!=0u) {
+                epa_support_facet=closest;
+                if(closest!=0xffffffffu) {
+                    const float3 direction=epa_facets[closest].normal;
+                    epa_support_direction_a=rotateSource(
+                        conjugate(pair.relative),direction);
+                    epa_support_direction_b=-direction;
+                }
+            }
+        }
+        if(epa_support_mask!=0u) {
+            GroupMemoryBarrierWithGroupSync();
+            if(epa_support_facet!=0xffffffffu)
+                epaSearchSupport(lane);
+            GroupMemoryBarrierWithGroupSync();
+        }
+        if(lane==0u) {
+            if(closest==0xffffffffu) {
                 epa_finished=1u;
             }else {
                 const EpaFacet selected=epa_facets[closest];
-                const GjkSupportPoint next=gjkSupport(pair,selected.normal);
+                GjkSupportPoint next;
+                if(epa_support_mask!=0u)
+                    next=epaCollectSupport(pair,selected.normal);
+                else next=gjkSupport(pair,selected.normal);
                 const float projection=gjkDot(next.q,selected.normal);
-                if(abs(projection-best)<=epsilon) {
+                if(abs(projection-selected.distance)<=epsilon) {
                     epa_succeeded=epaContact(pair,selected,epa_finished_witness)?1u:0u;
                     epa_finished=1u;
                 }else if(epa_vertex_count==64u) {

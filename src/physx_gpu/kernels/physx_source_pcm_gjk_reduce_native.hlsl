@@ -23,27 +23,23 @@ RWByteAddressBuffer results : register(u3,space0);
 #ifdef __spirv__
 [[vk::binding(4,0)]]
 #endif
-RWByteAddressBuffer candidates : register(u4,space0);
+RWByteAddressBuffer edgeCaches : register(u4,space0);
 #ifdef __spirv__
 [[vk::binding(5,0)]]
 #endif
-RWByteAddressBuffer edgeCaches : register(u5,space0);
+RWByteAddressBuffer work : register(u5,space0);
 #ifdef __spirv__
 [[vk::binding(6,0)]]
 #endif
-RWByteAddressBuffer work : register(u6,space0);
+RWByteAddressBuffer streamContacts : register(u6,space0);
 #ifdef __spirv__
 [[vk::binding(7,0)]]
 #endif
-RWByteAddressBuffer streamContacts : register(u7,space0);
-#ifdef __spirv__
-[[vk::binding(8,0)]]
-#endif
-RWByteAddressBuffer hullVertices : register(u8,space0);
+RWByteAddressBuffer hullVertices : register(u7,space0);
 struct Parameters {
     uint pairCount,transformBias,geometryBias,pairBias,resultBias,
-         candidateBias,edgeCacheBias,workBias,shapeCapacity,
-         candidateCapacity,edgeCapacity,outputBias,hullBias,hullCount;
+         edgeCacheBias,workBias,shapeCapacity,
+         edgeCapacity,outputBias,hullBias,hullCount;
 #ifdef FYZZXYZZY_GJK_STAGED_REDUCE
     uint gjkPass;
 #endif

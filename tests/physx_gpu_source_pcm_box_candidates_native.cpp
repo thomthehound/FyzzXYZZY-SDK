@@ -18,6 +18,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -85,7 +86,7 @@ void verify(Context& context,const char* transform_shader,
             "Packed PCM counters hid an invalid Sc source manager");
     constexpr float z=0.3826834323650898f;
     constexpr float w=0.9238795325112867f;
-    std::array<SourceScBoxTransformInputNative,8> boxes{{
+    std::array<SourceScBoxTransformInputNative,12> boxes{{
         {1u,{0.f,0.f,0.f},{0.f,0.f,0.f,1.f},{1.f,2.f,3.f},0.2f},
         {6u,{1.25f,0.1f,0.f},{0.f,0.f,z,w},{1.f,1.5f,2.5f},0.3f},
         {31u,{30.f,0.f,0.f},{0.f,0.f,0.f,1.f},{1.f,2.f,2.f},0.1f},
@@ -96,7 +97,7 @@ void verify(Context& context,const char* transform_shader,
         {}
     }};
     constexpr std::size_t base_pairs=6u*5u;
-    std::array<SourcePcmBoxPairNative,base_pairs+5u> pairs{};
+    std::array<SourcePcmBoxPairNative,base_pairs+7u> pairs{};
     constexpr std::array<std::uint32_t,6> ids{1u,6u,31u,12u,9u,20u};
     std::size_t index=0u;
     for(const auto a:ids)
@@ -174,19 +175,28 @@ void verify(Context& context,const char* transform_shader,
     boxes[7]=gjk_box;
     pairs[index++]={1u,2u,504u};
     pairs[index++]={1u,3u,506u};
+    // The same support contact must retain its local witnesses after
+    // translation across the FP32 exponent boundary.
+    boxes[8]={4u,{0.f,-0.25f,0.f},{0.f,0.f,0.f,1.f},{0.55f,0.25f,0.55f},0.02f};
+    boxes[9]={5u,{0.f,0.48f,0.f},{0.f,0.f,0.f,1.f},{0.4f,0.5f,0.4f},0.02f};
+    boxes[10]=boxes[8];
+    boxes[10].element_index=7u;
+    boxes[10].position[0]=4096.25f;
+    boxes[11]=boxes[9];
+    boxes[11].element_index=8u;
+    boxes[11].position[0]=4096.25f;
+    pairs[index++]={4u,5u,507u};
+    pairs[index++]={7u,8u,508u};
     pairs[index++]={31u,31u,505u};
     pairs[index++]={1u,6u,0xffffffffu};
     pairs[index++]={1u,6u,710u};
     require(index==pairs.size(),"Source PCM pair fixture size mismatch");
-    constexpr std::uint32_t per_pair=64u;
+    constexpr std::uint32_t per_pair=16u;
     for(std::uint32_t i=0u;i<pairs.size();++i) {
-        pairs[i].candidate_offset=i*per_pair;
         pairs[i].candidate_capacity=i==pairs.size()-1u?1u:per_pair;
     }
     constexpr std::uint32_t capacity=32u;
     std::array<SourcePcmBoxPairResultNative,pairs.size()> results{};
-    std::vector<SourcePcmBoxCandidateNative> candidates(
-        pairs.size()*per_pair);
     constexpr std::uint32_t edge_capacity=768u;
     std::vector<SourcePcmScEdgeCacheNative> edge_caches(edge_capacity);
     const std::size_t input_offset=4u;
@@ -195,9 +205,7 @@ void verify(Context& context,const char* transform_shader,
     const std::size_t geometry_offset=transform_offset+capacity*32u+4u;
     const std::size_t pair_offset=geometry_offset+capacity*64u+4u;
     const std::size_t result_offset=pair_offset+sizeof(pairs)+4u;
-    const std::size_t candidate_offset=result_offset+sizeof(results)+4u;
-    const std::size_t edge_offset=
-        candidate_offset+candidates.size()*sizeof(candidates[0])+4u;
+    const std::size_t edge_offset=result_offset+sizeof(results)+4u;
     const std::size_t work_offset=
         edge_offset+edge_caches.size()*sizeof(edge_caches[0])+16u;
     const std::size_t output_offset=work_offset+(pairs.size()+1u)*4u+16u;
@@ -216,8 +224,6 @@ void verify(Context& context,const char* transform_shader,
     const auto geometry=addresses.register_slice(root,geometry_offset,capacity*64u);
     const auto pair_data=addresses.register_slice(root,pair_offset,sizeof(pairs));
     const auto result_data=addresses.register_slice(root,result_offset,sizeof(results));
-    const auto candidate_data=addresses.register_slice(
-        root,candidate_offset,candidates.size()*sizeof(candidates[0]));
     const auto edge_data=addresses.register_slice(
         root,edge_offset,edge_caches.size()*sizeof(edge_caches[0]));
     const auto work_data=addresses.register_slice(
@@ -230,7 +236,6 @@ void verify(Context& context,const char* transform_shader,
     addresses.unregister_slice(output_data);
     addresses.unregister_slice(work_data);
     addresses.unregister_slice(edge_data);
-    addresses.unregister_slice(candidate_data);
     addresses.unregister_slice(result_data);
     addresses.unregister_slice(pair_data);
     addresses.unregister_slice(geometry);
@@ -263,29 +268,30 @@ void verify(Context& context,const char* transform_shader,
 #endif
     SourcePcmEpaNativeStage gjk(
         context,shader(gjk_shader),false,true,false,staged_gjk);
-    SourcePcmEpaNativeStage gjk_reduce(
-        context,shader(gjk_reduce_shader),false,true,false,staged_gjk);
-    SourcePcmEpaNativeStage gjk_publish(
-        context,shader(gjk_publish_shader),false,true,true,staged_gjk);
+    std::optional<SourcePcmEpaNativeStage> gjk_reduce,gjk_publish;
+    if(staged_gjk) {
+        gjk_reduce.emplace(context,shader(gjk_reduce_shader),false,true,false,true);
+        gjk_publish.emplace(context,shader(gjk_publish_shader),false,true,true,true);
+    }
     SourcePcmEpaNativeStage epa(context,shader(epa_shader));
     const auto append_gjk_stage=[&](SourceSapDmaNative& stream,
                                     const SourcePcmEpaNativeStage& stage,
                                     std::uint32_t pass) {
         stage.append(stream,addresses,transforms,geometry,pair_data,result_data,
-            candidate_data,edge_data,work_data,args_data,output_data,
+            edge_data,work_data,args_data,output_data,
             transforms,0u,
             static_cast<std::uint32_t>(pairs.size()),capacity,
-            static_cast<std::uint32_t>(candidates.size()),edge_capacity,
+            edge_capacity,
             0u,0u,0u,0u,pass);
     };
     const auto append_gjk=[&](SourceSapDmaNative& stream) {
         if(staged_gjk) {
             for(std::uint32_t pass=0u;pass<32u;++pass) {
                 append_gjk_stage(stream,gjk,pass);
-                append_gjk_stage(stream,gjk_reduce,pass);
+                append_gjk_stage(stream,*gjk_reduce,pass);
             }
             append_gjk_stage(stream,gjk,32u);
-            append_gjk_stage(stream,gjk_publish,32u);
+            append_gjk_stage(stream,*gjk_publish,32u);
         }else append_gjk_stage(stream,gjk,0u);
     };
     std::clog<<"PCM fixture: pipelines initialized\n"<<std::flush;
@@ -295,10 +301,9 @@ void verify(Context& context,const char* transform_shader,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),
                    edge_capacity);
         sparse.append(stream,addresses,result_data,work_data,args_data,
                       static_cast<std::uint32_t>(pairs.size()));
@@ -308,8 +313,6 @@ void verify(Context& context,const char* transform_shader,
     }
     std::clog<<"PCM fixture: candidate stage completed\n"<<std::flush;
     context.download(root,result_offset,results.data(),sizeof(results));
-    context.download(root,candidate_offset,candidates.data(),
-                     candidates.size()*sizeof(candidates[0]));
     context.download(root,edge_offset,edge_caches.data(),
                      edge_caches.size()*sizeof(edge_caches[0]));
     download_publication();
@@ -447,6 +450,7 @@ void verify(Context& context,const char* transform_shader,
              <<work[0]<<"\n"<<std::flush;
 
     {
+        if(!staged_gjk)seed_compaction();
         SourceSapDmaNative stream(context,addresses);
         append_gjk(stream);
         stream.wait_at_fetch();
@@ -467,7 +471,7 @@ void verify(Context& context,const char* transform_shader,
              <<"\n"<<std::flush;
     const auto expected_epa_count=std::count_if(results.begin(),results.end(),
         [](const auto& entry){return entry.status==4u;});
-    {
+    if(staged_gjk) {
         SourceSapDmaNative stream(context,addresses);
         epa_pending.append(stream,addresses,result_data,work_data,
                            args_data,static_cast<std::uint32_t>(pairs.size()));
@@ -477,6 +481,14 @@ void verify(Context& context,const char* transform_shader,
     require(indirect[0]==expected_epa_count &&
             indirect[1]==1u && indirect[2]==1u,
             "Post-GJK GPU EPA worklist retained stale admissions");
+    context.download(root,work_offset,work.data(),work.size()*4u);
+    std::vector<bool> epa_seen(pairs.size());
+    for(std::size_t k=0u;k<indirect[0];++k) {
+        const auto i=work[k];
+        require(i<pairs.size() && results[i].status==4u && !epa_seen[i],
+                "GPU EPA worklist lost unique penetration admission");
+        epa_seen[i]=true;
+    }
     std::clog<<"PCM fixture: post-GJK EPA worklist count="
              <<indirect[0]<<"\n"<<std::flush;
     if(std::getenv("FYZZXYZZY_PCM_EPA_WORKLIST_ONLY")) {
@@ -486,10 +498,10 @@ void verify(Context& context,const char* transform_shader,
     {
         SourceSapDmaNative stream(context,addresses);
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
-                   candidate_data,edge_data,work_data,args_data,output_data,
+                   edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     std::clog<<"PCM fixture: initial sparse EPA complete\n"<<std::flush;
@@ -504,8 +516,6 @@ void verify(Context& context,const char* transform_shader,
         return;
     }
     context.download(root,result_offset,results.data(),sizeof(results));
-    context.download(root,candidate_offset,candidates.data(),
-                     candidates.size()*sizeof(candidates[0]));
     context.download(root,edge_offset,edge_caches.data(),
                      edge_caches.size()*sizeof(edge_caches[0]));
     download_publication();
@@ -513,7 +523,7 @@ void verify(Context& context,const char* transform_shader,
     std::uint32_t generated=0u,reduced_batches=0u;
     for(std::size_t i=0;i<pairs.size();++i) {
         require(results[i].edge_handle==pairs[i].edge_handle &&
-                results[i].candidate_offset==pairs[i].candidate_offset,
+                results[i].face_publication_pending==0u,
                 "Source PCM GPU candidate lost original Sc edge identity");
         if(pairs[i].first_element==pairs[i].second_element ||
            pairs[i].edge_handle==0xffffffffu) {
@@ -544,8 +554,8 @@ void verify(Context& context,const char* transform_shader,
                      <<") source="<<count<<" gpu="<<results[i].candidate_count
                      <<" status="<<results[i].status
                      <<" overlap="<<results[i].overlapping<<std::endl;
-            for(std::size_t k=0;k<results[i].candidate_count && k<pairs[i].candidate_capacity;++k) {
-                const auto& witness=candidates[pairs[i].candidate_offset+k];
+            for(std::size_t k=0;k<edge_caches[pairs[i].edge_handle].count && k<4u;++k) {
+                const auto& witness=edge_caches[pairs[i].edge_handle].contacts[k];
                 std::cerr<<"  GPU "<<k<<" A="<<witness.local_a[0]<<","
                          <<witness.local_a[1]<<","<<witness.local_a[2]
                          <<" B="<<witness.local_b[0]<<","<<witness.local_b[1]
@@ -600,7 +610,7 @@ void verify(Context& context,const char* transform_shader,
                 require(!source_contact && results[i].overlapping==0u,
                         "GPU GJK reported no contact against source");
             }else {
-                const auto& witness=candidates[pairs[i].candidate_offset];
+                const auto& witness=edge_caches[pairs[i].edge_handle].contacts[0];
                 require(results[i].candidate_count==1u &&
                         results[i].overlapping==1u &&
                         source_contact && gjk_reference.separation>0.f &&
@@ -637,9 +647,9 @@ void verify(Context& context,const char* transform_shader,
             require(gpu==chosen[k],
                     "Source PCM GPU reduced witness ordering differs from source");
         }
-        for(std::size_t k=0u;k<count;++k) {
-            const auto& gpu=candidates[pairs[i].candidate_offset+k];
-            const auto& cpu=expected[k];
+        for(std::size_t k=0u;!needs_gjk && k<results[i].selected_count;++k) {
+            const auto& gpu=edge_caches[pairs[i].edge_handle].contacts[k];
+            const auto& cpu=expected[chosen[k]];
             require(near(gpu.local_a[0],cpu.local_a.x) &&
                     near(gpu.local_a[1],cpu.local_a.y) &&
                     near(gpu.local_a[2],cpu.local_a.z) &&
@@ -650,13 +660,59 @@ void verify(Context& context,const char* transform_shader,
                     near(gpu.normal_b[1],cpu.normal_b.y) &&
                     near(gpu.normal_b[2],cpu.normal_b.z) &&
                     near(gpu.separation,cpu.separation),
-                    "Source PCM GPU candidate order or geometry differs from source");
+                    "Source PCM GPU selected witness geometry differs from source");
         }
         generated+=static_cast<std::uint32_t>(count);
         if(count>4u)++reduced_batches;
     }
     require(generated>=4u && reduced_batches>0u,
             "Source PCM GPU fixture did not execute batch reduction");
+    {
+        const auto& near_cache=edge_caches[507u];
+        const auto& far_cache=edge_caches[508u];
+        require(near_cache.count==4u && far_cache.count==4u,
+                "Translated support contact lost its four witnesses");
+        std::array<fyzz::native::PcmContactCandidate,64> origin{},translated{};
+        std::size_t origin_count=0u,translated_count=0u;
+        const auto generate=[&](std::size_t i,auto& points,std::size_t& n) {
+            const auto& a=boxes[i];
+            const auto& b=boxes[i+1u];
+            return fyzz::native::source_pcm_box_box_candidates(
+                vec(a.half_extents),vec(a.position),quat(a.orientation),
+                vec(b.half_extents),vec(b.position),quat(b.orientation),
+                a.contact_distance+b.contact_distance,points,n);
+        };
+        require(generate(8u,origin,origin_count) &&
+                generate(10u,translated,translated_count) &&
+                origin_count==4u && translated_count==4u,
+                "Translated CPU support contact lost its four witnesses");
+        const auto equal=[](float a,float b) {return std::abs(a-b)<1e-6f;};
+        for(std::size_t i=0u;i<4u;++i) {
+            const auto& a=near_cache.contacts[i];
+            const auto& b=far_cache.contacts[i];
+            const auto& x=origin[i];
+            const auto& y=translated[i];
+            require(equal(x.local_a.x,y.local_a.x) &&
+                    equal(x.local_a.y,y.local_a.y) &&
+                    equal(x.local_a.z,y.local_a.z) &&
+                    equal(x.local_b.x,y.local_b.x) &&
+                    equal(x.local_b.y,y.local_b.y) &&
+                    equal(x.local_b.z,y.local_b.z) &&
+                    equal(x.separation,y.separation),
+                    "CPU box clipping depends on absolute position");
+            require(equal(b.local_b[0],y.local_b.x) &&
+                    equal(b.local_b[1],y.local_b.y) &&
+                    equal(b.local_b[2],y.local_b.z),
+                    "Translated GPU support witness differs from CPU");
+            for(std::size_t axis=0u;axis<3u;++axis)
+                require(equal(a.local_a[axis],b.local_a[axis]) &&
+                        equal(a.local_b[axis],b.local_b[axis]) &&
+                        equal(a.normal_b[axis],b.normal_b[axis]),
+                        "GPU box clipping depends on absolute position");
+            require(equal(a.separation,b.separation),
+                    "GPU translated contact separation changed");
+        }
+    }
     // An overflowing regeneration must not turn into a cached quiet
     // frame. Retry the same pose, then enlarge only the candidate window.
     const auto overflow_edge=pairs.back().edge_handle;
@@ -666,10 +722,10 @@ void verify(Context& context,const char* transform_shader,
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -680,10 +736,10 @@ void verify(Context& context,const char* transform_shader,
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -699,10 +755,10 @@ void verify(Context& context,const char* transform_shader,
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source PCM refresh split the native device stream");
@@ -734,10 +790,10 @@ void verify(Context& context,const char* transform_shader,
         context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         context.download(root,result_offset,results.data(),sizeof(results));
     };
@@ -777,10 +833,10 @@ void verify(Context& context,const char* transform_shader,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Sc PCM pose refresh split the native device stream");
@@ -808,10 +864,10 @@ void verify(Context& context,const char* transform_shader,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -862,23 +918,23 @@ void verify(Context& context,const char* transform_shader,
     {
         seed_compaction();
         SourceSapDmaNative stream(context,addresses);
-        sparse.append(stream,addresses,result_data,work_data,args_data,
-                      static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            sparse.append(stream,addresses,result_data,work_data,args_data,
+                          static_cast<std::uint32_t>(pairs.size()));
         append_gjk(stream);
-        epa_pending.append(stream,addresses,result_data,work_data,
-                           args_data,static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            epa_pending.append(stream,addresses,result_data,work_data,
+                               args_data,static_cast<std::uint32_t>(pairs.size()));
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
-                   candidate_data,edge_data,work_data,args_data,output_data,
+                   edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source EPA continuation split the native GPU command batch");
     }
     context.download(root,result_offset,results.data(),sizeof(results));
-    context.download(root,candidate_offset,candidates.data(),
-                     candidates.size()*sizeof(candidates[0]));
     context.download(root,edge_offset+edge*sizeof(pending_cache),
                      &pending_cache,sizeof(pending_cache));
     context.download(args_buffer,0u,indirect.data(),sizeof(indirect));
@@ -904,7 +960,7 @@ void verify(Context& context,const char* transform_shader,
             " candidate="+std::to_string(results[penetration_pair].candidate_count)+
             " result_status="+std::to_string(results[penetration_pair].status));
     const auto& finished=results[penetration_pair];
-    const auto& witness=candidates[pairs[penetration_pair].candidate_offset];
+    const auto& witness=pending_cache.contacts[0];
     require(finished.status==0u && finished.candidate_count==1u &&
             finished.selected_count==1u &&
             pending_cache.count==1u && pending_cache.needs_gjk==0u &&
@@ -920,20 +976,17 @@ void verify(Context& context,const char* transform_shader,
             near(witness.normal_b[2],expected_epa.normal_b.z),
             "GPU EPA contact differs from native source penetration witness");
     std::clog<<"PCM fixture: sparse EPA published\n"<<std::flush;
-    // A source EPA witness must survive the next quiet Sc PCM refresh
-    // through the same EdgeIndex, without another GJK/EPA invocation.
+    // A quiet refresh publishes the retained EPA witness directly.
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
-    context.download(root,candidate_offset,candidates.data(),
-                     candidates.size()*sizeof(candidates[0]));
     download_publication();
     const auto& quiet_published=published[penetration_pair];
     require(quiet_published.edge==edge && quiet_published.status()==0u &&
@@ -943,11 +996,13 @@ void verify(Context& context,const char* transform_shader,
             near(quiet_published.points[0].separation,expected_epa.separation),
             "Quiet Sc refresh did not preserve its Gu world contact");
     const auto& quiet=results[penetration_pair];
-    const auto& cached=candidates[pairs[penetration_pair].candidate_offset];
+    context.download(root,edge_offset+edge*sizeof(pending_cache),
+                     &pending_cache,sizeof(pending_cache));
     require(quiet.status==0u && quiet.regenerated==0u &&
             quiet.candidate_count==1u && quiet.selected_count==1u &&
-            near(cached.separation,expected_epa.separation),
-            "Sc PCM did not retain source GPU EPA witness across a quiet frame");
+            pending_cache.count==1u &&
+            near(pending_cache.contacts[0].separation,expected_epa.separation),
+            "Quiet Sc PCM failed to publish directly from retained EPA history");
     // An explicitly admitted, source-separated pair must not retain
     // an overlapping result after the GJK/EPA continuation rejects it.
     std::size_t separated_pair=pairs.size();
@@ -989,16 +1044,18 @@ void verify(Context& context,const char* transform_shader,
     {
         seed_compaction();
         SourceSapDmaNative stream(context,addresses);
-        sparse.append(stream,addresses,result_data,work_data,args_data,
-                      static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            sparse.append(stream,addresses,result_data,work_data,args_data,
+                          static_cast<std::uint32_t>(pairs.size()));
         append_gjk(stream);
-        epa_pending.append(stream,addresses,result_data,work_data,
-                           args_data,static_cast<std::uint32_t>(pairs.size()));
+        if(staged_gjk)
+            epa_pending.append(stream,addresses,result_data,work_data,
+                               args_data,static_cast<std::uint32_t>(pairs.size()));
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
-                   candidate_data,edge_data,work_data,args_data,output_data,
+                   edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -1031,10 +1088,10 @@ void verify(Context& context,const char* transform_shader,
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -1061,10 +1118,10 @@ void verify(Context& context,const char* transform_shader,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
-                   result_data,candidate_data,edge_data,args_data,output_data,
+                   result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   static_cast<std::uint32_t>(candidates.size()),edge_capacity);
+                   edge_capacity);
         stream.wait_at_fetch();
         download_publication();
         require(published[0].status()==0u,
@@ -1126,7 +1183,10 @@ void verify(Context& context,const char* transform_shader,
                 }
                 const bool expected_current=i<2u;
                 const bool expected_prior=i==1u || i==2u;
-                require(actual[18]==static_cast<std::uint32_t>(expected_current) &&
+                const auto emitted=expected_current?1u:0u;
+                const auto physical_touch=
+                    0x10000u|(emitted<<8u)|std::uint32_t(expected_current);
+                require(actual[18]==physical_touch &&
                         actual[19]==static_cast<std::uint32_t>(expected_prior) &&
                         actual[3]==before[i][3],
                         "Device Sc touch disagrees with source Gu transition");

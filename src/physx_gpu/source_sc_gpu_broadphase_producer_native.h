@@ -72,12 +72,20 @@ public:
     native::GpuBroadphaseReports advance(
         std::span<const native::GpuBroadphaseBox> live_boxes,
         bool force_update, bool geometry_dirty) override {
-        // Only the owned Sc ElementSim can prove that no source AABB
-        // change has been authored since the last completed fetch.
+        return advance_overlapping(live_boxes,force_update,geometry_dirty,{});
+    }
+
+    native::GpuBroadphaseReports advance_overlapping(
+        std::span<const native::GpuBroadphaseBox> live_boxes,
+        bool force_update, bool /*geometry_dirty*/,
+        const std::function<void()>& independent_sc_work) override {
+        // Sc ElementSim owns geometry changes and source AABB dirty bits.
+        // Scene contact or constraint bookkeeping does not dirty bounds.
         if(source_sc_elements_ && last_frame_ && !invalidated_ &&
-           !handles_dirty_ && !pending_bounds_ && !geometry_dirty &&
+           !handles_dirty_ && !pending_bounds_ &&
            !force_update && !sap_.force_update() &&
            !aabb_.aggregate_gpu_work_pending()) {
+            if(independent_sc_work)independent_sc_work();
             found_.clear();
             lost_.clear();
             last_frame_=SourceSapSceneFrameNativeResult{};
@@ -90,16 +98,14 @@ public:
         // handles on the ordinary create-only GPU path.
         bool rebuilt=false;
         if(invalidated_) {
-            stream_.wait_at_fetch();
+            stream_.wait_submitted();
             aabb_.reset_for_source_rebuild();
             sap_.reset_for_source_rebuild();
             handles_dirty_=true;
             rebuilt=true;
         }
         // The owned Sc ElementSim handle projection changes on admission,
-        // retirement or remapping, not on ordinary Dy motion. The source
-        // AABB manager still checks EVERY live volume-to-actor binding
-        // in its original prepare() pass on each GPU SAP frame.
+        // retirement or remapping, not on ordinary Dy motion.
         // An externally borrowed handle array has no owned mutation
         // signal and retains the original per-frame projection.
         if(!source_sc_elements_ || handles_dirty_ ||
@@ -107,6 +113,8 @@ public:
             const auto source_actors=aabb_.volume_to_actor();
             handles_.clear();
             handles_.reserve(live_boxes.size());
+            if(source_sc_elements_)
+                live_handle_slots_.assign(source_actors.size(),0xffffffffu);
             for(const auto& box:live_boxes) {
                 if(box.id>=sc_actor_element_ids_->size())
                     throw std::out_of_range("Source Sc actor has no element handle");
@@ -115,6 +123,12 @@ public:
                    source_actors[handle]!=box.id)
                     throw std::invalid_argument(
                         "Source Sc element handle does not match AABB volume owner");
+                if(source_sc_elements_) {
+                    if(handles_.size()>=0xffffffffu ||
+                       live_handle_slots_[handle]!=0xffffffffu)
+                        throw std::logic_error("Source Sc snapshot has duplicate or excessive volume slots");
+                    live_handle_slots_[handle]=static_cast<std::uint32_t>(handles_.size());
+                }
                 handles_.push_back(handle);
             }
             handles_dirty_=false;
@@ -130,7 +144,8 @@ public:
                 aabb_,sap_,
                 {live_boxes,handles_,filter_,source_frame,found_,lost_,
                  bitmap_fill_,mapped_reports_,false,aggregate_stages_,
-                 gpu_box_owners_,source_sc_elements_.get()},
+                 gpu_box_owners_,source_sc_elements_.get(),
+                 independent_sc_work,live_handle_slots_},
                 stream_,stages_,addresses_,context_);
         } catch(...) {
             // The source GPU submission and fetch may already have advanced.
@@ -317,6 +332,7 @@ private:
     std::unique_ptr<SourceScSceneElementsNative> source_sc_elements_;
     const std::vector<physx::Bp::ShapeHandle>* sc_actor_element_ids_=nullptr;
     std::vector<physx::Bp::ShapeHandle> handles_;
+    std::vector<std::uint32_t> live_handle_slots_;
     std::vector<native::Pair> found_,lost_;
     std::optional<SourceSapSceneFrameNativeResult> last_frame_;
     std::uint64_t source_handle_projection_count_=0u;

@@ -940,7 +940,7 @@ struct SourceSapEndpointFixture {
                 "SAP hash-chain fixture did not find enough collisions");
         std::vector<Pair> created,deleted;
         for(Pair pair:collisions)manager.add(pair);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(created.size()!=collisions.size() || !deleted.empty())
             throw std::runtime_error(
                 "SAP new-pair publication did not preserve collisions");
@@ -953,7 +953,7 @@ struct SourceSapEndpointFixture {
         const Pair transient{1,19999};
         manager.add(transient);
         manager.remove(transient);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(!created.empty() || !deleted.empty() ||
            manager.find(transient)!=Scene::SapPairManager::invalid)
             throw std::runtime_error(
@@ -962,7 +962,7 @@ struct SourceSapEndpointFixture {
         // packed pair must relink at the moved index, not the old slot.
         for(std::size_t i=0;i<collisions.size();i+=2)
             manager.remove(collisions[i]);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(!created.empty() || deleted.size()!=collisions.size()/2)
             throw std::runtime_error(
                 "SAP collision-chain retirement lost deletion reports");
@@ -978,7 +978,7 @@ struct SourceSapEndpointFixture {
         const Pair novel{2,19998};
         manager.add(collisions[1]);
         manager.add(novel);
-        manager.finish(created,deleted);
+        manager.finish(&created,&deleted);
         if(created.size()!=1 || created[0]!=novel ||
            deleted.size()!=collisions.size()/2-1 ||
            manager.active_pairs.size()!=2 ||
@@ -1000,13 +1000,13 @@ struct SourceSapEndpointFixture {
                         "SAP full-width actor IDs collapsed into one hash");
             wide.add(high_ids[i]);
         }
-        wide.finish(created,deleted);
+        wide.finish(&created,&deleted);
         if(created.size()!=high_ids.size() || !deleted.empty())
             throw std::runtime_error(
                 "SAP full-width pair creation lost publication");
         wide.remove(high_ids[1]);
         wide.remove(high_ids[3]);
-        wide.finish(created,deleted);
+        wide.finish(&created,&deleted);
         if(!created.empty() || deleted.size()!=2 ||
            wide.find(high_ids[0])==Scene::SapPairManager::invalid ||
            wide.find(high_ids[2])==Scene::SapPairManager::invalid ||
@@ -1014,6 +1014,25 @@ struct SourceSapEndpointFixture {
            wide.find(high_ids[3])!=Scene::SapPairManager::invalid)
             throw std::runtime_error(
                 "SAP full-width pair retirement corrupted a hash chain");
+
+        // GPU reports already own the deltas; registry retirement needs
+        // neither another report stream nor a different state machine.
+        wide.remove(high_ids[0]);
+        wide.add(high_ids[1]);
+        wide.finish();
+        if(wide.active_pairs.size()!=2 ||
+           wide.find(high_ids[0])!=Scene::SapPairManager::invalid ||
+           wide.find(high_ids[1])==Scene::SapPairManager::invalid ||
+           wide.find(high_ids[2])==Scene::SapPairManager::invalid)
+            throw std::runtime_error(
+                "SAP registry-only retirement corrupted membership");
+        wide.remove(high_ids[1]);
+        wide.add(high_ids[0]);
+        wide.finish(&created,&deleted);
+        if(created.size()!=1 || created[0]!=high_ids[0] ||
+           deleted.size()!=1 || deleted[0]!=high_ids[1])
+            throw std::runtime_error(
+                "SAP registry-only retirement retained stale pair states");
     }
     static void check_pair_registry(const Scene& scene) {
         if(scene.sap_pair_registry_dirty_)
@@ -3558,7 +3577,7 @@ struct ContactCorrelationSourceFixture {
         stale.data.inverse_mass=9;
         scene.step(dt);
         const auto& row=scene.prepared_solver_row(kinematic);
-        if(row.prepared_generation!=scene.solver_preparation_generation_ ||
+        if(!scene.actors_[kinematic].solver_row_prepared ||
            row.data.inverse_mass!=0.0f ||
            row.solver.linear_velocity_delta.x!=0.0f ||
            row.solver.angular_state.x!=0.0f ||
@@ -5526,8 +5545,7 @@ struct ContactCorrelationSourceFixture {
         // task input before probing the ordinary correlation/force
         // stages; otherwise the test would correlate zero managers.
         scene.prepare_active_accurate_island_batches();
-        scene.prepare_solver_bodies();
-        scene.partition_constraints();
+        scene.prepare_solver_tasks();
         if(scene.indexed_managers_.size()!=1)
             throw std::runtime_error(
                 "Quiet cache fixture did not rebuild the active PhysX manager");
@@ -6054,7 +6072,7 @@ struct ContactCorrelationSourceFixture {
                     "Zero-capped dynamic pair lost source Gu manager or created Dy rows");
             for(const BodyId id:{a,b}) {
                 const auto& row=scene.prepared_solver_row(id);
-                if(row.prepared_generation==scene.solver_preparation_generation_ ||
+                if(scene.actors_[id].solver_row_prepared ||
                    row.solver.partition_mask!=1 ||
                    row.solver.max_dynamic_partition!=1 ||
                    row.solver.static_constraint_count!=0)
@@ -6083,10 +6101,10 @@ struct ContactCorrelationSourceFixture {
         if(scene.manifolds_.size()!=1 ||
            scene.solver_contact_points_.empty() ||
            scene.solver_active_ids_.size()!=2 ||
-           scene.prepared_solver_row(a).prepared_generation!=
-               scene.solver_preparation_generation_ ||
-           scene.prepared_solver_row(b).prepared_generation!=
-               scene.solver_preparation_generation_)
+           !scene.actors_[a].solver_row_prepared ||
+           !scene.actors_[b].solver_row_prepared ||
+           scene.actors_[a].solver_row_generation!=scene.solver_preparation_generation_ ||
+           scene.actors_[b].solver_row_generation!=scene.solver_preparation_generation_)
             throw std::runtime_error(
                 "Zero-capped dynamic pair did not reenter source PGS");
         scene.set_dynamics(a,capped);
@@ -6751,7 +6769,7 @@ struct SolverIterationSourceFixture {
                     "Final-pass fixture lost source 128+2 task isolation");
             const BodyId last=body_count;
             const auto& row=tested.prepared_solver_row(last);
-            if(row.prepared_generation!=tested.solver_preparation_generation_)
+            if(!tested.actors_[last].solver_row_prepared)
                 throw std::runtime_error(
                     "Final-pass fixture omitted second-task solver body");
             FinalPassSample sample{};
@@ -9594,7 +9612,7 @@ void verify_island_contact_manager_order() {
         // in the *failed* frame so the transient indexed manager sequence
         // has four entries while the published sequence still has three.
         // The source material-combination overflow occurs in
-        // prepare_constraints(), after partition_constraints() has rebuilt
+        // prepare_constraints(), after prepare_solver_tasks() has rebuilt
         // this four-manager descriptor input.
         const auto published_pointer=initial.data();
         const auto published_contacts=contacts.data();
@@ -14610,6 +14628,7 @@ void verify_smoke_dynamics_recovery_and_thresholds() {
                "Source threshold persistence lost across collision-only query");
         thresholds.set_contact_report_threshold(monitored,
             std::numeric_limits<float>::max());
+        thresholds.remove(unmonitored);
         thresholds.step(dt);
         changes=thresholds.force_threshold_changes();
         expect(changes.size()==1 &&
