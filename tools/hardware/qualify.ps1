@@ -496,6 +496,7 @@ if (-not (Test-Path -LiteralPath $traces -PathType Leaf)) {
 $pipelineLabels = @{}
 $frameModes = @{}
 $earlyAdmission = @{}
+$solverCounts = @{}
 foreach ($line in [System.IO.File]::ReadLines($traces)) {
     $record = ConvertFrom-Json -InputObject $line
     if ($record.phase -ne 'sample') { continue }
@@ -510,10 +511,16 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
             frame = [long]$event.frame
         }
     } elseif ($event.kind -eq 'counter' -and
-              $event.name -eq 'sc.device_island_early' -and
               $record.case.StartsWith('hardware_scene_')) {
         $key = "$($record.log)|$($event.trace_id)"
-        $earlyAdmission[$key] = [long]$event.value
+        if ($event.name -eq 'sc.device_island_early') {
+            $earlyAdmission[$key] = [long]$event.value
+        } elseif ($event.name -in @('solver_tasks', 'solver_bodies', 'constraint_descriptors')) {
+            if (-not $solverCounts.ContainsKey($key)) {
+                $solverCounts[$key] = @{}
+            }
+            $solverCounts[$key][$event.name] = [long]$event.value
+        }
     }
 }
 $stages = [System.Collections.Generic.Dictionary[string,System.Collections.Generic.List[double]]]::new()
@@ -544,12 +551,20 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
     }
     $mode = $frame.mode
     if ($mode -eq 'gpu-dy' -and $record.case.StartsWith('hardware_scene_')) {
-        if (-not $earlyAdmission.ContainsKey($frameKey)) {
-            throw "Missing hardware scene admission counter: $frameKey"
+        if ($earlyAdmission.ContainsKey($frameKey)) {
+            $mode = if ($earlyAdmission[$frameKey] -ne 0) {
+                'gpu-device-admission'
+            } else { 'gpu-host-admission' }
+        } else {
+            $counts = $solverCounts[$frameKey]
+            if ($null -eq $counts -or $counts.Count -ne 3 -or
+                $counts['solver_tasks'] -ne 0 -or
+                $counts['solver_bodies'] -ne 0 -or
+                $counts['constraint_descriptors'] -ne 0) {
+                throw "Missing hardware scene admission counter: $frameKey"
+            }
+            $mode = 'gpu-no-solver-tasks'
         }
-        $mode = if ($earlyAdmission[$frameKey] -ne 0) {
-            'gpu-device-admission'
-        } else { 'gpu-host-admission' }
     }
     $key = "$($record.backend)|$($record.case)|$mode|$($event.kind)|$stage"
     [System.Collections.Generic.List[double]]$bucket = $null

@@ -152,7 +152,9 @@ Results are written beneath `build-hardware-evidence/<UTC timestamp>/`:
   host admission, and GPU Dy with device admission at 1K/10K bodies.
 - `stages.json`: sampled per-stage CPU-scope and GPU-command-segment
   p50/p95/p99, grouped by API, workload and Dy executor. Hardware-scene
-  traces distinguish early device admission from host admission.
+  traces distinguish early device admission from host admission. Frames
+  without an admission counter are classified separately only when the
+  completed-frame solver task, body and descriptor counts are all zero.
   CPU scopes can nest and GPU segments include dependencies; their totals
   must not be added as independent portions of a frame.
 - Individual logs: full correctness diagnostics and native scene metrics.
