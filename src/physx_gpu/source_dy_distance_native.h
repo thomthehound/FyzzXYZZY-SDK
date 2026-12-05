@@ -2307,7 +2307,7 @@ public:
                             retained.data(),patch.anchor_count*anchor_stride);
             }else {
                 write_input(offsets[13]+anchor_cursor*anchor_stride,
-                            anchors.data()+first-pcm_anchors.prefix_count,
+                            anchors.data()+(first-pcm_anchors.prefix_count),
                             patch.anchor_count*anchor_stride);
             }
             anchor_cursor+=patch.anchor_count;
