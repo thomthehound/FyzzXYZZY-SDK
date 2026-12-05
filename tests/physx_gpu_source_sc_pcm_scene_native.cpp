@@ -631,19 +631,32 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_island_edges_.empty())
             throw std::runtime_error(
                 "Early device Sc graph retained host numerical descriptors");
+        verify_resident_manager_sources(scene);
+    }
+    static void verify_resident_manager_sources(const Scene& scene) {
+        if(!scene.gpu_dy_source_body_order_ || scene.gpu_pcm_pairs_.empty())return;
+        if(!scene.gpu_dy_manifolds_.empty() ||
+           scene.gpu_dy_manager_seeds_.size()!=scene.previous_pairs_.size())
+            throw std::runtime_error("Resident PCM retained dense host managers");
+        std::size_t gu=0u;
+        for(const auto& seed:scene.gpu_dy_manager_seeds_)
+            if(seed.patch==gpu_dy_gu_manager_seed)++gu;
+        if(gu!=scene.gpu_dy_gu_managers_.size())
+            throw std::runtime_error("Resident PCM Gu manager source ownership differs");
     }
     static void verify_gpu_source_candidate_descriptors(
         const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
-        if(scene.gpu_dy_manifolds_.size()!=scene.previous_pairs_.size())
+        verify_resident_manager_sources(scene);
+        if(scene.gpu_dy_contact_managers().size()!=scene.previous_pairs_.size())
             throw std::runtime_error(
                 "GPU Dy contact table does not cover source candidates");
         for(const auto& manager_index:scene.indexed_managers_) {
             const auto& manager=scene.manifolds_[manager_index];
             const auto candidate=manager.candidate_ordinal;
-            if(candidate>=scene.gpu_dy_manifolds_.size() ||
+            if(candidate>=scene.gpu_dy_contact_managers().size() ||
                ((manager.friction_patch_count || !scene.gpu_dy_source_body_order_) &&
-                scene.gpu_dy_manifolds_[candidate].patch_count!=
+                scene.gpu_dy_contact_managers()[candidate].patch_count!=
                    manager.friction_patch_count))
                 throw std::runtime_error(
                     "GPU Dy numerical manager lost its source candidate");
@@ -667,7 +680,7 @@ struct GpuPcmFrictionAnchorFixture {
             if(manager.candidate_ordinal!=candidate ||
                manager.edge_handle!=edge ||
                !(manager.pair==scene.previous_pairs_[candidate]) ||
-               scene.gpu_dy_manifolds_[candidate].patch_count!=
+               scene.gpu_dy_contact_managers()[candidate].patch_count!=
                    manager.friction_patch_count)
                 throw std::runtime_error(
                     "GPU Dy candidate and Sc contact preparation disagree");
@@ -1185,7 +1198,7 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Early PCM source prefix was compacted");
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
             const auto source=scene.gpu_pcm_pairs_[i].candidate_ordinal;
-            const auto& manager=scene.gpu_dy_manifolds_[source];
+            const auto& manager=scene.gpu_dy_contact_managers()[source];
             if(scene.gpu_dy_contact_prep_indices_[source]!=i ||
                scene.gpu_dy_contact_prep_pairs_[i].pcm_pair_index!=i ||
                manager.prep_index!=i || manager.patch_offset!=i ||
@@ -1265,7 +1278,7 @@ struct GpuPcmFrictionAnchorFixture {
                         throw std::runtime_error(
                             "PCM friction lost its pre-witness numerical range");
                 }else numerical_end+=manager.count;
-                const auto patchIndex=scene.gpu_dy_manifolds_[
+                const auto patchIndex=scene.gpu_dy_contact_managers()[
                     manager.candidate_ordinal].patch_offset;
                 if(scene.gpu_dy_source_body_order_ &&
                    patchIndex!=manager.pcm_result_index)
@@ -1276,7 +1289,7 @@ struct GpuPcmFrictionAnchorFixture {
                         "Device PCM numerical patch has no result");
                 const auto& patch=scene.gpu_dy_patches_[patchIndex];
                 const auto extent=patch.reserved;
-                if(scene.gpu_dy_manifolds_[
+                if(scene.gpu_dy_contact_managers()[
                        manager.candidate_ordinal].contact_count!=0u ||
                    patch.contact_count!=manager.count ||
                    (extent&physx_gpu::source_dy_pcm_extent_valid_bit)==0u ||
@@ -1508,7 +1521,7 @@ struct GpuPcmFrictionAnchorFixture {
     static bool device_rejected_retained_normal(const Scene& scene) {
         for(const auto& manager:scene.manifolds_) {
             if(manager.pcm_result_index==0xffffffffu)continue;
-            const auto first=scene.gpu_dy_manifolds_[
+            const auto first=scene.gpu_dy_contact_managers()[
                 manager.candidate_ordinal].patch_offset;
             for(std::size_t i=first;
                 i<first+manager.friction_patch_count;++i)
@@ -1523,7 +1536,7 @@ struct GpuPcmFrictionAnchorFixture {
             if(manifold.pcm_result_index==0xffffffffu ||
                manifold.friction_patch_count!=1u)
                 continue;
-            const auto patch=scene.gpu_dy_manifolds_[
+            const auto patch=scene.gpu_dy_contact_managers()[
                 manifold.candidate_ordinal].patch_offset;
             if(patch>=scene.gpu_dy_patches_.size())continue;
             const auto choice=(scene.gpu_dy_patches_[

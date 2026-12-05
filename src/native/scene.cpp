@@ -4518,19 +4518,26 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
     std::size_t contacts=0u,friction=0u,manager_end=0u;
     // Patch slots follow the PCM producer; manager slots follow Sc candidates.
     gpu_dy_patches_.resize(gpu_pcm_pairs_.size());
-    gpu_dy_manifolds_.resize(previous_pairs_.size());
+    gpu_dy_gu_managers_.clear();
+    if(gpu_pcm_pairs_.empty()) {
+        gpu_dy_manager_seeds_.clear();
+        gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
+    }else {
+        gpu_dy_manifolds_.clear();
+        gpu_dy_manager_seeds_.resize(previous_pairs_.size());
+    }
     for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
         auto& source=gpu_dy_candidate_sources_[i];
         const auto& request=gpu_pcm_pairs_[i];
         const auto ordinal=request.candidate_ordinal;
-        if(ordinal<manager_end || ordinal>=gpu_dy_manifolds_.size())
+        if(ordinal<manager_end || ordinal>=gpu_dy_manager_seeds_.size())
             throw std::logic_error("PCM patch lost its candidate order");
-        std::fill(gpu_dy_manifolds_.begin()+manager_end,
-                  gpu_dy_manifolds_.begin()+ordinal,GpuDyContactManifold{});
+        std::fill(gpu_dy_manager_seeds_.begin()+manager_end,
+                  gpu_dy_manager_seeds_.begin()+ordinal,GpuDyManagerSeed{});
         manager_end=std::size_t(ordinal)+1u;
         if(source.material.max_contact_impulse==0.f) {
             gpu_dy_patches_[i]={};
-            gpu_dy_manifolds_[ordinal]={};
+            gpu_dy_manager_seeds_[ordinal]={};
             continue;
         }
         const auto capacity=request.candidate_capacity==1u?1u:4u;
@@ -4579,12 +4586,11 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
             material.static_friction,material.dynamic_friction,0u,
             select?source.retained_first:
                 anchors?encode_dy_cached_normal(retained->body0_normal):0u};
-        gpu_dy_manifolds_[ordinal]={
-            static_cast<std::uint32_t>(i),1u,0xffffffffu,0u,
-            prep,source.contact_begin};
+        gpu_dy_manager_seeds_[ordinal]={
+            static_cast<std::uint32_t>(i),prep,source.contact_begin};
     }
-    std::fill(gpu_dy_manifolds_.begin()+manager_end,
-              gpu_dy_manifolds_.end(),GpuDyContactManifold{});
+    std::fill(gpu_dy_manager_seeds_.begin()+manager_end,
+              gpu_dy_manager_seeds_.end(),GpuDyManagerSeed{});
     gpu_dy_friction_anchors_.resize(friction/2u);
     gpu_dy_prewitness_contact_rows_=contacts;
     gpu_dy_prewitness_friction_rows_=friction;
@@ -6203,7 +6209,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_friction_impulses_,true,true,true,gpu_dy_sleep_states_,
             gpu_dy_joint_inputs_,false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
-            resident_capacity,gpu_dy_joint_sources_);
+            resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers());
         gpu_dy_prewitness_solve_=true;
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
@@ -10916,7 +10922,7 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
     // source indices in Dy task order; device touch selects response.
     gpu_broadphase_->enqueue_gpu_dy_island_admission(
         gpu_dy_island_edges_,gpu_dy_island_node_flags_,
-        {narrow(gpu_dy_manifolds_.size()),narrow(gpu_dy_joint_row_count_),0u});
+        {narrow(gpu_dy_contact_managers().size()),narrow(gpu_dy_joint_row_count_),0u});
 }
 bool Scene::gpu_dy_actor_source_staged(BodyId id) const {
     return gpu_dy_actor_stage_epoch_!=0u &&
@@ -11089,7 +11095,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
        m.solver_offset>prepared_contact_rows_ ||
        numerical_count>prepared_contact_rows_-m.solver_offset)
         throw std::logic_error("GPU Dy contact row window invalid");
-    if(source>=gpu_dy_manifolds_.size() ||
+    if(source>=gpu_dy_contact_managers().size() ||
        source>=previous_pairs_.size() ||
        source>=active_edge_handles_.size() ||
        !(previous_pairs_[source]==m.pair) ||
@@ -11106,7 +11112,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
         throw std::logic_error("Source CPU Gu geometry lost numerical contact order");
     }
     if(early_device_admission && resident_pcm) {
-        const auto& manager=gpu_dy_manifolds_[source];
+        const auto manager=gpu_dy_contact_managers()[source];
         if(manager.patch_count!=1u || manager.patch_offset!=pcm_index ||
            manager.prep_index!=prep_index ||
            manager.source_order_offset!=m.solver_offset ||
@@ -11119,11 +11125,19 @@ void Scene::pack_gpu_dy_contact_descriptor(
     if(early_device_admission)
         gpu_dy_patches_.resize(patch_begin+m.friction_patch_count);
     // PCM owns the active count; the source window bounds device writes.
-    gpu_dy_manifolds_[source]={
+    const GpuDyContactManifold manager{
         narrow(patch_begin),m.friction_patch_count,
         resident_pcm?0xffffffffu:narrow(m.solver_offset),
         resident_pcm?0u:narrow(numerical_count),
         gpu_dy_contact_prep_indices_[source],narrow(m.solver_offset)};
+    if(!gpu_dy_manager_seeds_.empty()) {
+        if(!early_device_admission || resident_pcm ||
+           gpu_dy_manager_seeds_[source].patch!=0xffffffffu)
+            throw std::logic_error("CPU Gu manager aliases a resident source");
+        gpu_dy_manager_seeds_[source]={
+            gpu_dy_gu_manager_seed,narrow(gpu_dy_gu_managers_.size()),0u};
+        gpu_dy_gu_managers_.push_back(manager);
+    }else gpu_dy_manifolds_[source]=manager;
     std::size_t cursor=m.solver_offset;
     for(std::size_t i=m.friction_patch_offset;
         i<m.friction_patch_offset+m.friction_patch_count;++i) {
@@ -11365,9 +11379,11 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // CPU Gu appends correlated patches; host tasks retain compact order.
     if(!early_device_admission) {
         gpu_dy_patches_.resize(friction_patches_.size());
+        gpu_dy_manager_seeds_.clear();
+        gpu_dy_gu_managers_.clear();
         gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
     }else if(gpu_dy_patches_.size()!=gpu_pcm_pairs_.size() ||
-             gpu_dy_manifolds_.size()!=previous_pairs_.size())
+             gpu_dy_contact_managers().size()!=previous_pairs_.size())
         throw std::logic_error("Early PCM numerical descriptors lost source capacity");
     std::size_t explicit_order_cursor=0u;
     for(const auto manager_index:indexed_managers_) {
@@ -11382,7 +11398,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     if(!device_admission)for(const auto& desc:ordered_constraints_) {
         if((desc.row_count&255u)!=0u)continue;
         const auto source=desc.index;
-        if(source>=gpu_dy_manifolds_.size() ||
+        if(source>=gpu_dy_contact_managers().size() ||
            source>=active_edge_handles_.size())
             throw std::logic_error("GPU Dy zero-response candidate is not admitted");
         const auto edge=active_edge_handles_[source];
@@ -11449,7 +11465,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         gpu_dy_friction_impulses_,true,true,true,gpu_dy_sleep_states_,
         gpu_dy_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
-        gpu_dy_joint_sources_);
+        gpu_dy_joint_sources_,gpu_dy_resident_managers());
     }else {
         // Consume submitted ordinals without rewriting borrowed storage.
         if(!gpu_dy_source_body_order_ ||
@@ -11505,7 +11521,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     }
     if(device_admission) {
         const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
-        if(admitted.size()!=(gpu_dy_manifolds_.size()+31u)/32u)
+        if(admitted.size()!=(gpu_dy_contact_managers().size()+31u)/32u)
             throw std::logic_error(
                 "Sc candidate admission has invalid source capacity");
         for(std::size_t word=0u;word<admitted.size();++word) {
@@ -11557,7 +11573,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         std::size_t patch_index) {
-    const auto patch_begin=gpu_dy_manifolds_[m.candidate_ordinal].patch_offset;
+    const auto patch_begin=gpu_dy_contact_managers()[m.candidate_ordinal].patch_offset;
     auto& patch=friction_patches_[patch_index];
     const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
         return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});

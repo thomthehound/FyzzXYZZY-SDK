@@ -439,6 +439,40 @@ struct GpuDyContactManifold {
 };
 static_assert(sizeof(GpuDyContactManifold)==24u);
 
+// Resident PCM managers carry only device expansion and publication addresses.
+struct GpuDyManagerSeed {
+    std::uint32_t patch=0xffffffffu,prep=0xffffffffu,source_begin=0xffffffffu;
+};
+static_assert(sizeof(GpuDyManagerSeed)==12u);
+inline constexpr std::uint32_t gpu_dy_gu_manager_seed=0xfffffffeu;
+
+struct GpuDyResidentManagerSources {
+    std::span<const GpuDyManagerSeed> seeds{};
+    std::span<const GpuDyContactManifold> gu{};
+};
+
+struct GpuDyContactManagerView {
+    std::span<const GpuDyContactManifold> dense{};
+    GpuDyResidentManagerSources resident{};
+
+    std::size_t size() const noexcept {
+        return resident.seeds.empty()?dense.size():resident.seeds.size();
+    }
+    bool empty() const noexcept {return size()==0u;}
+    std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactManifold);}
+    GpuDyContactManifold operator[](std::size_t index) const {
+        if(resident.seeds.empty())return dense[index];
+        const auto& seed=resident.seeds[index];
+        if(seed.patch==0xffffffffu)return {};
+        if(seed.patch==gpu_dy_gu_manager_seed) {
+            if(seed.prep>=resident.gu.size())
+                throw std::logic_error("Resident Dy Gu manager source index invalid");
+            return resident.gu[seed.prep];
+        }
+        return {seed.patch,1u,0xffffffffu,0u,seed.prep,seed.source_begin};
+    }
+};
+
 // DyContactPrepShared normal-row inputs, packed in the same source-owned
 // GPU arena as the solver. Correlated friction patches retain Sc ownership.
 struct GpuDyContactPrepBody {
@@ -630,7 +664,8 @@ public:
         std::span<const GpuDyRetainedFrictionCandidate> /*retained_candidates*/={},
         GpuDyWideScheduleBounds /*wide_bounds*/={},
         GpuDyResidentScheduleCapacity /*resident_capacity*/={},
-        std::span<const GpuDyJointSource> /*joint_sources*/={}) {
+        std::span<const GpuDyJointSource> /*joint_sources*/={},
+        GpuDyResidentManagerSources /*resident_managers*/={}) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
     virtual std::size_t finish_gpu_dy_distance() {
@@ -2426,6 +2461,14 @@ private:
     std::vector<GpuDyFrictionAnchorInput> gpu_dy_friction_anchors_;
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
+    std::vector<GpuDyManagerSeed> gpu_dy_manager_seeds_;
+    std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
+    GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
+        return {gpu_dy_manager_seeds_,gpu_dy_gu_managers_};
+    }
+    GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
+        return {gpu_dy_manifolds_,gpu_dy_resident_managers()};
+    }
     std::vector<std::uint32_t> gpu_dy_contact_order_;
     std::vector<std::size_t> gpu_dy_public_patch_permutation_;
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
