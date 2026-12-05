@@ -6466,6 +6466,11 @@ void verify_low_degree_resident_schedule(
             ids[i]=scene.add_dynamic_box({0.5f,0.5f,0.5f},{x,0.83f,0.f},1.f);
             if(i)scene.create_center_distance_constraint(ids[i-1u],ids[i],1.25f);
             scene.set_dynamics(ids[i],dynamics);
+            if(i%2u) {
+                Material material{};
+                material.restitution=0.3f;
+                scene.set_material(ids[i],material);
+            }
             scene.set_velocity(ids[i],{i%2u?0.02f:-0.02f,0.f,0.01f});
         }
         return ids;
@@ -6482,6 +6487,8 @@ void verify_low_degree_resident_schedule(
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u,
         "Low-degree resident island reserved excess partition launches");
+    require(schedule.contact_material_bytes==2u*sizeof(physx_gpu::SourceDyContactMaterialNative),
+        "Resident contact managers did not share exact numerical materials");
     require(gpu.contacts().size()==count && cpu.contacts().size()==count,
         "Low-degree resident island changed contact membership");
     for(std::uint32_t i=0u;i<count;++i)
@@ -7229,7 +7236,10 @@ void verify_cpu_gu_gpu_dy_solver(
         require(producer->dy_contact_prep_upload_saving()==
                     std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative)-
-                    physx_gpu::source_dy_contact_frame_bytes) &&
+                    physx_gpu::source_dy_contact_frame_bytes-
+                    sizeof(physx_gpu::SourceDyContactMaterialNative)) &&
+                producer->dy_launch_stats().contact_material_bytes==
+                    sizeof(physx_gpu::SourceDyContactMaterialNative) &&
                 producer->dy_launch_stats().resident_immovable_contact_bodies==1u &&
                 producer->dy_launch_stats().inline_contact_body_bytes==0u,
             "CPU Gu contact preparation retained an inline static body");
@@ -8038,6 +8048,7 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                 std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative))-
                 std::int64_t(physx_gpu::source_dy_contact_frame_bytes)-
+                std::int64_t(stats.contact_material_bytes)-
                 std::int64_t(stats.retained_friction_source_bytes);
             if(actual_count!=source_count ||
                stats.host_contact_source_bytes!=expected_bytes ||
@@ -9533,10 +9544,11 @@ void verify_host_primitive_pcm_solver(
                     stats.device_admitted_descriptors==2u &&
                     stats.dispatches==2u,
                 "Primitive-only contacts lost packed device numerical admission");
-            constexpr std::int64_t expected_saving=
+            const std::int64_t expected_saving=
                 2*std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative))-
-                physx_gpu::source_dy_contact_frame_bytes;
+                std::int64_t(physx_gpu::source_dy_contact_frame_bytes)-
+                std::int64_t(stats.contact_material_bytes);
             require(producer->dy_contact_prep_upload_saving()==expected_saving &&
                     stats.resident_immovable_contact_bodies==2u &&
                     stats.inline_contact_body_bytes==0u,

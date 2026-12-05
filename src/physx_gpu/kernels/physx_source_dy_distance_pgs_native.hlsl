@@ -795,7 +795,13 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return p.prepBias+16u+index*48u;
+    return p.prepBias+20u+index*24u;
+}
+uint sourceDyPrepMaterial(uint pair) {
+    return p.prepBias+20u+p.prepCount*24u+arena.Load(pair+8u)*28u;
+}
+uint sourceDyGuBase() {
+    return p.prepBias+arena.Load(p.prepBias+16u);
 }
 uint sourceDyContactPublicationCount() {
     return (p.resultFrictionOffset-p.resultContactOffset)/4u;
@@ -832,7 +838,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         return false;
     }
     const bool pcm=arena.Load(
-        sourceDyPrepAddress(prepIndex)+32u)!=invalidBody;
+        sourceDyPrepAddress(prepIndex)+12u)!=invalidBody;
     const uint source=arena.Load(manager+20u);
     const uint exact=arena.Load(manager+12u);
     const uint publicationCount=sourceDyContactPublicationCount();
@@ -959,7 +965,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
                 arena.Store2(prep,refs);
             }
-            const uint pcmIndex=arena.Load(prep+32u);
+            const uint pcmIndex=arena.Load(prep+12u);
             if(pcmIndex!=invalidBody) {
                 const uint source=p.pcmBias+pcmIndex*84u;
                 const uint packed=pcmContacts.Load(source+4u);
@@ -977,7 +983,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 const uint patch=p.patchBias+patchIndex*32u;
                 const uint capacity=arena.Load(patch+4u);
                 const uint publicationCount=sourceDyContactPublicationCount();
-                if(pcmContacts.Load(source)!=arena.Load(prep+36u) ||
+                if(pcmContacts.Load(source)!=arena.Load(prep+16u) ||
                    ((packed>>3u)&7u)!=0u ||
                    (sourceDyDeviceAdmission() &&
                     (extent&0x80000000u)==0u) ||
@@ -2087,7 +2093,7 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
             sourceDyTaskErrorOr(endError,65536u);
             continue;
         }
-        if(arena.Load(sourceDyPrepAddress(prepIndex)+32u)==invalidBody)
+        if(arena.Load(sourceDyPrepAddress(prepIndex)+12u)==invalidBody)
             continue;
         uint4 resolved;
         sourceDyExpandDescriptor(0xc0000000u|desc.x,0u,0u,0u,

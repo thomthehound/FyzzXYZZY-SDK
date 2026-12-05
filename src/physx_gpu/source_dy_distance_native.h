@@ -27,6 +27,7 @@
 #include <span>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -38,15 +39,23 @@ inline constexpr std::uint32_t source_dy_pcm_extent_shift=16u;
 inline constexpr std::uint32_t source_dy_pcm_extent_count_mask=7u;
 inline constexpr std::uint32_t source_dy_pcm_compacted_bit=1u<<28u;
 
-// Dy contact preparation shares timestep coefficients across a frame.
-// Per-manager records retain only body references and numerical material.
+// Contact managers index an exact frame-local numerical material table.
 struct SourceDyPackedContactPrepNative {
-    std::uint32_t body0_source=0u,body1_source=0u;
-    std::array<std::uint8_t,40> constants{};
+    std::uint32_t body0_source=0u,body1_source=0u,material=0u;
+    std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u,cpu_gu_offset=0xffffffffu;
 };
-static_assert(sizeof(SourceDyPackedContactPrepNative)==48u &&
-              offsetof(SourceDyPackedContactPrepNative,constants)==8u);
-inline constexpr std::size_t source_dy_contact_frame_bytes=16u;
+static_assert(sizeof(SourceDyPackedContactPrepNative)==24u);
+using SourceDyContactMaterialNative=std::array<std::uint32_t,7>;
+static_assert(sizeof(SourceDyContactMaterialNative)==28u);
+struct SourceDyContactMaterialHash {
+    std::size_t operator()(const SourceDyContactMaterialNative& key) const noexcept {
+        std::size_t value=0u;
+        for(const auto word:key)
+            value^=word+0x9e3779b9u+(value<<6u)+(value>>2u);
+        return value;
+    }
+};
+inline constexpr std::size_t source_dy_contact_frame_bytes=20u;
 
 // Dy integrateCore reads compact transient inputs. Box-shaped bodies with
 // authorized Sc device poses omit the host pose entirely; authored edits
@@ -153,6 +162,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_view_bytes=0u,joint_view_bytes=0u;
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
+    std::size_t contact_material_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -422,6 +432,7 @@ public:
             }
         };
         observe(packed_,contact_prep_working_set_);
+        observe(contact_materials_,contact_material_working_set_);
         observe(packed_integration_,integration_working_set_);
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
@@ -449,7 +460,8 @@ public:
     std::array<std::size_t,8> transient_storage_capacities() const noexcept {
         return {arena_.getSize(),input_upload_capacity_,
                 partition_dispatch_capacity_,
-                packed_.capacity()*sizeof(SourceDyPackedContactPrepNative),
+                packed_.capacity()*sizeof(SourceDyPackedContactPrepNative)+
+                    contact_materials_.capacity()*sizeof(SourceDyContactMaterialNative),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
@@ -645,6 +657,15 @@ public:
                 "Native Dy contact preparation has multiple source representations");
         const std::size_t prep_count=
             contact_prep.size()+compact_contact_prep.size();
+        if(prep_count>(std::numeric_limits<std::uint32_t>::max()-
+                       source_dy_contact_frame_bytes)/sizeof(SourceDyPackedContactPrepNative))
+            throw std::overflow_error("Source Dy contact prep descriptor overflow");
+        packed_.resize(prep_count);
+        contact_materials_.clear();
+        std::unordered_map<SourceDyContactMaterialNative,std::uint32_t,
+                           SourceDyContactMaterialHash> material_slots;
+        std::uint32_t last_material=0u;
+        std::size_t prep_index=0u;
         std::array<float,4> contact_frame{};
         bool first_contact_source=true,has_pcm_sources=false;
         std::size_t next_history_capacity_=friction_history_capacity_;
@@ -659,6 +680,22 @@ public:
                                  sizeof(contact_frame))!=0)
                 throw std::invalid_argument(
                     "Dy contact sources disagree on frame timestep coefficients");
+            const SourceDyContactMaterialNative material{
+                std::bit_cast<std::uint32_t>(source.rest_distance),
+                std::bit_cast<std::uint32_t>(source.pair_slop),
+                std::bit_cast<std::uint32_t>(source.restitution),
+                std::bit_cast<std::uint32_t>(source.damping),
+                std::bit_cast<std::uint32_t>(source.max_penetration_bias),
+                source.acceleration_spring,
+                std::bit_cast<std::uint32_t>(source.max_contact_impulse)};
+            if(contact_materials_.empty() || contact_materials_[last_material]!=material) {
+                const auto [slot,inserted]=material_slots.try_emplace(
+                    material,static_cast<std::uint32_t>(contact_materials_.size()));
+                if(inserted)contact_materials_.push_back(material);
+                last_material=slot->second;
+            }
+            packed_[prep_index++]={0u,0u,last_material,source.pcm_pair_index,
+                                    source.pcm_edge,source.cpu_gu_offset};
             if(source.pcm_pair_index==0xffffffffu)return;
             has_pcm_sources=true;
             if(!pcm_contacts || source.pcm_pair_index>=pcm_pair_count ||
@@ -985,21 +1022,17 @@ public:
                               joint_source_dirty_.end())!=joint_source_dirty_.end())
             throw std::logic_error("Native Dy joint slot admitted more than once");
         history_epochs_.resize(next_history_capacity_,0u);
-        // Reuse resident Dy body inputs and share identical timestep
-        // coefficients across the source contact-preparation records.
-        if(prep_count>
-           std::numeric_limits<std::uint32_t>::max()/
-               sizeof(SourceDyPackedContactPrepNative))
-            throw std::overflow_error("Source Dy contact prep descriptor overflow");
-        const std::size_t prep_bytes=prep_count
-            ?source_dy_contact_frame_bytes+
-                prep_count*sizeof(SourceDyPackedContactPrepNative):0u;
-        if(cpu_gu.size_bytes()>
-           std::numeric_limits<std::uint32_t>::max()-prep_bytes)
+        const std::size_t material_begin=prep_count
+            ?source_dy_contact_frame_bytes+prep_count*sizeof(SourceDyPackedContactPrepNative):0u;
+        const auto material_bytes=contact_materials_.size()*sizeof(SourceDyContactMaterialNative);
+        if(material_bytes>std::numeric_limits<std::uint32_t>::max()-material_begin)
+            throw std::overflow_error("Source Dy contact material table exceeds address space");
+        const std::size_t prep_bytes=material_begin+material_bytes;
+        last_schedule_.contact_material_bytes=material_bytes;
+        if(cpu_gu.size_bytes()>std::numeric_limits<std::uint32_t>::max()-prep_bytes)
             throw std::overflow_error(
                 "Source Gu contact-prep arena exceeds address space");
         const std::size_t static_begin=prep_bytes+cpu_gu.size_bytes();
-        packed_.resize(prep_count);
         inline_bodies_.clear();
         if(++inline_body_epoch_==0u) {
             std::fill(inline_body_slots_.begin(),inline_body_slots_.end(),
@@ -1105,22 +1138,12 @@ public:
                     source.solver_ordinal0,row0,source.source_body0,nullptr);
                 target.body1_source=ref_body(source.inverse_mass1,
                     source.solver_ordinal1,row1,source.source_body1,nullptr);
-                const auto* coeffs=
-                    reinterpret_cast<const std::uint8_t*>(&source)+
-                    offsetof(native::GpuDyCompactContactPrep,rest_distance);
-                std::memcpy(target.constants.data(),coeffs,20u);
-                std::memcpy(target.constants.data()+20u,coeffs+36u,20u);
             }else {
                 const auto& source=contact_prep[manager.prep_index];
                 target.body0_source=ref_body(source.body0.inverse_mass,
                     source.body0.solver_ordinal,row0,source.source_body0,&source.body0);
                 target.body1_source=ref_body(source.body1.inverse_mass,
                     source.body1.solver_ordinal,row1,source.source_body1,&source.body1);
-                const auto* coeffs=
-                    reinterpret_cast<const std::uint8_t*>(&source)+
-                    offsetof(native::GpuDyContactPrepPair,rest_distance);
-                std::memcpy(target.constants.data(),coeffs,20u);
-                std::memcpy(target.constants.data()+20u,coeffs+36u,20u);
             }
         };
         // Validate source ownership and pack device-admitted contact inputs.
@@ -2137,8 +2160,7 @@ public:
                             patch.anchor_count*anchor_stride);
                 anchor_cursor+=patch.anchor_count;
                 if(pcm)
-                    std::memcpy(packed_[manager.prep_index].constants.data()+36u,
-                                &distance,sizeof(distance));
+                    packed_[manager.prep_index].cpu_gu_offset=distance;
                 else patch.reserved=distance;
             }
         }
@@ -2190,9 +2212,12 @@ public:
         if(local_normal_cursor!=local_normal_managers_.size() ||
            (!local_normal_managers_.empty() && physical_normal_row!=materialized_normal_rows))
             throw std::logic_error("Packed Dy normal ownership disagrees with allocation");
-        if(prep_bytes)
-            write_input(offsets[11],contact_frame.data(),
-                        source_dy_contact_frame_bytes);
+        if(prep_bytes) {
+            write_input(offsets[11],contact_frame.data(),sizeof(contact_frame));
+            const auto gu_begin=narrow(prep_bytes);
+            write_input(offsets[11]+sizeof(contact_frame),&gu_begin,sizeof(gu_begin));
+            write_input(offsets[11]+material_begin,contact_materials_.data(),material_bytes);
+        }
         if(!cpu_gu.empty())
             write_input(offsets[11]+prep_bytes,
                         cpu_gu.data(),cpu_gu.size_bytes());
@@ -4756,7 +4781,8 @@ private:
     FrameWorkingSet input_working_set_,arena_working_set_;
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet sparse_candidate_working_set_;
-    FrameWorkingSet contact_prep_working_set_,integration_working_set_,
+    FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
+                    integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
     std::vector<std::uint32_t> admitted_contact_sources_;
@@ -4781,6 +4807,7 @@ private:
         return {source.pcm_pair_index,source.pcm_edge,source.cpu_gu_offset};
     }
     std::vector<SourceDyPackedContactPrepNative> packed_;
+    std::vector<SourceDyContactMaterialNative> contact_materials_;
     struct RetainedPatchInput {
         std::size_t patch;
         std::uint32_t candidate;

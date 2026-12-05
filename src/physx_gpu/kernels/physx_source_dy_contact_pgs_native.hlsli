@@ -112,19 +112,19 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         return false;
     }
     const uint pair=sourceDyPrepAddress(prepIndex);
-    const uint pcmIndex=arena.Load(pair+32u);
+    const uint pcmIndex=arena.Load(pair+12u);
     const bool pcm=pcmIndex!=invalidBody;
     if(pcm)
         span.pcmNormal=asfloat(pcmContacts.Load3(p.pcmBias+pcmIndex*84u+8u));
     else {
-        const uint cpuOffset=arena.Load(pair+44u);
+        const uint cpuOffset=arena.Load(pair+20u);
         if(cpuOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,64u);
             return false;
         }
-        span.guNormalBase=p.prepBias+16u+p.prepCount*48u+cpuOffset*28u;
+        span.guNormalBase=sourceDyGuBase()+cpuOffset*28u;
     }
-    span.impulseLimit=asfloat(arena.Load(pair+40u));
+    span.impulseLimit=asfloat(arena.Load(sourceDyPrepMaterial(pair)+24u));
     // Patch ranges and coefficients are immutable during PGS.
     if(dySinglePatchContact || manager.y==1u) {
         const uint po=p.patchBias+manager.x*32u;
@@ -603,9 +603,10 @@ bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
         sourceDyTaskErrorOr(errorAddress,524288u);
         return false;
     }
-    const float4 coefficients=asfloat(arena.Load4(pair+8u));
+    const uint material=sourceDyPrepMaterial(pair);
+    const float4 coefficients=asfloat(arena.Load4(material));
     poseMask=3u;
-    const uint4 settings=arena.Load4(pair+24u);
+    const uint2 settings=arena.Load2(material+16u);
     const float4 timing=asfloat(arena.Load4(p.prepBias));
     frame.restDistance=coefficients.x;
     frame.slop=coefficients.y;
@@ -617,13 +618,13 @@ bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
     frame.seconds=timing.y;
     frame.rigidBias=timing.z;
     frame.bounceThreshold=timing.w;
-    const uint pcmIndex=arena.Load(pair+32u);
+    const uint pcmIndex=arena.Load(pair+12u);
     frame.pcmGeometry=pcmIndex!=invalidBody;
     if(frame.pcmGeometry) {
         const uint source=p.pcmBias+pcmIndex*84u;
         const uint packed=pcmContacts.Load(source+4u);
         if(contactCount>4u ||
-           pcmContacts.Load(source)!=arena.Load(pair+36u) ||
+           pcmContacts.Load(source)!=arena.Load(pair+16u) ||
            ((packed>>3u)&7u)!=0u ||
            contactCount!=((packed>>10u)&7u)) {
             sourceDyTaskErrorOr(errorAddress,65536u);
@@ -632,12 +633,12 @@ bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
         frame.geometryBase=source+20u;
         frame.pcmNormal=asfloat(pcmContacts.Load3(source+8u));
     }else {
-        const uint cpuOffset=arena.Load(pair+44u);
+        const uint cpuOffset=arena.Load(pair+20u);
         if(cpuOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,131072u);
             return false;
         }
-        frame.geometryBase=p.prepBias+16u+p.prepCount*48u+cpuOffset*28u;
+        frame.geometryBase=sourceDyGuBase()+cpuOffset*28u;
     }
     ready=true;
     return true;
@@ -813,7 +814,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     uint po=p.patchBias+patchIndex*32u;
     uint4 patch=arena.Load4(po);
     uint pair=sourceDyPrepAddress(pairIndex);
-    uint pcmIndex=arena.Load(pair+32u);
+    uint pcmIndex=arena.Load(pair+12u);
     const bool singleAnchor=(patch.w&0x08000000u)!=0u;
     const uint capacity=singleAnchor?1u:2u;
     if(pcmIndex==0xffffffffu || patch.y>4u || patch.z>capacity ||
@@ -827,7 +828,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     uint stream=p.pcmBias+pcmIndex*84u;
     uint packed=pcmContacts.Load(stream+4u);
     if(((packed>>3u)&7u)!=0u || ((packed>>10u)&7u)!=patch.y ||
-       pcmContacts.Load(stream)!=arena.Load(pair+36u)) {
+       pcmContacts.Load(stream)!=arena.Load(pair+16u)) {
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }
@@ -836,7 +837,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     // One Sc-owned EdgeIndex physical mirror feeds both patch growth
     // and Dy tangent preparation. Only a rejected-frame recovery reads
     // the compact host anchor input through PCM's spare Gu offset slot.
-    uint history=sourceDyHistoryAddress(arena.Load(pair+36u));
+    uint history=sourceDyHistoryAddress(arena.Load(pair+16u));
     // A reserved contact manager can resolve to no physical touch.
     // Discard its previous anchors before any friction-row preparation.
     if(patch.y==0u) {
@@ -943,7 +944,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     }
     if(count>0u) {
         if((patch.w&0x40000000u)!=0u) {
-            uint backward=arena.Load(pair+44u);
+            uint backward=arena.Load(pair+20u);
             if(backward==0xffffffffu || backward==0u ||
                backward>p.contactBias-p.writebackBias) {
                 sourceDyTaskErrorOr(errorAddress,262144u);
@@ -986,7 +987,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         }
         if(count==1u)
             anchor0=sourceRigidRotate(frame.a.orientation,local0)+frame.a.position;
-        float limit=asfloat(arena.Load(pair+8u))+0.04f;
+        float limit=asfloat(arena.Load(sourceDyPrepMaterial(pair)))+0.04f;
         [loop]
         for(uint j=0u;j<patch.y;++j) {
             const float4 contactData=asfloat(pcmContacts.Load4(stream+20u+j*16u));
@@ -1120,9 +1121,9 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
         return;
     }
     uint anchorBase;
-    const bool residentAnchors=arena.Load(pair+32u)!=invalidBody;
+    const bool residentAnchors=arena.Load(pair+12u)!=invalidBody;
     if(residentAnchors) {
-        uint history=sourceDyHistoryAddress(arena.Load(pair+36u));
+        uint history=sourceDyHistoryAddress(arena.Load(pair+16u));
         if(frictionHistory.Load(history)<patch.z) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
