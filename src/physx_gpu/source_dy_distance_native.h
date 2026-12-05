@@ -3711,7 +3711,8 @@ public:
         if(pending.compact_contact_admission && pending.source_indexed_integration &&
            !pending.readback_device_task_records && !pending.readback_body_ordinals &&
            pending.patches.pcm.seeds.size()==pending.pcm_pair_count &&
-           pending.pcm_pair_count!=0u && pending.compact_friction &&
+           pending.pcm_pair_count!=0u &&
+           (pending.compact_friction || pending.friction_count==0u) &&
            pending.compact_contact_prep.size()>=pending.pcm_pair_count &&
            pending.pcm_candidates.size()>=pending.pcm_pair_count) {
             if(witnesses.size()!=pending.pcm_pair_count)
@@ -3721,65 +3722,61 @@ public:
             const auto& seeds=pending.patches.pcm.seeds;
             const auto candidates=pending.pcm_candidates;
             // Bound copy fragmentation independently of candidate count.
-            // Within each section, short gaps are cheaper than another copy.
+            // The three contact sections share one source traversal.
             constexpr std::size_t merge_gap=256u,max_section_spans=32u;
-            const auto add_range=[&](std::size_t first,std::size_t end,
-                                     std::size_t section_start) {
+            std::array<std::array<ResultDownloadRange,max_section_spans>,3> sections;
+            std::array<std::size_t,3> counts{};
+            const auto add_range=[&](std::size_t section,std::size_t first,
+                                     std::size_t end) {
                 if(first==end)return;
-                if(first>end || end>whole.bytes)
-                    throw std::logic_error("Dy witness result range exceeds its arena");
-                if(result_download_ranges_.size()>section_start) {
-                    auto& last=result_download_ranges_.back();
+                if(first>end || first<offsets[section+2u] ||
+                   end>offsets[section+3u])
+                    throw std::logic_error("Dy witness result range exceeds its section");
+                auto& count=counts[section];
+                auto& ranges=sections[section];
+                if(count) {
+                    auto& last=ranges[count-1u];
                     if(first<last.begin)
                         throw std::logic_error("Dy witness result windows are not ordered");
-                    if(first<=last.end || first-last.end<=merge_gap) {
+                    if(first<=last.end || first-last.end<=merge_gap ||
+                       count==max_section_spans) {
                         last.end=std::max(last.end,end);
                         return;
                     }
-                    if(result_download_ranges_.size()-section_start==max_section_spans) {
-                        // The final span owns the remaining section.
-                        last.end=end;
-                        return;
-                    }
                 }
-                result_download_ranges_.push_back({first,end});
+                ranges[count++]={first,end};
             };
-            // Preserve contiguous body and pose/header/error views.
-            add_range(0u,offsets[2],0u);
             std::size_t pcm_contact_end=0u;
-            for(std::size_t section=2u;section<=4u;++section) {
-                const auto start=result_download_ranges_.size();
-                for(std::size_t i=0u;i<seeds.size();++i) {
-                    const auto& seed=seeds[i];
-                    const auto capacity=seed.counts&255u;
-                    if(!capacity)continue;
-                    const auto& source=candidates[i];
-                    const auto count=witnesses[i].count();
-                    if(count>capacity ||
-                       witnesses[i].edge!=pending.compact_contact_prep[i].pcm_edge)
-                        throw std::logic_error("Dy witness result exceeds PCM source");
-                    if(section==2u)
-                        pcm_contact_end=std::max(pcm_contact_end,
-                            std::size_t(source.contact_begin)+capacity);
-                    if(!count)continue;
-                    if(section==2u)
-                        add_range(offsets[2]+std::size_t(source.contact_begin)*4u,
-                                  offsets[2]+(std::size_t(source.contact_begin)+count)*4u,start);
-                    else if(section==3u && (seed.flags&0x80000000u)!=0u) {
-                        const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
-                        const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*12u;
-                        add_range(first,first+anchors*12u,start);
-                    }else if(section==4u)
-                        add_range(offsets[4]+i*4u,offsets[4]+(i+1u)*4u,start);
+            for(std::size_t i=0u;i<seeds.size();++i) {
+                const auto& seed=seeds[i];
+                const auto capacity=seed.counts&255u;
+                if(!capacity)continue;
+                const auto& source=candidates[i];
+                const auto count=witnesses[i].count();
+                if(count>capacity ||
+                   witnesses[i].edge!=pending.compact_contact_prep[i].pcm_edge)
+                    throw std::logic_error("Dy witness result exceeds PCM source");
+                pcm_contact_end=std::max(pcm_contact_end,
+                    std::size_t(source.contact_begin)+capacity);
+                if(!count)continue;
+                add_range(0u,offsets[2]+std::size_t(source.contact_begin)*4u,
+                    offsets[2]+(std::size_t(source.contact_begin)+count)*4u);
+                if((seed.flags&0x80000000u)!=0u) {
+                    const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
+                    const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*12u;
+                    add_range(1u,first,first+anchors*12u);
                 }
-                const auto suffix=section==2u?offsets[2]+pcm_contact_end*4u:
-                    section==3u?offsets[3]+pending.pcm_anchor_prefix*12u:
-                    offsets[4]+seeds.size()*4u;
-                if(suffix>offsets[section+1u])
-                    throw std::logic_error("Dy Gu result suffix exceeds its section");
-                add_range(suffix,offsets[section+1u],start);
+                add_range(2u,offsets[4]+i*4u,offsets[4]+(i+1u)*4u);
             }
-            add_range(offsets[5],whole.bytes,result_download_ranges_.size());
+            add_range(0u,offsets[2]+pcm_contact_end*4u,offsets[3]);
+            add_range(1u,offsets[3]+pending.pcm_anchor_prefix*12u,offsets[4]);
+            add_range(2u,offsets[4]+seeds.size()*4u,offsets[5]);
+            if(offsets[2])result_download_ranges_.push_back({0u,offsets[2]});
+            for(std::size_t section=0u;section<sections.size();++section)
+                result_download_ranges_.insert(result_download_ranges_.end(),
+                    sections[section].begin(),sections[section].begin()+counts[section]);
+            if(offsets[5]<whole.bytes)
+                result_download_ranges_.push_back({offsets[5],whole.bytes});
             // Merge exactly adjacent sections without expanding their extents.
             std::size_t write=0u;
             for(const auto range:result_download_ranges_) {
@@ -3791,7 +3788,7 @@ public:
             result_download_ranges_.resize(write);
             std::size_t bytes=0u;
             for(const auto range:result_download_ranges_)bytes+=range.end-range.begin;
-            if(bytes<whole.bytes) {
+            if(bytes<=whole.bytes && whole.bytes-bytes>=merge_gap) {
                 const auto omitted=whole.bytes-bytes;
                 pending.download_bytes-=omitted;
                 last_schedule_.mapped_result_bytes-=omitted;
@@ -3854,22 +3851,32 @@ public:
             pending.device_unconstrained_preparation;
         const auto device_world_motion=pending.device_world_motion;
         const auto result=stream_.finish_numerical_fetch();
-        const auto result_at=[&](std::size_t offset,std::size_t bytes) {
+        const auto dense_result=result_download_ranges_.empty()
+            ?result.view(0u):std::span<const std::uint8_t>{};
+        std::array<std::size_t,6> range_cache{};
+        const auto result_at=[&](std::size_t section,std::size_t offset,
+                                 std::size_t bytes) -> const std::uint8_t* {
+            if(!bytes)return nullptr;
             if(result_download_ranges_.empty())
-                return result.view(0u).subspan(offset,bytes).data();
-            const auto it=std::upper_bound(result_download_ranges_.begin(),
-                result_download_ranges_.end(),offset,
-                [](auto value,const auto& range){return value<range.begin;});
-            if(it==result_download_ranges_.begin())
-                throw std::logic_error("Dy result has no downloaded source range");
-            const auto range=it-1;
-            if(offset>range->end || bytes>range->end-offset)
-                throw std::logic_error("Dy admitted result was excluded by its witness");
-            return result.view(static_cast<std::size_t>(range-result_download_ranges_.begin()))
-                .subspan(offset-range->begin,bytes).data();
+                return dense_result.subspan(offset,bytes).data();
+            const auto contains=[&](const auto& range) {
+                return offset>=range.begin && offset<=range.end &&
+                    bytes<=range.end-offset;
+            };
+            auto& cached=range_cache[section];
+            if(!contains(result_download_ranges_[cached])) {
+                const auto it=std::upper_bound(result_download_ranges_.begin(),
+                    result_download_ranges_.end(),offset,
+                    [](auto value,const auto& range){return value<range.begin;});
+                if(it==result_download_ranges_.begin() || !contains(*(it-1)))
+                    throw std::logic_error("Dy admitted result was excluded by its witness");
+                cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
+            }
+            return result.view(cached)
+                .subspan(offset-result_download_ranges_[cached].begin,bytes).data();
         };
-        const auto* body_data=result_at(0u,result_offsets[2]);
-        const auto* pose_data=result_at(result_offsets[5],
+        const auto* body_data=result_at(0u,0u,result_offsets[2]);
+        const auto* pose_data=result_at(5u,result_offsets[5],
             output_bytes-result_offsets[5]+(pending.device_admission?8u:0u));
         std::span<const std::uint8_t> device_ordinals;
         const auto device_body_index=[&](std::size_t ordinal) {
@@ -3989,7 +3996,7 @@ public:
             std::uint32_t extent_report=0u;
             if(resident_extent) {
                 admitted_pcm_rows+=capacity;
-                std::memcpy(&extent_report,result_at(result_offsets[4]+
+                std::memcpy(&extent_report,result_at(4u,result_offsets[4]+
                             manager.patch_offset*4u,sizeof(extent_report)),sizeof(extent_report));
                 if((extent_report&source_dy_pcm_extent_valid_bit)==0u)
                     throw std::logic_error(
@@ -4027,7 +4034,7 @@ public:
                         throw std::logic_error("Source Dy contact writeback index invalid");
                     if(count)
                         std::memcpy(contact_forces.data()+begin,
-                            result_at(result_offsets[2]+begin*sizeof(float),
+                            result_at(2u,result_offsets[2]+begin*sizeof(float),
                                       count*sizeof(float)),count*sizeof(float));
                 }else for(std::size_t k=0u;k<count;++k) {
                     const auto index=contact_order[begin+k];
@@ -4036,7 +4043,7 @@ public:
                         throw std::logic_error(
                             "Source Dy contact writeback index invalid");
                     std::memcpy(&contact_forces[index],
-                        result_at(result_offsets[2]+index*4u,4u),4u);
+                        result_at(2u,result_offsets[2]+index*4u,4u),4u);
                 }
                 if(resident_extent)
                     patch.contact_count=static_cast<std::uint32_t>(count);
@@ -4049,7 +4056,7 @@ public:
                 std::uint32_t report=extent_report;
                 if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
-                        result_at(result_offsets[4]+patch_index*4u,4u),4u);
+                        result_at(4u,result_offsets[4]+patch_index*4u,4u),4u);
                 const auto anchor_count=pcm_growth?(report>>1u)&3u:
                     patch.anchor_count;
                 const auto anchor_capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
@@ -4065,7 +4072,7 @@ public:
                     if(anchor_count) {
                         const auto first=patch.row_offset/2u;
                         std::memcpy(anchor_impulses.data()+first,
-                            result_at(result_offsets[3]+
+                            result_at(3u,result_offsets[3]+
                                 first*sizeof(native::GpuDyFrictionAnchorImpulse),
                                 anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse)),
                             anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse));
@@ -4074,7 +4081,7 @@ public:
                     for(std::size_t k=patch.row_offset;
                         k<patch.row_offset+anchor_count*2u;++k) {
                         const auto* result=
-                            result_at(result_offsets[3]+k*16u,16u);
+                            result_at(3u,result_offsets[3]+k*16u,16u);
                         std::memcpy(&friction[k].tangent,result,12u);
                         std::memcpy(&friction[k].applied_force,result+12u,4u);
                     }
