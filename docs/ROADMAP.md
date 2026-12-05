@@ -5,8 +5,9 @@
 
 This is the active capability inventory, dependency order and acceptance
 contract. The target is a complete, independent CPU/Vulkan/D3D12 physics
-SDK with PhysX 5.11 capability and behavior coverage, followed by additional
-coupled physics. The rigid execution foundation has
+SDK that exceeds PhysX 5.11 in capability, numerical quality and performance,
+with source-compatible application interfaces and additional coupled physics.
+The rigid execution foundation has
 a [physical baseline](HARDWARE_QUALIFICATION.md#initial-physical-baseline).
 Full capability coverage and workload-specific performance acceptance
 remain open.
@@ -32,6 +33,33 @@ representative workloads meet numerical quality requirements; and physical
 hardware meets an explicit performance budget. A passing helper, translated
 kernel, copied header, populated enum or PR review form satisfies none of
 these conditions by itself.
+
+## Public compatibility and extension
+
+PhysX 5.11 defines the application compatibility baseline, not the limit of
+the native SDK. Deliver compatible public types, signatures, defaults, object
+identity, ownership, callbacks and observable simulation/query semantics
+alongside each subsystem. Native extensions expose additional capabilities
+without changing the meaning of existing compatible operations.
+
+| Surface | Current coverage | Required delivery |
+| --- | --- | --- |
+| Foundation and geometry | Internal foundation types; native value types and shape authoring | Compatible public value types, geometry descriptors and validation |
+| Object lifecycle | World-scoped actor, shape and constraint handles | Physics/scene factories, object identity, attachment ownership, reference counts and release semantics |
+| Simulation and queries | Native synchronous step, published state, contact events and primitive queries | Simulate/fetch contract, scene configuration, callbacks, filters, query flags and result buffers |
+| Constraints and extensions | Native hard rigid joints and explicit mass updates | Compatible joint and extension entry points with their full parameter and lifetime contracts |
+| Application distribution | Native static core and explicit backend factories | Reference-free compatible consumer target and unchanged application-source tests |
+
+Source compatibility requires compiling and running representative applications
+without changes to their physics API calls or a reference runtime. Test supported
+operations, failure behavior and lifecycle on native CPU, Vulkan and D3D12.
+An unsupported operation must not silently invoke another engine or report
+success. Complete the compatible surface incrementally with each capability.
+
+Binary substitution is a separate qualification target. Select a concrete
+platform, compiler/toolset, runtime and library configuration before committing
+to exported symbols, calling conventions, public layouts and virtual dispatch
+compatibility. Source compatibility alone does not establish ABI compatibility.
 
 ## Audited starting point
 
@@ -297,7 +325,8 @@ which interactions across separate particle systems are source-defined.
 
 ### SDK completion — carried with each subsystem
 
-Complete native scene/configuration APIs, immediate mode, direct GPU state
+Deliver the corresponding compatible public API and application conformance
+tests as each capability becomes available. Complete native scene/configuration APIs, immediate mode, direct GPU state
 access, standalone queries/broadphase, controllers, vehicle components,
 serialization/collections, deformable/mesh/particle extensions, statistics,
 visualization and debugging. Include independent packaging and consumer
@@ -334,7 +363,8 @@ program, with its own algorithm and validation work.
 ## Evidence and performance gates
 
 Every delivered capability updates its inventory entry with the production
-API, state owner, source operation, supported pairs/options/backends,
+API, compatible entry points and remaining compatibility gaps, state owner,
+source operation, supported pairs/options/backends,
 conformance workload, numerical limits, failure behavior and measurements.
 Track functional, fidelity, robustness and performance acceptance separately.
 No percentage based on files, kernels or subsystem names represents parity.

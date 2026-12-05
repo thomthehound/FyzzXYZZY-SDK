@@ -59,6 +59,23 @@ a new controller simply to make another increment independently testable.
   actually implemented there; source GPU-only features have separate
   numerical/reference validation requirements.
 
+### Public compatibility boundary
+
+- Preserve the public PhysX application contract for supported operations:
+  types, signatures, defaults, object identity, lifetime, callbacks, query
+  results and simulation completion. The native SDK may expose additional
+  functionality and more efficient interfaces without weakening that contract.
+- Compatible entry points share the authoritative native scene, geometry and
+  solver owners. API objects may retain identity, references and authored
+  state required by their lifetime contract; they do not own duplicate
+  simulation state or impose legacy GPU scheduling and storage.
+- Deliver compatible entry points and unchanged application-source conformance
+  tests with each subsystem. A native operation or internal source translation
+  alone is not evidence of public API compatibility.
+- Keep public binary contracts distinct from internal device ABIs. Claim
+  binary compatibility only for a qualified compiler, platform, library
+  configuration, symbol set, layout and object lifetime contract.
+
 ## 2. Native runtime cost is part of correctness
 
 Every integration change must account for CPU and GPU work introduced by
@@ -437,8 +454,8 @@ For every physics algorithm, shader, and orchestration change:
   legitimate CPU/GPU algorithm differences require equivalent configurations.
 - Record capability, fidelity, robustness and performance acceptance
   separately. Source limitations and planned extensions remain explicit.
-  Full source coverage includes public SDK operations and supported mixed
-  interactions, not only the individually named solver subsystems.
+  Full source coverage includes public SDK operations, application API
+  compatibility and supported mixed interactions, not only solver subsystems.
 - For an intentional departure, document why it is equivalent, how it
   reduces cost, what it changes, and which executable conformance checks
   would detect a regression. Anything unproven stays non-production.
@@ -450,8 +467,9 @@ For every physics algorithm, shader, and orchestration change:
   coverage, and delete obsolete production paths once proven redundant.
 - Preserve genuinely necessary CPU fallbacks, GPU specialization and
   backend lowerings. Similar names alone do not prove equivalent purpose.
-- Favor fixing interfaces and ownership at the existing call site over
-  adding compatibility facades that permanently retain the old problem.
+- Fix obsolete internal interfaces at their authoritative owner. Preserve
+  required public compatibility at the application boundary without retaining
+  duplicate execution paths.
 - Every meaningful code PR must identify any duplicate implementations,
   lifetime/ABI impacts, and a retirement plan for transitional abstractions.
   It is acceptable to state **"none; checked"**, with a rationale, but
