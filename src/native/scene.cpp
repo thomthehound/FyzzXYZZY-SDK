@@ -4416,8 +4416,9 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
     return recomputed;
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
-    float seconds,bool collect_immovable) {
+    float seconds,bool collect_immovable,bool reuse_submitted_sources) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
+    gpu_dy_reused_contact_preps_=0u;
     gpu_dy_history_candidates_.clear();
     if(!gpu_dy_active() || seconds<=0.0f) {
         gpu_dy_contact_prep_pairs_.clear();
@@ -4432,6 +4433,11 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     // PCM sources lead the sparse arena; Gu contacts append only on touch.
     if(gpu_pcm_pairs_.size()>unadmitted_dy_prep)
         throw std::overflow_error("PCM numerical preparation exceeds sparse slot range");
+    const auto reusable_count=reuse_submitted_sources &&
+        gpu_dy_materials_valid_ && !gpu_dy_candidate_sources_compacted_
+        ?std::min({gpu_dy_candidate_sources_.size(),
+                   gpu_dy_contact_prep_pairs_.size(),
+                   gpu_dy_contact_prep_sources_.size()}):0u;
     if(!gpu_dy_materials_valid_) {
         gpu_dy_candidate_sources_.clear();
         gpu_dy_materials_valid_=true;
@@ -4460,14 +4466,28 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         next_source=source+1u;
         const auto dense=static_cast<std::uint32_t>(pcm);
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
-        prep.pcm_pair_index=dense;
-        prep.pcm_edge=request.edge;
-        prep.cpu_gu_offset=0xffffffffu;
         auto& candidate=gpu_dy_candidate_sources_[dense];
         candidate.contact_begin=0xffffffffu;
         candidate.friction_begin=0xffffffffu;
-        recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
-            request.edge,seconds,prep,candidate);
+        // A completed early solve leaves authored source records intact.
+        // Retained routing identifies the same finite manager and endpoints.
+        if(pcm<reusable_count && request.routing_retained &&
+           prep.pcm_pair_index==dense && prep.pcm_edge==request.edge &&
+           gpu_dy_contact_prep_sources_[dense]==source &&
+           candidate.material.prepared &&
+           candidate.material_shapes==Pair{request.first,request.second}) {
+            if(prep.seconds!=seconds) {
+                prep.inv_dt=1.0f/seconds;
+                prep.seconds=seconds;
+            }
+            ++gpu_dy_reused_contact_preps_;
+        }else {
+            prep.pcm_pair_index=dense;
+            prep.pcm_edge=request.edge;
+            prep.cpu_gu_offset=0xffffffffu;
+            recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
+                request.edge,seconds,prep,candidate);
+        }
         const auto& material=candidate.material;
         gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
         gpu_dy_contact_prep_sources_[dense]=source;
@@ -4484,6 +4504,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                   gpu_dy_contact_prep_indices_.end(),0xffffffffu);
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
+    FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
 }
 static std::uint32_t pcm_friction_row_capacity(
     const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
@@ -4695,7 +4716,8 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
         }
     }
 }
-void Scene::update_contacts(bool defer_device_points,float step_seconds) {
+void Scene::update_contacts(bool defer_device_points,float step_seconds,
+                            bool reuse_submitted_sources) {
     FYZZ_PROFILE_SCOPE("gu.contacts_pcm");
     const float inverse_step=step_seconds>0.0f
         ?1.0f/step_seconds:0.0f;
@@ -4974,7 +4996,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {
-        prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points);
+        prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points,
+                                               reuse_submitted_sources);
         if(gpu_results_pending && !gpu_dy_history_candidates_.empty())
             gpu_broadphase_->enqueue_gpu_dy_retained_friction_sources(
                 gpu_dy_history_candidates_);
@@ -13914,6 +13937,8 @@ void Scene::advance_collision_internal(
     bool force_update,bool checkpointed,bool defer_device_points,
     float step_seconds) {
     FYZZ_PROFILE_SCOPE("sc.collision_pipeline");
+    const bool reuse_submitted_sources=gpu_dy_prewitness_solve_ &&
+        gpu_dy_source_body_order_ && solved_result_frame_==frame_index_;
     // Sc retirement and event clearing do not consume SAP reports or
     // change source AABB inputs. On GPU frames, execute this work after
     // the SAP producer submits but before its host-facing fetch joins.
@@ -13993,7 +14018,7 @@ void Scene::advance_collision_internal(
         }
         publish_pairs();
         update_contacts(defer_device_points && gpu_dy_active(),
-            step_seconds);
+            step_seconds,reuse_submitted_sources);
     } else {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_early_actor_ids_.clear();

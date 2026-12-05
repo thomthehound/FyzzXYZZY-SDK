@@ -438,6 +438,12 @@ struct GpuPcmFrictionAnchorFixture {
             }
         }
     }
+    static std::size_t reused_contact_preps(const Scene& scene,float seconds) {
+        for(const auto& prep:scene.gpu_dy_contact_prep_pairs_)
+            if(prep.seconds!=seconds || prep.inv_dt!=1.0f/seconds)
+                throw std::runtime_error("Retained Dy contact prep has obsolete timestep coefficients");
+        return scene.gpu_dy_reused_contact_preps_;
+    }
     static void verify_early_pcm_numerical_materials(const Scene& scene) {
         if(scene.gpu_pcm_pairs_.empty() ||
            scene.gpu_dy_candidate_sources_.size()!=
@@ -6435,6 +6441,31 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(
             gpu.body_state(gpu_candidates[i]),cpu.body_state(cpu_candidates[i]),
             0.003f,"Large sparse candidate changed free-flight motion");
+    // Stable non-touching candidates retain their authored numerical records,
+    // but the frame coefficients must follow the new timestep.
+    cpu.step(dt*0.5f);
+    gpu.step(dt*0.5f);
+    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt*0.5f)>=inactive,
+        "Stable sparse PCM sources rebuilt their numerical preparation");
+    native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
+    Material changed{};
+    changed.restitution=0.5f;
+    cpu.set_material(cpu_candidates[0],changed);
+    gpu.set_material(gpu_candidates[0],changed);
+    cpu.step(dt);
+    gpu.step(dt);
+    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==0u,
+        "Authored material edit retained obsolete numerical records");
+    native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
+    for(std::size_t i=0u;i<cpu_responders.size();++i)
+        test::compound_compare_state(
+            gpu.body_state(gpu_responders[i]),
+            cpu.body_state(cpu_responders[i]),0.03f,
+            "Reused numerical preparation changed contact dynamics");
+    for(std::size_t i=0u;i<cpu_candidates.size();++i)
+        test::compound_compare_state(
+            gpu.body_state(gpu_candidates[i]),cpu.body_state(cpu_candidates[i]),
+            0.003f,"Reused numerical preparation changed free-flight motion");
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks

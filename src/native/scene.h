@@ -1565,12 +1565,13 @@ private:
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
                                              ShapeId second) const;
     void update_contacts(bool defer_device_points=false,
-                         float step_seconds=0.0f);
+                         float step_seconds=0.0f,bool reuse_submitted_sources=false);
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         float seconds,GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
-                                               bool collect_immovable=false);
+                                               bool collect_immovable=false,
+                                               bool reuse_submitted_sources=false);
     void reserve_gpu_dy_pcm_source_rows();
     void prepare_pcm_friction_source(std::size_t index);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
@@ -2556,6 +2557,7 @@ private:
     std::vector<GpuDyCandidateSource> gpu_dy_candidate_sources_;
     bool gpu_dy_materials_valid_=true;
     bool gpu_dy_candidate_sources_compacted_=false;
+    std::size_t gpu_dy_reused_contact_preps_=0u;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame
