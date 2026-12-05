@@ -18,7 +18,8 @@ param(
     [switch]$Uninstrumented,
     [switch]$ValidateArtifactsOnly,
     [switch]$DyDisassembly,
-    [string]$SummarizeEvidence
+    [string]$SummarizeEvidence,
+    [string]$ReferenceBuild
 )
 
 Set-StrictMode -Version Latest
@@ -182,6 +183,11 @@ if ($Benchmark -and (-not $Scenario -or $Scale -or $ValidateArtifactsOnly -or $S
     throw 'Benchmark requires a single scenario and no scale, validation, or report-only flags.'
 }
 
+if ($ReferenceBuild -and (-not $Benchmark -or -not $Uninstrumented -or
+    -not $Scenario.StartsWith('hardware_dense_'))) {
+    throw 'ReferenceBuild requires an uninstrumented dense-contact benchmark.'
+}
+
 if ($DyDisassembly -and ($Backend -eq 'Vulkan' -or $ValidateArtifactsOnly -or $SummarizeEvidence)) {
     throw 'Dy disassembly requires a D3D12 qualification run.'
 }
@@ -237,6 +243,33 @@ if ($ValidateArtifactsOnly) {
         Write-Host "Validated $($config.Api) qualification artifacts: $($config.Build)"
     }
     exit 0
+}
+
+if ($ReferenceBuild) {
+    $cpuBuild = Resolve-RepositoryPath $ReferenceBuild
+    $cpuCache = Get-Content -LiteralPath (Join-Path $cpuBuild 'CMakeCache.txt') -Raw
+    if ($cpuCache -notmatch '(?m)^FYZZXYZZY_ENABLE_PHYSX_SOURCE:BOOL=ON\r?$' -or
+        $cpuCache -notmatch '(?m)^FYZZXYZZY_PROFILE_GPU:BOOL=OFF\r?$' -or
+        $cpuCache -match '(?m)^CMAKE_BUILD_TYPE:STRING=(?!Release\r?$)\S+') {
+        throw 'CPU comparison requires a Release, reference-enabled, uninstrumented build.'
+    }
+    $cpuSource = [regex]::Match($cpuCache, '(?m)^CMAKE_HOME_DIRECTORY:INTERNAL=([^\r\n]+)')
+    if (-not $cpuSource.Success -or
+        (Resolve-Path -LiteralPath $cpuSource.Groups[1].Value).Path -ne $repo) {
+        throw 'CPU comparison build must belong to this repository.'
+    }
+    & cmake --build $cpuBuild --config Release --target fyzzxyzzy_dense_contact_cpu --parallel 8 | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'CPU comparison build failed.' }
+    $cpuExe = Get-Executable $cpuBuild 'fyzzxyzzy_dense_contact_cpu'
+    foreach ($mode in @('native', 'reference')) {
+        $api = if ($mode -eq 'native') { 'NativeCPU' } else { 'ReferenceCPU' }
+        $configs += [pscustomobject]@{
+            Api = $api
+            Build = $cpuBuild
+            Executable = $cpuExe
+            Arguments = @($mode)
+        }
+    }
 }
 
 $env:FYZZXYZZY_D3D12_REQUIRE_HARDWARE = '1'
@@ -311,7 +344,8 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
     $logPath = Join-Path $out $logName
     $argv = @($Config.Arguments) + @($Case)
     if ($Case -eq 'aggregate_coupled') { $argv += $Config.Aggregate }
-    if ($Case.StartsWith('hardware_scene_') -and $Phase -eq 'sample' -and
+    $cpuOnly = $Config.Api -in @('NativeCPU', 'ReferenceCPU')
+    if (-not $cpuOnly -and ($Case.StartsWith('hardware_scene_') -or $Case.StartsWith('hardware_dense_')) -and $Phase -eq 'sample' -and
         ($Index % 2) -eq 1) {
         $argv += 'gpu-first'
     }
@@ -321,7 +355,10 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
     $clock.Stop()
     $lines | Set-Content -LiteralPath $logPath -Encoding utf8
     $adapterLines = @($lines | Where-Object { $_.StartsWith('FYZZXYZZY_ADAPTER ') })
-    $pass = @($lines | Where-Object { $_ -eq "Native Sc GPU PCM scene $Case PASS" })
+    $passMarker = if ($cpuOnly) {
+        "Dense CPU contact $($Config.Arguments[0]) $Case PASS"
+    } else { "Native Sc GPU PCM scene $Case PASS" }
+    $pass = @($lines | Where-Object { $_ -eq $passMarker })
     $selectedAdapter = if ($adapterLines.Count -gt 0) { $adapterLines[0] } else { $null }
     $hasTrace = @($lines | Where-Object { $_.StartsWith('FYZZXYZZY_TRACE ') }).Count -gt 0
     $hasGpuTrace = @($lines | Where-Object { $_.StartsWith('FYZZXYZZY_TRACE kind=gpu ') }).Count -gt 0
@@ -332,9 +369,11 @@ function Invoke-Scenario($Config, [string]$Case, [string]$Phase, [int]$Index) {
         'Profiling could not retain the complete trace'
     } elseif ($Uninstrumented -and $hasTrace) {
         'Uninstrumented build emitted profiling records'
-    } elseif (-not $Uninstrumented -and $Case.StartsWith('hardware_scene_') -and -not $hasGpuTrace) {
+    } elseif (-not $Uninstrumented -and ($Case.StartsWith('hardware_scene_') -or $Case.StartsWith('hardware_dense_')) -and -not $hasGpuTrace) {
         'Hardware scene produced no GPU timestamps'
-    } elseif ($status -ne 0 -or $adapterLines.Count -ne 1 -or $pass.Count -ne 1) {
+    } elseif ($status -ne 0 -or $pass.Count -ne 1 -or
+        ($cpuOnly -and $adapterLines.Count -ne 0) -or
+        (-not $cpuOnly -and $adapterLines.Count -ne 1)) {
         'Qualification failed'
     } else { $null }
     $record = [pscustomobject][ordered]@{
@@ -408,7 +447,7 @@ $correctness = @(
     'sparse_contacts', 'compound_solver', 'sphere_solver', 'friction_normal',
     'convex_plane', 'convex_finite', 'aggregate_coupled',
     'wide_islands', 'zero_response_wide', 'dual_hub', 'star_island',
-    'hardware_scene_1k'
+    'hardware_scene_1k', 'hardware_dense_smoke'
 )
 $profiles = @('hardware_scene_1k', 'coupled_solver', 'mixed_solver',
     'host_packed', 'device_admission_mixed_scene', 'single_island', 'wide_islands')
@@ -419,7 +458,8 @@ if ($Scale) {
 if ($Benchmark) {
     if ($Scenario -notin $correctness -and
         $Scenario -notin @('hardware_scene_10k', 'hardware_scene_10k_spheres',
-                           'hardware_scene_10k_no_friction', 'star_island_10k', 'wide_islands_10k')) {
+                           'hardware_scene_10k_no_friction', 'star_island_10k', 'wide_islands_10k',
+                           'hardware_dense_1k', 'hardware_dense_10k', 'hardware_dense_100k')) {
         throw "Scenario is not a qualification benchmark: $Scenario"
     }
     $correctness = @($Scenario)
@@ -456,12 +496,15 @@ foreach ($config in $configs) {
             process_wall_p95_ms = (Percentile $times 0.95)
             process_wall_p99_ms = (Percentile $times 0.99)
         }
-        if ($case.StartsWith('hardware_scene_')) {
+        if ($case.StartsWith('hardware_scene_') -or $case.StartsWith('hardware_dense_')) {
             $selected = @($records | Where-Object {
                 $_.backend -eq $config.Api -and
                 $_.case -eq $case -and $_.phase -eq 'sample'
             })
-            foreach ($executor in @('cpu', 'gpu_host', 'gpu_device')) {
+            $executors = if ($config.Api -in @('NativeCPU','ReferenceCPU')) {
+                @('cpu')
+            } else { @('cpu', 'gpu_host', 'gpu_device') }
+            foreach ($executor in $executors) {
                 $gpuValue = if ($executor -eq 'cpu') { 0.0 } else { 1.0 }
                 $admissionValue = if ($executor -eq 'gpu_device') { 1.0 } else { 0.0 }
                 $frames = @($selected | ForEach-Object {
@@ -478,6 +521,31 @@ foreach ($config in $configs) {
                 $entry[($executor + '_frame_p50_ms')] = (Percentile $frames 0.50)
                 $entry[($executor + '_frame_p95_ms')] = (Percentile $frames 0.95)
                 $entry[($executor + '_frame_p99_ms')] = (Percentile $frames 0.99)
+                if ($case.StartsWith('hardware_dense_')) {
+                    $qualityExecutor = if ($config.Api -eq 'NativeCPU') { 'native_cpu' }
+                        elseif ($config.Api -eq 'ReferenceCPU') { 'reference_cpu' }
+                        elseif ($executor -eq 'cpu') { 'hybrid_cpu_dy' }
+                        else { $executor }
+                    $quality = @($selected | ForEach-Object {
+                        $_.metrics | Where-Object {
+                            $_.suite -eq 'dense_quality' -and
+                            $_.executor -eq $qualityExecutor -and $_.phase -eq 'final'
+                        }
+                    })
+                    if ($quality.Count -ne $selected.Count) {
+                        throw "Missing dense workload quality: $($config.Api) $executor"
+                    }
+                    foreach ($field in @('max_penetration','rms_penetration','max_wall_penetration',
+                                         'kinetic_per_mass','potential_per_mass')) {
+                        $entry[($executor + '_' + $field + '_p50')] =
+                            Percentile @($quality | ForEach-Object { [double]$_.$field }) 0.50
+                    }
+                    foreach ($field in @('active','near_pairs','largest_near_component')) {
+                        $entry[($executor + '_' + $field + '_min')] =
+                            ($quality | ForEach-Object { [double]$_.$field } |
+                                Measure-Object -Minimum).Minimum
+                    }
+                }
             }
         }
         $summary += [pscustomobject]$entry
@@ -496,6 +564,7 @@ if (-not (Test-Path -LiteralPath $traces -PathType Leaf)) {
 $pipelineLabels = @{}
 $frameModes = @{}
 $earlyAdmission = @{}
+$requestedAdmission = @{}
 $solverCounts = @{}
 foreach ($line in [System.IO.File]::ReadLines($traces)) {
     $record = ConvertFrom-Json -InputObject $line
@@ -511,9 +580,12 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
             frame = [long]$event.frame
         }
     } elseif ($event.kind -eq 'counter' -and
-              $record.case.StartsWith('hardware_scene_')) {
+              ($record.case.StartsWith('hardware_scene_') -or
+               $record.case.StartsWith('hardware_dense_'))) {
         $key = "$($record.log)|$($event.trace_id)"
-        if ($event.name -eq 'sc.device_island_early') {
+        if ($event.name -eq 'sc.device_island_requested') {
+            $requestedAdmission[$key] = [long]$event.value
+        } elseif ($event.name -eq 'sc.device_island_early') {
             $earlyAdmission[$key] = [long]$event.value
         } elseif ($event.name -in @('solver_tasks', 'solver_bodies', 'constraint_descriptors')) {
             if (-not $solverCounts.ContainsKey($key)) {
@@ -534,7 +606,7 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
     $frameKey = "$($record.log)|$($event.trace_id)"
     if (-not $frameModes.ContainsKey($frameKey)) { continue }
     $frame = $frameModes[$frameKey]
-    if ($record.case.StartsWith('hardware_scene_') -and $frame.frame -le 4) {
+    if (($record.case.StartsWith('hardware_scene_') -or $record.case.StartsWith('hardware_dense_')) -and $frame.frame -le 4) {
         continue
     }
     if ($event.kind -eq 'cpu') {
@@ -550,6 +622,19 @@ foreach ($line in [System.IO.File]::ReadLines($traces)) {
         }
     }
     $mode = $frame.mode
+    if ($mode -eq 'gpu-dy' -and $record.case.StartsWith('hardware_dense_')) {
+        if (-not $requestedAdmission.ContainsKey($frameKey)) {
+            throw "Missing requested dense-scene executor: $frameKey"
+        }
+        $mode = if ($requestedAdmission[$frameKey] -ne 0) {
+            'gpu-device-requested'
+        } else { 'gpu-host-requested' }
+        if ($earlyAdmission.ContainsKey($frameKey)) {
+            $mode += if ($earlyAdmission[$frameKey] -ne 0) {
+                '-early-device'
+            } else { '-no-early-device' }
+        } else { $mode += '-no-early-counter' }
+    }
     if ($mode -eq 'gpu-dy' -and $record.case.StartsWith('hardware_scene_')) {
         if ($earlyAdmission.ContainsKey($frameKey)) {
             $mode = if ($earlyAdmission[$frameKey] -ne 0) {

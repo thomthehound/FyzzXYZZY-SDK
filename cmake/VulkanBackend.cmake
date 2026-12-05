@@ -960,7 +960,7 @@ if(FYZZXYZZY_BUILD_VULKAN)
         compound_shapes sap_overlap compound_solver sphere_solver
         convex_plane convex_finite sparse_contacts coupled_stack
         coupled_solver legacy_gu_solver mixed_solver distance_solver
-        host_packed free_integration wide_islands indirect_api)
+        host_packed free_integration wide_islands indirect_api hardware_dense_smoke)
       add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_${_scene_case}
         COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
           "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"

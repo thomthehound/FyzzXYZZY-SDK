@@ -13531,6 +13531,7 @@ void Scene::step(float seconds) {
     // contacts, island nodes, body motion or result streams. Snapshot only
     // authoritative state; all per-step Dy work buffers remain reusable.
     FYZZ_PROFILE_BEGIN_FRAME();
+    FYZZ_PROFILE_COUNTER("sc.device_island_requested",gpu_dy_device_admission_enabled_);
     try {
         FYZZ_PROFILE_SCOPE("sc.checkpoint_capture");
         step_checkpoint_.capture(*this);

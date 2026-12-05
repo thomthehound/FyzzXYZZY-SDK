@@ -126,7 +126,17 @@ before reducing submissions or barriers. Do not insert blocking per-kernel
 waits, unconditional polling, hot-path shader/pipeline compilation, or
 per-frame re-creation of device-owned pipelines.
 
-**Optimize the real frame path, not isolated microtests.** CI software Vulkan
+**Optimize the real frame path, not isolated microtests.** Qualify
+connected, independent and high-degree workloads separately, against the
+reference CPU and native CPU/GPU configurations. Compare physical quality
+and actual responding workloads as well as elapsed time; fewer iterations,
+missing contacts or changed sleep behavior do not establish a speedup.
+Internal numerical algorithms may change when the selected public
+behavior contract and quality budget hold. Evaluate improved formulations
+rather than preserving an inefficient dependency graph solely for source
+correspondence.
+
+**Physical execution evidence.** CI software Vulkan
 and D3D12 WARP prove functionality, not relative native GPU throughput.
 Use the [active implementation program](ROADMAP.md) for hardware workloads,
 quality budgets and delivery dependencies. Source-matched precision, large

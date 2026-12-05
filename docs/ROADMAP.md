@@ -137,7 +137,7 @@ state and execution architecture.
 | Identity | Distinguish actor, body/link, shape attachment, collision element, contact manager and constraint identities. Recycling follows outstanding GPU work, caches and observable reports. Geometry and source nonexclusive shapes may be shared; each attachment has its own collision element and derived world transform. Shared shape edits reach every attachment. |
 | Frames | Separate actor, body center-of-mass/principal-inertia, shape-local and world frames. Convert contact lever arms and attachments at the owning boundary; compound geometry cannot assume actor origin equals mass center. |
 | Geometry | Geometry is independent of motion. Shape dispatch and cooked resources serve collision, queries and CPU/GPU execution; extend pair dispatch rather than actor-kind switches. |
-| Solver composition | Keep source PGS, TGS, reduced-coordinate articulation, FEM and PBD algorithms with their numerical state. Typed coupling must return reaction to every dynamic endpoint; no generic rigid-row surrogate for a deformable body. |
+| Solver composition | Preserve supported public behavior and numerical state contracts. PGS, TGS, alternative rigid solvers, reduced-coordinate articulation, FEM and PBD follow workload quality and performance requirements. Typed coupling returns reaction to every dynamic endpoint; no generic rigid-row surrogate for a deformable body. |
 | Time and visibility | One scene clock and dependency graph; subsystem substeps and coupling iterations have explicit joins. API fetch/callback visibility does not force every internal stage onto the host. |
 | Storage | Source-owned persistent pools, local 32-bit offsets for hot known-arena accesses, 64-bit segmented logical references for cross-allocation traversal. Physical lowering may differ by backend. Resolve stable references outside iterative solve loops. |
 | Execution | CPU and GPU placement follows measured end-to-end latency and throughput. Keep sparse structural work on the CPU when cheaper, while device numerical streams remain resident across dependent stages. CPU/compute backends do not own a second scene. Vulkan BDA and D3D12 descriptor views may specialize the same logical operation. |
@@ -146,10 +146,13 @@ state and execution architecture.
 
 ## Delivery order and exit workloads
 
-Scene and device foundations are the immediate critical path. Geometry,
-rigid completion, articulations, FEM and particles then advance against those
-shared contracts. SDK operations and coupling ship with their owning
-capabilities; they are not deferred to a final integration project.
+Scene and device foundations are the immediate critical path. Complete
+admitted rigid geometry and its public contracts while qualifying dense
+connected-scene throughput against the [execution worklist](EXECUTION_WORKLIST.md).
+Geometry, rigid completion, articulations, FEM and particles advance against
+these shared contracts. SDK operations and coupling ship with their owning
+capabilities. A broader capability inventory does not substitute for
+performance and numerical qualification of existing workloads.
 
 ### Scene foundation — finish actual compound simulation
 

@@ -6,6 +6,7 @@
 #include "physx_gpu/source_sc_owned_gpu_broadphase_native.h"
 #include "gpu_integration_metrics.h"
 #include "compound_rigid_cases.h"
+#include "dense_contact_workload.h"
 #include "convex_gpu_case.h"
 
 #include <algorithm>
@@ -11120,11 +11121,14 @@ int main(int argc,char** argv) {
             std::string_view(argv[4]).ends_with(".manifest");
         const std::string_view scenario=argc>=6?argv[5]:
             (argc==5 && !has_convex_shader?argv[4]:"all");
+        const bool dense_scene=scenario=="hardware_dense_smoke" ||
+            scenario=="hardware_dense_1k" || scenario=="hardware_dense_10k" ||
+            scenario=="hardware_dense_100k";
         const bool hardware_scene=scenario=="hardware_scene_1k" ||
             scenario=="hardware_scene_10k" ||
             scenario=="hardware_scene_10k_spheres" ||
             scenario=="hardware_scene_10k_no_friction";
-        if(hardware_scene && argc==7)
+        if((hardware_scene || dense_scene) && argc==7)
             require(std::string_view(argv[6])=="gpu-first",
                     "Unknown hardware scenario execution-order selector");
         require(scenario=="all" || scenario=="scene" ||
@@ -11150,7 +11154,7 @@ int main(int argc,char** argv) {
                 scenario=="device_admission_mixed_scene" ||
                 scenario=="device_admission_joint_scene" ||
                 scenario=="indirect_api" ||
-                hardware_scene ||
+                hardware_scene || dense_scene ||
                 scenario=="wide_islands_diagnose" ||
                 scenario=="wide_islands_diagnose_no_friction" ||
                 scenario=="wide_islands_diagnose_no_strong_friction" ||
@@ -11414,6 +11418,30 @@ int main(int argc,char** argv) {
                     backend,argv[1],argv[2],argv[3],
                     large ? 10240u : 768u,diagnose,
                     no_friction,no_strong_friction);});
+        }
+        if(dense_scene) {
+            using namespace fyzz;
+            const bool gpu_first=argc==7 && std::string_view(argv[6])=="gpu-first";
+            const auto run=[&](bool gpu_dy,bool device_admission,std::string_view executor) {
+                auto world=create_native_gpu_world(
+                    backend,NativeGpuPipelineShaders{
+                        .sap=load_native_gpu_sap_shaders(backend,argv[1]),
+                        .pcm=load_native_gpu_pcm_shaders(backend,argv[2]),
+                        .dy=load_native_gpu_dy_shaders(backend,argv[3])},
+                    {.execution=ExecutionMode::NativePortableGpu,
+                     .gpu_device_island_admission=device_admission});
+                world.set_gpu_dy_enabled(gpu_dy);
+                test::dense::run(world,scenario,executor,gpu_dy,device_admission);
+            };
+            if(gpu_first) {
+                run(true,true,"gpu_device");
+                run(true,false,"gpu_host");
+                run(false,false,"hybrid_cpu_dy");
+            } else {
+                run(false,false,"hybrid_cpu_dy");
+                run(true,false,"gpu_host");
+                run(true,true,"gpu_device");
+            }
         }
         if(hardware_scene)
             fyzz::tests::measure_gpu_case("hardware_scene",scenario,
