@@ -654,7 +654,10 @@ public:
                         gpu_downloads_.push_back({
                             mapped.buffer,mapped.offset+i*stride+
                                 offsetof(native::GpuPcmBoxResult,normal),
-                            &output[i].normal,sizeof(output[i].normal)});
+                            &output[i].normal,sizeof(output[i].normal),false,
+                            std::min(witness_merge_prefix_bytes,
+                                (i-first)*stride+
+                                offsetof(native::GpuPcmBoxResult,normal))});
                     ++i;
                 }while(i<pair_count && !requests[i].host_generated);
                 if(defer_points)
@@ -1070,7 +1073,10 @@ public:
         }
         std::size_t header_span=0u;
         std::span<const std::uint8_t> header_bytes;
-        std::size_t run_begin=journal_pair_count_;
+        std::size_t run_begin=journal_pair_count_,gpu_owned_begin=0u;
+        constexpr auto stride=sizeof(native::GpuPcmBoxResult);
+        const auto mapped=defer?addresses_.resolve(dense_contacts_.getDevicePtr(),
+            std::size_t(journal_pair_count_)*stride):CudaDeviceAddressMap::Resolved{};
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==journal_pair_count_)return;
             const auto touch_bytes=requests[run_begin].early_host_normal
@@ -1078,15 +1084,13 @@ public:
                 :offsetof(native::GpuPcmBoxResult,normal);
             const auto tail=offsetof(native::GpuPcmBoxResult,points)+
                 output[end-1u].count()*sizeof(native::GpuPcmBoxWorldPoint);
-            const auto bytes=(end-run_begin-1u)*sizeof(native::GpuPcmBoxResult)+
-                tail-touch_bytes;
-            const auto mapped=addresses_.resolve(
-                dense_contacts_.getDevicePtr()+
-                    run_begin*sizeof(native::GpuPcmBoxResult)+touch_bytes,bytes);
+            const auto bytes=(end-run_begin-1u)*stride+tail-touch_bytes;
+            const auto offset=run_begin*stride+touch_bytes;
             deferred_point_downloads_.push_back({
-                mapped.buffer,mapped.offset,
+                mapped.buffer,mapped.offset+offset,
                 reinterpret_cast<std::uint8_t*>(output.data()+run_begin)+
-                    touch_bytes,bytes});
+                    touch_bytes,bytes,false,
+                std::min(witness_merge_prefix_bytes,offset-gpu_owned_begin*stride)});
             run_begin=journal_pair_count_;
         };
         for(std::uint32_t i=0u;i<journal_pair_count_;++i) {
@@ -1132,7 +1136,10 @@ public:
                     " transition=" + std::to_string(
                         static_cast<std::uint32_t>(stored.touch_transition())));
             if(defer) {
-                if(request.host_generated || stored.count()==0u)
+                if(request.host_generated) {
+                    finish_run(i);
+                    gpu_owned_begin=i+1u;
+                }else if(stored.count()==0u)
                     finish_run(i);
                 else {
                     if(run_begin!=journal_pair_count_ &&
@@ -1427,6 +1434,9 @@ private:
         std::uint32_t edge=0u,packed_counts=0u;
     };
     static_assert(sizeof(PcmHeader)==8u);
+    // Bridge short gaps inside GPU-owned PCM storage without publishing padding.
+    static constexpr auto witness_merge_prefix_bytes=
+        8u*sizeof(native::GpuPcmBoxResult);
     std::vector<compute::DownloadSpan> gpu_downloads_,deferred_point_downloads_;
     bool deferred_points_pending_=false,deferred_points_in_numerical_=false;
     bool reset_manifolds_=false;

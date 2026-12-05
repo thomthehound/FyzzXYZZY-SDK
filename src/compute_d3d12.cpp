@@ -1047,12 +1047,16 @@ struct Context::Impl {
             validate_range(source.bytes,item.source_offset,item.bytes);
             if((item.data!=nullptr)==item.mapped_view || !item.bytes ||
                (item.source_offset&3u) || (item.bytes&3u) ||
+               (item.source_merge_prefix&3u) ||
+               item.source_merge_prefix>item.source_offset ||
                item.bytes>std::numeric_limits<std::size_t>::max()-bytes)
                 throw std::invalid_argument("Invalid D3D12 GPU readback span");
             bytes+=item.bytes;
             has_views|=item.mapped_view;
         }
         auto plan=plan_readback(downloads);
+        FYZZ_PROFILE_COUNTER("compute.readback_transfer_bytes",plan.bytes);
+        FYZZ_PROFILE_COUNTER("compute.readback_transfer_regions",plan.copies.size());
         auto staging=acquire_readback(plan.bytes);
         const ReadbackTail tail{staging.resource.Get(),plan.copies};
         const auto id=next_submission;

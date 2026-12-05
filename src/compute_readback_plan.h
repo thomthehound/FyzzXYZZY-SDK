@@ -5,6 +5,7 @@
 #include "fyzzxyzzy/compute.h"
 
 #include <algorithm>
+#include <limits>
 #include <numeric>
 
 namespace fyzz::compute {
@@ -25,8 +26,8 @@ struct ReadbackPlan {
     std::size_t bytes=0u;
 };
 
-// Merge only requested source bytes. Publication retains caller order,
-// including overlapping host destinations.
+// Coalesce overlapping, adjacent and explicitly authorized source ranges.
+// Publication retains caller order and the exact requested extents.
 inline ReadbackPlan plan_readback(std::span<const DownloadSpan> downloads) {
     const auto less=[](const DownloadSpan& a,const DownloadSpan& b) {
         return a.source<b.source ||
@@ -41,6 +42,11 @@ inline ReadbackPlan plan_readback(std::span<const DownloadSpan> downloads) {
         });
     }
     ReadbackPlan plan;
+    const auto extend=[&](std::size_t bytes) {
+        if(bytes>std::numeric_limits<std::size_t>::max()-plan.bytes)
+            throw std::overflow_error("GPU readback staging size overflow");
+        plan.bytes+=bytes;
+    };
     plan.copies.reserve(downloads.size());
     plan.outputs.resize(downloads.size());
     for(std::size_t i=0u;i<downloads.size();++i) {
@@ -50,12 +56,13 @@ inline ReadbackPlan plan_readback(std::span<const DownloadSpan> downloads) {
         if(!plan.copies.empty()) {
             auto& last=plan.copies.back();
             if(last.source==item.source &&
-               item.source_offset-last.source_offset<=last.bytes) {
+               (item.source_offset-last.source_offset<=last.bytes ||
+                item.source_offset-last.source_offset-last.bytes<=item.source_merge_prefix)) {
                 const auto relative=item.source_offset-last.source_offset;
                 offset=plan.bytes-last.bytes+relative;
                 const auto extent=relative+item.bytes;
                 if(extent>last.bytes) {
-                    plan.bytes+=extent-last.bytes;
+                    extend(extent-last.bytes);
                     last.bytes=extent;
                 }
                 plan.outputs[index]={item.data,offset,item.bytes};
@@ -63,7 +70,7 @@ inline ReadbackPlan plan_readback(std::span<const DownloadSpan> downloads) {
             }
         }
         plan.copies.push_back({item.source,item.source_offset,item.bytes});
-        plan.bytes+=item.bytes;
+        extend(item.bytes);
         plan.outputs[index]={item.data,offset,item.bytes};
     }
     return plan;
