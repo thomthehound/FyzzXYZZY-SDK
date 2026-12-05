@@ -153,10 +153,12 @@ public:
                      :source_allocation_bytes(shape_capacity,32u),
                  output_slot+1u,compute::BufferAccess::Read,10u));
         if(face_geometry_) {
-            if(!convex_surface || !convex_surface_bytes || !convex_vertex_count)
+            if(convex_vertex_count && (!convex_surface || !convex_surface_bytes))
                 throw std::invalid_argument("Convex face expansion requires cooked hull surfaces");
             dispatch.buffers.push_back(
-                view(convex_surface,convex_surface_bytes,7u,
+                view(convex_surface_bytes?convex_surface:transforms,
+                     convex_surface_bytes?convex_surface_bytes:
+                         source_allocation_bytes(shape_capacity,32u),7u,
                      compute::BufferAccess::Read,12u));
         }
         if(producer_admission_) {

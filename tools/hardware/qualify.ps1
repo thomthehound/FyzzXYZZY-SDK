@@ -444,7 +444,7 @@ $correctness = @(
     'device_admission_joint_scene', 'indirect_api',
     'coupled_stack', 'coupled_solver', 'mixed_solver', 'legacy_gu_solver', 'dy_switch',
     'host_packed', 'plane_only_pcm', 'single_island', 'distance_solver', 'free_integration',
-    'sparse_contacts', 'compound_solver', 'sphere_solver', 'friction_normal',
+    'sparse_contacts', 'compound_solver', 'sphere_solver', 'capsule_solver', 'friction_normal',
     'convex_plane', 'convex_finite', 'aggregate_coupled',
     'wide_islands', 'zero_response_wide', 'dual_hub', 'star_island',
     'hardware_scene_1k', 'hardware_dense_smoke'

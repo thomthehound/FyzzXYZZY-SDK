@@ -78,14 +78,14 @@ authoring and workload-specific performance acceptance remain open.
 | Capability | Native behavior and evidence | Remaining coverage |
 | --- | --- | --- |
 | Public construction | Explicit NativeCpu and shader-bundle GPU factories; `src/world.cpp`, `native_gpu_world.h`, `native_boundary_smoke.cpp` | Ordinary World defaults to reference CPU; direct NativePortableGpu construction rejects; full scene configuration/API absent |
-| Actors, shapes, mass | Independent box/sphere/convex attachments and CPU capsule attachments with local poses and explicit compound mass-center/principal-inertia recomputation | GPU capsule geometry, shared/exclusive shape resources and full shape flags |
+| Actors, shapes, mass | Independent box/sphere/capsule/convex attachments with local poses and explicit compound mass-center/principal-inertia recomputation | Shared/exclusive shape resources and full shape flags |
 | Broadphase/aggregates | Persistent CPU SAP and Vulkan/D3D12 AABB/SAP/aggregate reports with separate shape elements and actor-owned filtering identity | Other source broadphase modes, general shape/node categories and full public controls |
-| Contacts | CPU/GPU box, sphere and plane contacts, finite convex GJK/EPA, CPU capsule PCM and shape-keyed contact histories connected to Sc | GPU capsule contacts, broader capsule conformance, mesh midphase, general dispatch and full contact/material forms |
+| Contacts | CPU/GPU box, sphere, capsule and plane contacts, finite convex GJK/EPA and shape-keyed contact histories connected to Sc | Broader capsule conformance, mesh midphase, general dispatch and full contact/material forms |
 | PGS/dynamics | CPU and explicit GPU contact/distance prep, friction, solve, integration, body controls and sleep for admitted rigid scenes | Full source solver forms, batching, mixed nodes and scalable GPU execution |
 | GPU frame | Shared source heap/stream, independent witness and numerical publication, resident Sc task admission and reused actor/joint/contact data | Reduce remaining host observation, topology preparation and result-publication costs |
 | Events/filtering | Bounded touch, threshold, material, simulation-flag and island lifecycle coverage | Shape-level callbacks, triggers, general filtering, reporting and scene publication API |
 | General rigid physics | Hard distance, fixed, spherical, revolute and prismatic constraints; discrete collision | Limits, drives, general joint families, TGS, CCD, contact modification and remaining rigid controls |
-| Queries/cooking | Cooked convex hulls, native closest raycasts, sphere sweeps and sphere/capsule overlaps across attached box/sphere/plane/convex and CPU capsule geometry | General overlap and sweep queries, scene spatial indexing, mesh cooking and remaining geometry |
+| Queries/cooking | Cooked convex hulls, native closest raycasts, sphere sweeps and sphere/capsule overlaps across attached box/sphere/plane/convex and capsule geometry | General overlap and sweep queries, scene spatial indexing, mesh cooking and remaining geometry |
 | Articulations | Island node categories reserved | No integrated articulation topology, dynamics, drives, tendons or inverse dynamics |
 | FEM surfaces/volumes | Island node categories reserved | No integrated deformable solver, material, attachment, self-contact or coupling |
 | Particles/fluids | Island node category reserved | No integrated PBD system, buffers, phases, neighborhood/collision or fluid behavior |
@@ -263,16 +263,14 @@ software Vulkan validate functional behavior, not native GPU throughput.
 
 ### Geometry — primitives, convex, meshes and queries
 
-Extend the existing device sphere contacts, convex/support mapping and
-native scene queries. Extend CPU capsule geometry and contacts to the GPU,
-convex-core/custom geometry where source-supported, triangle-mesh midphase,
+Extend the device primitive and convex contact families and native scene
+queries to convex-core/custom geometry, triangle-mesh midphase,
 heightfields and SDF geometry. Port cooking, BVH construction/refit, mesh
 scaling, face/material identity and applicable geometry query operations
 with the collision users. Reject unsupported pairs explicitly.
 
 Delivery order: extend primitive and convex geometry queries (overlap,
-sweep and shared spatial pruning); complete GPU capsule bounds and contact
-generation using the existing CPU capsule geometry and query contracts; add triangle meshes, cooking
+sweep and shared spatial pruning); add triangle meshes, cooking
 and midphase; extend to heightfields, SDF and custom geometry. Each slice
 uses the existing Scene ownership and execution graph.
 

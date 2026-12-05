@@ -6,6 +6,7 @@
 #include "physx_gpu/source_sc_owned_gpu_broadphase_native.h"
 #include "gpu_integration_metrics.h"
 #include "compound_rigid_cases.h"
+#include "capsule_cases.h"
 #include "dense_contact_workload.h"
 #include "convex_gpu_case.h"
 
@@ -11140,7 +11141,7 @@ int main(int argc,char** argv) {
                 scenario=="plane_only_pcm" ||
                 scenario=="distance_solver" || scenario=="host_packed" ||
                 scenario=="compound_shapes" || scenario=="compound_solver" ||
-                scenario=="sphere_solver" || scenario=="convex_plane" ||
+                scenario=="sphere_solver" || scenario=="capsule_solver" || scenario=="convex_plane" ||
                 scenario=="convex_finite" || scenario=="wide_islands" ||
                 scenario=="wide_islands_10k" ||
                 scenario=="zero_response_wide" ||
@@ -11205,6 +11206,25 @@ int main(int argc,char** argv) {
                     verify_zero_touch_gpu_pcm_transfer(
                         backend,argv[1],argv[2],argv[3]);
                 });
+        if(scenario=="all" || scenario=="capsule_solver")
+            fyzz::tests::measure_gpu_case("sc_pcm","capsule_solver",[&]{
+                using namespace fyzz;
+                require(has_convex_shader,"Capsule convex case requires hull Dy shader");
+                for(const bool device_admission:{false,true}) {
+                    NativeGpuPipelineShaders stages{
+                        .sap=load_native_gpu_sap_shaders(backend,argv[1]),
+                        .pcm=load_native_gpu_pcm_shaders(backend,argv[2]),
+                        .dy=load_native_gpu_dy_shaders(backend,argv[3])};
+                    if(device_admission)
+                        stages.convex_dy=load_native_gpu_dy_shaders(backend,argv[4]);
+                    auto world=create_native_gpu_world(backend,std::move(stages),
+                        {.execution=ExecutionMode::NativePortableGpu,
+                         .contact_notifications=true,
+                         .gpu_device_island_admission=device_admission});
+                    test::capsule_plane(world);
+                    test::capsule_contact_matrix(world,device_admission);
+                }
+            });
         if(scenario=="all" || scenario=="convex_plane")
             fyzz::tests::measure_gpu_case("sc_pcm","convex_plane",
                 [&]{

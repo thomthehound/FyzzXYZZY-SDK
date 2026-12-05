@@ -14,7 +14,7 @@ boundary. Godot is an optional consumer, not a core dependency.
 
 | Subsystem | Native CPU | Vulkan / D3D12 |
 | --- | --- | --- |
-| Rigid geometry | Box, sphere, plane, capsule, cooked convex | Box, sphere, plane, cooked convex |
+| Rigid geometry | Box, sphere, plane, capsule, cooked convex | Same geometry families |
 | Compound bodies | Independent attachments, transforms, materials and mass properties | Shared scene ownership and device pose/bounds publication |
 | Collision and dynamics | Persistent SAP, PCM, PGS and contact events | Device SAP/aggregate, PCM, GJK/EPA and PGS with resident numerical admission |
 | Hard rigid constraints | Distance, fixed, spherical, revolute, prismatic | Same admitted joint families |

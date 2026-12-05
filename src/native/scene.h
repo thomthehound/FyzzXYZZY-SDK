@@ -114,7 +114,7 @@ struct GpuPcmBoxPair {
     ShapeId first=0,second=0;
     std::uint32_t edge=0;
     bool reset_cache=false;
-    // One sphere witness or up to sixteen box clipping/GJK candidates.
+    // One sphere witness, a bounded rounded/support manifold, or box clipping.
     std::uint32_t candidate_capacity=16u;
     // Infinite planes have no finite ElementSim geometry buffer. The
     // device sphere/box pair carries plane height and contact offset.

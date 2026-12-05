@@ -306,8 +306,6 @@ ShapeId Scene::attach_capsule(BodyId body,float radius,float half_height,Transfo
        !std::isfinite(half_height) || !(half_height>0.f) ||
        !std::isfinite(radius+half_height) || !finite(pose.position))
         throw std::invalid_argument("Capsule geometry invalid");
-    if(gpu_broadphase_)
-        throw std::logic_error("Native GPU capsule geometry is not supported");
     if(!pcm_plane_box_enabled_ || !pcm_box_box_enabled_)
         throw std::logic_error("Capsule contacts require PCM");
     Shape shape;
@@ -4895,6 +4893,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     b.geometry==Geometry::Sphere;
                 const bool convex=a.geometry==Geometry::Convex ||
                     b.geometry==Geometry::Convex;
+                const bool capsule=a.geometry==Geometry::Capsule ||
+                    b.geometry==Geometry::Capsule;
+                const bool rounded_a=a.geometry==Geometry::Sphere ||
+                    a.geometry==Geometry::Capsule;
+                const bool rounded_b=b.geometry==Geometry::Sphere ||
+                    b.geometry==Geometry::Capsule;
                 GpuPcmBoxPair request{};
                 if(plane) {
                     const Shape& floor=a.geometry==Geometry::Plane?a:b;
@@ -4906,9 +4910,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                         sphere?1u:16u,true,floor.position.y,
                         contact_distance,previously_touching,true};
                 }else {
+                    const bool complete=capsule
+                        ?rounded_a && rounded_b:sphere && !convex;
+                    const auto capacity=capsule
+                        ?(complete && sphere?1u:4u)
+                        :convex?4u:(sphere?1u:16u);
                     request={first,second,edge,reset_cache,
-                        convex?4u:(sphere?1u:16u),false,0.f,0.f,
-                        previously_touching,sphere && !convex};
+                        capacity,false,0.f,0.f,previously_touching,complete};
                 }
                 request.candidate_ordinal=ordinal;
                 if(pcm_count<gpu_pcm_pairs_.size())
