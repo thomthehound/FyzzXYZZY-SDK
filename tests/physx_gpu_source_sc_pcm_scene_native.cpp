@@ -6433,6 +6433,8 @@ void verify_sparse_large_device_response_graph(
             schedule.device_admitted_tasks==2u &&
             schedule.device_admitted_descriptors==2u &&
             schedule.pcm_history_rechecks==0u &&
+            schedule.omitted_contact_result_bytes>=inactive*4u &&
+            schedule.contact_result_download_spans<=6u &&
             schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
             schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
             schedule.device_manager_authored_count==2u &&

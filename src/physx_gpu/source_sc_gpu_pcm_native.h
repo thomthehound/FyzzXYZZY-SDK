@@ -1049,7 +1049,7 @@ public:
         deferred_points_in_numerical_=false;
         deferred_points_pending_=false;
     }
-    void finish() {
+    std::span<const native::GpuPcmBoxResult> finish() {
         if(!result_pending_)
             throw std::logic_error("Source PCM join has no queued epoch");
         const auto requests=pending_requests_;
@@ -1166,6 +1166,7 @@ public:
         pending_requests_={};
         pending_output_={};
         rebuild_required_=false;
+        return output;
     }
     // GPU task admission consumes the queued numerical stream without
     // joining its host witness DMA. Mixed epochs become complete only

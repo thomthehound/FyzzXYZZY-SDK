@@ -157,6 +157,7 @@ struct SourceDyLaunchStats {
     std::size_t device_task_readback_bytes=0u;
     std::size_t device_epoch_error_readback_bytes=0u;
     std::size_t device_contact_admission_readback_bytes=0u;
+    std::size_t omitted_contact_result_bytes=0u,contact_result_download_spans=0u;
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
     std::size_t resident_wide_task_list_bytes=0u;
@@ -322,6 +323,7 @@ public:
         contact_materials_.clear();
         pending_solve_.reset();
         deferred_result_downloads_.clear();
+        result_download_ranges_.clear();
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
         std::fill(joint_source_valid_.begin(),joint_source_valid_.end(),0u);
         actor_local_live_slots_=0u;
@@ -3608,6 +3610,7 @@ public:
             download_bytes+=bytes;
             if(!destination)mapped_bytes+=bytes;
         };
+        result_download_ranges_.clear();
         append_download(address,readback_bytes,nullptr);
         admitted_response_tokens_.clear();
         admitted_contact_sources_.clear();
@@ -3649,6 +3652,9 @@ public:
             .manifolds=manifolds,.contact_order=contact_order,
             .contact_prep=contact_prep,
             .compact_contact_prep=compact_contact_prep,
+            .pcm_candidates=pcm_anchors.candidates,
+            .pcm_anchor_prefix=pcm_anchors.prefix_count,
+            .pcm_pair_count=pcm_pair_count,
             .result_offsets=result_offsets,
             .output_bytes=output_bytes,
             .device_admission=device_admission.has_value(),
@@ -3695,9 +3701,113 @@ public:
         return !deferred_result_downloads_.empty();
     }
     void enqueue_deferred_result_dma(
+            std::span<const native::GpuPcmBoxResult> witnesses,
             std::span<const compute::DownloadSpan> extra_downloads) {
         if(!pending_solve_ || deferred_result_downloads_.empty())
             throw std::logic_error("Source Dy result DMA has no submitted solve");
+        auto& pending=*pending_solve_;
+        // The witness join excludes non-touching PCM without waiting for Dy.
+        // Touching sources retain their full anchor capacity until solve publication.
+        if(pending.compact_contact_admission && pending.source_indexed_integration &&
+           !pending.readback_device_task_records && !pending.readback_body_ordinals &&
+           pending.patches.pcm.seeds.size()==pending.pcm_pair_count &&
+           pending.pcm_pair_count!=0u && pending.compact_friction &&
+           pending.compact_contact_prep.size()>=pending.pcm_pair_count &&
+           pending.pcm_candidates.size()>=pending.pcm_pair_count) {
+            if(witnesses.size()!=pending.pcm_pair_count)
+                throw std::logic_error("Dy result DMA lost its PCM witness table");
+            const auto whole=deferred_result_downloads_.front();
+            const auto& offsets=pending.result_offsets;
+            const auto& seeds=pending.patches.pcm.seeds;
+            const auto candidates=pending.pcm_candidates;
+            // Bound copy fragmentation independently of candidate count.
+            // Within each section, short gaps are cheaper than another copy.
+            constexpr std::size_t merge_gap=256u,max_section_spans=32u;
+            const auto add_range=[&](std::size_t first,std::size_t end,
+                                     std::size_t section_start) {
+                if(first==end)return;
+                if(first>end || end>whole.bytes)
+                    throw std::logic_error("Dy witness result range exceeds its arena");
+                if(result_download_ranges_.size()>section_start) {
+                    auto& last=result_download_ranges_.back();
+                    if(first<last.begin)
+                        throw std::logic_error("Dy witness result windows are not ordered");
+                    if(first<=last.end || first-last.end<=merge_gap) {
+                        last.end=std::max(last.end,end);
+                        return;
+                    }
+                    if(result_download_ranges_.size()-section_start==max_section_spans) {
+                        // The final span owns the remaining section.
+                        last.end=end;
+                        return;
+                    }
+                }
+                result_download_ranges_.push_back({first,end});
+            };
+            // Preserve contiguous body and pose/header/error views.
+            add_range(0u,offsets[2],0u);
+            std::size_t pcm_contact_end=0u;
+            for(std::size_t section=2u;section<=4u;++section) {
+                const auto start=result_download_ranges_.size();
+                for(std::size_t i=0u;i<seeds.size();++i) {
+                    const auto& seed=seeds[i];
+                    const auto capacity=seed.counts&255u;
+                    if(!capacity)continue;
+                    const auto& source=candidates[i];
+                    const auto count=witnesses[i].count();
+                    if(count>capacity ||
+                       witnesses[i].edge!=pending.compact_contact_prep[i].pcm_edge)
+                        throw std::logic_error("Dy witness result exceeds PCM source");
+                    if(section==2u)
+                        pcm_contact_end=std::max(pcm_contact_end,
+                            std::size_t(source.contact_begin)+capacity);
+                    if(!count)continue;
+                    if(section==2u)
+                        add_range(offsets[2]+std::size_t(source.contact_begin)*4u,
+                                  offsets[2]+(std::size_t(source.contact_begin)+count)*4u,start);
+                    else if(section==3u && (seed.flags&0x80000000u)!=0u) {
+                        const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
+                        const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*12u;
+                        add_range(first,first+anchors*12u,start);
+                    }else if(section==4u)
+                        add_range(offsets[4]+i*4u,offsets[4]+(i+1u)*4u,start);
+                }
+                const auto suffix=section==2u?offsets[2]+pcm_contact_end*4u:
+                    section==3u?offsets[3]+pending.pcm_anchor_prefix*12u:
+                    offsets[4]+seeds.size()*4u;
+                if(suffix>offsets[section+1u])
+                    throw std::logic_error("Dy Gu result suffix exceeds its section");
+                add_range(suffix,offsets[section+1u],start);
+            }
+            add_range(offsets[5],whole.bytes,result_download_ranges_.size());
+            // Merge exactly adjacent sections without expanding their extents.
+            std::size_t write=0u;
+            for(const auto range:result_download_ranges_) {
+                if(write && result_download_ranges_[write-1u].end>=range.begin)
+                    result_download_ranges_[write-1u].end=
+                        std::max(result_download_ranges_[write-1u].end,range.end);
+                else result_download_ranges_[write++]=range;
+            }
+            result_download_ranges_.resize(write);
+            std::size_t bytes=0u;
+            for(const auto range:result_download_ranges_)bytes+=range.end-range.begin;
+            if(bytes<whole.bytes) {
+                const auto omitted=whole.bytes-bytes;
+                pending.download_bytes-=omitted;
+                last_schedule_.mapped_result_bytes-=omitted;
+                last_schedule_.omitted_contact_result_bytes=omitted;
+                last_schedule_.contact_result_download_spans=result_download_ranges_.size();
+                deferred_result_downloads_.erase(deferred_result_downloads_.begin());
+                deferred_result_downloads_.insert(deferred_result_downloads_.begin(),
+                    result_download_ranges_.size(),whole);
+                for(std::size_t i=0u;i<result_download_ranges_.size();++i) {
+                    auto& download=deferred_result_downloads_[i];
+                    const auto range=result_download_ranges_[i];
+                    download.source_offset+=range.begin;
+                    download.bytes=range.end-range.begin;
+                }
+            }else result_download_ranges_.clear();
+        }
         deferred_result_downloads_.insert(deferred_result_downloads_.end(),
             extra_downloads.begin(),extra_downloads.end());
         stream_.begin_numerical_fetch(deferred_result_downloads_);
@@ -3744,7 +3854,23 @@ public:
             pending.device_unconstrained_preparation;
         const auto device_world_motion=pending.device_world_motion;
         const auto result=stream_.finish_numerical_fetch();
-        const auto* result_data=result.view(0u).data();
+        const auto result_at=[&](std::size_t offset,std::size_t bytes) {
+            if(result_download_ranges_.empty())
+                return result.view(0u).subspan(offset,bytes).data();
+            const auto it=std::upper_bound(result_download_ranges_.begin(),
+                result_download_ranges_.end(),offset,
+                [](auto value,const auto& range){return value<range.begin;});
+            if(it==result_download_ranges_.begin())
+                throw std::logic_error("Dy result has no downloaded source range");
+            const auto range=it-1;
+            if(offset>range->end || bytes>range->end-offset)
+                throw std::logic_error("Dy admitted result was excluded by its witness");
+            return result.view(static_cast<std::size_t>(range-result_download_ranges_.begin()))
+                .subspan(offset-range->begin,bytes).data();
+        };
+        const auto* body_data=result_at(0u,result_offsets[2]);
+        const auto* pose_data=result_at(result_offsets[5],
+            output_bytes-result_offsets[5]+(pending.device_admission?8u:0u));
         std::span<const std::uint8_t> device_ordinals;
         const auto device_body_index=[&](std::size_t ordinal) {
             std::uint32_t index=0u;
@@ -3763,7 +3889,7 @@ public:
         if(pending.device_admission) {
             std::array<std::uint32_t,4> admitted{};
             std::memcpy(admitted.data(),
-                result_data+pending.device_header_offset,sizeof(admitted));
+                pose_data+(pending.device_header_offset-result_offsets[5]),sizeof(admitted));
             invalid_device_admission=
                 admitted[0]!=0u || admitted[1]>pending.task_capacity ||
                 admitted[2]>pending.ordinal_capacity ||
@@ -3774,7 +3900,7 @@ public:
                 last_schedule_.device_admitted_descriptors=admitted[3];
                 if(last_schedule_.resident_wide_schedule) {
                     std::array<std::uint32_t,2> schedule{};
-                    std::memcpy(schedule.data(),result_data+output_bytes-8u,8u);
+                    std::memcpy(schedule.data(),pose_data+(output_bytes-result_offsets[5]-8u),8u);
                     const auto wide=schedule[0]&0x7fffffffu;
                     last_schedule_.resident_schedule_reused=(schedule[0]&0x80000000u)!=0u;
                     if(wide>admitted[1] || schedule[1]>admitted[1]-wide)
@@ -3807,7 +3933,7 @@ public:
         if(pending.device_admission) {
             std::array<std::uint32_t,2> errors{};
             std::memcpy(errors.data(),
-                result_data+pending.device_error_offset,sizeof(errors));
+                pose_data+(pending.device_error_offset-result_offsets[5]),sizeof(errors));
             if(errors[0]!=0u)
                 throw std::overflow_error(
                     "Source Dy GPU solver task "+std::to_string(errors[1])+
@@ -3815,7 +3941,7 @@ public:
         }else {
             for(std::size_t i=0;i<tasks.size();++i)
                 std::memcpy(&tasks[i].error,
-                    result_data+result_offsets[1]+i*4u,4u);
+                    body_data+result_offsets[1]+i*4u,4u);
             for(std::size_t i=0u;i<tasks.size();++i)
                 if(tasks[i].error!=0u)
                     throw std::overflow_error(
@@ -3863,8 +3989,8 @@ public:
             std::uint32_t extent_report=0u;
             if(resident_extent) {
                 admitted_pcm_rows+=capacity;
-                std::memcpy(&extent_report,result_data+result_offsets[4]+
-                            manager.patch_offset*4u,sizeof(extent_report));
+                std::memcpy(&extent_report,result_at(result_offsets[4]+
+                            manager.patch_offset*4u,sizeof(extent_report)),sizeof(extent_report));
                 if((extent_report&source_dy_pcm_extent_valid_bit)==0u)
                     throw std::logic_error(
                         "Source Dy resident PCM contact extent was not published");
@@ -3901,8 +4027,8 @@ public:
                         throw std::logic_error("Source Dy contact writeback index invalid");
                     if(count)
                         std::memcpy(contact_forces.data()+begin,
-                            result_data+result_offsets[2]+begin*sizeof(float),
-                            count*sizeof(float));
+                            result_at(result_offsets[2]+begin*sizeof(float),
+                                      count*sizeof(float)),count*sizeof(float));
                 }else for(std::size_t k=0u;k<count;++k) {
                     const auto index=contact_order[begin+k];
                     if(index<source_begin ||
@@ -3910,7 +4036,7 @@ public:
                         throw std::logic_error(
                             "Source Dy contact writeback index invalid");
                     std::memcpy(&contact_forces[index],
-                        result_data+result_offsets[2]+index*4u,4u);
+                        result_at(result_offsets[2]+index*4u,4u),4u);
                 }
                 if(resident_extent)
                     patch.contact_count=static_cast<std::uint32_t>(count);
@@ -3923,7 +4049,7 @@ public:
                 std::uint32_t report=extent_report;
                 if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
-                        result_data+result_offsets[4]+patch_index*4u,4u);
+                        result_at(result_offsets[4]+patch_index*4u,4u),4u);
                 const auto anchor_count=pcm_growth?(report>>1u)&3u:
                     patch.anchor_count;
                 const auto anchor_capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
@@ -3939,15 +4065,16 @@ public:
                     if(anchor_count) {
                         const auto first=patch.row_offset/2u;
                         std::memcpy(anchor_impulses.data()+first,
-                            result_data+result_offsets[3]+
+                            result_at(result_offsets[3]+
                                 first*sizeof(native::GpuDyFrictionAnchorImpulse),
+                                anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse)),
                             anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse));
                     }
                 }else {
                     for(std::size_t k=patch.row_offset;
                         k<patch.row_offset+anchor_count*2u;++k) {
                         const auto* result=
-                            result_data+result_offsets[3]+k*16u;
+                            result_at(result_offsets[3]+k*16u,16u);
                         std::memcpy(&friction[k].tangent,result,12u);
                         std::memcpy(&friction[k].applied_force,result+12u,4u);
                     }
@@ -4078,7 +4205,7 @@ public:
         };
         const auto fetch_pose=[&](std::size_t index) {
             auto& pose=integrated_poses[index];
-            std::memcpy(&pose,result_data+result_offsets[5]+
+            std::memcpy(&pose,pose_data+
                 result_index(index)*sizeof(pose),sizeof(pose));
             if(pose.valid==native::gpu_dy_integration_inactive &&
                (integration[index].active&native::gpu_dy_conditional_integration))
@@ -4113,20 +4240,20 @@ public:
             if((integration[index].active&native::gpu_dy_conditional_integration) &&
                integrated_poses[index].valid!=1u)return;
             if(device_unconstrained_preparation) {
-                const auto* output=result_data+result_offsets[0]+result_index(index)*52u;
+                const auto* output=body_data+result_offsets[0]+result_index(index)*52u;
                 std::memcpy(&bodies[index],output,24u);
                 std::memcpy(&sleep_states[index],output+24u,
                             sizeof(native::GpuDySleepState));
             }else
                 std::memcpy(&bodies[index],
-                    result_data+result_offsets[0]+index*48u,48u);
+                    body_data+result_offsets[0]+index*48u,48u);
             mirror_actor(index,false);
         });
         for(std::size_t index=bodies.size();index<integration.size();++index) {
             fetch_pose(index);
             if(device_unconstrained_preparation) {
                 auto& input=integration[index];
-                const auto* output=result_data+result_offsets[0]+result_index(index)*52u;
+                const auto* output=body_data+result_offsets[0]+result_index(index)*52u;
                 std::memcpy(input.linear_velocity,output,12u);
                 std::memcpy(input.angular_velocity,output+12u,12u);
                 std::memcpy(&sleep_states[index],output+24u,
@@ -4361,6 +4488,8 @@ private:
         std::span<const std::uint32_t> contact_order{};
         std::span<const native::GpuDyContactPrepPair> contact_prep{};
         std::span<const native::GpuDyCompactContactPrep> compact_contact_prep{};
+        std::span<const native::GpuDyCandidateSource> pcm_candidates{};
+        std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
 
         std::array<std::size_t,6> result_offsets{};
         std::size_t output_bytes=0u;
@@ -4380,6 +4509,8 @@ private:
     };
     std::optional<PendingSolve> pending_solve_{};
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
+    struct ResultDownloadRange {std::size_t begin,end;};
+    std::vector<ResultDownloadRange> result_download_ranges_;
     enum class Launch : std::uint32_t {
         Fused, Prepare, Partition=3u, Motion, Integrate, PublishErrors,
         FreeBodies, Color, InitializeBodies, BuildPartitionTiles,

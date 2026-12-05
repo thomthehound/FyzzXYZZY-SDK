@@ -497,6 +497,10 @@ public:
         if(!dy_distance_ || !dy_distance_->has_queued_solve())
             throw std::logic_error("Source GPU Dy has no queued numerical epoch");
         dy_distance_->finish();
+        FYZZ_PROFILE_COUNTER("dy.omitted_contact_result_bytes",
+            dy_distance_->last_schedule().omitted_contact_result_bytes);
+        FYZZ_PROFILE_COUNTER("dy.contact_result_download_spans",
+            dy_distance_->last_schedule().contact_result_download_spans);
         if(pcm_)pcm_->finish_deferred_points(true);
         return dy_distance_->last_integrated_body_count();
     }
@@ -667,10 +671,10 @@ public:
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
-        pcm_->finish();
+        const auto witnesses=pcm_->finish();
         if(dy_distance_ && dy_distance_->has_deferred_result_dma()) {
             const auto points=pcm_->deferred_point_downloads();
-            dy_distance_->enqueue_deferred_result_dma(points);
+            dy_distance_->enqueue_deferred_result_dma(witnesses,points);
             if(!points.empty())pcm_->mark_deferred_points_in_numerical();
         }
     }
