@@ -649,6 +649,10 @@ struct GpuPcmFrictionAnchorFixture {
             gu_patches+=manager.patch_count;
         if(gu_patches!=scene.gpu_dy_patches_.size())
             throw std::runtime_error("Resident PCM retained full host patch records");
+        if(scene.gpu_dy_pcm_anchor_prefix_*2u!=scene.gpu_dy_prewitness_friction_rows_ ||
+           scene.gpu_dy_friction_anchors_.size()*2u+
+               scene.gpu_dy_prewitness_friction_rows_!=scene.prepared_friction_rows_)
+            throw std::runtime_error("Resident PCM retained dense host anchor inputs");
     }
     static void verify_gpu_source_candidate_descriptors(
         const Scene& scene) {
@@ -1312,7 +1316,7 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_contact_order_.size()!=cpu_count ||
            scene.gpu_dy_gu_inputs_.size()!=cpu_count ||
            scene.gpu_dy_contact_forces_.size()!=scene.prepared_contact_rows_ ||
-           scene.gpu_dy_friction_anchors_.size()*2u!=
+           scene.gpu_dy_anchor_count()*2u!=
                scene.prepared_friction_rows_ ||
            !scene.solver_contact_points_.empty() ||
            !scene.solver_friction_rows_.empty())
@@ -6548,7 +6552,8 @@ void verify_low_degree_resident_schedule(
             schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
             schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch),
         "Resident PCM numerical managers retained full host upload");
-    require(schedule.local_friction_source_visits==0u &&
+    require(schedule.omitted_pcm_anchor_reservation_bytes>0u &&
+            schedule.local_friction_source_visits==0u &&
             schedule.host_anchor_input_patches==0u &&
             schedule.cpu_gu_manager_fixups==0u,
         "Connected PCM island retained irrelevant host numerical fixups");

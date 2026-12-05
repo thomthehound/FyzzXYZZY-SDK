@@ -994,6 +994,10 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             }
             const uint prep=sourceDyPrepAddress(prepIndex);
             uint2 refs=arena.Load2(prep);
+            if(any(refs==invalidBody)) {
+                sourceDyTaskErrorOr(errorAddress,1048576u);
+                return false;
+            }
             const bool pendingA=refs.x==0xfffffffdu;
             const bool pendingB=refs.y==0xfffffffdu;
             if(pendingA || pendingB) {

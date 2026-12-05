@@ -390,6 +390,50 @@ struct GpuDyFrictionAnchorInput {
     float local_a[3]{},local_b[3]{};
 };
 static_assert(sizeof(GpuDyFrictionAnchorInput)==24u);
+struct GpuDyFrictionPatchHistory {
+    Pair pair{};
+    // Source DyFrictionPatch stores both previous-frame normals in
+    // body-local coordinates; the active row normal remains world-space.
+    Vec3 normal{};
+    float static_friction=0.5f;
+    float dynamic_friction=0.5f;
+    float restitution=0.2f;
+    float damping=0.0f;
+    bool acceleration_spring=false;
+    bool disable_friction=false;
+    bool disable_strong_friction=false;
+    Vec3 body0_normal{};
+    Vec3 body1_normal{};
+    std::array<Vec3,2> body0_anchors{};
+    std::array<Vec3,2> body1_anchors{};
+    std::array<std::uint16_t,2> contact_ids{};
+    Vec3 bounds_min{}, bounds_max{};
+    std::size_t row_offset = 0;
+    std::uint16_t contact_count = 0;
+    std::uint8_t anchor_count = 0;
+    bool broken = false;
+};
+
+// PCM reserves output addresses, not host input anchors.
+struct GpuDyPcmAnchorSources {
+    std::size_t prefix_count=0u;
+    std::span<const GpuDyCandidateSource> candidates{};
+    std::span<const GpuDyFrictionPatchHistory> history{};
+
+    void read(std::size_t pcm,std::span<GpuDyFrictionAnchorInput> out) const {
+        if(pcm>=candidates.size())
+            throw std::logic_error("PCM friction anchor source exceeds candidate storage");
+        const auto retained=candidates[pcm].retained_single_patch;
+        if(retained>=history.size() || history[retained].anchor_count!=out.size() ||
+           out.size()>2u)
+            throw std::logic_error("PCM friction anchor source lost retained history");
+        const auto& patch=history[retained];
+        for(std::size_t i=0u;i<out.size();++i) {
+            const auto a=patch.body0_anchors[i],b=patch.body1_anchors[i];
+            out[i]={{a.x,a.y,a.z},{b.x,b.y,b.z}};
+        }
+    }
+};
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
     std::uint32_t source_ordinal=0u;
@@ -727,7 +771,8 @@ public:
         GpuDyResidentScheduleCapacity /*resident_capacity*/={},
         std::span<const GpuDyJointSource> /*joint_sources*/={},
         GpuDyResidentManagerSources /*resident_managers*/={},
-        GpuDyPcmPatchSources /*pcm_patches*/={}) {
+        GpuDyPcmPatchSources /*pcm_patches*/={},
+        GpuDyPcmAnchorSources /*pcm_anchors*/={}) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
     virtual std::size_t finish_gpu_dy_distance() {
@@ -1567,29 +1612,7 @@ private:
     // DyFrictionPatch.h, DyCorrelationBuffer.h and DySolverContact.h:
     // persistent shape-local anchors, manager-correlated patches, and the
     // two source tangential constraint axes per anchor.
-    struct FrictionPatch {
-        Pair pair{};
-        // Source DyFrictionPatch stores both previous-frame normals in
-        // body-local coordinates; the active row normal remains world-space.
-        Vec3 normal{};
-        float static_friction=0.5f;
-        float dynamic_friction=0.5f;
-        float restitution=0.2f;
-        float damping=0.0f;
-        bool acceleration_spring=false;
-        bool disable_friction=false;
-        bool disable_strong_friction=false;
-        Vec3 body0_normal{};
-        Vec3 body1_normal{};
-        std::array<Vec3,2> body0_anchors{};
-        std::array<Vec3,2> body1_anchors{};
-        std::array<std::uint16_t,2> contact_ids{};
-        Vec3 bounds_min{}, bounds_max{};
-        std::size_t row_offset = 0;
-        std::uint16_t contact_count = 0;
-        std::uint8_t anchor_count = 0;
-        bool broken = false;
-    };
+    using FrictionPatch=GpuDyFrictionPatchHistory;
     struct FrictionCorrelationFrame {
         Quat q0{},q1{};
         Vec3 p0{},p1{};
@@ -2521,6 +2544,14 @@ private:
     std::vector<GpuDyGuContactInput> gpu_dy_gu_inputs_;
     std::vector<GpuDyFrictionAnchorImpulse> gpu_dy_friction_impulses_;
     std::vector<GpuDyFrictionAnchorInput> gpu_dy_friction_anchors_;
+    std::size_t gpu_dy_pcm_anchor_prefix_=0u;
+    std::size_t gpu_dy_anchor_count() const noexcept {
+        return gpu_dy_pcm_anchor_prefix_+gpu_dy_friction_anchors_.size();
+    }
+    GpuDyPcmAnchorSources gpu_dy_pcm_anchor_sources(
+            std::span<const FrictionPatch> history) const noexcept {
+        return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,history};
+    }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
     std::vector<std::uint32_t> gpu_dy_pcm_patch_reports_;

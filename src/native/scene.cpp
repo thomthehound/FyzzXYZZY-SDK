@@ -4488,6 +4488,7 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
     std::size_t contacts=0u,friction=0u,manager_end=0u;
     // Patch slots follow the PCM producer; manager slots follow Sc candidates.
     gpu_dy_patches_.clear();
+    gpu_dy_friction_anchors_.clear();
     gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
     gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
     gpu_dy_gu_managers_.clear();
@@ -4538,17 +4539,7 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
         if(anchors>2u || anchors>friction_capacity/2u ||
            source.retained_count>32u)
             throw std::logic_error("PCM retained patch exceeds source capacity");
-        const auto anchor_begin=source.friction_begin/2u;
-        const auto anchor_end=friction/2u;
-        if(gpu_dy_friction_anchors_.size()<anchor_end)
-            gpu_dy_friction_anchors_.resize(anchor_end);
-        for(std::size_t k=0u;k<anchors;++k) {
-            const auto a=retained->body0_anchors[k];
-            const auto b=retained->body1_anchors[k];
-            gpu_dy_friction_anchors_[anchor_begin+k]={
-                {a.x,a.y,a.z},{b.x,b.y,b.z}};
-        }
-        // Only the retained anchor count identifies initialized inputs.
+        // Retained anchors remain in Sc history until Dy needs a host input.
         gpu_dy_pcm_patch_seeds_[i]={
             source.friction_begin,capacity|(anchors<<8u),
             (grow?0x80000000u:0u)|
@@ -4564,7 +4555,7 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
     }
     std::fill(gpu_dy_manager_seeds_.begin()+manager_end,
               gpu_dy_manager_seeds_.end(),GpuDyManagerSeed{});
-    gpu_dy_friction_anchors_.resize(friction/2u);
+    gpu_dy_pcm_anchor_prefix_=friction/2u;
     gpu_dy_prewitness_contact_rows_=contacts;
     gpu_dy_prewitness_friction_rows_=friction;
     gpu_dy_contact_forces_.assign(contacts,0.f);
@@ -6142,7 +6133,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const auto integration_count=body_count+gpu_dy_free_ids_.size();
         gpu_dy_integrated_poses_.resize(integration_count);
         gpu_dy_sleep_states_.resize(integration_count);
-        gpu_dy_friction_impulses_.resize(gpu_dy_friction_anchors_.size());
+        gpu_dy_friction_impulses_.resize(gpu_dy_anchor_count());
         gpu_dy_integration_inputs_.resize(integration_count);
         const auto metadata=gpu_broadphase_->gpu_dy_actor_metadata();
         for(std::size_t i=0u;i<nodes;++i) {
@@ -6183,7 +6174,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_joint_inputs_,false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
             resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers(),
-            gpu_dy_pcm_patch_sources());
+            gpu_dy_pcm_patch_sources(),gpu_dy_pcm_anchor_sources(friction_patches_));
         gpu_dy_prewitness_solve_=true;
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
@@ -10659,9 +10650,12 @@ void Scene::prepare_constraints(float seconds) {
     }
     solver_friction_rows_.clear();
     prepared_friction_rows_=gpu_dy_prewitness_solve_
-        ?gpu_dy_friction_anchors_.size()*2u:gpu_dy_source_body_order_
+        ?gpu_dy_anchor_count()*2u:gpu_dy_source_body_order_
             ?gpu_dy_prewitness_friction_rows_:0u;
-    if(!gpu_dy_source_body_order_)gpu_dy_friction_anchors_.clear();
+    if(!gpu_dy_source_body_order_) {
+        gpu_dy_friction_anchors_.clear();
+        gpu_dy_pcm_anchor_prefix_=0u;
+    }
     if(!gpu_dy_prewitness_solve_)next_friction_patches_.clear();
     // PXC_SAME_NORMAL and DyCorrelationBuffer::MAX_FRICTION_PATCHES.
     // Source DyContactPrep consumes each active island task's indexed
@@ -11121,7 +11115,9 @@ void Scene::pack_gpu_dy_contact_descriptor(
         const auto row_capacity=pcm_growth?pcm_friction_row_capacity(
             gpu_pcm_pairs_[pcm_index],gpu_dy_candidate_sources_[prep_index]):0u;
         if(pcm_growth) {
-            if(patch.row_offset%2u || patch.anchor_count>row_capacity/2u ||
+            if(gpu_dy_pcm_anchor_prefix_ || patch.row_offset%2u ||
+               patch.anchor_count>row_capacity/2u ||
+               patch.row_offset/2u>gpu_dy_friction_anchors_.size() ||
                row_capacity/2u>gpu_dy_friction_anchors_.size()-patch.row_offset/2u)
                 throw std::logic_error(
                     "Source GPU PCM has insufficient friction anchor capacity");
@@ -11337,10 +11333,10 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // combined world impulse per source friction anchor.
     if(!solver_friction_rows_.empty() ||
        (prepared_friction_rows_&1u)!=0u ||
-       gpu_dy_friction_anchors_.size()!=prepared_friction_rows_/2u)
+       gpu_dy_anchor_count()!=prepared_friction_rows_/2u)
         throw std::logic_error(
             "GPU Dy must consume only source-correlated friction anchors");
-    gpu_dy_friction_impulses_.resize(gpu_dy_friction_anchors_.size());
+    gpu_dy_friction_impulses_.resize(gpu_dy_anchor_count());
     // Early PCM descriptors already occupy their source slots.
     // CPU Gu appends correlated patches; host tasks retain compact order.
     if(!early_device_admission) {
@@ -11435,7 +11431,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         gpu_dy_friction_impulses_,true,true,true,gpu_dy_sleep_states_,
         gpu_dy_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
-        gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources());
+        gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
+        gpu_dy_pcm_anchor_sources(next_friction_patches_));
     }else {
         // Consume submitted ordinals without rewriting borrowed storage.
         if(!gpu_dy_source_body_order_ ||
@@ -11443,7 +11440,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                gpu_dy_integration_inputs_.size() ||
            gpu_dy_free_ordinals_.size()!=gpu_dy_free_ids_.size() ||
            gpu_dy_contact_forces_.size()!=prepared_contact_rows_ ||
-           gpu_dy_friction_anchors_.size()!=prepared_friction_rows_/2u ||
+           gpu_dy_anchor_count()!=prepared_friction_rows_/2u ||
            gpu_dy_gu_inputs_.size()!=gpu_dy_contact_order_.size())
             throw std::logic_error("Submitted Dy sources changed at Sc publication");
     }
@@ -13935,6 +13932,7 @@ void Scene::advance_collision_internal(
         }
         gpu_dy_prewitness_contact_rows_=0u;
         gpu_dy_prewitness_friction_rows_=0u;
+        gpu_dy_pcm_anchor_prefix_=0u;
         gpu_dy_early_islands_=false;
         gpu_dy_prewitness_solve_=false;
         gpu_dy_staged_actor_count_=0u;

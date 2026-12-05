@@ -170,6 +170,7 @@ struct SourceDyLaunchStats {
     bool contact_material_table_reused=false;
     std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
+    std::size_t omitted_pcm_anchor_reservation_bytes=0u;
     std::size_t cpu_gu_manager_fixups=0u;
     std::size_t device_manager_seed_bytes=0u,device_manager_storage_bytes=0u;
     std::size_t device_manager_authored_count=0u;
@@ -674,7 +675,8 @@ public:
         native::GpuDyResidentScheduleCapacity resident_capacity={},
          std::span<const native::GpuDyJointSource> joint_records={},
          native::GpuDyResidentManagerSources resident_managers={},
-          native::GpuDyPcmPatchSources pcm_patches={}) {
+          native::GpuDyPcmPatchSources pcm_patches={},
+          native::GpuDyPcmAnchorSources pcm_anchors={}) {
         if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
            (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
@@ -747,7 +749,7 @@ public:
                 if(inserted)contact_materials_.push_back(material);
                 last_material=slot->second;
             }
-            packed_[prep_index++]={0u,0u,last_material,source.pcm_pair_index,
+            packed_[prep_index++]={0xffffffffu,0xffffffffu,last_material,source.pcm_pair_index,
                                     source.pcm_edge,source.cpu_gu_offset};
             if(source.pcm_pair_index==0xffffffffu)return;
             has_pcm_sources=true;
@@ -1003,21 +1005,30 @@ public:
             if(!compact_joint_rows && rows[descriptor.index].reserved==2u)
                 throw std::logic_error("Source Dy native joint requires a compact source");
         }
+        if(pcm_anchors.prefix_count &&
+           (pcm_patches.seeds.empty() ||
+            pcm_anchors.candidates.size()<pcm_pair_count))
+            throw std::invalid_argument("Sparse PCM anchors lack their patch sources");
+        if(pcm_anchors.prefix_count>std::numeric_limits<std::size_t>::max()-anchors.size())
+            throw std::overflow_error("Source Dy friction anchor count overflow");
+        const auto anchor_count=pcm_anchors.prefix_count+anchors.size();
         const bool compact_friction=!anchor_impulses.empty();
         if(compact_friction && !friction.empty())
             throw std::invalid_argument(
                 "Source Dy friction cannot return rows and anchors together");
-        if(compact_friction && anchor_impulses.size()!=anchors.size())
+        if(compact_friction && anchor_impulses.size()!=anchor_count)
             throw std::invalid_argument("Source Dy anchor report count mismatch");
-        if(anchors.size()>std::numeric_limits<std::size_t>::max()/2u)
+        if(anchor_count>std::numeric_limits<std::size_t>::max()/2u)
             throw std::overflow_error("Source Dy friction count overflow");
         const auto friction_count=compact_friction
             ? anchor_impulses.size()*2u:friction.size();
         if(friction_count>std::numeric_limits<std::size_t>::max()/
                              sizeof(native::GpuDyFrictionRow) ||
-           friction_count%2u || anchors.size()!=friction_count/2u)
+           friction_count%2u || anchor_count!=friction_count/2u)
             throw std::logic_error("Source friction rows lack paired anchors");
 
+        last_schedule_.omitted_pcm_anchor_reservation_bytes=
+            pcm_anchors.prefix_count*sizeof(native::GpuDyFrictionAnchorInput);
         last_friction_writeback_bytes_=compact_friction
             ? anchor_impulses.size()*sizeof(native::GpuDyFrictionAnchorImpulse)
             : friction.size()*sizeof(native::GpuDyFrictionWriteback);
@@ -1094,9 +1105,7 @@ public:
                       InlineBodySlot{});
             inline_body_epoch_=1u;
         }
-        assigned_.assign(prep_count,0u);
         immovable_contact_preps_.clear();
-        std::size_t assigned_count=0u;
         bool pending_device_contact_references=false;
         const auto ref_body=[&](float inverse_mass,std::uint32_t source_ordinal,
                                 std::uint32_t ordinal,BodyId actor,
@@ -1185,11 +1194,11 @@ public:
         };
         const auto pack_manager=[&](const native::GpuDyContactManifold& manager,
                                 std::uint32_t row0,std::uint32_t row1) {
-            if(manager.prep_index>=prep_count ||
-               assigned_[manager.prep_index]++)
-                throw std::logic_error("Source Dy contact prep is not unique");
-            ++assigned_count;
+            if(manager.prep_index>=prep_count)
+                throw std::logic_error("Source Dy contact prep index invalid");
             auto& target=packed_[manager.prep_index];
+            if(target.body0_source!=0xffffffffu || target.body1_source!=0xffffffffu)
+                throw std::logic_error("Source Dy contact prep is not unique");
             if(!compact_contact_prep.empty()) {
                 const auto& source=compact_contact_prep[manager.prep_index];
                 target.body0_source=ref_body(source.inverse_mass0,
@@ -1245,7 +1254,7 @@ public:
         std::size_t local_friction_rows=0u;
         // A contiguous local prefix needs no per-anchor address until a gap appears.
         const auto materialize_friction_map=[&]() {
-            friction_row_map_.assign(anchors.size()+1u,0u);
+            friction_row_map_.assign(anchor_count+1u,0u);
             std::fill_n(friction_row_map_.begin()+1u,local_friction_rows/2u,0xfffffffeu);
         };
         const auto reserve_local_friction=[&](const native::GpuDyContactPatch& patch) {
@@ -1371,8 +1380,8 @@ public:
                     ++last_schedule_.single_anchor_pcm_patches;
                 }
                 if(patch.anchor_count>2u || patch.row_offset%2u ||
-                   patch.row_offset/2u>anchors.size() ||
-                   patch.anchor_count>anchors.size()-patch.row_offset/2u)
+                   patch.row_offset/2u>anchor_count ||
+                   patch.anchor_count>anchor_count-patch.row_offset/2u)
                     throw std::logic_error(
                         "Source GPU friction patch has invalid anchor rows");
                 if(!pcm || (patch.broken&0x40000000u)!=0u) {
@@ -2285,9 +2294,22 @@ public:
             const auto patch=patches[input.patch];
             const auto distance=narrow(
                 (compact_anchor_count-anchor_cursor)*anchor_stride);
-            write_input(offsets[13]+anchor_cursor*anchor_stride,
-                        anchors.data()+patch.row_offset/2u,
-                        patch.anchor_count*anchor_stride);
+            const auto first=patch.row_offset/2u;
+            if(first<pcm_anchors.prefix_count) {
+                if(input.prep==invalid ||
+                   input.patch>=pcm_patches.seeds.size() ||
+                   patch.anchor_count>pcm_anchors.prefix_count-first)
+                    throw std::logic_error("PCM host anchor input exceeds its source window");
+                std::array<native::GpuDyFrictionAnchorInput,2> retained{};
+                pcm_anchors.read(input.patch,
+                    std::span{retained}.first(patch.anchor_count));
+                write_input(offsets[13]+anchor_cursor*anchor_stride,
+                            retained.data(),patch.anchor_count*anchor_stride);
+            }else {
+                write_input(offsets[13]+anchor_cursor*anchor_stride,
+                            anchors.data()+first-pcm_anchors.prefix_count,
+                            patch.anchor_count*anchor_stride);
+            }
             anchor_cursor+=patch.anchor_count;
             if(input.prep!=invalid)
                 packed_[input.prep].cpu_gu_offset=distance;
@@ -2697,13 +2719,6 @@ public:
                     "Dy immovable actor-local reference exceeds 32-bit view");
             source=static_cast<std::uint32_t>(address)|3u;
         };
-        if(device_admission && assigned_count!=prep_count)
-            for(std::size_t i=0u;i<packed_.size();++i)
-                if(!assigned_[i]) {
-                    const auto material=packed_[i].material;
-                    packed_[i]={};
-                    packed_[i].material=material;
-                }
         last_schedule_.immovable_contact_fixups=immovable_contact_preps_.size();
         last_schedule_.pcm_history_rechecks=prior_pcm_history_candidates_.size();
         for(const auto i:immovable_contact_preps_) {
@@ -5051,7 +5066,6 @@ private:
     std::vector<native::GpuDyContactPrepBody> inline_bodies_;
     std::vector<InlineBodySlot> inline_body_slots_;
     std::uint32_t inline_body_epoch_=0u;
-    std::vector<std::uint8_t> assigned_;
     std::vector<std::uint32_t> immovable_contact_preps_;
     std::vector<std::pair<std::uint32_t,std::uint32_t>> prior_pcm_history_candidates_;
     std::vector<std::uint32_t> wide_tasks_;
