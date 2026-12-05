@@ -5,7 +5,8 @@
 
 This is the active capability inventory, dependency order and acceptance
 contract. The target is a complete, independent CPU/Vulkan/D3D12 physics
-SDK with PhysX 5.11 capability and behavior coverage, followed by additional
+SDK targeting superiority in capability, numerical quality and performance,
+with source compatibility, qualified binary replacement and additional
 coupled physics. The rigid execution foundation has
 a [physical baseline](HARDWARE_QUALIFICATION.md#initial-physical-baseline).
 Full capability coverage and workload-specific performance acceptance
@@ -33,25 +34,58 @@ hardware meets an explicit performance budget. A passing helper, translated
 kernel, copied header, populated enum or PR review form satisfies none of
 these conditions by itself.
 
+## Public compatibility and extension
+
+PhysX 5.11 is the current numerical comparison baseline. Application
+compatibility targets the current SDK and the final Win32 SDK, without
+limiting native capability. Deliver compatible public types, signatures, defaults, object
+identity, ownership, callbacks and observable simulation/query semantics
+alongside each subsystem. Native extensions expose additional capabilities
+without changing the meaning of existing compatible operations.
+
+| Surface | Current coverage | Required delivery |
+| --- | --- | --- |
+| Foundation and geometry | Compatible primitive descriptors and foundation math; standalone primitive point distance, bounds and validity queries | Complete geometry/query surface, cooked resources and ABI qualification |
+| Object lifecycle | World-scoped actor, shape and constraint handles | Physics/scene factories, object identity, attachment ownership, reference counts and release semantics |
+| Simulation and queries | Native synchronous step, published state, contact events and primitive queries | Simulate/fetch contract, scene configuration, callbacks, filters, query flags and result buffers |
+| Constraints and extensions | Native hard rigid joints and explicit mass updates | Compatible joint and extension entry points with their full parameter and lifetime contracts |
+| Application distribution | Native static core, explicit backend factories and a reference-free compatible geometry target | Complete compatible SDK distribution, application lifecycle tests and binary substitution |
+
+Source compatibility requires compiling and running representative applications
+without changes to their physics API calls or a reference runtime. Test supported
+operations, failure behavior and lifecycle on native CPU, Vulkan and D3D12.
+An unsupported operation must not silently invoke another engine or report
+success. Complete the compatible surface incrementally with each capability.
+
+Binary replacement is a delivery target for Windows x64 and legacy Win32.
+Inventory the exact releases and build configurations before implementing
+their ABI adapters. Qualify DLL names, exports, data layout, virtual dispatch,
+allocation, callbacks and completion semantics using unchanged dynamically
+linked binaries. Keep version-specific ABI and cross-bitness transport at
+the public boundary. The native x64 scene and Vulkan/D3D12 execution remain
+independent of these contracts. Source compatibility alone does not establish
+binary compatibility.
+
 ## Audited starting point
 
 This table describes native production coverage. Reference-backend
 features do not count as native coverage. The compound rigid scene now supports independent box/sphere attachments,
 shape-keyed contacts, mass-frame dynamics and compound GPU broadphase/Dy.
-GPU sphere contact generation, general shape authoring, and hardware
-performance acceptance remain open.
+GPU sphere/box/plane contacts, cooked convex geometry, basic hard joint
+families and native geometry queries are implemented. General shape
+authoring and workload-specific performance acceptance remain open.
 
 | Capability | Native behavior and evidence | Remaining coverage |
 | --- | --- | --- |
 | Public construction | Explicit NativeCpu and shader-bundle GPU factories; `src/world.cpp`, `native_gpu_world.h`, `native_boundary_smoke.cpp` | Ordinary World defaults to reference CPU; direct NativePortableGpu construction rejects; full scene configuration/API absent |
-| Actors, shapes, mass | Independent box/sphere attachments with local poses and explicit mass-center/principal-inertia recomputation in the native CPU/GPU scene | Shared/exclusive geometry resources, full shape flags and broad geometry dispatch |
+| Actors, shapes, mass | Independent box/sphere/capsule/convex attachments with local poses and explicit compound mass-center/principal-inertia recomputation | Shared/exclusive shape resources and full shape flags |
 | Broadphase/aggregates | Persistent CPU SAP and Vulkan/D3D12 AABB/SAP/aggregate reports with separate shape elements and actor-owned filtering identity | Other source broadphase modes, general shape/node categories and full public controls |
-| Contacts | CPU box/box, sphere/sphere, sphere/box and plane Gu/PCM; GPU box PCM/GJK/EPA and shape-keyed contact histories connected to Sc | Device sphere/capsule contacts, mesh midphase, general dispatch and full contact/material forms |
+| Contacts | CPU/GPU box, sphere, capsule and plane contacts, finite convex GJK/EPA and shape-keyed contact histories connected to Sc | Broader capsule conformance, mesh midphase, general dispatch and full contact/material forms |
 | PGS/dynamics | CPU and explicit GPU contact/distance prep, friction, solve, integration, body controls and sleep for admitted rigid scenes | Full source solver forms, batching, mixed nodes and scalable GPU execution |
 | GPU frame | Shared source heap/stream, independent witness and numerical publication, resident Sc task admission and reused actor/joint/contact data | Reduce remaining host observation, topology preparation and result-publication costs |
 | Events/filtering | Bounded touch, threshold, material, simulation-flag and island lifecycle coverage | Shape-level callbacks, triggers, general filtering, reporting and scene publication API |
-| General rigid physics | Limited distance constraints and discrete collision | Full joint families, TGS, CCD, contact modification and remaining rigid controls |
-| Queries/cooking | No general native production API | Geometry queries, scene queries, acceleration structures and all cooked geometry |
+| General rigid physics | Hard distance, fixed, spherical, revolute and prismatic constraints; discrete collision | Limits, drives, general joint families, TGS, CCD, contact modification and remaining rigid controls |
+| Queries/cooking | Cooked convex hulls, native closest raycasts, sphere sweeps and sphere/capsule overlaps across attached box/sphere/plane/convex and capsule geometry | General overlap and sweep queries, scene spatial indexing, mesh cooking and remaining geometry |
 | Articulations | Island node categories reserved | No integrated articulation topology, dynamics, drives, tendons or inverse dynamics |
 | FEM surfaces/volumes | Island node categories reserved | No integrated deformable solver, material, attachment, self-contact or coupling |
 | Particles/fluids | Island node category reserved | No integrated PBD system, buffers, phases, neighborhood/collision or fluid behavior |
@@ -80,12 +114,20 @@ second scene, solver state store or per-stage scheduler.
 
 ## Numerical quality and implementation freedom
 
-Define fidelity through contact, constraint, material and coupled-scene
-behavior, supported error, stability and runtime cost. Select precision per
-operation against those requirements. Source arithmetic provides the first
-conformance baseline; physical accuracy is assessed through scene outcomes,
-conditioning and convergence. Validated lower-cost representations remain
-available without reducing the supported physics or hiding unstable cases.
+Define fidelity through model validity, contact and constraint error,
+conservation where applicable, conditioning, stability, convergence and
+runtime cost. Source arithmetic provides the initial conformance baseline.
+Use consumer GPU FP32 as the default; improve scaling, local coordinate
+representations, formulations and accumulation before requiring wider
+arithmetic. Select higher precision per operation where necessary and
+supported, including explicit CPU execution for workloads requiring it.
+No blanket FP64 requirement or claim of universal research-grade accuracy.
+
+Expose meaningful choices of physical model, timestep/substeps, integration,
+solver tolerances and precision as capabilities mature. Validate the
+supported numerical domain and compare performance at equivalent physical
+quality. Real-time and scientific workloads share the same authoritative
+state and execution architecture.
 
 ## Architecture decisions
 
@@ -95,7 +137,7 @@ available without reducing the supported physics or hiding unstable cases.
 | Identity | Distinguish actor, body/link, shape attachment, collision element, contact manager and constraint identities. Recycling follows outstanding GPU work, caches and observable reports. Geometry and source nonexclusive shapes may be shared; each attachment has its own collision element and derived world transform. Shared shape edits reach every attachment. |
 | Frames | Separate actor, body center-of-mass/principal-inertia, shape-local and world frames. Convert contact lever arms and attachments at the owning boundary; compound geometry cannot assume actor origin equals mass center. |
 | Geometry | Geometry is independent of motion. Shape dispatch and cooked resources serve collision, queries and CPU/GPU execution; extend pair dispatch rather than actor-kind switches. |
-| Solver composition | Keep source PGS, TGS, reduced-coordinate articulation, FEM and PBD algorithms with their numerical state. Typed coupling must return reaction to every dynamic endpoint; no generic rigid-row surrogate for a deformable body. |
+| Solver composition | Preserve supported public behavior and numerical state contracts. PGS, TGS, alternative rigid solvers, reduced-coordinate articulation, FEM and PBD follow workload quality and performance requirements. Typed coupling returns reaction to every dynamic endpoint; no generic rigid-row surrogate for a deformable body. |
 | Time and visibility | One scene clock and dependency graph; subsystem substeps and coupling iterations have explicit joins. API fetch/callback visibility does not force every internal stage onto the host. |
 | Storage | Source-owned persistent pools, local 32-bit offsets for hot known-arena accesses, 64-bit segmented logical references for cross-allocation traversal. Physical lowering may differ by backend. Resolve stable references outside iterative solve loops. |
 | Execution | CPU and GPU placement follows measured end-to-end latency and throughput. Keep sparse structural work on the CPU when cheaper, while device numerical streams remain resident across dependent stages. CPU/compute backends do not own a second scene. Vulkan BDA and D3D12 descriptor views may specialize the same logical operation. |
@@ -104,10 +146,13 @@ available without reducing the supported physics or hiding unstable cases.
 
 ## Delivery order and exit workloads
 
-Scene and device foundations are the immediate critical path. Geometry,
-rigid completion, articulations, FEM and particles then advance against those
-shared contracts. SDK operations and coupling ship with their owning
-capabilities; they are not deferred to a final integration project.
+Scene and device foundations are the immediate critical path. Complete
+admitted rigid geometry and its public contracts while qualifying dense
+connected-scene throughput against the [execution worklist](EXECUTION_WORKLIST.md).
+Geometry, rigid completion, articulations, FEM and particles advance against
+these shared contracts. SDK operations and coupling ship with their owning
+capabilities. A broader capability inventory does not substitute for
+performance and numerical qualification of existing workloads.
 
 ### Scene foundation — finish actual compound simulation
 
@@ -144,13 +189,12 @@ linear/angular body response. Mutate and remove one shape, reuse its slot,
 change motion/filter state, reject a frame, and continue simulation without
 reviving contacts or losing the body. Compare the independent CPU reference
 and execute compound box contact solving on both GPU APIs. Mixed sphere
-contacts also run end to end; CPU sphere generation in a GPU scene is recorded
-as hybrid until the Geometry delivery supplies its device producer.
+contacts also run end to end, including device PCM and Dy.
 
 Compound rigid bodies and independent shape lifetimes are implemented in
 the native scene. The complete workload remains open for shared shape
-authoring, filter/trigger semantics, device-generated sphere contacts and
-cross-API physical hardware qualification.
+authoring and filter/trigger semantics. Box/sphere device contacts and
+compound rigid execution have cross-API physical qualification.
 
 ### Accelerated execution foundation — hybrid CPU/GPU scene
 
@@ -219,11 +263,16 @@ software Vulkan validate functional behavior, not native GPU throughput.
 
 ### Geometry — primitives, convex, meshes and queries
 
-Deliver sphere/capsule device contacts, general convex/support mapping,
-convex-core/custom geometry where source-supported, triangle-mesh midphase,
+Extend the device primitive and convex contact families and native scene
+queries to convex-core/custom geometry, triangle-mesh midphase,
 heightfields and SDF geometry. Port cooking, BVH construction/refit, mesh
 scaling, face/material identity and applicable geometry query operations
 with the collision users. Reject unsupported pairs explicitly.
+
+Delivery order: extend primitive and convex geometry queries (overlap,
+sweep and shared spatial pruning); add triangle meshes, cooking
+and midphase; extend to heightfields, SDF and custom geometry. Each slice
+uses the existing Scene ownership and execution graph.
 
 **Exit workloads:** mixed compound primitives and convex bodies on cooked
 terrain, moving concave/SDF geometry where supported, and authored mesh
@@ -290,7 +339,8 @@ which interactions across separate particle systems are source-defined.
 
 ### SDK completion — carried with each subsystem
 
-Complete native scene/configuration APIs, immediate mode, direct GPU state
+Deliver the corresponding compatible public API and application conformance
+tests as each capability becomes available. Complete native scene/configuration APIs, immediate mode, direct GPU state
 access, standalone queries/broadphase, controllers, vehicle components,
 serialization/collections, deformable/mesh/particle extensions, statistics,
 visualization and debugging. Include independent packaging and consumer
@@ -327,7 +377,8 @@ program, with its own algorithm and validation work.
 ## Evidence and performance gates
 
 Every delivered capability updates its inventory entry with the production
-API, state owner, source operation, supported pairs/options/backends,
+API, compatible entry points and remaining compatibility gaps, state owner,
+source operation, supported pairs/options/backends,
 conformance workload, numerical limits, failure behavior and measurements.
 Track functional, fidelity, robustness and performance acceptance separately.
 No percentage based on files, kernels or subsystem names represents parity.

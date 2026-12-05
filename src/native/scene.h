@@ -73,6 +73,7 @@ struct GpuBroadphaseBox {
     std::uint32_t convex_vertex_offset=0;
     std::uint32_t convex_vertex_count=0;
     float convex_margin_half_extent=0.f;
+    float capsule_half_height=0.f;
 };
 
 // Source PxgCudaBroadPhaseSap::fetchBroadPhaseResults produces the two
@@ -113,7 +114,7 @@ struct GpuPcmBoxPair {
     ShapeId first=0,second=0;
     std::uint32_t edge=0;
     bool reset_cache=false;
-    // One sphere witness or up to sixteen box clipping/GJK candidates.
+    // One sphere witness, a bounded rounded/support manifold, or box clipping.
     std::uint32_t candidate_capacity=16u;
     // Infinite planes have no finite ElementSim geometry buffer. The
     // device sphere/box pair carries plane height and contact offset.
@@ -793,6 +794,7 @@ struct PcmFiniteShape {
     std::span<const Vec3> hull_vertices{};
     std::span<const ConvexFace> hull_faces{};
     std::span<const std::uint32_t> hull_face_indices{};
+    float capsule_half_height=0.f;
 };
 std::array<std::uint8_t,4> source_pcm_box_batch_selection(
     std::span<const PcmContactCandidate> contacts,float tolerance_length);
@@ -903,6 +905,7 @@ public:
     BodyId create_body(Transform pose,bool dynamic);
     ShapeId attach_box(BodyId body,Vec3 half_extents,Transform local_pose);
     ShapeId attach_sphere(BodyId body,float radius,Transform local_pose);
+    ShapeId attach_capsule(BodyId body,float radius,float half_height,Transform local_pose);
     ShapeId attach_convex(BodyId body,
         std::shared_ptr<const ConvexMesh> mesh,Transform local_pose);
     void detach_shape(ShapeId shape);
@@ -961,6 +964,10 @@ public:
     BodyState body_state(BodyId id) const;
     std::optional<RaycastHit> raycast(
         Vec3 origin,Vec3 direction,float max_distance) const;
+    std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const;
+    std::vector<OverlapHit> overlap_capsule(Vec3 a,Vec3 b,float radius) const;
+    std::optional<SweepHit> sweep_sphere(
+        Vec3 center,float radius,Vec3 direction,float max_distance) const;
     // Live source broadphase proxy ownership, excluding retired actor IDs.
     // Simulation-disabled actors retain their proxy identity but are not
     // admitted into an active SAP endpoint until re-enabled.
@@ -1292,7 +1299,7 @@ private:
     friend struct NativeSapTimingFixture;
     friend struct NativeThirdPassTimingFixture;
     enum class Motion : std::uint8_t { Static, Dynamic, Kinematic };
-    enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex };
+    enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex, Capsule };
     // Node::NodeType is independent of actor kind. Kinematics retain
     // rigid node identity but no island assignment. Other node classes
     // require their own non-rigid simulation owners, not rigid Actor
@@ -1384,6 +1391,7 @@ private:
         bool query_shape_enabled=true;
         Vec3 half_extents{};
         float radius=0.0f;
+        float capsule_half_height=0.0f;
         std::shared_ptr<const ConvexMesh> convex;
         std::uint32_t convex_vertex_offset=0;
         std::uint32_t convex_vertex_count=0;
@@ -1400,6 +1408,8 @@ private:
         std::array<std::uint32_t,6> encoded_bounds{};
         bool cached_bounds_current=false;
     };
+    struct QuerySphereCast;
+    std::vector<OverlapHit> overlap_cast(const QuerySphereCast& cast) const;
     // DyRigidBodyToSolverBody.cpp::copyToSolverBodyData and
     // PxSolverDefs.h::PxSolverBody/PxSolverBodyData. These are
     // transient source solver state owned by this scene, not a second world.

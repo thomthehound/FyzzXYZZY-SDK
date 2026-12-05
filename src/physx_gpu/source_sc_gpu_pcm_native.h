@@ -391,15 +391,15 @@ public:
                 throw std::logic_error(
                     "CPU source Gu cannot own GPU continuation pair");
             const bool expand_faces=!request.plane_pair && !request.host_generated &&
-                request.candidate_capacity==4u && convex_vertex_count_ && convex_surface_bytes_;
+                request.candidate_capacity==4u && !request.candidate_complete;
             if(expand_faces) {
                 first_face_pair=std::min(first_face_pair,i);
                 face_pair_end=i+1u;
             }
             if(request.candidate_complete && !request.plane_pair &&
-               request.candidate_capacity!=1u)
+               request.candidate_capacity!=1u && request.candidate_capacity!=4u)
                 throw std::invalid_argument(
-                    "Candidate-complete finite PCM must use sphere geometry");
+                    "Candidate-complete finite PCM requires bounded rounded geometry");
             if(request.first==request.second)
                 throw std::invalid_argument("Sc PCM pair references one actor twice");
             if(request.plane_pair &&

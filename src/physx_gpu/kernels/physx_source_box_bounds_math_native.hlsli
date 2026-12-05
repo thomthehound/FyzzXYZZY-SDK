@@ -24,3 +24,6 @@ float3 sourceRigidRotate(float4 q,float3 v) {
     const float3 t=2.0f*cross(q.xyz,v);
     return v+q.w*t+cross(q.xyz,t);
 }
+float3 sourceCapsuleHalfBounds(float4 q,float radius,float halfHeight) {
+    return abs(sourceRigidRotate(q,float3(halfHeight,0.f,0.f)))+radius;
+}

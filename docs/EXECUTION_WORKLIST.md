@@ -42,6 +42,40 @@ establishes correctness for the covered configurations and identifies
 performance targets. It does not establish full capability coverage or
 universal GPU superiority.
 
+## Performance delivery order
+
+Connected-contact throughput is the immediate performance gate. Independent
+contacts measure throughput with abundant parallelism; neither they nor a
+first-step star result establish general solver scalability.
+
+1. Qualify the same warmed workload on native CPU, reference CPU, GPU SAP/PCM
+   with CPU Dy, GPU Dy with host admission, and GPU Dy with device admission.
+   Begin with the confined 3D sphere network at 1K and 10K; extend to 100K
+   when resource capacity permits. Retain the extreme-degree star and mixed
+   chain workloads as distinct diagnostics. Add stack and irregular dense
+   contact workloads to prevent specialization to the regular lattice.
+2. Record quality with performance: active responding bodies, actual
+   contact/constraint counts, geometric overlap, containment, energy,
+   joint residuals and convergence where applicable. Establish absolute
+   error and latency budgets per workload; compare at equivalent quality,
+   not merely equal iteration count. Do not accept a speedup from dropped
+   responses, premature sleep, reduced fidelity or unreported executor changes.
+3. Attribute the critical path using normal Release timings and separate
+   instrumented captures. Measure real-device register use, scratch/spills,
+   occupancy, active lanes, dependency depth, memory transactions and
+   dispatch costs for fused, packed and wide execution. Inspect generated
+   ISA before attributing cost to register pressure or uniform loads.
+4. Optimize the measured bottleneck. Compare FP32 operation order and FMA
+   contraction at matched quality; test logical addressing using actual Dy
+   endpoint, constraint and history access patterns. Evaluate degree-aware
+   scheduling, block solves and alternative parallel iterative methods
+   where dependency depth dominates. An alternative solver must earn its
+   convergence and performance on the same state and contact contracts.
+5. Requalify compatibility, numerical quality, rollback, and whole-frame
+   performance on Vulkan and D3D12. No automatic crossover or precision
+   policy without workload evidence. Native scientific models remain
+   independent of the compatible application's required numerical behavior.
+
 ## Execution and lifetime work
 
 ### Critical path and residency
@@ -67,8 +101,9 @@ universal GPU superiority.
 - Investigate high-degree fused tasks and wide-island classification.
   Measure dependency depth, retained schedule construction, mixed
   iteration budgets, lane utilization and cross-cluster communication.
-  Preserve PGS ordering, biased motion, friction and convergence; never
-  depend on cross-workgroup spin-wait forward progress.
+  Preserve PGS ordering where the selected compatibility policy requires
+  it. Alternative formulations require equivalent physical response and
+  convergence evidence. Never depend on cross-workgroup spin-wait progress.
 - Retain local endpoint-owned runs and first-iteration resident-wide
   preparation. Extend them only where whole-frame evidence supports the
   change.
@@ -84,9 +119,9 @@ universal GPU superiority.
   warmed numerical execution. Evaluate pipeline ownership, compilation,
   cache reuse and shader specialization without sharing mutable scene
   state.
-- Attribute D3D12 fused-kernel costs with native register, spill,
-  occupancy and memory measurements. Preserve equivalent Vulkan and
-  D3D12 numerical behavior.
+- Attribute fused-kernel costs on both backends using physical GPU
+  register, spill, occupancy, memory and dependency measurements. Preserve
+  equivalent numerical behavior for the selected policy.
 - Extend calibrated CPU/GPU overlap, native allocation/residency
   accounting and 100K-scale measurements. Report resource limits
   without silently reducing the workload.
@@ -99,8 +134,10 @@ universal GPU superiority.
 - Keep independent numerical checks and high-signal lifecycle and
   dependency regressions. Eliminate redundant tests without reducing
   functional coverage.
-- Review CI caching, shader builds, suite partitioning and runner
-  reliability.
+- Keep named CTest groups and failure diagnostics. Split large source
+  units along actual ownership and dependency boundaries, not arbitrary
+  line counts. Remove redundant build registration and obsolete active
+  documentation when the corresponding owner changes.
 
 ## Qualification
 

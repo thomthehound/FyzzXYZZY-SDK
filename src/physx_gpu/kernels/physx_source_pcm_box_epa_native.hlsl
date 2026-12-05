@@ -93,9 +93,11 @@ bool loadEpaPair(uint groupIndex,out uint i,out uint result,
     boxPair.relative=quatProduct(conjugate(qb),qa);
     boxPair.kindA=geometry.Load(ga+28u);
     boxPair.kindB=geometry.Load(gb+28u);
-    if(boxPair.kindA>2u || boxPair.kindB>2u)return false;
-    boxPair.radiusA=boxPair.kindA==1u?boxPair.halfA.x:0.f;
-    boxPair.radiusB=boxPair.kindB==1u?boxPair.halfB.x:0.f;
+    if(boxPair.kindA>3u || boxPair.kindB>3u)return false;
+    boxPair.radiusA=boxPair.kindA==1u?boxPair.halfA.x:boxPair.kindA==3u?boxPair.halfA.y:0.f;
+    boxPair.radiusB=boxPair.kindB==1u?boxPair.halfB.x:boxPair.kindB==3u?boxPair.halfB.y:0.f;
+    if(boxPair.kindA==3u)boxPair.halfA.x=asfloat(geometry.Load(ga+60u));
+    if(boxPair.kindB==3u)boxPair.halfB.x=asfloat(geometry.Load(gb+60u));
     boxPair.firstA=geometry.Load(ga+52u);
     boxPair.countA=geometry.Load(ga+56u);
     boxPair.firstB=geometry.Load(gb+52u);
@@ -189,7 +191,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     edgeCaches.Store(cache+68u,0u);
     results.Store(result+8u,0u);
     if(geometryPolicy!=0u && boxPair.kindA!=1u && boxPair.kindB!=1u &&
-       (boxPair.kindA==2u || boxPair.kindB==2u) &&
+       (boxPair.kindA>=2u || boxPair.kindB>=2u) &&
        results.Load(result+28u)!=0u) {
         results.Store(result+16u,1u);
         return;
