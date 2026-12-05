@@ -1066,9 +1066,6 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(admitted==0u) {
                     arena.Store(manager+12u,emitted);
                     arena.Store(patch+4u,emitted);
-                    for(uint i=emitted;i<capacity;++i)
-                        arena.Store(p.writebackBias+p.resultContactOffset+
-                                    (sourceBegin+i)*4u,0u);
                 }
                 arena.Store(patch+24u,0x80000000u|sourceBegin);
                 arena.Store(p.writebackBias+p.resultPatchOffset+

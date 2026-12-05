@@ -1252,10 +1252,15 @@ public:
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u;
-        // A contiguous local prefix needs no per-anchor address until a gap appears.
+        // Each block owns 32 local-anchor bits and their exclusive rank.
         const auto materialize_friction_map=[&]() {
-            friction_row_map_.assign(anchor_count+1u,0u);
-            std::fill_n(friction_row_map_.begin()+1u,local_friction_rows/2u,0xfffffffeu);
+            friction_row_map_.assign(1u+2u*((anchor_count+31u)/32u),0u);
+            const auto prefix=local_friction_rows/2u;
+            for(std::size_t i=0u;i<prefix/32u;++i)
+                friction_row_map_[1u+i*2u]=0xffffffffu;
+            if(prefix%32u)
+                friction_row_map_[1u+(prefix/32u)*2u]=
+                    (1u<<static_cast<unsigned>(prefix%32u))-1u;
         };
         const auto reserve_local_friction=[&](const native::GpuDyContactPatch& patch) {
             ++last_schedule_.local_friction_source_visits;
@@ -1269,9 +1274,12 @@ public:
             if(!friction_row_map_.empty() || patch.row_offset!=local_friction_rows) {
                 if(friction_row_map_.empty())materialize_friction_map();
                 for(std::uint32_t row=0u;row<capacity;row+=2u) {
-                    auto& entry=friction_row_map_[1u+(patch.row_offset+row)/2u];
-                    if(entry!=0u)throw std::logic_error("Exclusive Dy friction source aliases another owner");
-                    entry=0xfffffffeu;
+                    const auto index=(patch.row_offset+row)/2u;
+                    auto& mask=friction_row_map_[1u+(index/32u)*2u];
+                    const auto bit=1u<<(index%32u);
+                    if(mask&bit)
+                        throw std::logic_error("Exclusive Dy friction source aliases another owner");
+                    mask|=bit;
                 }
             }
             local_friction_rows+=capacity;
@@ -1863,21 +1871,26 @@ public:
         for(const auto i:local_normal_managers_)
             reserve_local_friction(patches[manifolds[i].patch_offset]);
         const auto materialized_friction_rows=friction_count-local_friction_rows;
-        if(local_friction_rows && friction_row_map_.empty()) {
-            if(materialized_friction_rows==0u)friction_row_map_.push_back(0u);
-            else materialize_friction_map();
-        }
-        if(friction_row_map_.size()>1u) {
-            std::uint32_t physical=0u;
-            friction_row_map_[0]=narrow(materialized_friction_rows);
-            for(std::size_t i=1u;i<friction_row_map_.size();++i)
-                if(friction_row_map_[i]!=0xfffffffeu) {
-                    friction_row_map_[i]=physical;
-                    physical+=2u;
+        if(materialized_friction_rows>
+           std::numeric_limits<std::uint32_t>::max()/sizeof(native::GpuDyFrictionRow))
+            throw std::overflow_error("Dy friction numerical allocation exceeds address space");
+        if(local_friction_rows) {
+            if(!friction_row_map_.empty()) {
+                std::size_t local_anchors=0u;
+                for(std::size_t i=1u;i<friction_row_map_.size();i+=2u) {
+                    friction_row_map_[i+1u]=narrow(local_anchors);
+                    local_anchors+=std::popcount(friction_row_map_[i]);
                 }
-            if(physical!=materialized_friction_rows)
-                throw std::logic_error("Dy friction map disagrees with numerical allocation");
-            if(materialized_friction_rows==0u)friction_row_map_.resize(1u);
+                if(local_anchors*2u!=local_friction_rows)
+                    throw std::logic_error("Dy friction map disagrees with numerical allocation");
+            }
+            if(materialized_friction_rows==0u)
+                friction_row_map_.assign(1u,0u);
+            else if(friction_row_map_.empty()) {
+                // One contiguous prefix needs only its extent and global capacity.
+                friction_row_map_={narrow(materialized_friction_rows)|0x80000000u,
+                                   narrow(local_friction_rows)};
+            }else friction_row_map_[0]=narrow(materialized_friction_rows);
         }
         last_schedule_.friction_row_map_bytes=friction_row_map_.size()*sizeof(std::uint32_t);
         const auto device_friction_map_bytes=device_manager_sources

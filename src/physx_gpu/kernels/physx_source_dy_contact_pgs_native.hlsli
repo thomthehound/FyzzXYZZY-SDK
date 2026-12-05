@@ -53,18 +53,38 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
     if(rows==0u)return true;
     if((patch.w&0x02000000u)==0u)return true;
     const uint map=sourceDyFrictionMapAddress();
-    const uint capacity=arena.Load(map);
-    if(capacity==0u) {
+    const uint header=arena.Load(map);
+    if(header==0u) {
         physical=sourceDyLocalFrictionRow;
         return true;
     }
-    physical=arena.Load(map+4u+patch.x/2u*4u);
-    if(physical==sourceDyLocalFrictionRow)
-        return rows==2u || (rows==4u &&
-            arena.Load(map+8u+patch.x/2u*4u)==sourceDyLocalFrictionRow);
-    if(physical>capacity || rows>capacity-physical)return false;
-    if(rows==4u && arena.Load(map+8u+patch.x/2u*4u)!=physical+2u)return false;
-    return true;
+    const uint capacity=header&0x7fffffffu;
+    if((header&0x80000000u)!=0u) {
+        const uint prefix=arena.Load(map+4u);
+        if(patch.x<prefix) {
+            physical=sourceDyLocalFrictionRow;
+            return rows<=prefix-patch.x;
+        }
+        physical=patch.x-prefix;
+        return physical<=capacity && rows<=capacity-physical;
+    }
+    const uint anchor=patch.x/2u,bit=anchor&31u;
+    const uint block=map+4u+(anchor>>5u)*8u;
+    const uint2 rank=arena.Load2(block);
+    const bool local=(rank.x&(1u<<bit))!=0u;
+    if(rows==4u) {
+        const uint nextMask=bit==31u?arena.Load(block+8u):rank.x;
+        const bool nextLocal=(nextMask&(1u<<((bit+1u)&31u)))!=0u;
+        if(local!=nextLocal)return false;
+    }
+    if(local) {
+        physical=sourceDyLocalFrictionRow;
+        return true;
+    }
+    const uint before=rank.y+countbits(rank.x&((1u<<bit)-1u));
+    if(before>anchor)return false;
+    physical=(anchor-before)*2u;
+    return physical<=capacity && rows<=capacity-physical;
 }
 struct SourceDyContactSpan {
     uint4 manager;

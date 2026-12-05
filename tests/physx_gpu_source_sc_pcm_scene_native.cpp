@@ -11199,6 +11199,12 @@ void verify_host_lane_packed_islands(
                         (producer->dy_friction_prepared_rows()-schedule.local_friction_rows)*
                             sizeof(native::GpuDyFrictionRow),
                 "Packed single-patch contacts retained global numerical storage");
+            const auto anchor_capacity=producer->dy_friction_prepared_rows()/2u;
+            if(schedule.local_friction_rows && schedule.friction_numerical_bytes)
+                require(schedule.friction_row_map_bytes>=2u*sizeof(std::uint32_t) &&
+                        schedule.friction_row_map_bytes<=
+                            (1u+2u*((anchor_capacity+31u)/32u))*sizeof(std::uint32_t),
+                    "Mixed friction ownership retained a dense address map");
         }
         test::compound_compare_state(gpu.body_state(contact_gpu),cpu.body_state(contact_cpu),
             0.03f,"Packed single-point normal changed rigid contact motion");
