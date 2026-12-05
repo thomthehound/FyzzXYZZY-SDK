@@ -34,9 +34,9 @@
 namespace fyzz::physx_gpu {
 
 // Device-authored PCM contact extent travels with the existing patch report.
-inline constexpr std::uint32_t source_dy_pcm_extent_valid_bit=1u<<30u;
-inline constexpr std::uint32_t source_dy_pcm_extent_shift=16u;
-inline constexpr std::uint32_t source_dy_pcm_extent_count_mask=7u;
+inline constexpr auto source_dy_pcm_extent_valid_bit=native::gpu_dy_pcm_extent_valid_bit;
+inline constexpr auto source_dy_pcm_extent_shift=native::gpu_dy_pcm_extent_shift;
+inline constexpr auto source_dy_pcm_extent_count_mask=native::gpu_dy_pcm_extent_count_mask;
 inline constexpr std::uint32_t source_dy_pcm_compacted_bit=1u<<28u;
 
 // Contact managers index an exact frame-local numerical material table.
@@ -56,7 +56,7 @@ struct SourceDyContactMaterialHash {
     }
 };
 inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
-using SourceDyPcmPatchSeedNative=std::array<std::uint32_t,6>;
+using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
 static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=native::GpuDyManagerSeed;
 static_assert(sizeof(SourceDyManagerSeedNative)==12u);
@@ -639,7 +639,7 @@ public:
                std::span<const native::GpuDyGuContactInput> cpu_gu,
                std::span<native::GpuDyFrictionWriteback> friction,
                std::span<const native::GpuDyFrictionAnchorInput> anchors,
-               std::span<native::GpuDyContactPatch> patches,
+               std::span<native::GpuDyContactPatch> dense_patches,
                std::span<const native::GpuDyContactManifold> dense_manifolds,
                std::span<const std::uint32_t> contact_order,
                std::span<const native::GpuDyContactPrepPair> contact_prep,
@@ -670,7 +670,12 @@ public:
         native::GpuDyWideScheduleBounds wide_bounds={},
         native::GpuDyResidentScheduleCapacity resident_capacity={},
          std::span<const native::GpuDyJointSource> joint_records={},
-         native::GpuDyResidentManagerSources resident_managers={}) {
+         native::GpuDyResidentManagerSources resident_managers={},
+          native::GpuDyPcmPatchSources pcm_patches={}) {
+        if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
+           (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
+            throw std::invalid_argument("Dy PCM patch source extent differs from producer");
+        const native::GpuDyContactPatchView patches{dense_patches,pcm_patches};
         if((!dense_manifolds.empty() && !resident_managers.seeds.empty()) ||
            (resident_managers.seeds.empty() && !resident_managers.gu.empty()))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
@@ -1202,6 +1207,9 @@ public:
         const bool direct_manager_sources=!resident_managers.seeds.empty();
         if(direct_manager_sources && !device_manager_sources)
             throw std::logic_error("Resident manager sources require device expansion");
+        const bool direct_pcm_patches=!pcm_patches.seeds.empty();
+        if(direct_pcm_patches && !device_manager_sources)
+            throw std::logic_error("Resident PCM patch sources require device expansion");
         manager_seeds_.clear();
         gu_manager_sources_.clear();
         if(device_manager_sources) {
@@ -1324,10 +1332,12 @@ public:
                     narrow(manager_index),pair.pcm_edge);
             for(std::size_t i=manager.patch_offset;
                 i<manager.patch_offset+manager.patch_count;++i) {
-                auto& patch=patches[i];
+                auto patch=patches[i];
                 if(pcm && (patch.broken&0x80000000u)!=0u &&
-                   patch.anchor_count!=0u && !retained_history)
+                   patch.anchor_count!=0u && !retained_history) {
                     patch.broken|=0x40000000u;
+                    patches.set_flags(i,patch.broken);
+                }
                 if((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u) {
                     if(!pcm || (patch.broken&0x80000000u)==0u ||
                        (patch.broken&0x30000000u)!=0u ||
@@ -2003,7 +2013,7 @@ public:
             device_partitions?nullptr:descriptors.data(),
             device_partitions?nullptr:partition_ends.data(),
             body_ordinals.data(),tasks.data(),nullptr,nullptr,
-            patches.data(),
+            patches.dense.data(),
             manifolds.dense.data(),contact_order.data(),
             contact_prep.data(),integration.data(),nullptr,tiles_.data(),
             nullptr,nullptr,nullptr};
@@ -2249,7 +2259,7 @@ public:
         std::size_t anchor_cursor=0u;
         last_schedule_.host_anchor_input_patches=host_anchor_inputs_.size();
         for(const auto& input:host_anchor_inputs_) {
-            auto& patch=patches[input.patch];
+            const auto patch=patches[input.patch];
             const auto distance=narrow(
                 (compact_anchor_count-anchor_cursor)*anchor_stride);
             write_input(offsets[13]+anchor_cursor*anchor_stride,
@@ -2258,7 +2268,7 @@ public:
             anchor_cursor+=patch.anchor_count;
             if(input.prep!=invalid)
                 packed_[input.prep].cpu_gu_offset=distance;
-            else patch.reserved=distance;
+            else patches.set_reserved(input.patch,distance);
         }
         if(anchor_cursor!=compact_anchor_count)
             throw std::logic_error("Dy compact anchor packing disagrees with allocation");
@@ -2273,24 +2283,26 @@ public:
                 write_input(offsets[i],sources[i],bytes[i]);
         if(device_manager_sources) {
             const auto seed_base=offsets[11]+patch_seed_begin;
-            for(std::size_t i=0u;i<pcm_pair_count;++i) {
-                const auto& patch=patches[i];
+            if(direct_pcm_patches) {
+                write_input(seed_base,pcm_patches.seeds.data(),pcm_patch_seed_bytes);
+            }else for(std::size_t i=0u;i<pcm_pair_count;++i) {
+                const auto patch=patches[i];
                 if(patch.contact_count>4u || patch.anchor_count>2u ||
                    patch.order_offset!=0u)
                     throw std::logic_error("Resident PCM patch has invalid source extent");
                 const SourceDyPcmPatchSeedNative seed{
                     patch.row_offset,patch.contact_count|(patch.anchor_count<<8u),
-                    patch.broken,std::bit_cast<std::uint32_t>(patch.static_friction),
-                    std::bit_cast<std::uint32_t>(patch.dynamic_friction),patch.reserved};
-                write_input(seed_base+i*sizeof(seed),seed.data(),sizeof(seed));
+                    patch.broken,patch.static_friction,patch.dynamic_friction,patch.reserved};
+                write_input(seed_base+i*sizeof(seed),&seed,sizeof(seed));
             }
             if(gu_patch_seed_bytes)
                 write_input(seed_base+pcm_patch_seed_bytes,
-                            patches.data()+pcm_pair_count,gu_patch_seed_bytes);
+                            patches.dense.data()+(direct_pcm_patches?0u:pcm_pair_count),
+                            gu_patch_seed_bytes);
             write_input(offsets[11]+friction_map_begin,friction_row_map_.data(),
                         device_friction_map_bytes);
         }else {
-            write_input(offsets[8],patches.data(),patches.size_bytes());
+            write_input(offsets[8],patches.dense.data(),patches.size_bytes());
             if(!friction_row_map_.empty()) {
                 write_input(offsets[8]+patches.size_bytes(),friction_row_map_.data(),
                             last_schedule_.friction_row_map_bytes);
@@ -3811,7 +3823,7 @@ public:
             for(std::size_t patch_index=manager.patch_offset;
                 patch_index<manager.patch_offset+manager.patch_count;
                 ++patch_index) {
-                auto& patch=patches[patch_index];
+                auto patch=patches[patch_index];
                 constexpr std::uint32_t direct=0x80000000u;
                 const std::size_t begin=resident
                     ?manager.source_order_offset:patch.order_offset&~direct;
@@ -3890,6 +3902,7 @@ public:
                     patch.reserved=report;
                     patch.broken=report&1u;
                 }else if(anchor_count)patch.broken=report&1u;
+                patches.publish(patch_index,patch,report);
             }
             if(written!=exact_contacts)
                 throw std::logic_error(
@@ -4277,7 +4290,7 @@ private:
         std::span<float> contact_forces{};
         std::span<native::GpuDyFrictionWriteback> friction{};
         std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses{};
-        std::span<native::GpuDyContactPatch> patches{};
+        native::GpuDyContactPatchView patches{};
         std::span<native::GpuDyBodyIntegrationInput> integration{};
         std::span<native::GpuDyIntegratedPose> integrated_poses{};
         std::span<native::GpuDySleepState> sleep_states{};

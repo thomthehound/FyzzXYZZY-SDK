@@ -427,6 +427,67 @@ struct GpuDyContactPatch {
     std::uint32_t order_offset=0,reserved=0;
 };
 static_assert(sizeof(GpuDyContactPatch)==32u);
+
+inline constexpr std::uint32_t gpu_dy_pcm_extent_valid_bit=1u<<30u;
+inline constexpr std::uint32_t gpu_dy_pcm_extent_shift=16u;
+inline constexpr std::uint32_t gpu_dy_pcm_extent_count_mask=7u;
+
+// PCM patch inputs match the device expansion layout. Results carry only
+// the existing packed extent and anchor report, independent of the input.
+struct GpuDyPcmPatchSeed {
+    std::uint32_t row_offset=0u,counts=0u,flags=0u;
+    float static_friction=0.0f,dynamic_friction=0.0f;
+    std::uint32_t retained=0u;
+
+    GpuDyContactPatch source() const noexcept {
+        return {row_offset,counts&255u,counts>>8u,flags,
+            static_friction,dynamic_friction,0u,retained};
+    }
+    GpuDyContactPatch published(std::uint32_t report) const noexcept {
+        auto patch=source();
+        if((report&gpu_dy_pcm_extent_valid_bit)==0u)return patch;
+        patch.contact_count=(report>>gpu_dy_pcm_extent_shift)&
+            gpu_dy_pcm_extent_count_mask;
+        if(flags&0x80000000u) {
+            patch.anchor_count=(report>>1u)&3u;
+            patch.reserved=report;
+            patch.broken=report&1u;
+        }else if(patch.anchor_count)patch.broken=report&1u;
+        return patch;
+    }
+};
+static_assert(sizeof(GpuDyPcmPatchSeed)==24u &&
+              offsetof(GpuDyPcmPatchSeed,static_friction)==12u &&
+              offsetof(GpuDyPcmPatchSeed,retained)==20u);
+
+struct GpuDyPcmPatchSources {
+    std::span<GpuDyPcmPatchSeed> seeds{};
+    std::span<std::uint32_t> reports{};
+};
+
+struct GpuDyContactPatchView {
+    std::span<GpuDyContactPatch> dense{};
+    GpuDyPcmPatchSources pcm{};
+
+    std::size_t size() const noexcept {return pcm.seeds.size()+dense.size();}
+    std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactPatch);}
+    GpuDyContactPatch operator[](std::size_t i) const noexcept {
+        return i<pcm.seeds.size()?pcm.seeds[i].source():dense[i-pcm.seeds.size()];
+    }
+    void set_flags(std::size_t i,std::uint32_t flags) const noexcept {
+        if(i<pcm.seeds.size())pcm.seeds[i].flags=flags;
+        else dense[i-pcm.seeds.size()].broken=flags;
+    }
+    void set_reserved(std::size_t i,std::uint32_t value) const noexcept {
+        if(i<pcm.seeds.size())pcm.seeds[i].retained=value;
+        else dense[i-pcm.seeds.size()].reserved=value;
+    }
+    void publish(std::size_t i,const GpuDyContactPatch& patch,
+                 std::uint32_t report) const noexcept {
+        if(i<pcm.seeds.size())pcm.reports[i]=report;
+        else dense[i-pcm.seeds.size()]=patch;
+    }
+};
 struct GpuDyContactManifold {
     // With no prepared patches, these fields carry the source body's
     // solver ordinals and endpoint flags until device partitioning.
@@ -665,7 +726,8 @@ public:
         GpuDyWideScheduleBounds /*wide_bounds*/={},
         GpuDyResidentScheduleCapacity /*resident_capacity*/={},
         std::span<const GpuDyJointSource> /*joint_sources*/={},
-        GpuDyResidentManagerSources /*resident_managers*/={}) {
+        GpuDyResidentManagerSources /*resident_managers*/={},
+        GpuDyPcmPatchSources /*pcm_patches*/={}) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
     virtual std::size_t finish_gpu_dy_distance() {
@@ -2460,6 +2522,19 @@ private:
     std::vector<GpuDyFrictionAnchorImpulse> gpu_dy_friction_impulses_;
     std::vector<GpuDyFrictionAnchorInput> gpu_dy_friction_anchors_;
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
+    std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
+    std::vector<std::uint32_t> gpu_dy_pcm_patch_reports_;
+    GpuDyPcmPatchSources gpu_dy_pcm_patch_sources() noexcept {
+        return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_};
+    }
+    std::size_t gpu_dy_patch_count() const noexcept {
+        return gpu_dy_pcm_patch_seeds_.size()+gpu_dy_patches_.size();
+    }
+    GpuDyContactPatch gpu_dy_patch_result(std::size_t i) const noexcept {
+        return i<gpu_dy_pcm_patch_seeds_.size()
+            ?gpu_dy_pcm_patch_seeds_[i].published(gpu_dy_pcm_patch_reports_[i])
+            :gpu_dy_patches_[i-gpu_dy_pcm_patch_seeds_.size()];
+    }
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
     std::vector<GpuDyManagerSeed> gpu_dy_manager_seeds_;
     std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;

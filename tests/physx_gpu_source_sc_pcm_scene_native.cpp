@@ -325,7 +325,7 @@ struct GpuPcmFrictionAnchorFixture {
             scene.gpu_dy_tasks_.size()*sizeof(std::uint32_t)+
             scene.gpu_dy_contact_forces_.size()*sizeof(float)+
             scene.gpu_dy_friction_impulses_.size()*sizeof(GpuDyFrictionAnchorImpulse)+
-            scene.gpu_dy_patches_.size()*sizeof(std::uint32_t);
+            scene.gpu_dy_patch_count()*sizeof(std::uint32_t);
     }
     static void verify_compact_body_results(const Scene& scene,
                                             const physx_gpu::SourceDyLaunchStats& stats) {
@@ -643,6 +643,14 @@ struct GpuPcmFrictionAnchorFixture {
             if(seed.patch==gpu_dy_gu_manager_seed)++gu;
         if(gu!=scene.gpu_dy_gu_managers_.size())
             throw std::runtime_error("Resident PCM Gu manager source ownership differs");
+        if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.gpu_pcm_pairs_.size() ||
+           scene.gpu_dy_pcm_patch_reports_.size()!=scene.gpu_pcm_pairs_.size())
+            throw std::runtime_error("Resident PCM patch sources lost producer ownership");
+        std::size_t gu_patches=0u;
+        for(const auto& manager:scene.gpu_dy_gu_managers_)
+            gu_patches+=manager.patch_count;
+        if(gu_patches!=scene.gpu_dy_patches_.size())
+            throw std::runtime_error("Resident PCM retained full host patch records");
     }
     static void verify_gpu_source_candidate_descriptors(
         const Scene& scene) {
@@ -1284,10 +1292,10 @@ struct GpuPcmFrictionAnchorFixture {
                    patchIndex!=manager.pcm_result_index)
                     throw std::runtime_error(
                         "PCM numerical patch address depends on public cache order");
-                if(patchIndex>=scene.gpu_dy_patches_.size())
+                if(patchIndex>=scene.gpu_dy_patch_count())
                     throw std::runtime_error(
                         "Device PCM numerical patch has no result");
-                const auto& patch=scene.gpu_dy_patches_[patchIndex];
+                const auto patch=scene.gpu_dy_patch_result(patchIndex);
                 const auto extent=patch.reserved;
                 if(scene.gpu_dy_contact_managers()[
                        manager.candidate_ordinal].contact_count!=0u ||
@@ -1525,8 +1533,8 @@ struct GpuPcmFrictionAnchorFixture {
                 manager.candidate_ordinal].patch_offset;
             for(std::size_t i=first;
                 i<first+manager.friction_patch_count;++i)
-                if(i<scene.gpu_dy_patches_.size() &&
-                   (scene.gpu_dy_patches_[i].reserved&0x200u)!=0u)
+                if(i<scene.gpu_dy_patch_count() &&
+                   (scene.gpu_dy_patch_result(i).reserved&0x200u)!=0u)
                     return true;
         }
         return false;
@@ -1538,9 +1546,8 @@ struct GpuPcmFrictionAnchorFixture {
                 continue;
             const auto patch=scene.gpu_dy_contact_managers()[
                 manifold.candidate_ordinal].patch_offset;
-            if(patch>=scene.gpu_dy_patches_.size())continue;
-            const auto choice=(scene.gpu_dy_patches_[
-                patch].reserved>>19u)&63u;
+            if(patch>=scene.gpu_dy_patch_count())continue;
+            const auto choice=(scene.gpu_dy_patch_result(patch).reserved>>19u)&63u;
             if(choice==2u)return true;
         }
         return false;
