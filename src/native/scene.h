@@ -2396,12 +2396,13 @@ private:
     } gpu_dy_wide_bounds_cache_;
     struct GpuDyCandidateWidth {
         IslandGraph::IslandId owner=IslandGraph::invalid;
-        std::uint32_t nodes=0u,responses=0u,cover=0u;
+        std::uint32_t nodes=0u,responses=0u,cover=0u,max_degree=0u;
         std::uint32_t position=0u,velocity=0u;
     };
     std::vector<GpuDyCandidateWidth> gpu_dy_candidate_widths_;
     std::vector<std::uint32_t> gpu_dy_candidate_width_slots_;
     std::vector<std::uint8_t> gpu_dy_candidate_covered_;
+    std::vector<std::uint32_t> gpu_dy_candidate_degrees_;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;

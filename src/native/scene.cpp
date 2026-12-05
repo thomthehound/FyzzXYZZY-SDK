@@ -5981,6 +5981,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
             constexpr std::uint32_t invalid=0xffffffffu;
             auto& covered=gpu_dy_candidate_covered_;
             covered.assign(nodes,0u);
+            auto& degrees=gpu_dy_candidate_degrees_;
+            degrees.assign(nodes,0u);
             const auto owner_of=[&](std::uint32_t node) {
                 if(node>=nodes)
                     throw std::logic_error("Sc candidate endpoint is invalid");
@@ -6010,6 +6012,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     throw std::logic_error("Sc response crosses speculative components");
                 if(auto* width=wide_component(owner)) {
                     ++width->responses;
+                    if(a!=invalid)
+                        width->max_degree=std::max(width->max_degree,++degrees[a]);
+                    if(b!=invalid)
+                        width->max_degree=std::max(width->max_degree,++degrees[b]);
                     if(a==invalid || b==invalid)cover(node,*width);
                 }
             }
@@ -6022,21 +6028,21 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                     cover(b,*width);
                 }
             }
-            std::uint32_t max_wide_colors=0u;
             for(const auto& width:widths) {
                 if(width.nodes>=gpu_dy_wide_task_threshold &&
                    width.cover>=gpu_dy_cross_group_color_min) {
                     wide_bounds.nodes+=width.nodes;
-                    max_wide_colors=std::max(max_wide_colors,
-                        width.responses/gpu_dy_cross_group_color_min);
+                    // Greedy dynamic colors consume distinct incident edges.
+                    // Static reservations extend a body's dynamic prefix,
+                    // so the total color count is at most 2*degree-1.
+                    const auto color_limit=2ull*width.max_degree-1u;
+                    const auto stage_limit=2ull*
+                        (width.responses/gpu_dy_cross_group_color_min)+1u;
+                    wide_bounds.stages=std::max(wide_bounds.stages,
+                        static_cast<std::uint32_t>(std::min(color_limit,stage_limit)));
                     wide_bounds.iterations=std::max(wide_bounds.iterations,
                         width.position+std::max(width.velocity,1u));
                 }
-            }
-            if(wide_bounds.nodes) {
-                // Only colors spanning multiple workgroups need a
-                // separate stage. Intervening runs share one workgroup.
-                wide_bounds.stages=2u*max_wide_colors+1u;
             }
         }
     }

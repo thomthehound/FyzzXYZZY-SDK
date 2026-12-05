@@ -6441,6 +6441,54 @@ void verify_sparse_large_device_response_graph(
              <<" host_descriptors="<<schedule.host_descriptor_inputs<<'\n';
 }
 
+void verify_low_degree_resident_schedule(
+    fyzz::compute::Backend backend,const char* sap,
+    const char* pcm,const char* dy_shader) {
+    using namespace fyzz;
+    constexpr auto count=native::gpu_dy_wide_task_threshold;
+    native::Scene cpu,gpu;
+    cpu.set_enhanced_determinism(true);
+    auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
+        backend,load_native_gpu_sap_shaders(backend,sap),
+        2048u,128u,std::nullopt,load_native_gpu_pcm_shaders(backend,pcm),
+        load_native_gpu_dy_shaders(backend,dy_shader));
+    auto* producer=owner.get();
+    gpu.set_gpu_broadphase(std::move(owner));
+    gpu.set_gpu_dy_device_admission_enabled(true);
+    const auto assemble=[](native::Scene& scene) {
+        std::array<BodyId,count> ids{};
+        RigidBodyDynamics dynamics{};
+        dynamics.position_iterations=2u;
+        dynamics.velocity_iterations=1u;
+        for(std::uint32_t i=0u;i<count;++i) {
+            const float x=1.25f*float(i);
+            scene.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+            ids[i]=scene.add_dynamic_box({0.5f,0.5f,0.5f},{x,0.83f,0.f},1.f);
+            if(i)scene.create_center_distance_constraint(ids[i-1u],ids[i],1.25f);
+            scene.set_dynamics(ids[i],dynamics);
+            scene.set_velocity(ids[i],{i%2u?0.02f:-0.02f,0.f,0.01f});
+        }
+        return ids;
+    };
+    const auto a=assemble(cpu),b=assemble(gpu);
+    cpu.step(1.f/120.f);
+    gpu.step(1.f/120.f);
+    const auto schedule=producer->dy_launch_stats();
+    require(schedule.resident_wide_schedule && schedule.wide_tasks==1u &&
+            schedule.device_admitted_descriptors==2u*count-1u &&
+            schedule.wide_initial_dispatches>0u &&
+            schedule.wide_initial_dispatches<=5u &&
+            schedule.device_partition_indirect_dispatches<=15u &&
+            schedule.host_descriptor_inputs==0u &&
+            schedule.device_task_readback_bytes==0u,
+        "Low-degree resident island reserved excess partition launches");
+    require(gpu.contacts().size()==count && cpu.contacts().size()==count,
+        "Low-degree resident island changed contact membership");
+    for(std::uint32_t i=0u;i<count;++i)
+        test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
+            0.03f,"Low-degree resident schedule changed body motion");
+}
+
 void verify_resident_wide_device_response(
     fyzz::compute::Backend backend,const char* sap,
     const char* pcm,const char* dy_shader) {
@@ -11300,6 +11348,8 @@ int main(int argc,char** argv) {
                     verify_sparse_large_device_response_graph(
                         backend,argv[1],argv[2],argv[3]);
                     verify_resident_wide_device_response(
+                        backend,argv[1],argv[2],argv[3]);
+                    verify_low_degree_resident_schedule(
                         backend,argv[1],argv[2],argv[3]);
                     verify_early_pcm_island_pipeline(
                         backend,argv[1],argv[2],argv[3],
