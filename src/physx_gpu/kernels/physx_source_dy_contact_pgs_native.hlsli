@@ -52,7 +52,7 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
        rows>p.frictionCount-patch.x || (patch.x&1u)!=0u)return false;
     if(rows==0u)return true;
     if((patch.w&0x02000000u)==0u)return true;
-    const uint map=p.patchBias+p.patchCount*32u;
+    const uint map=sourceDyFrictionMapAddress();
     const uint capacity=arena.Load(map);
     if(capacity==0u) {
         physical=sourceDyLocalFrictionRow;

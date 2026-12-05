@@ -795,13 +795,50 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return p.prepBias+24u+index*24u;
+    return p.prepBias+36u+index*24u;
 }
 uint sourceDyPrepMaterial(uint pair) {
-    return p.prepBias+24u+p.prepCount*24u+arena.Load(pair+8u)*28u;
+    return p.prepBias+36u+p.prepCount*24u+arena.Load(pair+8u)*28u;
 }
 uint sourceDyGuBase() {
     return p.prepBias+arena.Load(p.prepBias+16u);
+}
+uint sourceDyFrictionMapAddress() {
+    const uint offset=sourceDyDeviceAdmission() && p.prepCount!=0u
+        ?arena.Load(p.prepBias+28u):0u;
+    return offset!=0u?p.prepBias+offset:p.patchBias+p.patchCount*32u;
+}
+bool sourceDyAuthorPatches(uint first,uint count,uint errorAddress) {
+    if(first>p.patchCount || count>p.patchCount-first) {
+        sourceDyTaskErrorOr(errorAddress,65536u);
+        return false;
+    }
+    const uint base=p.prepBias+arena.Load(p.prepBias+24u);
+    const uint pcmCount=arena.Load(p.prepBias+32u);
+    const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
+    for(uint i=first;i<first+count;++i) {
+        const uint dst=p.patchBias+i*32u;
+        if(i<pcmCount) {
+            const uint src=base+i*24u;
+            const uint4 head=arena.Load4(src);
+            const uint2 tail=arena.Load2(src+16u);
+            const uint capacity=head.y&255u;
+            const uint anchors=head.y>>8u;
+            if(capacity>4u || anchors>2u) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+            arena.Store4(dst,uint4(head.x,capacity,anchors,head.z|mapped));
+            arena.Store4(dst+16u,uint4(head.w,tail.x,0u,tail.y));
+        }else {
+            const uint src=base+pcmCount*24u+(i-pcmCount)*32u;
+            uint4 head=arena.Load4(src);
+            head.w|=mapped;
+            arena.Store4(dst,head);
+            arena.Store4(dst+16u,arena.Load4(src+16u));
+        }
+    }
+    return true;
 }
 uint sourceDyContactPublicationCount() {
     return (p.resultFrictionOffset-p.resultContactOffset)/4u;
@@ -942,6 +979,9 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 arena.Store4(manager,uint4(seed.x,1u,invalidBody,0u));
                 arena.Store2(manager+16u,seed.yz);
             }
+            if(!sourceDyAuthorPatches(arena.Load(manager),
+                                      arena.Load(manager+4u),errorAddress))
+                return false;
         }
         if(arena.Load(manager+4u)==0u) {
             desc=uint4(index,arena.Load(manager),

@@ -467,6 +467,8 @@ public:
         FYZZ_PROFILE_COUNTER("dy.device_manager_seed_bytes",schedule.device_manager_seed_bytes);
         FYZZ_PROFILE_COUNTER("dy.device_manager_storage_bytes",schedule.device_manager_storage_bytes);
         FYZZ_PROFILE_COUNTER("dy.device_manager_authored_count",schedule.device_manager_authored_count);
+        FYZZ_PROFILE_COUNTER("dy.device_patch_seed_bytes",schedule.device_patch_seed_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_patch_storage_bytes",schedule.device_patch_storage_bytes);
         FYZZ_PROFILE_COUNTER("dy.integration_record_bytes",schedule.integration_record_bytes);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);

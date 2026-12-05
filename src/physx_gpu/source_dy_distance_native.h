@@ -55,7 +55,9 @@ struct SourceDyContactMaterialHash {
         return value;
     }
 };
-inline constexpr std::size_t source_dy_contact_frame_bytes=24u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
+using SourceDyPcmPatchSeedNative=std::array<std::uint32_t,6>;
+static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=std::array<std::uint32_t,3>;
 static_assert(sizeof(SourceDyManagerSeedNative)==12u);
 
@@ -170,6 +172,7 @@ struct SourceDyLaunchStats {
     std::size_t cpu_gu_manager_fixups=0u;
     std::size_t device_manager_seed_bytes=0u,device_manager_storage_bytes=0u;
     std::size_t device_manager_authored_count=0u;
+    std::size_t device_patch_seed_bytes=0u,device_patch_storage_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -1193,8 +1196,11 @@ public:
             source_descriptors && prep_count!=0u && !manifolds.empty();
         manager_seeds_.clear();
         gu_manager_sources_.clear();
-        if(device_manager_sources)
+        if(device_manager_sources) {
+            if(pcm_pair_count>patches.size())
+                throw std::logic_error("Resident PCM patch prefix exceeds source capacity");
             manager_seeds_.reserve(manifolds.size());
+        }
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u;
@@ -1284,10 +1290,15 @@ public:
                 exclusive_gu_rows+=exclusive;
             }
             if(device_manager_sources) {
-                if(pcm)
+                if(pcm) {
+                    if(manager.patch_offset!=pair.pcm_pair_index ||
+                       manager.patch_offset>=pcm_pair_count)
+                        throw std::logic_error("Resident PCM patch lost its producer slot");
                     manager_seeds_.push_back({manager.patch_offset,
                         manager.prep_index,manager.source_order_offset});
-                else {
+                }else {
+                    if(manager.patch_offset<pcm_pair_count)
+                        throw std::logic_error("CPU Gu patch aliases resident PCM source");
                     auto source=manager;
                     source.source_order_offset=source.order_offset;
                     manager_seeds_.push_back({0xfffffffeu,
@@ -1421,7 +1432,18 @@ public:
         if(manager_seed_bytes>std::numeric_limits<std::uint32_t>::max()-retained_begin ||
            gu_manager_bytes>std::numeric_limits<std::uint32_t>::max()-retained_begin-manager_seed_bytes)
             throw std::overflow_error("Dy manager source table exceeds address space");
-        const std::size_t compact_prep_bytes=retained_begin+manager_seed_bytes+gu_manager_bytes;
+        const std::size_t patch_seed_begin=retained_begin+manager_seed_bytes+gu_manager_bytes;
+        const auto pcm_patch_seed_bytes=device_manager_sources
+            ?pcm_pair_count*sizeof(SourceDyPcmPatchSeedNative):0u;
+        const auto gu_patch_seed_bytes=device_manager_sources
+            ?(patches.size()-pcm_pair_count)*sizeof(native::GpuDyContactPatch):0u;
+        const auto patch_seed_bytes=pcm_patch_seed_bytes+gu_patch_seed_bytes;
+        if(patch_seed_bytes>std::numeric_limits<std::uint32_t>::max()-patch_seed_begin)
+            throw std::overflow_error("Dy patch source table exceeds address space");
+        const auto friction_map_begin=patch_seed_begin+patch_seed_bytes;
+        last_schedule_.device_patch_seed_bytes=patch_seed_bytes;
+        last_schedule_.device_patch_storage_bytes=device_manager_sources
+            ?patches.size_bytes():0u;
         last_schedule_.device_manager_seed_bytes=manager_seed_bytes+gu_manager_bytes;
         last_schedule_.device_manager_storage_bytes=device_manager_sources
             ?manifolds.size_bytes():0u;
@@ -1798,6 +1820,11 @@ public:
             if(materialized_friction_rows==0u)friction_row_map_.resize(1u);
         }
         last_schedule_.friction_row_map_bytes=friction_row_map_.size()*sizeof(std::uint32_t);
+        const auto device_friction_map_bytes=device_manager_sources
+            ?last_schedule_.friction_row_map_bytes:0u;
+        if(device_friction_map_bytes>std::numeric_limits<std::uint32_t>::max()-friction_map_begin)
+            throw std::overflow_error("Dy friction source map exceeds address space");
+        const auto compact_prep_bytes=friction_map_begin+device_friction_map_bytes;
         const auto friction_bytes=materialized_friction_rows*sizeof(native::GpuDyFrictionRow);
         last_schedule_.friction_numerical_bytes=friction_bytes;
         last_schedule_.local_friction_rows=local_friction_rows;
@@ -1940,7 +1967,7 @@ public:
             device_admission?0u:ordinal_bytes,
             device_admission?0u:task_bytes,
             contact_bytes,friction_bytes,
-            patches.size_bytes()+friction_row_map_.size()*sizeof(std::uint32_t),
+            patches.size_bytes()+(device_manager_sources?0u:last_schedule_.friction_row_map_bytes),
             manifolds.size_bytes(),contact_order.size_bytes(),
             compact_prep_bytes,
             integration_bytes,compact_anchor_bytes,
@@ -2064,13 +2091,15 @@ public:
         std::array<std::size_t,count> order{};
         std::size_t order_count=0u;
         for(const auto slot:source_order) {
-            if(device_manager_sources && slot==9u)continue;
+            if(device_manager_sources && (slot==8u || slot==9u))continue;
             if(!device_generated_inertia && slot==13u)
                 order[order_count++]=16u;
             if(slot!=1u || !compact_joint_rows)
                 order[order_count++]=slot;
-            if(device_manager_sources && slot==7u)
+            if(device_manager_sources && slot==7u) {
+                order[order_count++]=8u;
                 order[order_count++]=9u;
+            }
         }
         if(device_generated_inertia)order[order_count++]=16u;
         order[order_count++]=17u;
@@ -2224,14 +2253,34 @@ public:
                (!device_admission || (i!=4u && i!=5u)) &&
                (!device_manager_sources || i!=9u))
                 write_input(offsets[i],sources[i],bytes[i]);
-        write_input(offsets[8],patches.data(),patches.size_bytes());
-        if(!friction_row_map_.empty()) {
-            write_input(offsets[8]+patches.size_bytes(),friction_row_map_.data(),
-                        friction_row_map_.size()*sizeof(std::uint32_t));
-            for(std::size_t i=0u;i<patches.size();++i) {
-                const auto flags=patches[i].broken|0x02000000u;
-                write_input(offsets[8]+i*sizeof(native::GpuDyContactPatch)+
-                            offsetof(native::GpuDyContactPatch,broken),&flags,sizeof(flags));
+        if(device_manager_sources) {
+            const auto seed_base=offsets[11]+patch_seed_begin;
+            for(std::size_t i=0u;i<pcm_pair_count;++i) {
+                const auto& patch=patches[i];
+                if(patch.contact_count>4u || patch.anchor_count>2u ||
+                   patch.order_offset!=0u)
+                    throw std::logic_error("Resident PCM patch has invalid source extent");
+                const SourceDyPcmPatchSeedNative seed{
+                    patch.row_offset,patch.contact_count|(patch.anchor_count<<8u),
+                    patch.broken,std::bit_cast<std::uint32_t>(patch.static_friction),
+                    std::bit_cast<std::uint32_t>(patch.dynamic_friction),patch.reserved};
+                write_input(seed_base+i*sizeof(seed),seed.data(),sizeof(seed));
+            }
+            if(gu_patch_seed_bytes)
+                write_input(seed_base+pcm_patch_seed_bytes,
+                            patches.data()+pcm_pair_count,gu_patch_seed_bytes);
+            write_input(offsets[11]+friction_map_begin,friction_row_map_.data(),
+                        device_friction_map_bytes);
+        }else {
+            write_input(offsets[8],patches.data(),patches.size_bytes());
+            if(!friction_row_map_.empty()) {
+                write_input(offsets[8]+patches.size_bytes(),friction_row_map_.data(),
+                            last_schedule_.friction_row_map_bytes);
+                for(std::size_t i=0u;i<patches.size();++i) {
+                    const auto flags=patches[i].broken|0x02000000u;
+                    write_input(offsets[8]+i*sizeof(native::GpuDyContactPatch)+
+                                offsetof(native::GpuDyContactPatch,broken),&flags,sizeof(flags));
+                }
             }
         }
         // Source order is independent of the physical normal row base.
@@ -2268,8 +2317,12 @@ public:
             write_input(offsets[11],contact_frame.data(),sizeof(contact_frame));
             const auto gu_begin=narrow(prep_bytes);
             write_input(offsets[11]+sizeof(contact_frame),&gu_begin,sizeof(gu_begin));
-            const auto seed_begin=device_manager_sources?narrow(retained_begin):0u;
-            write_input(offsets[11]+20u,&seed_begin,sizeof(seed_begin));
+            const std::array<std::uint32_t,4> source_views{
+                device_manager_sources?narrow(retained_begin):0u,
+                device_manager_sources?narrow(patch_seed_begin):0u,
+                device_friction_map_bytes?narrow(friction_map_begin):0u,
+                device_manager_sources?narrow(pcm_pair_count):0u};
+            write_input(offsets[11]+20u,source_views.data(),sizeof(source_views));
             write_input(offsets[11]+material_begin,contact_materials_.data(),material_bytes);
             if(device_manager_sources) {
                 write_input(offsets[11]+retained_begin,manager_seeds_.data(),manager_seed_bytes);
@@ -2655,10 +2708,15 @@ public:
                 const auto offset=static_cast<std::uint32_t>(
                     std::size_t(retained_bias)+index*
                         sizeof(native::GpuDyRetainedFrictionCandidate));
-                write_input(offsets[8]+
-                    input.patch*sizeof(native::GpuDyContactPatch)+
-                    offsetof(native::GpuDyContactPatch,reserved),
-                    &offset,sizeof(offset));
+                const auto target=device_manager_sources
+                    ?offsets[11]+patch_seed_begin+
+                        (input.patch<pcm_pair_count
+                            ?input.patch*sizeof(SourceDyPcmPatchSeedNative)+20u
+                            :pcm_patch_seed_bytes+(input.patch-pcm_pair_count)*
+                                sizeof(native::GpuDyContactPatch)+offsetof(native::GpuDyContactPatch,reserved))
+                    :offsets[8]+input.patch*sizeof(native::GpuDyContactPatch)+
+                        offsetof(native::GpuDyContactPatch,reserved);
+                write_input(target,&offset,sizeof(offset));
             }
         }else {
             std::uint32_t dummy_bias=0u;
@@ -2964,8 +3022,9 @@ public:
                 }
                 if(admits_extents || prepares || solves) {
                     arena_region(offsets[8],patches.size_bytes(),A::ReadWrite);
-                    arena_region(offsets[8]+patches.size_bytes(),
-                        friction_row_map_.size()*sizeof(std::uint32_t),A::Read);
+                    if(!device_manager_sources)
+                        arena_region(offsets[8]+patches.size_bytes(),
+                            last_schedule_.friction_row_map_bytes,A::Read);
                     table(9u,admits_extents?A::ReadWrite:A::Read);
                     table(10u,expands && device_admission?A::ReadWrite:A::Read);
                     table(11u,expands && pending_device_contact_references
