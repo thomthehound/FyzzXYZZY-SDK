@@ -6413,6 +6413,9 @@ void verify_sparse_large_device_response_graph(
             schedule.device_admitted_tasks==2u &&
             schedule.device_admitted_descriptors==2u &&
             schedule.pcm_history_rechecks==0u &&
+            schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
+            schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
+            schedule.device_manager_authored_count==2u &&
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u &&
             schedule.device_epoch_error_readback_bytes==8u &&
@@ -6519,6 +6522,10 @@ void verify_low_degree_resident_schedule(
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u,
         "Low-degree resident island reserved excess partition launches");
+    require(schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
+            schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
+            schedule.device_manager_authored_count==count,
+        "Resident PCM numerical managers retained full host upload");
     require(schedule.local_friction_source_visits==0u &&
             schedule.host_anchor_input_patches==0u &&
             schedule.cpu_gu_manager_fixups==0u,

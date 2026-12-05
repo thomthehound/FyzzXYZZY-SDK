@@ -55,7 +55,9 @@ struct SourceDyContactMaterialHash {
         return value;
     }
 };
-inline constexpr std::size_t source_dy_contact_frame_bytes=20u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=24u;
+using SourceDyManagerSeedNative=std::array<std::uint32_t,3>;
+static_assert(sizeof(SourceDyManagerSeedNative)==12u);
 
 // Dy integrateCore reads compact transient inputs. Box-shaped bodies with
 // authorized Sc device poses omit the host pose entirely; authored edits
@@ -166,6 +168,8 @@ struct SourceDyLaunchStats {
     std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t cpu_gu_manager_fixups=0u;
+    std::size_t device_manager_seed_bytes=0u,device_manager_storage_bytes=0u;
+    std::size_t device_manager_authored_count=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -440,6 +444,8 @@ public:
         observe(prior_pcm_history_candidates_,prior_pcm_history_working_set_);
         observe(host_anchor_inputs_,host_anchor_working_set_);
         observe(cpu_gu_managers_,cpu_gu_manager_working_set_);
+        observe(manager_seeds_,manager_seed_working_set_);
+        observe(gu_manager_sources_,gu_manager_source_working_set_);
         observe(packed_integration_,integration_working_set_);
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
@@ -472,7 +478,9 @@ public:
                     immovable_contact_preps_.capacity()*sizeof(std::uint32_t)+
                     prior_pcm_history_candidates_.capacity()*sizeof(std::pair<std::uint32_t,std::uint32_t>)+
                     host_anchor_inputs_.capacity()*sizeof(HostAnchorInput)+
-                    cpu_gu_managers_.capacity()*sizeof(std::uint32_t),
+                    cpu_gu_managers_.capacity()*sizeof(std::uint32_t)+
+                    manager_seeds_.capacity()*sizeof(SourceDyManagerSeedNative)+
+                    gu_manager_sources_.capacity()*sizeof(native::GpuDyContactManifold),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
@@ -1180,6 +1188,13 @@ public:
         bool single_patch_managers=true,single_point_managers=true;
         host_anchor_inputs_.clear();
         cpu_gu_managers_.clear();
+        // Resident Sc response tokens select the only managers that Dy authors.
+        const bool device_manager_sources=source_indexed_integration &&
+            source_descriptors && prep_count!=0u && !manifolds.empty();
+        manager_seeds_.clear();
+        gu_manager_sources_.clear();
+        if(device_manager_sources)
+            manager_seeds_.reserve(manifolds.size());
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u;
@@ -1208,7 +1223,10 @@ public:
             local_friction_rows+=capacity;
         };
         for(const auto& manager:manifolds) {
-            if(!manager.patch_count)continue;
+            if(!manager.patch_count) {
+                if(device_manager_sources)manager_seeds_.push_back({invalid,invalid,invalid});
+                continue;
+            }
             single_patch_managers &= manager.patch_count==1u;
             if(manager.prep_index>=prep_count ||
                manager.patch_offset>patches.size() ||
@@ -1264,6 +1282,18 @@ public:
                 cpu_gu_managers_.push_back(narrow(manager_index));
                 cpu_gu_rows+=capacity;
                 exclusive_gu_rows+=exclusive;
+            }
+            if(device_manager_sources) {
+                if(pcm)
+                    manager_seeds_.push_back({manager.patch_offset,
+                        manager.prep_index,manager.source_order_offset});
+                else {
+                    auto source=manager;
+                    source.source_order_offset=source.order_offset;
+                    manager_seeds_.push_back({0xfffffffeu,
+                        narrow(gu_manager_sources_.size()),0u});
+                    gu_manager_sources_.push_back(source);
+                }
             }
             const bool retained_history=pcm && history_epochs_[pair.pcm_edge]==history_epoch_;
             if(retained_history && compact_contact_admission)
@@ -1386,7 +1416,15 @@ public:
             !early_retained && !direct?packed_retained_candidates_.size()*stride:0u;
         last_schedule_.late_retained_friction_direct_bytes=
             !early_retained && direct?packed_retained_candidates_.size()*stride:0u;
-        const std::size_t compact_prep_bytes=retained_begin;
+        const auto manager_seed_bytes=manager_seeds_.size()*sizeof(SourceDyManagerSeedNative);
+        const auto gu_manager_bytes=gu_manager_sources_.size()*sizeof(native::GpuDyContactManifold);
+        if(manager_seed_bytes>std::numeric_limits<std::uint32_t>::max()-retained_begin ||
+           gu_manager_bytes>std::numeric_limits<std::uint32_t>::max()-retained_begin-manager_seed_bytes)
+            throw std::overflow_error("Dy manager source table exceeds address space");
+        const std::size_t compact_prep_bytes=retained_begin+manager_seed_bytes+gu_manager_bytes;
+        last_schedule_.device_manager_seed_bytes=manager_seed_bytes+gu_manager_bytes;
+        last_schedule_.device_manager_storage_bytes=device_manager_sources
+            ?manifolds.size_bytes():0u;
         // Contact/friction prep and integrateCore share one actor world pose.
         // Sc retains the completed-frame mirror for publication and rollback.
         packed_integration_.clear();
@@ -2026,10 +2064,13 @@ public:
         std::array<std::size_t,count> order{};
         std::size_t order_count=0u;
         for(const auto slot:source_order) {
+            if(device_manager_sources && slot==9u)continue;
             if(!device_generated_inertia && slot==13u)
                 order[order_count++]=16u;
             if(slot!=1u || !compact_joint_rows)
                 order[order_count++]=slot;
+            if(device_manager_sources && slot==7u)
+                order[order_count++]=9u;
         }
         if(device_generated_inertia)order[order_count++]=16u;
         order[order_count++]=17u;
@@ -2180,7 +2221,8 @@ public:
                (!compact_joint_rows || i!=1u) &&
                (!device_initial_bodies || i!=0u) &&
                (!device_partitions || (i!=2u && i!=3u)) &&
-               (!device_admission || (i!=4u && i!=5u)))
+               (!device_admission || (i!=4u && i!=5u)) &&
+               (!device_manager_sources || i!=9u))
                 write_input(offsets[i],sources[i],bytes[i]);
         write_input(offsets[8],patches.data(),patches.size_bytes());
         if(!friction_row_map_.empty()) {
@@ -2193,8 +2235,9 @@ public:
             }
         }
         // Source order is independent of the physical normal row base.
-        last_schedule_.cpu_gu_manager_fixups=cpu_gu_managers_.size();
-        for(const auto i:cpu_gu_managers_) {
+        last_schedule_.cpu_gu_manager_fixups=device_manager_sources
+            ?0u:cpu_gu_managers_.size();
+        if(!device_manager_sources)for(const auto i:cpu_gu_managers_) {
             const auto source=manifolds[i].order_offset;
             write_input(offsets[9]+std::size_t(i)*sizeof(native::GpuDyContactManifold)+
                         offsetof(native::GpuDyContactManifold,source_order_offset),
@@ -2225,7 +2268,14 @@ public:
             write_input(offsets[11],contact_frame.data(),sizeof(contact_frame));
             const auto gu_begin=narrow(prep_bytes);
             write_input(offsets[11]+sizeof(contact_frame),&gu_begin,sizeof(gu_begin));
+            const auto seed_begin=device_manager_sources?narrow(retained_begin):0u;
+            write_input(offsets[11]+20u,&seed_begin,sizeof(seed_begin));
             write_input(offsets[11]+material_begin,contact_materials_.data(),material_bytes);
+            if(device_manager_sources) {
+                write_input(offsets[11]+retained_begin,manager_seeds_.data(),manager_seed_bytes);
+                write_input(offsets[11]+retained_begin+manager_seed_bytes,
+                            gu_manager_sources_.data(),gu_manager_bytes);
+            }
         }
         if(!cpu_gu.empty())
             write_input(offsets[11]+prep_bytes,
@@ -3797,6 +3847,8 @@ public:
                 if(admitted>last_schedule_.device_admitted_descriptors)
                     throw std::logic_error(
                         "Resident Sc contact admission exceeds numerical responses");
+                if(last_schedule_.device_manager_storage_bytes)
+                    last_schedule_.device_manager_authored_count=admitted;
             } else {
                 // Diagnostic callers retain the full typed response view.
                 for(std::size_t i=0u;
@@ -4799,6 +4851,7 @@ private:
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
                     immovable_contact_working_set_,prior_pcm_history_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
+                    manager_seed_working_set_,gu_manager_source_working_set_,
                     integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
@@ -4835,6 +4888,8 @@ private:
     };
     std::vector<HostAnchorInput> host_anchor_inputs_;
     std::vector<std::uint32_t> cpu_gu_managers_;
+    std::vector<SourceDyManagerSeedNative> manager_seeds_;
+    std::vector<native::GpuDyContactManifold> gu_manager_sources_;
     std::vector<native::GpuDyRetainedFrictionCandidate> packed_retained_candidates_;
     const native::GpuDyRetainedFrictionCandidate* prewitness_retained_source_data_=nullptr;
     std::size_t prewitness_retained_source_count_=0u;

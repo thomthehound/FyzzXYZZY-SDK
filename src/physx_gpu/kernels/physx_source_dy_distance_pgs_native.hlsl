@@ -795,10 +795,10 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return p.prepBias+20u+index*24u;
+    return p.prepBias+24u+index*24u;
 }
 uint sourceDyPrepMaterial(uint pair) {
-    return p.prepBias+20u+p.prepCount*24u+arena.Load(pair+8u)*28u;
+    return p.prepBias+24u+p.prepCount*24u+arena.Load(pair+8u)*28u;
 }
 uint sourceDyGuBase() {
     return p.prepBias+arena.Load(p.prepBias+16u);
@@ -923,6 +923,26 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             return false;
         }
         const uint manager=p.manifoldBias+index*24u;
+        const uint seedOffset=sourceDyDeviceAdmission() && p.prepCount!=0u
+            ?arena.Load(p.prepBias+20u):0u;
+        if(seedOffset!=0u) {
+            const uint seeds=p.prepBias+seedOffset;
+            const uint3 seed=arena.Load3(seeds+index*12u);
+            if(seed.x==0xfffffffeu) {
+                const uint source=seeds+p.manifoldCount*12u+seed.y*24u;
+                arena.Store4(manager,arena.Load4(source));
+                arena.Store2(manager+16u,arena.Load2(source+16u));
+            }else {
+                if(seed.x>=p.patchCount || seed.y>=p.prepCount ||
+                   seed.z>=sourceDyContactPublicationCount()) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                // The admitted PCM response owns its numerical manager.
+                arena.Store4(manager,uint4(seed.x,1u,invalidBody,0u));
+                arena.Store2(manager+16u,seed.yz);
+            }
+        }
         if(arena.Load(manager+4u)==0u) {
             desc=uint4(index,arena.Load(manager),
                        arena.Load(manager+8u),arena.Load(manager+16u));

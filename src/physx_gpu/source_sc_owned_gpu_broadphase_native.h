@@ -464,6 +464,9 @@ public:
         FYZZ_PROFILE_COUNTER("dy.local_friction_source_visits",schedule.local_friction_source_visits);
         FYZZ_PROFILE_COUNTER("dy.host_anchor_input_patches",schedule.host_anchor_input_patches);
         FYZZ_PROFILE_COUNTER("dy.cpu_gu_manager_fixups",schedule.cpu_gu_manager_fixups);
+        FYZZ_PROFILE_COUNTER("dy.device_manager_seed_bytes",schedule.device_manager_seed_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_manager_storage_bytes",schedule.device_manager_storage_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_manager_authored_count",schedule.device_manager_authored_count);
         FYZZ_PROFILE_COUNTER("dy.integration_record_bytes",schedule.integration_record_bytes);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);
