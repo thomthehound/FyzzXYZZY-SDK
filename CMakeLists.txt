@@ -392,6 +392,29 @@ if(BUILD_TESTING AND FYZZXYZZY_ENABLE_PHYSX_SOURCE)
     COMMAND fyzzxyzzy_physx_foundation_shared_lifetime)
 endif()
 
+# The compatible public target and the independent reference are alternate
+# providers of the same C++ symbols, never linked into one process.
+if(NOT FYZZXYZZY_ENABLE_PHYSX_SOURCE)
+  add_library(fyzzxyzzy_physx_compatible STATIC src/compat/geometry_query.cpp)
+  add_library(FyzzXYZZY::PhysXCompatible ALIAS fyzzxyzzy_physx_compatible)
+  target_compile_features(fyzzxyzzy_physx_compatible PUBLIC cxx_std_23)
+  target_include_directories(fyzzxyzzy_physx_compatible
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include/physx_compat"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(fyzzxyzzy_physx_compatible
+    PUBLIC FyzzXYZZY::Core fyzzxyzzy_physx_source_foundation)
+endif()
+if(BUILD_TESTING)
+  add_executable(fyzzxyzzy_compatible_geometry_consumer tests/compatible_geometry_consumer.cpp)
+  target_compile_features(fyzzxyzzy_compatible_geometry_consumer PRIVATE cxx_std_23)
+  if(FYZZXYZZY_ENABLE_PHYSX_SOURCE)
+    target_link_libraries(fyzzxyzzy_compatible_geometry_consumer PRIVATE physx_lib)
+  else()
+    target_link_libraries(fyzzxyzzy_compatible_geometry_consumer PRIVATE FyzzXYZZY::PhysXCompatible)
+  endif()
+  add_test(NAME fyzzxyzzy_compatible_geometry_consumer COMMAND fyzzxyzzy_compatible_geometry_consumer)
+endif()
+
 # Native compute resources and operations do not depend on Godot or PhysX.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/NativeGpuLibraries.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/CompileHlsl.cmake")

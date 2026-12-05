@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "native/scene.h"
+#include "native/primitive_geometry.h"
 
 #include <algorithm>
 #include <array>
@@ -150,6 +151,14 @@ QueryVec rotate_query(Quat q,QueryVec v) noexcept {
     return v+t*q.w+cross(u,t);
 }
 
+QueryVec nearest_box(QueryVec p,QueryVec half) noexcept {
+    return {std::clamp(p.x,-half.x,half.x),
+            std::clamp(p.y,-half.y,half.y),
+            std::clamp(p.z,-half.z,half.z)};
+}
+QueryVec nearest_capsule_axis(QueryVec p,double half_height) noexcept {
+    return {std::clamp(p.x,-half_height,half_height),0.0,0.0};
+}
 struct QueryHit {
     double distance;
     QueryVec normal;
@@ -243,7 +252,7 @@ std::optional<QueryHit> ball_entry(
 
 std::optional<QueryHit> cast_capsule(
     QueryVec o,QueryVec d,double half_height,double radius,double limit) noexcept {
-    const QueryVec nearest{std::clamp(o.x,-half_height,half_height),0.0,0.0};
+    const auto nearest=nearest_capsule_axis(o,half_height);
     const auto gap=o-nearest;
     if(dot(gap,gap)<=radius*radius)return QueryHit{0.0,d*(-1.0)};
     if(limit==0.0)return std::nullopt;
@@ -323,9 +332,7 @@ std::optional<QueryHit> cast_box(
     QueryVec o,QueryVec d,Vec3 half,double radius,double limit) noexcept {
     const auto h=query_vec(half);
     if(!cast_bounds(o,d,h*(-1.0),h,radius,limit))return std::nullopt;
-    const QueryVec outside{std::max(0.0,std::abs(o.x)-h.x),
-                           std::max(0.0,std::abs(o.y)-h.y),
-                           std::max(0.0,std::abs(o.z)-h.z)};
+    const auto outside=o-nearest_box(o,h);
     if(dot(outside,outside)<=radius*radius)return QueryHit{0.0,d*(-1.0)};
     if(limit==0.0)return std::nullopt;
     const std::array<Vec3,8> vertices{{
@@ -358,6 +365,29 @@ void validate_sphere(QueryVec center,float radius) {
 }
 
 } // namespace
+
+PrimitivePointDistance point_distance_box(Vec3 point,Transform pose,Vec3 half) noexcept {
+    const auto q=pose.orientation;
+    const auto local=rotate_query({-q.x,-q.y,-q.z,q.w},
+        query_vec(point)-query_vec(pose.position));
+    const auto nearest=nearest_box(local,query_vec(half));
+    const auto gap=local-nearest;
+    return {dot(gap,gap),narrow_vec(query_vec(pose.position)+rotate_query(q,nearest))};
+}
+PrimitivePointDistance point_distance_rounded(
+    Vec3 point,Transform pose,float radius,float half_height) noexcept {
+    const auto q=pose.orientation;
+    const auto local=rotate_query({-q.x,-q.y,-q.z,q.w},
+        query_vec(point)-query_vec(pose.position));
+    const auto core=nearest_capsule_axis(local,half_height);
+    const auto gap=local-core;
+    const double distance=std::sqrt(dot(gap,gap));
+    if(distance<=radius)return {0.0,point};
+    const double separation=distance-radius;
+    const auto surface=core+gap*(double(radius)/distance);
+    return {separation*separation,
+            narrow_vec(query_vec(pose.position)+rotate_query(q,surface))};
+}
 
 struct Scene::QuerySphereCast {
     QueryVec origin;

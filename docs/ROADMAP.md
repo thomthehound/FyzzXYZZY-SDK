@@ -44,11 +44,11 @@ without changing the meaning of existing compatible operations.
 
 | Surface | Current coverage | Required delivery |
 | --- | --- | --- |
-| Foundation and geometry | Internal foundation types; native value types and shape authoring | Compatible public value types, geometry descriptors and validation |
+| Foundation and geometry | Compatible primitive descriptors and foundation math; standalone primitive point distance, bounds and validity queries | Complete geometry/query surface, cooked resources and ABI qualification |
 | Object lifecycle | World-scoped actor, shape and constraint handles | Physics/scene factories, object identity, attachment ownership, reference counts and release semantics |
 | Simulation and queries | Native synchronous step, published state, contact events and primitive queries | Simulate/fetch contract, scene configuration, callbacks, filters, query flags and result buffers |
 | Constraints and extensions | Native hard rigid joints and explicit mass updates | Compatible joint and extension entry points with their full parameter and lifetime contracts |
-| Application distribution | Native static core and explicit backend factories | Reference-free compatible consumer target and unchanged application-source tests |
+| Application distribution | Native static core, explicit backend factories and a reference-free compatible geometry target | Complete compatible SDK distribution, application lifecycle tests and binary substitution |
 
 Source compatibility requires compiling and running representative applications
 without changes to their physics API calls or a reference runtime. Test supported

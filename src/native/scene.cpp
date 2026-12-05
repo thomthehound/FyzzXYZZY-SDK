@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 thomthehound
 // SPDX-License-Identifier: Apache-2.0
 #include "native/scene.h"
+#include "native/primitive_geometry.h"
 #include "hardware_profile.h"
 
 #include <algorithm>
@@ -1308,23 +1309,10 @@ void Scene::update_shape_bounds(Shape& actor) {
         Vec3 extent = actor.geometry==Geometry::Sphere
             ? Vec3{actor.radius,actor.radius,actor.radius}:h;
         const Quat q = actor.orientation;
-        if (actor.geometry==Geometry::Box &&
-            (q.x != 0.0f || q.y != 0.0f ||
-             q.z != 0.0f || q.w != 1.0f)) {
-            const Vec3 x = rotate(q, {1.0f,0.0f,0.0f});
-            const Vec3 y = rotate(q, {0.0f,1.0f,0.0f});
-            const Vec3 z = rotate(q, {0.0f,0.0f,1.0f});
-            extent = {
-                std::abs(x.x)*h.x + std::abs(y.x)*h.y + std::abs(z.x)*h.z,
-                std::abs(x.y)*h.x + std::abs(y.y)*h.y + std::abs(z.y)*h.z,
-                std::abs(x.z)*h.x + std::abs(y.z)*h.y + std::abs(z.z)*h.z
-            };
-        }
-        if(actor.geometry==Geometry::Capsule) {
-            const auto axis=rotate(q,{actor.capsule_half_height,0.f,0.f});
-            extent={std::abs(axis.x)+actor.radius,std::abs(axis.y)+actor.radius,
-                    std::abs(axis.z)+actor.radius};
-        }
+        if(actor.geometry==Geometry::Box)
+            extent=box_half_bounds(h,q,rotate);
+        if(actor.geometry==Geometry::Capsule)
+            extent=capsule_half_bounds(actor.radius,actor.capsule_half_height,q,rotate);
         if(actor.geometry==Geometry::Convex) {
             Vec3 lower{
                 std::numeric_limits<float>::infinity(),
