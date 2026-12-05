@@ -3,11 +3,11 @@
 
 # FyzzXYZZY implementation program
 
-Status: November 3, 2026. This is the active capability inventory, dependency
-order and acceptance contract. The target is a complete, independent,
-modern CPU/Vulkan/D3D12 physics SDK with PhysX 5.11 capability and behavior
-coverage, followed by additional coupled physics. No full-engine, complete
-GPU-pipeline or hardware-performance acceptance has been established.
+This is the active capability inventory, dependency order and acceptance
+contract. The independent CPU/Vulkan/D3D12 rigid execution foundation has
+a [physical baseline](HARDWARE_QUALIFICATION.md#initial-physical-baseline).
+Full capability coverage and workload-specific performance acceptance
+remain open.
 
 ## Scope and completion
 
@@ -33,20 +33,20 @@ these conditions by itself.
 
 ## Audited starting point
 
-This table describes merged native production code. Reference-backend
+This table describes native production coverage. Reference-backend
 features do not count as native coverage. The compound rigid scene now supports independent box/sphere attachments,
 shape-keyed contacts, mass-frame dynamics and compound GPU broadphase/Dy.
 GPU sphere contact generation, general shape authoring, and hardware
 performance acceptance remain open.
 
-| Capability | Merged native behavior and evidence | Remaining coverage |
+| Capability | Native behavior and evidence | Remaining coverage |
 | --- | --- | --- |
 | Public construction | Explicit NativeCpu and shader-bundle GPU factories; `src/world.cpp`, `native_gpu_world.h`, `native_boundary_smoke.cpp` | Ordinary World defaults to reference CPU; direct NativePortableGpu construction rejects; full scene configuration/API absent |
 | Actors, shapes, mass | Independent box/sphere attachments with local poses and explicit mass-center/principal-inertia recomputation in the native CPU/GPU scene | Shared/exclusive geometry resources, full shape flags and broad geometry dispatch |
 | Broadphase/aggregates | Persistent CPU SAP and Vulkan/D3D12 AABB/SAP/aggregate reports with separate shape elements and actor-owned filtering identity | Other source broadphase modes, general shape/node categories and full public controls |
 | Contacts | CPU box/box, sphere/sphere, sphere/box and plane Gu/PCM; GPU box PCM/GJK/EPA and shape-keyed contact histories connected to Sc | Device sphere/capsule contacts, mesh midphase, general dispatch and full contact/material forms |
 | PGS/dynamics | CPU and explicit GPU contact/distance prep, friction, solve, integration, body controls and sleep for admitted rigid scenes | Full source solver forms, batching, mixed nodes and scalable GPU execution |
-| GPU frame | Shared source heap/stream, persistent SAP/PCM history and reuse of device contact/pose data | Host contact publication, CPU task/partition construction and solver fetch still constrain device progress |
+| GPU frame | Shared source heap/stream, independent witness and numerical publication, resident Sc task admission and reused actor/joint/contact data | Reduce remaining host observation, topology preparation and result-publication costs |
 | Events/filtering | Bounded touch, threshold, material, simulation-flag and island lifecycle coverage | Shape-level callbacks, triggers, general filtering, reporting and scene publication API |
 | General rigid physics | Limited distance constraints and discrete collision | Full joint families, TGS, CCD, contact modification and remaining rigid controls |
 | Queries/cooking | No general native production API | Geometry queries, scene queries, acceleration structures and all cooked geometry |
@@ -67,14 +67,13 @@ independent physical checks remain necessary.
 | --- | --- | --- |
 | Compound shape-element and body identities now separate collision history from rigid Dy response | Shared geometry ownership, per-shape filters/triggers and complete public scene semantics | Scene and geometry |
 | Native CPU/GPU rigid rows use source PxReal; compiled SPIR-V/DXIL checks reject FP64 requirements | Extend error/conditioning and cost validation with each subsystem; numerical representation follows the supported physical domain | Every capability |
-| Wide Dy conflict partitions run across multiple workgroups in one ordered submission. Compact tasks retain one fused workgroup. | Measure the dispatch crossover and connected-island scaling on physical GPUs | Device foundation |
-| Scene builds host task/constraint/contact arrays; Dy solve downloads before returning | Preserve efficient CPU metadata ownership where useful; remove bulk readbacks and mandatory host joins between GPU numerical stages, separating public fetch from internal dependencies | Device foundation |
+| Packed independent, compact and wide Dy paths pass the scaled physical suite | Improve high-degree fused tasks, connected-island scaling and executor crossover | Execution optimization |
+| Scene uses explicit numerical submission and result joins; eligible resident admission precedes witness publication | Reduce remaining Sc preparation and host observation using measured consumer costs | Execution optimization |
 | Direct buffer views/32-bit offsets cover the current bounded stage set | Qualify local offsets plus cross-allocation references before pointer-rich solver/nonrigid intake | Device foundation |
 | Existing memory timing harness compares two offset-loading forms of one SAP operation | Add actual nested/multi-allocation source accesses; current results cannot select a general ABI | Device foundation |
-| Software GPU CI and case wall-time metrics exist | Physical GPU frame/quality/scaling measurements; case wall time is not GPU kernel time | Every capability |
+| Software GPU CI and full scaled physical Release/instrumented baseline exist | Extend physical frame/quality/scaling measurements and establish workload-specific budgets | Every capability |
 
-These are open engineering decisions and qualification tasks, not measured
-hardware regressions. Fix each at its existing owner; do not introduce a
+These are remaining engineering and qualification tasks. Fix each at its existing owner; do not introduce a
 second scene, solver state store or per-stage scheduler.
 
 ## Numerical quality and implementation freedom
@@ -204,7 +203,8 @@ history and publication, and reject failed work atomically. Vulkan and D3D12
 must compile and pass their available functional gates. A complete SDK feature
 inventory and physical-GPU performance acceptance are separate milestones.
 
-**Hardware qualification:** profile quiet and changing mixed-primitive scenes
+**Hardware qualification:** the initial scaled physical baseline is established.
+Extend profiling to quiet and changing mixed-primitive scenes
 at 1K, 10K and 100K active bodies where supported, varying the fraction of
 moving shapes and found/lost pair density separately. Include wide connected
 networks, independent islands and authored topology churn. Record numerical
@@ -360,8 +360,8 @@ reported separately. Extend the existing scene harness and compute counters
 rather than creating another benchmark scheduler or simulation path.
 
 Set an absolute target frame budget and relative regression limit for each
-representative hardware workload before accepting it. Establish these from
-measured baselines; no hardware speed acceptance is currently closed. Compare
+representative hardware workload before accepting an optimization. Establish
+these from the measured baseline. Compare
 against the same-quality native baseline and source implementation where
 hardware permits. An intentionally more expensive feature needs an explicit
 quality/cost tradeoff, not a hidden change to the benchmark workload.

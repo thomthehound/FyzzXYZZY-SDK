@@ -243,11 +243,43 @@ Use the 10K whole-frame metrics rather than process wall time for the
 steady-state comparison. Run the complete scaled correctness suite before
 accepting the physical baseline.
 
+## Initial physical baseline
+
+The scaled production suite completed on December 5, 2026, on AMD
+Radeon 8060S (driver 32.0.32015.7029), using five samples and two warmups
+per benchmark. Both normal Release and instrumented Release completed
+192 successful executions each: 33 correctness cases, 18 warmups and
+45 samples per backend.
+
+| Device-admitted whole-step latency (Release) | Vulkan P50/P95/P99 (ms) | D3D12 P50/P95/P99 (ms) |
+| --- | ---: | ---: |
+| 1K independent contacts | 0.718 / 0.896 / 1.067 | 0.698 / 0.922 / 1.610 |
+| 10K independent contacts | 5.389 / 6.483 / 6.870 | 4.905 / 5.726 / 6.014 |
+
+The equivalent 10K CPU Dy medians are 8.247 ms and 8.109 ms; both
+retain GPU SAP and PCM. GPU Dy with host admission measures 6.137 ms
+and 6.140 ms. These are whole simulation steps, not kernel or
+whole-process timings.
+
+Evidence directories: `20261205T063344Z` (Release) and
+`20261205T064029Z` (instrumented). The instrumented run retained all
+successful run records and raw traces; its stage report is recoverable
+with report-only summarization. Inactive GPU frames without numerical
+admission are classified separately using completed-frame solver counts.
+
+Independent-contact throughput and numerical correctness are established
+for these workloads. Strongly connected star topologies remain expensive;
+the 10K star records a first step rather than warmed throughput. The
+fused Dy segment dominates its measured device execution. Sc collision
+preparation and joins remain substantial in independent-contact scenes.
+These findings guide subsequent optimization rather than changing the
+qualified execution contract.
+
 ## Acceptance and next measurements
 
 A passing appliance establishes real-device execution of its covered
 correctness scenarios, including the coupled numerical paths and switching.
-The remaining hardware gate requires calibrated CPU/GPU overlap attribution,
+Further performance qualification requires calibrated CPU/GPU overlap attribution,
 full allocation/residency high-water measurements, descriptor/pipeline
 churn accounting, 100K whole-scene throughput, and workload contact/constraint
 counts beyond the rigid-body totals. Device heap live charges and root
