@@ -2444,9 +2444,10 @@ void Scene::update_gpu_pairs(
                 id,actor.position,extents,basis,
                 actor.contact_offset,motion,actor.local_pose,actor.next_simulation_shape,
                 actor.geometry==Geometry::Sphere?1u:
-                (actor.geometry==Geometry::Convex?2u:0u),
+                (actor.geometry==Geometry::Convex?2u:
+                 (actor.geometry==Geometry::Capsule?3u:0u)),
                 actor.convex_vertex_offset,actor.convex_vertex_count,
-                convex_margin_extent});
+                convex_margin_extent,actor.capsule_half_height});
         }
         gpu_broadphase_snapshot_current_=true;
         ++gpu_broadphase_snapshot_rebuilds_;

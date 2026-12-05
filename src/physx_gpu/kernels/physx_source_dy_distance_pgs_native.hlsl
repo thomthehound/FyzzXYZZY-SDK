@@ -531,7 +531,7 @@ bool sourceDyResolvePose(uint input,uint flags,uint local,uint pose,
         if(element>=views.w)return false;
         const uint geo=views.z+element*64u;
         const uint kind=scGeometry.Load(geo+28u);
-        if(kind>2u)return false;
+        if(kind>3u)return false;
         const float3 shapeLocal=asfloat(scGeometry.Load3(geo+16u));
         const float4 shapeLocalAxes=asfloat(scGeometry.Load4(geo+32u));
         const uint shape=views.x+element*32u;
@@ -2531,19 +2531,24 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
                 upper=max(upper,vertexWorld);
             }
         }else {
-            const float3 worldExtents=kind==1u?halfExtents:
+            const float3 worldExtents=kind==1u?halfExtents:kind==3u?
+                sourceCapsuleHalfBounds(shapeQuaternion,halfExtents.y,
+                    asfloat(scGeometry.Load(geometryIndex+60u))):
                 sourceBoxHalfBounds(shapeQuaternion,halfExtents);
             lower=center-worldExtents;
             upper=center+worldExtents;
         }
-        if(kind>2u || !all(isfinite(lower)) || !all(isfinite(upper)) ||
+        if(kind>3u || !all(isfinite(lower)) || !all(isfinite(upper)) ||
            !all(isfinite(shapeQuaternion)))return;
 #else
-        const float3 worldExtents=kind==1u?halfExtents:
+        const float3 worldExtents=kind==1u?halfExtents:kind==3u?
+            sourceCapsuleHalfBounds(shapeQuaternion,halfExtents.y,
+                asfloat(scGeometry.Load(geometryIndex+60u))):
             sourceBoxHalfBounds(shapeQuaternion,halfExtents);
         const float3 lower=center-worldExtents;
         const float3 upper=center+worldExtents;
-        if(kind>1u || !all(isfinite(lower)) || !all(isfinite(upper)) ||
+        if((kind!=0u && kind!=1u && kind!=3u) ||
+           !all(isfinite(lower)) || !all(isfinite(upper)) ||
            !all(isfinite(shapeQuaternion)))return;
 #endif
         const uint cache=views.x+element*32u;

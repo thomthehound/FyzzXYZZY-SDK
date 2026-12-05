@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -1227,6 +1228,71 @@ void verify(Context& context,const char* transform_shader,
         context.destroy_buffer(journal_buffer);
     }
 
+    {
+        constexpr float c=0.7071067811865476f;
+        constexpr std::uint32_t plane_edges[2]={750u,751u};
+        constexpr auto reset=source_pcm_plane_bit|source_pcm_reset_cache_bit|16u;
+        std::array<SourceScBoxTransformInputNative,2> capsules{{
+            {1u,{0.f,0.49f,0.f},{0.f,0.f,0.f,1.f},{1.5f,0.5f,0.5f},0.02f},
+            {6u,{4.f,1.4f,0.f},{0.f,0.f,c,c},{1.5f,0.5f,0.5f},0.02f}
+        }};
+        for(auto& capsule:capsules) {
+            capsule.geometry_kind=3u;
+            capsule.reserved[2]=std::bit_cast<std::uint32_t>(1.f);
+        }
+        std::array<SourcePcmBoxPairNative,2> plane_pairs{{
+            {std::bit_cast<std::uint32_t>(0.f),1u,plane_edges[0],
+                std::bit_cast<std::uint32_t>(0.04f),reset},
+            {std::bit_cast<std::uint32_t>(0.f),6u,plane_edges[1],
+                std::bit_cast<std::uint32_t>(0.04f),reset}
+        }};
+        const auto execute=[&] {
+            context.upload(root,input_offset,capsules.data(),sizeof(capsules));
+            context.upload(root,pair_offset,plane_pairs.data(),sizeof(plane_pairs));
+            SourceSapDmaNative stream(context,addresses);
+            producer.append(stream,addresses,inputs,bounds,transforms,geometry,
+                            inputs,0u,2u,capacity);
+            pcm.append(stream,addresses,transforms,geometry,pair_data,
+                       result_data,edge_data,args_data,output_data,
+                       transforms,0u,2u,capacity,edge_capacity);
+            stream.wait_at_fetch();
+            require(stream.submission_stats().command_batches==1u,
+                    "Capsule plane introduced an extra GPU submission");
+            download_publication();
+            for(unsigned i=0u;i<2u;++i)
+                require(published[i].status()==0u &&
+                        published[i].edge==plane_edges[i],
+                        "Capsule plane lost Sc manager identity");
+        };
+        execute();
+        require(published[0].count()==2u && published[1].count()==1u &&
+                published[0].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found &&
+                published[1].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found,
+                "Capsule plane witness count or touch admission");
+        require(near(published[0].points[0].separation,-0.01f) &&
+                near(published[0].points[1].separation,-0.01f) &&
+                near(published[0].points[0].position.x,-1.f) &&
+                near(published[0].points[1].position.x,1.f) &&
+                near(published[1].points[0].separation,-0.1f) &&
+                near(published[1].points[0].position.x,4.f) &&
+                near(published[0].normal.y,1.f) && near(published[1].normal.y,1.f),
+                "Capsule plane surface witnesses differ from analytic geometry");
+        for(auto& pair:plane_pairs)pair.candidate_capacity&=~source_pcm_reset_cache_bit;
+        capsules[0].position[1]=2.f;
+        capsules[1].position[1]=3.f;
+        execute();
+        require(published[0].count()==0u && published[1].count()==0u &&
+                published[0].touch_transition()==fyzz::native::GpuPcmTouchTransition::Lost &&
+                published[1].touch_transition()==fyzz::native::GpuPcmTouchTransition::Lost,
+                "Capsule plane retained a separated contact");
+        capsules[0].position[1]=0.49f;
+        capsules[1].position[1]=1.4f;
+        execute();
+        require(published[0].count()==2u && published[1].count()==1u &&
+                published[0].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found &&
+                published[1].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found,
+                "Capsule plane lost returning contacts");
+    }
     release_allocations();
 }
 }

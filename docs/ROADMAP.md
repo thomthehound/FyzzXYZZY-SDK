@@ -5,9 +5,9 @@
 
 This is the active capability inventory, dependency order and acceptance
 contract. The target is a complete, independent CPU/Vulkan/D3D12 physics
-SDK that exceeds PhysX 5.11 in capability, numerical quality and performance,
-with source-compatible application interfaces and additional coupled physics.
-The rigid execution foundation has
+SDK targeting superiority in capability, numerical quality and performance,
+with source compatibility, qualified binary replacement and additional
+coupled physics. The rigid execution foundation has
 a [physical baseline](HARDWARE_QUALIFICATION.md#initial-physical-baseline).
 Full capability coverage and workload-specific performance acceptance
 remain open.
@@ -36,8 +36,9 @@ these conditions by itself.
 
 ## Public compatibility and extension
 
-PhysX 5.11 defines the application compatibility baseline, not the limit of
-the native SDK. Deliver compatible public types, signatures, defaults, object
+PhysX 5.11 is the current numerical comparison baseline. Application
+compatibility targets the current SDK and the final Win32 SDK, without
+limiting native capability. Deliver compatible public types, signatures, defaults, object
 identity, ownership, callbacks and observable simulation/query semantics
 alongside each subsystem. Native extensions expose additional capabilities
 without changing the meaning of existing compatible operations.
@@ -56,10 +57,14 @@ operations, failure behavior and lifecycle on native CPU, Vulkan and D3D12.
 An unsupported operation must not silently invoke another engine or report
 success. Complete the compatible surface incrementally with each capability.
 
-Binary substitution is a separate qualification target. Select a concrete
-platform, compiler/toolset, runtime and library configuration before committing
-to exported symbols, calling conventions, public layouts and virtual dispatch
-compatibility. Source compatibility alone does not establish ABI compatibility.
+Binary replacement is a delivery target for Windows x64 and legacy Win32.
+Inventory the exact releases and build configurations before implementing
+their ABI adapters. Qualify DLL names, exports, data layout, virtual dispatch,
+allocation, callbacks and completion semantics using unchanged dynamically
+linked binaries. Keep version-specific ABI and cross-bitness transport at
+the public boundary. The native x64 scene and Vulkan/D3D12 execution remain
+independent of these contracts. Source compatibility alone does not establish
+binary compatibility.
 
 ## Audited starting point
 
@@ -109,12 +114,20 @@ second scene, solver state store or per-stage scheduler.
 
 ## Numerical quality and implementation freedom
 
-Define fidelity through contact, constraint, material and coupled-scene
-behavior, supported error, stability and runtime cost. Select precision per
-operation against those requirements. Source arithmetic provides the first
-conformance baseline; physical accuracy is assessed through scene outcomes,
-conditioning and convergence. Validated lower-cost representations remain
-available without reducing the supported physics or hiding unstable cases.
+Define fidelity through model validity, contact and constraint error,
+conservation where applicable, conditioning, stability, convergence and
+runtime cost. Source arithmetic provides the initial conformance baseline.
+Use consumer GPU FP32 as the default; improve scaling, local coordinate
+representations, formulations and accumulation before requiring wider
+arithmetic. Select higher precision per operation where necessary and
+supported, including explicit CPU execution for workloads requiring it.
+No blanket FP64 requirement or claim of universal research-grade accuracy.
+
+Expose meaningful choices of physical model, timestep/substeps, integration,
+solver tolerances and precision as capabilities mature. Validate the
+supported numerical domain and compare performance at equivalent physical
+quality. Real-time and scientific workloads share the same authoritative
+state and execution architecture.
 
 ## Architecture decisions
 

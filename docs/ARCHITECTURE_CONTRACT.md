@@ -10,6 +10,32 @@ are required to validate invariants, but they do not define the production
 architecture. Reuse the narrowest existing owner rather than introducing
 a new controller simply to make another increment independently testable.
 
+## Product and numerical contract
+
+FyzzXYZZY is an independent, extensible physics SDK for real-time and
+scientific simulation. PhysX establishes the minimum compatibility and
+capability baseline, not the limits of the native engine. Improvements
+in capability, physical accuracy and performance require independent
+evidence rather than a claim of superiority.
+
+- Support native applications, source-compatible applications and qualified
+  binary replacement through the same engine. Compatibility constrains
+  observable behavior at the public boundary, not internal algorithms,
+  scheduling or storage.
+- Select physical models, integration methods, convergence criteria and
+  precision according to workload requirements. Real-time and scientific
+  workloads share state ownership, physical models and execution contracts;
+  they do not require separate engine implementations.
+- Qualify numerical fidelity against stated error, stability, convergence
+  and conservation budgets. FP32 is the baseline for consumer GPU execution.
+  Use local coordinates, stable formulations, conditioning, compensated
+  operations and appropriate accumulation where their measured benefit
+  justifies their cost. Higher precision is selective and capability-aware,
+  never an unconditional device requirement. Do not claim scientific
+  accuracy beyond the validated model and numerical domain.
+- Measure performance and accuracy together at comparable physical quality.
+  Report the selected policies and any unsupported regimes explicitly.
+
 ## 1. One authoritative owner and state representation
 
 - FyzzXYZZY's native scene and task graph are the production authorities for
@@ -72,9 +98,22 @@ a new controller simply to make another increment independently testable.
 - Deliver compatible entry points and unchanged application-source conformance
   tests with each subsystem. A native operation or internal source translation
   alone is not evidence of public API compatibility.
-- Keep public binary contracts distinct from internal device ABIs. Claim
-  binary compatibility only for a qualified compiler, platform, library
-  configuration, symbol set, layout and object lifetime contract.
+- Deliver binary replacement for current PhysX Windows x64 and the final
+  supported Win32 SDK as distinct public ABI contracts. Determine exact
+  release, compiler/runtime configuration, DLL exports, calling
+  conventions, layouts, virtual dispatch, allocation and callback contracts
+  before qualification. Test unchanged dynamically linked executables.
+- Keep ABI-specific code, public object layouts and any cross-bitness
+  transport at the application boundary. The primary engine remains x64;
+  an x86 process cannot load an x64 library. Evaluate an x86 adapter with
+  an x64 service against in-process execution before selecting a transport.
+  Preserve public pointer identity, callback ordering, lifetime and
+  visibility; measure adapter costs. No legacy requirement imposes a
+  32-bit address space, legacy GPU API or duplicated solver on the native
+  engine. Additional historical ABI targets follow the same boundary.
+- Source conformance and binary substitution have separate acceptance
+  tests. Neither implies compatibility with arbitrary versions or
+  statically linked executables.
 
 ## 2. Native runtime cost is part of correctness
 
