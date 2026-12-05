@@ -52,7 +52,7 @@ authoring and workload-specific performance acceptance remain open.
 | GPU frame | Shared source heap/stream, independent witness and numerical publication, resident Sc task admission and reused actor/joint/contact data | Reduce remaining host observation, topology preparation and result-publication costs |
 | Events/filtering | Bounded touch, threshold, material, simulation-flag and island lifecycle coverage | Shape-level callbacks, triggers, general filtering, reporting and scene publication API |
 | General rigid physics | Hard distance, fixed, spherical, revolute and prismatic constraints; discrete collision | Limits, drives, general joint families, TGS, CCD, contact modification and remaining rigid controls |
-| Queries/cooking | Cooked convex hulls, native closest raycasts and sphere overlaps across attached box/sphere/plane/convex geometry | General overlap and sweep queries, spatial pruning, mesh cooking and remaining geometry |
+| Queries/cooking | Cooked convex hulls, native closest raycasts, sphere sweeps and sphere/capsule overlaps across attached box/sphere/plane/convex geometry | General overlap and sweep queries, scene spatial indexing, mesh cooking and remaining geometry |
 | Articulations | Island node categories reserved | No integrated articulation topology, dynamics, drives, tendons or inverse dynamics |
 | FEM surfaces/volumes | Island node categories reserved | No integrated deformable solver, material, attachment, self-contact or coupling |
 | Particles/fluids | Island node category reserved | No integrated PBD system, buffers, phases, neighborhood/collision or fluid behavior |
@@ -226,7 +226,7 @@ heightfields and SDF geometry. Port cooking, BVH construction/refit, mesh
 scaling, face/material identity and applicable geometry query operations
 with the collision users. Reject unsupported pairs explicitly.
 
-Delivery order: complete primitive and convex geometry queries (overlap,
+Delivery order: extend primitive and convex geometry queries (overlap,
 sweep and shared spatial pruning); add capsule geometry with mass properties,
 CPU/GPU contact generation and query dispatch; add triangle meshes, cooking
 and midphase; extend to heightfields, SDF and custom geometry. Each slice

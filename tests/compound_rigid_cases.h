@@ -113,6 +113,17 @@ inline void compound_mass_and_motion(World& world,World* reference) {
     compound_require(std::any_of(overlaps.begin(),overlaps.end(),[&](const auto& hit) {
         return hit.body==ids[0] && hit.shape==ids[1];
     }),"Overlap did not consume the published compound pose");
+    const auto axis=compound_rotate(published.orientation,{0,0,1});
+    const Vec3 start{center.x-2.f*axis.x,center.y-2.f*axis.y,center.z-2.f*axis.z};
+    const auto swept=world.sweep_sphere(start,0.05f,axis,2.f);
+    compound_require(swept && swept->body==ids[0] && swept->shape==ids[1] &&
+        !swept->initial_overlap,"Sweep did not consume the published compound pose");
+    compound_require(std::abs(swept->distance-1.70f)<2.e-4f,
+        "Swept sphere used an incorrect compound attachment transform");
+    const auto capsule=world.overlap_capsule(start,center,0.05f);
+    compound_require(std::any_of(capsule.begin(),capsule.end(),[&](const auto& hit) {
+        return hit.body==ids[0] && hit.shape==ids[1];
+    }),"Capsule overlap did not consume the published compound pose");
     world.set_body_kinematic(ids[0],true);
     if(reference)reference->set_body_kinematic(ref[0],true);
     const Transform target{{0.2f,8.5f,-0.1f},{0,0,0.14943813f,0.98877108f}};

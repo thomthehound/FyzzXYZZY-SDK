@@ -225,6 +225,15 @@ struct RaycastHit {
     float distance=0.0f;
 };
 
+struct SweepHit {
+    BodyId body=0;
+    ShapeId shape=0;
+    Vec3 position{};
+    Vec3 normal{};
+    float distance=0.f;
+    bool initial_overlap=false;
+};
+
 struct OverlapHit {
     BodyId body=0;
     ShapeId shape=0;
@@ -343,6 +352,12 @@ public:
     }
     virtual std::vector<OverlapHit> overlap_sphere(Vec3,float) const {
         throw std::logic_error("This backend has no sphere overlap queries");
+    }
+    virtual std::vector<OverlapHit> overlap_capsule(Vec3,Vec3,float) const {
+        throw std::logic_error("This backend has no capsule overlap queries");
+    }
+    virtual std::optional<SweepHit> sweep_sphere(Vec3,float,Vec3,float) const {
+        throw std::logic_error("This backend has no sphere sweep queries");
     }
     virtual std::span<const ContactEvent> contact_events() const {
         return {};
@@ -483,6 +498,13 @@ public:
     // All intersecting query-enabled attachments, including tangencies.
     // Floors occupy their lower half-space. Result order is unspecified.
     std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const;
+    // Segment endpoints are the capsule's hemisphere centers.
+    std::vector<OverlapHit> overlap_capsule(Vec3 a,Vec3 b,float radius) const;
+    // Closest hit of a translating sphere. Distance is in world units;
+    // position is on the target surface. An initial overlap reports
+    // distance zero, the starting center and normal opposite the direction.
+    std::optional<SweepHit> sweep_sphere(
+        Vec3 center,float radius,Vec3 direction,float max_distance) const;
     // Events are valid until the next completed World::step.
     std::span<const ContactEvent> contact_events() const;
     std::span<const ContactEventPoint> contact_event_points() const;

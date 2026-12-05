@@ -14119,6 +14119,13 @@ public:
     std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const override {
         return scene_.overlap_sphere(center,radius);
     }
+    std::vector<OverlapHit> overlap_capsule(Vec3 a,Vec3 b,float radius) const override {
+        return scene_.overlap_capsule(a,b,radius);
+    }
+    std::optional<SweepHit> sweep_sphere(
+        Vec3 center,float radius,Vec3 direction,float max_distance) const override {
+        return scene_.sweep_sphere(center,radius,direction,max_distance);
+    }
     void set_body_position(BodyId id, Vec3 p) override {
         scene_.set_position(id, p);
     }

@@ -298,6 +298,13 @@ std::optional<RaycastHit> World::raycast(
 std::vector<OverlapHit> World::overlap_sphere(Vec3 center,float radius) const {
     return impl_->overlap_sphere(center,radius);
 }
+std::vector<OverlapHit> World::overlap_capsule(Vec3 a,Vec3 b,float radius) const {
+    return impl_->overlap_capsule(a,b,radius);
+}
+std::optional<SweepHit> World::sweep_sphere(
+    Vec3 center,float radius,Vec3 direction,float max_distance) const {
+    return impl_->sweep_sphere(center,radius,direction,max_distance);
+}
 std::span<const ContactEvent> World::contact_events() const {
     return impl_->contact_events();
 }
