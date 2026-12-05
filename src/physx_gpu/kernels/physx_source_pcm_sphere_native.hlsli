@@ -103,9 +103,9 @@ bool sourcePcmSpherePair(uint i,uint a,uint b,uint edge,
     return true;
 }
 
-float3 roundedProject(float3 point,float3 start,float3 axis) {
+float3 roundedProject(float3 position,float3 start,float3 axis) {
     const float squared=dot(axis,axis);
-    return squared>0.f?start+axis*saturate(dot(point-start,axis)/squared):start;
+    return squared>0.f?start+axis*saturate(dot(position-start,axis)/squared):start;
 }
 void roundedConsider(float3 a,float3 b,inout float best,
                      inout float3 pa,inout float3 pb) {
