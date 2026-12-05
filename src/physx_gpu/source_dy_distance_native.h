@@ -163,6 +163,7 @@ struct SourceDyLaunchStats {
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t contact_material_bytes=0u;
+    std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -433,6 +434,8 @@ public:
         };
         observe(packed_,contact_prep_working_set_);
         observe(contact_materials_,contact_material_working_set_);
+        observe(immovable_contact_preps_,immovable_contact_working_set_);
+        observe(prior_pcm_history_candidates_,prior_pcm_history_working_set_);
         observe(packed_integration_,integration_working_set_);
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
@@ -461,7 +464,9 @@ public:
         return {arena_.getSize(),input_upload_capacity_,
                 partition_dispatch_capacity_,
                 packed_.capacity()*sizeof(SourceDyPackedContactPrepNative)+
-                    contact_materials_.capacity()*sizeof(SourceDyContactMaterialNative),
+                    contact_materials_.capacity()*sizeof(SourceDyContactMaterialNative)+
+                    immovable_contact_preps_.capacity()*sizeof(std::uint32_t)+
+                    prior_pcm_history_candidates_.capacity()*sizeof(std::pair<std::uint32_t,std::uint32_t>),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
@@ -1040,6 +1045,8 @@ public:
             inline_body_epoch_=1u;
         }
         assigned_.assign(prep_count,0u);
+        immovable_contact_preps_.clear();
+        std::size_t assigned_count=0u;
         bool pending_device_contact_references=false;
         const auto ref_body=[&](float inverse_mass,std::uint32_t source_ordinal,
                                 std::uint32_t ordinal,BodyId actor,
@@ -1131,6 +1138,7 @@ public:
             if(manager.prep_index>=prep_count ||
                assigned_[manager.prep_index]++)
                 throw std::logic_error("Source Dy contact prep is not unique");
+            ++assigned_count;
             auto& target=packed_[manager.prep_index];
             if(!compact_contact_prep.empty()) {
                 const auto& source=compact_contact_prep[manager.prep_index];
@@ -1145,6 +1153,8 @@ public:
                 target.body1_source=ref_body(source.body1.inverse_mass,
                     source.body1.solver_ordinal,row1,source.source_body1,&source.body1);
             }
+            if((target.body0_source&3u)==3u || (target.body1_source&3u)==3u)
+                immovable_contact_preps_.push_back(manager.prep_index);
         };
         // Validate source ownership and pack device-admitted contact inputs.
         std::size_t compact_anchor_count=0u;
@@ -1159,6 +1169,7 @@ public:
                 "Pre-witness retained friction source changed before Dy admission");
         retained_patch_inputs_.clear();
         packed_retained_candidates_.clear();
+        prior_pcm_history_candidates_.clear();
         std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
         bool single_patch_managers=true,single_point_managers=true,has_cpu_gu_managers=false;
         for(const auto& manager:manifolds) {
@@ -1219,12 +1230,15 @@ public:
                 cpu_gu_rows+=capacity;
                 exclusive_gu_rows+=exclusive;
             }
+            const bool retained_history=pcm && history_epochs_[pair.pcm_edge]==history_epoch_;
+            if(retained_history && compact_contact_admission)
+                prior_pcm_history_candidates_.emplace_back(
+                    narrow(manager_index),pair.pcm_edge);
             for(std::size_t i=manager.patch_offset;
                 i<manager.patch_offset+manager.patch_count;++i) {
                 auto& patch=patches[i];
                 if(pcm && (patch.broken&0x80000000u)!=0u &&
-                   patch.anchor_count!=0u &&
-                   history_epochs_[pair.pcm_edge]!=history_epoch_)
+                   patch.anchor_count!=0u && !retained_history)
                     patch.broken|=0x40000000u;
                 if((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u) {
                     if(!pcm || (patch.broken&0x80000000u)==0u ||
@@ -2532,11 +2546,12 @@ public:
                     "Dy immovable actor-local reference exceeds 32-bit view");
             source=static_cast<std::uint32_t>(address)|3u;
         };
-        for(std::size_t i=0u;i<packed_.size();++i) {
-            if(!assigned_[i]) {
-                if(device_admission)packed_[i]={};
-                continue;
-            }
+        if(device_admission && assigned_count!=prep_count)
+            for(std::size_t i=0u;i<packed_.size();++i)
+                if(!assigned_[i])packed_[i]={};
+        last_schedule_.immovable_contact_fixups=immovable_contact_preps_.size();
+        last_schedule_.pcm_history_rechecks=prior_pcm_history_candidates_.size();
+        for(const auto i:immovable_contact_preps_) {
             resolve_contact_body(packed_[i].body0_source);
             resolve_contact_body(packed_[i].body1_source);
         }
@@ -3624,6 +3639,11 @@ public:
         // The GPU task stream defines body writeback ownership; its
         // descriptor ordinals need not match the CPU's public Gu index
         // permutation. Source-manager identity owns contact/patch output.
+        const auto accept_pcm_history=[&](std::uint32_t edge) {
+            history_epochs_[edge]=history_epoch_;
+            friction_history_live_slots_=std::max(friction_history_live_slots_,
+                std::size_t(edge)+1u);
+        };
         const auto publish_descriptor=[&](const native::GpuDyDistanceDescriptor& desc) {
             // Joint impulses remain local to the GPU PGS row.
             // No Sc task consumes a host copy after solve.
@@ -3635,8 +3655,9 @@ public:
             if(manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
-            const bool resident=manager.prep_index<prep_count &&
-                contact_origin(manager.prep_index).pcm_pair_index!=0xffffffffu;
+            const auto origin=manager.prep_index<prep_count
+                ?contact_origin(manager.prep_index):ContactOrigin{};
+            const bool resident=origin.pcm_pair_index!=0xffffffffu;
             const bool resident_extent=pending.source_descriptors &&
                 manager.patch_count==1u && resident;
             const std::size_t capacity=resident_extent
@@ -3751,6 +3772,8 @@ public:
             if(written!=exact_contacts)
                 throw std::logic_error(
                     "Source Dy contact writeback omitted Gu rows");
+            if(resident && pending.compact_contact_admission)
+                accept_pcm_history(origin.pcm_edge);
         };
         if(pending.device_admission) {
             if(pending.compact_contact_admission) {
@@ -3932,22 +3955,19 @@ public:
             last_reused_pcm_contact_rows_*sizeof(native::GpuDyContactPoint);
         last_cpu_gu_geometry_bytes_=pending.cpu_gu_bytes;
         last_friction_anchor_upload_bytes_=compact_anchor_bytes;
-        if(pending.has_pcm_sources)
-        for(std::size_t i=0u;i<manifolds.size();++i) {
-            const auto& manager=manifolds[i];
-            if(!manager.patch_count || manager.prep_index>=prep_count)
-                continue;
-            const auto pair=contact_origin(manager.prep_index);
-            if(pair.pcm_pair_index==0xffffffffu)continue;
-            if(pending.compact_contact_admission &&
-               (admitted_contact_sources_[i/32u]&(1u<<(i&31u)))==0u) {
-                history_epochs_[pair.pcm_edge]=0u;
-                continue;
+        if(pending.compact_contact_admission) {
+            // Admitted descriptors already publish their history ownership.
+            // Only previously valid, now unadmitted sources need invalidation.
+            for(const auto& [candidate,edge]:prior_pcm_history_candidates_)
+                if((admitted_contact_sources_[candidate/32u]&(1u<<(candidate&31u)))==0u)
+                    history_epochs_[edge]=0u;
+        }else if(pending.has_pcm_sources)
+            for(const auto& manager:manifolds) {
+                if(!manager.patch_count || manager.prep_index>=prep_count)continue;
+                const auto pair=contact_origin(manager.prep_index);
+                if(pair.pcm_pair_index!=0xffffffffu)
+                    accept_pcm_history(pair.pcm_edge);
             }
-            history_epochs_[pair.pcm_edge]=history_epoch_;
-            friction_history_live_slots_=std::max(friction_history_live_slots_,
-                std::size_t(pair.pcm_edge)+1u);
-        }
         last_friction_prepared_rows_=friction_count;
         // The device accepted each changed joint only after all source
         // task results and their lifetime checks were published.
@@ -4782,6 +4802,7 @@ private:
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
+                    immovable_contact_working_set_,prior_pcm_history_working_set_,
                     integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
@@ -4857,6 +4878,8 @@ private:
     std::vector<InlineBodySlot> inline_body_slots_;
     std::uint32_t inline_body_epoch_=0u;
     std::vector<std::uint8_t> assigned_;
+    std::vector<std::uint32_t> immovable_contact_preps_;
+    std::vector<std::pair<std::uint32_t,std::uint32_t>> prior_pcm_history_candidates_;
     std::vector<std::uint32_t> wide_tasks_;
     std::vector<std::uint32_t> degree_dynamic_,degree_static_,color_bounds_;
     std::vector<std::uint32_t> partition_endpoint_counts_;

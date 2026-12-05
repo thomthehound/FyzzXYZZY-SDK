@@ -6406,6 +6406,7 @@ void verify_sparse_large_device_response_graph(
             schedule.device_colored_tasks==inactive+2u &&
             schedule.device_admitted_tasks==2u &&
             schedule.device_admitted_descriptors==2u &&
+            schedule.pcm_history_rechecks==0u &&
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u &&
             schedule.device_epoch_error_readback_bytes==8u &&
@@ -9580,6 +9581,9 @@ void verify_host_primitive_pcm_solver(
             "Device primitive PCM returned to host-origin numerical preparation");
         require(cpu.contacts().size()==gpu.contacts().size(),
             "Deferred primitive PCM changed the Sc touch graph");
+        require(std::ranges::equal(cpu.found_contacts(),gpu.found_contacts()) &&
+                std::ranges::equal(cpu.lost_contacts(),gpu.lost_contacts()),
+            "Deferred primitive PCM changed touch transitions");
         if(frame==2u)
             require(cpu.contacts().size()==1u,
                 "Lifted source plane-box retained its physical touch");

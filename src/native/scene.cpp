@@ -6254,6 +6254,21 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds) {
                 }
                 if(request.previously_touching!=(prior!=nullptr))
                     throw std::logic_error("PCM witness lost its prior manifold");
+                const auto& result=gpu_pcm_results_[index];
+                if(result.count()==0u) {
+                    if(result.edge!=request.edge || result.status()!=0u)
+                        throw std::logic_error("Direct PCM witness lost its source manager");
+                    // Zero-contact publication updates only cache and touch history.
+                    const auto transition=request.previously_touching
+                        ?GpuPcmTouchTransition::Lost:GpuPcmTouchTransition::None;
+                    if(result.touch_transition()!=transition)
+                        throw std::logic_error("Direct PCM zero-contact transition disagrees with Sc");
+                    auto& cache=island_edges_[request.edge].pcm_cache;
+                    cache.initialized=true;
+                    cache.device_history=true;
+                    if(request.previously_touching)next_lost_contacts_.push_back(pair);
+                    continue;
+                }
                 auto manifold=source_manifold(pair,request.edge,request.candidate_ordinal,prior);
                 manifold.pcm_result_index=static_cast<std::uint32_t>(index);
                 manifold.count=request.candidate_capacity==1u?1u:4u;
