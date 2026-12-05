@@ -23,8 +23,6 @@
 
 namespace fyzz::native {
 namespace {
-constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;
-
 // Source transcription: PhysX BpBroadPhaseIntegerAABB.h::encodeFloat,
 // IntegerAABB::encodeFloatMin/Max, with its four-bit conservative expansion.
 std::uint32_t encode_float(float v) {
@@ -1374,9 +1372,12 @@ void Scene::publish_integrated_shape_bounds(BodyId,Actor& actor,
                                              bool device_pose) {
     for(ShapeId id=actor.first_shape;id!=invalid_shape;id=shapes_[id].next) {
         auto& shape=shapes_[id];
+        if(shape.geometry!=Geometry::Plane && !gpu_broadphase_) {
+            update_shape_bounds(shape);
+            continue;
+        }
         refresh_shape_pose(shape);
         if(shape.geometry==Geometry::Plane)continue;
-        if(!gpu_broadphase_) {update_shape_bounds(shape); continue;}
         if(shape.simulation_shape_enabled)
             gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
         if(shape.simulation_shape_enabled && gpu_broadphase_snapshot_current_) {
@@ -2154,52 +2155,21 @@ void Scene::reconcile_integrated_deactivations() {
         body.ready_for_sleep=true;
         body.sleep_linear_acc={};
         body.sleep_angular_acc={};
-        for(ShapeId shape=body.first_shape;shape!=invalid_shape;shape=shapes_[shape].next)
-            shapes_[shape].cached_bounds_current=false;
         publish_integrated_shape_bounds(id,body);
         dirty_=true;
     }
 }
 void Scene::after_integration_cached_bounds() {
     FYZZ_PROFILE_SCOPE("sc.cached_bounds");
-    // ScPipeline::afterIntegration::updateScBodyAndShapeSim refreshes
-    // shape bounds from integrated poses. Consume the SAME task-owned
-    // accurate island ranges that Dy integrated, without a scene-wide
-    // actor scan, a duplicate AABB pass, or another shape registry.
-    // Sleep-deactivated islands never entered those task ranges.
-    // Kinematic target poses are published by postSolver, outside Dy
-    // island node batches, but their source shape bounds must update.
+    // GPU solver-end tasks publish their committed shape poses directly.
+    // Kinematic targets and concurrent CPU integration publish after the join.
     for(BodyId id:active_kinematic_targets_) {
         auto& actor=actors_[id];
         if(actor.alive && actor.motion==Motion::Kinematic) {
             publish_integrated_shape_bounds(id,actor);
         }
     }
-    if(gpu_dy_pose_ready_) {
-        const auto publish=[&](BodyId id,std::size_t index) {
-            auto& actor=actors_[id];
-            const auto& result=gpu_dy_integrated_poses_[index];
-            const bool device_pose=gpu_dy_integration_inputs_[index].source_shape_count &&
-                actor.position.x==result.position[0] &&
-                actor.position.y==result.position[1] &&
-                actor.position.z==result.position[2] &&
-                actor.orientation.x==result.orientation[0] &&
-                actor.orientation.y==result.orientation[1] &&
-                actor.orientation.z==result.orientation[2] &&
-                actor.orientation.w==result.orientation[3];
-            if(!actor.sleeping)
-                publish_integrated_shape_bounds(id,actor,device_pose);
-            else if(device_pose)
-                for(ShapeId shape=actor.first_simulation_shape;shape!=invalid_shape;
-                    shape=shapes_[shape].next_simulation_shape)
-                    gpu_broadphase_->authorize_device_integrated_pose(shape);
-        };
-        for(const auto id:solver_active_ids_)
-            publish(id,gpu_dy_body_index(id));
-        for(std::size_t i=0;i<gpu_dy_free_ids_.size();++i)
-            publish(gpu_dy_free_ids_[i],gpu_dy_free_ordinals_[i]);
-        return;
-    }
+    if(gpu_dy_pose_ready_)return;
     for(const auto& task:solver_tasks_)
         for(std::size_t batch=task.first_batch;batch<task.batch_end;++batch) {
             const auto island=active_accurate_island_batches_[batch];
@@ -10800,17 +10770,7 @@ void Scene::prepare_constraints(float seconds) {
             }
         next_friction_patches_.resize(public_count);
     }
-    if(gpu_normal_prep && gpu_dy_source_body_order_) {
-        // PCM keeps its original preparation and manager addresses.
-        // Device response tokens, not host witness counts, admit work.
-        for(std::size_t i=0u;i<gpu_dy_contact_prep_sources_.size();++i) {
-            const auto source=gpu_dy_contact_prep_sources_[i];
-            auto& slot=gpu_dy_contact_prep_indices_[source];
-            if((slot&~unadmitted_dy_prep)!=i)
-                throw std::logic_error("Early contact preparation lost its source address");
-            slot=static_cast<std::uint32_t>(i);
-        }
-    }else if(gpu_normal_prep) {
+    if(gpu_normal_prep && !gpu_dy_source_body_order_) {
         // Host numerical tasks retain only their prepared managers.
         std::size_t packed=0u;
         for(std::size_t dense=0u;
@@ -11079,7 +11039,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
     const auto source=m.candidate_ordinal;
     if(source>=gpu_dy_contact_prep_indices_.size())
         throw std::logic_error("GPU Dy numerical source exceeds Sc candidates");
-    const auto prep_index=gpu_dy_contact_prep_indices_[source];
+    const auto prep_index=gpu_dy_contact_prep_slot(source);
     if(prep_index>=gpu_dy_contact_prep_pairs_.size() ||
        prep_index>=gpu_dy_candidate_sources_.size())
         throw std::logic_error("GPU Dy source lacks its compact numerical preparation");
@@ -11134,7 +11094,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
         narrow(patch_begin),m.friction_patch_count,
         resident_pcm?0xffffffffu:narrow(m.solver_offset),
         resident_pcm?0u:narrow(numerical_count),
-        gpu_dy_contact_prep_indices_[source],narrow(m.solver_offset)};
+        prep_index,narrow(m.solver_offset)};
     if(!gpu_dy_manager_seeds_.empty()) {
         if(!early_device_admission || resident_pcm ||
            gpu_dy_manager_seeds_[source].patch!=0xffffffffu)
@@ -11595,8 +11555,7 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
     const bool reversed=island_edges_[m.edge_handle].gu_order_reversed;
     const Actor& a=actors_[shapes_[reversed?m.pair.b:m.pair.a].body];
     const Actor& b=actors_[shapes_[reversed?m.pair.a:m.pair.b].body];
-    const auto prep_index=gpu_dy_contact_prep_indices_[
-        m.candidate_ordinal];
+    const auto prep_index=gpu_dy_contact_prep_slot(m.candidate_ordinal);
     if(prep_index>=gpu_dy_candidate_sources_.size())
         throw std::logic_error(
             "GPU Dy returned an unowned friction source");
@@ -13448,6 +13407,10 @@ void Scene::integrate_solver_task(
                 actor.ready_for_sleep=sleep.wake_counter==0.0f;
                 if(actor.ready_for_sleep && !was_ready)
                     ready_nodes.push_back(id);
+                // The GPU task runs on the caller after accurate admission.
+                // Its accepted pose owns the shape cache and the SAP update.
+                publish_integrated_shape_bounds(id,actor,
+                    gpu_dy_integration_inputs_[pose_index].source_shape_count!=0u);
                 continue;
             }
             lock_linear_axes(actor.velocity,actor.dynamics.lock_flags);

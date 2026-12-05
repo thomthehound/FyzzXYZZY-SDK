@@ -167,6 +167,7 @@ struct SourceDyLaunchStats {
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t contact_material_bytes=0u;
+    bool contact_material_table_reused=false;
     std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t cpu_gu_manager_fixups=0u;
@@ -316,6 +317,8 @@ public:
     void invalidate_after_rollback() noexcept {
         resident_schedule_committed_=false;
         solved_since_commit_=false;
+        packed_.clear();
+        contact_materials_.clear();
         pending_solve_.reset();
         deferred_result_downloads_.clear();
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
@@ -692,10 +695,13 @@ public:
         if(prep_count>(std::numeric_limits<std::uint32_t>::max()-
                        source_dy_contact_frame_bytes)/sizeof(SourceDyPackedContactPrepNative))
             throw std::overflow_error("Source Dy contact prep descriptor overflow");
+        bool reuse_material_table=prep_count!=0u &&
+            packed_.size()==prep_count && !contact_materials_.empty();
         packed_.resize(prep_count);
-        contact_materials_.clear();
+        if(!reuse_material_table)contact_materials_.clear();
         std::unordered_map<SourceDyContactMaterialNative,std::uint32_t,
                            SourceDyContactMaterialHash> material_slots;
+        std::size_t live_materials=0u;
         std::uint32_t last_material=0u;
         std::size_t prep_index=0u;
         std::array<float,4> contact_frame{};
@@ -720,7 +726,22 @@ public:
                 std::bit_cast<std::uint32_t>(source.max_penetration_bias),
                 source.acceleration_spring,
                 std::bit_cast<std::uint32_t>(source.max_contact_impulse)};
-            if(contact_materials_.empty() || contact_materials_[last_material]!=material) {
+            if(reuse_material_table) {
+                const auto prior=packed_[prep_index].material;
+                if(prior<contact_materials_.size() &&
+                   prior<=live_materials && contact_materials_[prior]==material) {
+                    last_material=prior;
+                    live_materials=std::max(live_materials,std::size_t(prior)+1u);
+                }else {
+                    // Exact first-use order preserves the already verified prefix.
+                    contact_materials_.resize(live_materials);
+                    for(std::uint32_t i=0u;i<live_materials;++i)
+                        material_slots.emplace(contact_materials_[i],i);
+                    reuse_material_table=false;
+                }
+            }
+            if(!reuse_material_table &&
+               (contact_materials_.empty() || contact_materials_[last_material]!=material)) {
                 const auto [slot,inserted]=material_slots.try_emplace(
                     material,static_cast<std::uint32_t>(contact_materials_.size()));
                 if(inserted)contact_materials_.push_back(material);
@@ -743,6 +764,7 @@ public:
         };
         for(const auto& source:contact_prep)append_source(source);
         for(const auto& source:compact_contact_prep)append_source(source);
+        if(reuse_material_table)contact_materials_.resize(live_materials);
         if(resident_capacity.tasks || resident_capacity.body_ordinals) {
             if(!device_admission || !resident_capacity.tasks ||
                !tasks.empty() || !body_ordinals.empty() ||
@@ -1061,6 +1083,7 @@ public:
             throw std::overflow_error("Source Dy contact material table exceeds address space");
         const std::size_t prep_bytes=material_begin+material_bytes;
         last_schedule_.contact_material_bytes=material_bytes;
+        last_schedule_.contact_material_table_reused=reuse_material_table;
         if(cpu_gu.size_bytes()>std::numeric_limits<std::uint32_t>::max()-prep_bytes)
             throw std::overflow_error(
                 "Source Gu contact-prep arena exceeds address space");
@@ -2676,7 +2699,11 @@ public:
         };
         if(device_admission && assigned_count!=prep_count)
             for(std::size_t i=0u;i<packed_.size();++i)
-                if(!assigned_[i])packed_[i]={};
+                if(!assigned_[i]) {
+                    const auto material=packed_[i].material;
+                    packed_[i]={};
+                    packed_[i].material=material;
+                }
         last_schedule_.immovable_contact_fixups=immovable_contact_preps_.size();
         last_schedule_.pcm_history_rechecks=prior_pcm_history_candidates_.size();
         for(const auto i:immovable_contact_preps_) {

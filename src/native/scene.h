@@ -2551,7 +2551,12 @@ private:
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
     // Original Sc candidate ordinals resolve only authored numerical
     // sources; unused source IDs have no compact preparation slot.
+    static constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;
     std::vector<std::uint32_t> gpu_dy_contact_prep_indices_;
+    std::uint32_t gpu_dy_contact_prep_slot(std::size_t source) const noexcept {
+        const auto slot=gpu_dy_contact_prep_indices_[source];
+        return slot==0xffffffffu?slot:slot&~unadmitted_dy_prep;
+    }
     // retired slots never participate in the SAP workload again. Keep
     // registration in insertion order; retirement erases only its live
     // proxy. This is derived from the authoritative Actor::alive state.
