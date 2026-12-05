@@ -11465,26 +11465,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // independent of the submitted numerical solve. Prepare them while
     // the ordered GPU Dy task graph executes, before its result join.
     begin_contact_writeback();
-    const bool gravity_overflow=!std::isfinite(-9.81f*seconds);
-    const auto consume_preintegration=[this,gravity_overflow](BodyId id) {
-        auto& actor=actors_[id];
-        const auto& d=actor.dynamics;
-        if(d.gravity_enabled && gravity_overflow)
-            throw std::overflow_error(
-                "Native GPU unconstrained gravity timestep overflow");
-        if(d.gyroscopic_forces_enabled && !actor.angular_inertia_available)
-            throw std::logic_error(
-                "Native gyroscopic motion requires representable inertia");
-        step_checkpoint_.save_motion(*this,id);
-        actor.pending_angular_velocity_delta={};
-        actor.pending_linear_velocity_delta={};
-        if(!d.retain_accelerations) {
-            actor.pending_linear_acceleration={};
-            actor.pending_angular_acceleration={};
-        }
-    };
-    for(const BodyId id:solver_active_ids_)consume_preintegration(id);
-    for(const BodyId id:gpu_dy_free_ids_)consume_preintegration(id);
     dirty_|=!solver_active_ids_.empty() || !gpu_dy_free_ids_.empty();
     const auto integrated=gpu_broadphase_->finish_gpu_dy_distance();
     if(gpu_dy_prewitness_solve_) {
@@ -13234,7 +13214,7 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
     // Dy::DynamicsContext takes the accurate *active* island ranges,
     // not every actor or every dormant island in the full graph.
     prepare_active_accurate_island_batches();
-    // GPU motion is journaled when its force modifiers are consumed.
+    // GPU motion and force modifiers are committed together at task publication.
     if(gpu_dy_active())return;
     for(std::size_t island:active_accurate_island_batches_)
     for(std::size_t index=accurate_island_offsets_[island];
@@ -13346,6 +13326,7 @@ void Scene::integrate_solver_task(
     const auto& task=solver_tasks_[task_index];
     auto free_index=task_index?solver_tasks_[task_index-1].gpu_free_end:0u;
     auto solved_index=task_index?solver_tasks_[task_index-1].solver_body_end:0u;
+    const bool gravity_overflow=gpu_dy_pose_ready_ && !std::isfinite(-9.81f*seconds);
         for(std::size_t batch=task.first_batch;
             batch<task.batch_end;++batch) {
         const auto island=active_accurate_island_batches_[batch];
@@ -13360,8 +13341,8 @@ void Scene::integrate_solver_task(
             const bool solved_contact =
                 actor.solver_row_generation==solver_preparation_generation_ &&
                 actor.solver_row_prepared;
-            std::size_t pose_index=invalid_instance;
             if(gpu_dy_pose_ready_) {
+                std::size_t pose_index;
                 if(solved_contact) {
                     if(solved_index>=task.solver_body_end ||
                        solver_active_ids_[solved_index++]!=id)
@@ -13381,28 +13362,72 @@ void Scene::integrate_solver_task(
                    gpu_dy_integration_inputs_[pose_index].source_actor!=id)
                     throw std::logic_error(
                         "Source GPU Dy integrateCore result missing");
-            }
-            if(gpu_dy_pose_ready_) {
+                const auto& d=actor.dynamics;
+                if(d.gravity_enabled && gravity_overflow)
+                    throw std::overflow_error(
+                        "Native GPU unconstrained gravity timestep overflow");
+                if(d.gyroscopic_forces_enabled && !actor.angular_inertia_available)
+                    throw std::logic_error(
+                        "Native gyroscopic motion requires representable inertia");
+                Vec3 velocity,angular_velocity;
                 if(pose_index<gpu_dy_bodies_.size()) {
                     const auto& result=gpu_dy_bodies_[pose_index];
-                    actor.velocity={result.linear_delta[0],
+                    velocity={result.linear_delta[0],
                         result.linear_delta[1],result.linear_delta[2]};
-                    actor.angular_velocity={result.angular_state[0],
+                    angular_velocity={result.angular_state[0],
                         result.angular_state[1],result.angular_state[2]};
                 }else {
                     const auto& result=gpu_dy_integration_inputs_[pose_index];
-                    actor.velocity={result.linear_velocity[0],
+                    velocity={result.linear_velocity[0],
                         result.linear_velocity[1],result.linear_velocity[2]};
-                    actor.angular_velocity={result.angular_velocity[0],
+                    angular_velocity={result.angular_velocity[0],
                         result.angular_velocity[1],result.angular_velocity[2]};
                 }
-                if(!finite(actor.velocity) || !finite(actor.angular_velocity))
+                if(!finite(velocity) || !finite(angular_velocity))
                     throw std::overflow_error("Native solver publication is not finite");
+                const auto& pose=gpu_dy_integrated_poses_[pose_index];
+                const Vec3 p{pose.position[0],pose.position[1],pose.position[2]};
+                const Quat q{pose.orientation[0],pose.orientation[1],
+                    pose.orientation[2],pose.orientation[3]};
+                if(!finite(p) || !finite(q))
+                    throw std::overflow_error("Source GPU Dy integrateCore pose overflow");
+                const auto& sleep=gpu_dy_sleep_states_[pose_index];
+                const Vec3 linear{sleep.linear_acc[0],
+                    sleep.linear_acc[1],sleep.linear_acc[2]};
+                const Vec3 angular{sleep.angular_acc[0],
+                    sleep.angular_acc[1],sleep.angular_acc[2]};
+                if(!finite(linear) || !finite(angular) ||
+                   !std::isfinite(sleep.wake_counter) ||
+                   sleep.wake_counter<0.0f)
+                    throw std::overflow_error(
+                        "Native GPU Dy sleep state is not finite");
+                // One task-owned commit consumes forces and publishes device motion.
+                step_checkpoint_.save_motion(*this,id);
+                remember_pre_integration_pose(id);
+                actor.pending_angular_velocity_delta={};
+                actor.pending_linear_velocity_delta={};
+                if(!d.retain_accelerations) {
+                    actor.pending_linear_acceleration={};
+                    actor.pending_angular_acceleration={};
+                }
+                lock_linear_axes(velocity,d.lock_flags);
+                actor.velocity=velocity;
+                actor.angular_velocity=angular_velocity;
+                actor.position=p;
+                actor.orientation=q;
+                const bool was_ready=actor.ready_for_sleep;
+                actor.sleep_linear_acc=linear;
+                actor.sleep_angular_acc=angular;
+                actor.wake_counter=sleep.wake_counter;
+                actor.ready_for_sleep=sleep.wake_counter==0.0f;
+                if(actor.ready_for_sleep && !was_ready)
+                    ready_nodes.push_back(id);
+                continue;
             }
             lock_linear_axes(actor.velocity,actor.dynamics.lock_flags);
             Vec3 motion_linear = actor.velocity;
             Vec3 motion_angular = actor.angular_velocity;
-            if(solved_contact && !gpu_dy_pose_ready_) {
+            if(solved_contact) {
                 const auto& row = prepared_solver_row(id);
                 const Vec3& delta = row.motion_linear_delta;
                 motion_linear = {
@@ -13420,64 +13445,32 @@ void Scene::integrate_solver_task(
                     row.data.angular_velocity.z + i[0].z*angular_delta.x +
                         i[1].z*angular_delta.y + i[2].z*angular_delta.z};
             }
-            // integrateCore also locks position-phase motion separately
-            // from the final unbiased velocity publication.
-            if(!gpu_dy_pose_ready_) {
-                lock_linear_axes(motion_linear,actor.dynamics.lock_flags);
-                if(!finite(motion_linear) || !finite(motion_angular))
-                    throw std::overflow_error(
-                        "Native position-iteration motion overflow");
-            }
-            Vec3 p{};
-            Quat q{};
-            if(gpu_dy_pose_ready_) {
-                const auto& result=gpu_dy_integrated_poses_[pose_index];
-                p={result.position[0],result.position[1],result.position[2]};
-                q={result.orientation[0],result.orientation[1],
-                   result.orientation[2],result.orientation[3]};
-            }else {
-                const Vec3 center=mass_position(actor);
-                p={center.x+motion_linear.x*seconds,
+            // Position-phase motion is distinct from final unbiased velocity.
+            lock_linear_axes(motion_linear,actor.dynamics.lock_flags);
+            if(!finite(motion_linear) || !finite(motion_angular))
+                throw std::overflow_error(
+                    "Native position-iteration motion overflow");
+            const Vec3 center=mass_position(actor);
+            Vec3 p{center.x+motion_linear.x*seconds,
                    center.y+motion_linear.y*seconds,
                    center.z+motion_linear.z*seconds};
-                if(!finite(p))
-                    throw std::overflow_error(
-                        "Native position-iteration motion overflow");
-                q=integrate_quaternion(
-                    mass_orientation(actor),motion_angular,seconds);
-                const auto local=actor.mass_local_pose.orientation;
-                q=multiply(q,Quat{-local.x,-local.y,-local.z,local.w});
-                const Vec3 offset=rotate(q,actor.mass_local_pose.position);
-                p={p.x-offset.x,p.y-offset.y,p.z-offset.z};
-                if(!finite(q))
-                    throw std::overflow_error("Native CPU orientation overflow");
-            }
-            if(!finite(p) || !finite(q))
-                throw std::overflow_error("Source GPU Dy integrateCore pose overflow");
-            if(!gpu_dy_pose_ready_)step_checkpoint_.save_motion(*this,id);
+            if(!finite(p))
+                throw std::overflow_error(
+                    "Native position-iteration motion overflow");
+            Quat q=integrate_quaternion(
+                mass_orientation(actor),motion_angular,seconds);
+            const auto local=actor.mass_local_pose.orientation;
+            q=multiply(q,Quat{-local.x,-local.y,-local.z,local.w});
+            const Vec3 offset=rotate(q,actor.mass_local_pose.position);
+            p={p.x-offset.x,p.y-offset.y,p.z-offset.z};
+            if(!finite(q))
+                throw std::overflow_error("Native CPU orientation overflow");
+            if(!finite(p))
+                throw std::overflow_error("Native CPU actor pose overflow");
+            step_checkpoint_.save_motion(*this,id);
             remember_pre_integration_pose(id);
             actor.position = p;
             actor.orientation = q;
-            if(gpu_dy_pose_ready_) {
-                const auto& result=gpu_dy_sleep_states_[pose_index];
-                const Vec3 linear{result.linear_acc[0],
-                    result.linear_acc[1],result.linear_acc[2]};
-                const Vec3 angular{result.angular_acc[0],
-                    result.angular_acc[1],result.angular_acc[2]};
-                if(!finite(linear) || !finite(angular) ||
-                   !std::isfinite(result.wake_counter) ||
-                   result.wake_counter<0.0f)
-                    throw std::overflow_error(
-                        "Native GPU Dy sleep state is not finite");
-                const bool was_ready=actor.ready_for_sleep;
-                actor.sleep_linear_acc=linear;
-                actor.sleep_angular_acc=angular;
-                actor.wake_counter=result.wake_counter;
-                actor.ready_for_sleep=result.wake_counter==0.0f;
-                if(actor.ready_for_sleep && !was_ready)
-                    ready_nodes.push_back(id);
-                continue;
-            }
             // DySleep.cpp::updateWakeCounter (default scene, without
             // stabilization). ScBodyCore::BodyCore and PxsBodyCore::init
             // initialize sleepThreshold to 5e-5 * scale.speed^2.
