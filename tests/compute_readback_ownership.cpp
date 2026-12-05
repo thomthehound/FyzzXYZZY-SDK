@@ -114,6 +114,48 @@ void verify_range_hazards() {
     expect({{56u,64u,shader_write,{}}});
 }
 
+void verify_fragmented_range_rewrite() {
+    using namespace fyzz::compute;
+    constexpr RangeAccessScope producer{2u,4u},witness{1u,8u},replacement{4u,16u};
+    constexpr std::size_t records=32768u,stride=84u;
+    const auto ignore=[](auto,auto,auto,auto) {};
+    BufferRangeHazards hazards;
+    hazards.use(0u,(records+2u)*stride,producer,true,ignore);
+    for(std::size_t i=1u;i<=records;++i)
+        hazards.use(i*stride+8u,i*stride+36u,witness,false,ignore);
+    std::size_t cursor=stride,dependencies=0u;
+    hazards.use(stride,(records+1u)*stride,replacement,true,
+        [&](auto begin,auto end,auto source,auto target) {
+            const bool read=(dependencies&1u)!=0u;
+            const auto expected_end=read
+                ?((dependencies+1u)/2u)*stride+36u
+                :dependencies==2u*records
+                    ?(records+1u)*stride
+                    :(dependencies/2u+1u)*stride+8u;
+            if(begin!=cursor || end!=expected_end || target!=replacement ||
+               source!=RangeAccessScope{producer.stages|(read?witness.stages:0u),
+                                        producer.access})
+                throw std::runtime_error("Fragmented rewrite lost exact dependencies");
+            cursor=end;
+            ++dependencies;
+        });
+    if(dependencies!=2u*records+1u || cursor!=(records+1u)*stride)
+        throw std::runtime_error("Fragmented rewrite omitted dependencies");
+    dependencies=0u;
+    hazards.use(0u,(records+2u)*stride,witness,false,
+        [&](auto begin,auto end,auto source,auto target) {
+            constexpr std::array<std::size_t,4> boundaries{
+                0u,stride,(records+1u)*stride,(records+2u)*stride};
+            if(dependencies>=3u || begin!=boundaries[dependencies] ||
+               end!=boundaries[dependencies+1u] ||
+               source!=(dependencies==1u?replacement:producer) || target!=witness)
+                throw std::runtime_error("Fragmented rewrite failed to compact its producer");
+            ++dependencies;
+        });
+    if(dependencies!=3u)
+        throw std::runtime_error("Fragmented rewrite changed adjacent ranges");
+}
+
 void verify_operation_ranges() {
     using namespace fyzz::compute;
     constexpr RangeAccessScope read{2u,2u},write{2u,4u},both{2u,6u},
@@ -347,6 +389,7 @@ void verify_cache_working_set() {
 int main() {
     try {
         verify_range_hazards();
+        verify_fragmented_range_rewrite();
         verify_operation_ranges();
         verify_dispatch_range_plans();
         verify_buffer_ranges();
