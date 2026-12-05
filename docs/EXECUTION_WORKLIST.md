@@ -25,8 +25,8 @@ execution improvements beyond the qualified rigid-body foundation.
 - Dy uses lane-owned packed independent constraints, compact cooperative
   tasks and partitioned wide tasks. Free-flight integration has no
   constraint work. Numerical preparation and inertia generation stay with
-  their consumers. Exclusive contact and joint rows need no global
-  numerical backing; coupled rows retain the required storage.
+  their consumers. Eligible exclusive contact and joint rows need no
+  global numerical backing; other rows retain the required storage.
 - Persistent actor, joint, contact and topology inputs are reused.
   Transient arenas, transfer staging and descriptors reuse bounded
   working sets. Both backends validate access ranges and retire resources

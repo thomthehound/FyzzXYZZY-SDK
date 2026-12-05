@@ -4,7 +4,9 @@
 # FyzzXYZZY implementation program
 
 This is the active capability inventory, dependency order and acceptance
-contract. The independent CPU/Vulkan/D3D12 rigid execution foundation has
+contract. The target is a complete, independent CPU/Vulkan/D3D12 physics
+SDK with PhysX 5.11 capability and behavior coverage, followed by additional
+coupled physics. The rigid execution foundation has
 a [physical baseline](HARDWARE_QUALIFICATION.md#initial-physical-baseline).
 Full capability coverage and workload-specific performance acceptance
 remain open.
