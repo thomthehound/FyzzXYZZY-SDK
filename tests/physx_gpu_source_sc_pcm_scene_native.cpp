@@ -866,7 +866,7 @@ struct GpuPcmFrictionAnchorFixture {
                    ((sources[i].active&1u)!=0u)!=active ||
                    (active && sources[i].source_actor!=id) ||
                    (free!=scene.gpu_dy_free_ids_.end() &&
-                    scene.gpu_dy_free_ordinals_[free-scene.gpu_dy_free_ids_.begin()]!=i))
+                    scene.gpu_dy_free_result_ordinal(free-scene.gpu_dy_free_ids_.begin())!=i))
                     throw std::runtime_error(
                         "Device Sc source ordinal does not own its numerical body");
                 if(active && (scene.gpu_dy_integrated_poses_[i].valid!=1u ||
@@ -970,6 +970,12 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
         const auto sources=integration_sources(scene);
+        for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i) {
+            const auto ordinal=scene.gpu_dy_free_result_ordinal(i);
+            if(ordinal>=sources.size() || !(sources[ordinal].active&1u) ||
+               sources[ordinal].source_actor!=scene.gpu_dy_free_ids_[i])
+                throw std::runtime_error("Sc free-flight result lost its task-owned source");
+        }
         for(const auto& input:sources)
             if(!input.active &&
                (input.source_shape_count!=0u ||

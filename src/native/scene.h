@@ -2008,6 +2008,10 @@ private:
         bool include_motion) const;
     GpuDyIntegrationSource prepare_gpu_dy_integration_source(
         BodyId id,GpuDyActorMetadataView metadata) const;
+    void claim_gpu_dy_integration_source(BodyId id,std::size_t ordinal,
+                                        std::uint32_t flags);
+    void own_gpu_dy_dense_suffix(std::size_t first,std::size_t end);
+    std::size_t gpu_dy_free_result_ordinal(std::size_t index) const;
     enum class GpuDySourceMode { Claimed,Scheduled,Staging };
     GpuDyIntegrationView gpu_dy_integration_view(
         float seconds,GpuDySourceMode mode=GpuDySourceMode::Claimed);
@@ -2698,7 +2702,6 @@ private:
     std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
     std::vector<GpuDySleepState> gpu_dy_sleep_states_;
     std::vector<BodyId> gpu_dy_free_ids_;
-    std::vector<std::size_t> gpu_dy_free_ordinals_;
     bool gpu_dy_pose_ready_=false;
     bool gpu_dy_source_body_order_=false;
     std::vector<GpuDyJointSource> gpu_dy_joint_sources_;
