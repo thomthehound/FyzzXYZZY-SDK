@@ -46,6 +46,12 @@ struct SourceScDeviceIslandFixture {
            properties.source_element!=expected_element)
             throw std::runtime_error("Dy resident actor numerical properties differ from Sc ownership");
     }
+    static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
+        const auto& dy=*owner.dy_distance_;
+        if(dy.motion_result_lease_ || dy.motion_result_body_data_ ||
+           dy.motion_result_pose_data_ || dy.motion_result_rows_)
+            throw std::runtime_error("Sc retained mapped Dy motion after task completion");
+    }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
@@ -768,7 +774,8 @@ struct GpuPcmFrictionAnchorFixture {
             if(owned!=scene.solver_active_ids_.size()+
                        scene.gpu_dy_free_ids_.size()+
                        scene.gpu_dy_solver_kinematic_ids_.size() ||
-               scene.gpu_dy_joined_free_ids_.size()!=scene.gpu_dy_free_velocities_.size())
+               scene.gpu_dy_integration_sources_.size()!=
+                   scene.gpu_dy_bodies_.size()+scene.gpu_dy_joined_free_ids_.size())
                 throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
             for(std::size_t i=0u;i<scene.gpu_dy_joined_free_ids_.size();++i) {
                 const auto ordinal=scene.gpu_dy_bodies_.size()+i;
@@ -812,6 +819,7 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& owner=*static_cast<const
             physx_gpu::SourceScOwnedGpuBroadphaseNative*>(
                 scene.gpu_broadphase_.get());
+        physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto bytes=scene.gpu_dy_island_edges_.size()*
             sizeof(GpuDyIslandEdge)+
             scene.gpu_dy_island_node_flags_.size()*sizeof(std::uint32_t);
@@ -913,7 +921,8 @@ struct GpuPcmFrictionAnchorFixture {
                     scene.gpu_dy_free_result_ordinal(free-scene.gpu_dy_free_ids_.begin())!=i))
                     throw std::runtime_error(
                         "Device Sc source ordinal does not own its numerical body");
-                if(active && (scene.gpu_dy_integrated_poses_[i].valid!=1u ||
+                if(active && (scene.actors_[id].last_ccd_generation!=
+                     scene.rigid_integration_generation_ ||
                     std::count_if(sources.begin(),sources.end(),
                         [id](const auto& input) {
                             return (input.active&1u) && input.source_actor==id;
@@ -933,7 +942,8 @@ struct GpuPcmFrictionAnchorFixture {
                     const auto& input=scene.gpu_dy_integration_source(ordinal);
                     if(input.active!=16u ||
                        input.source_actor!=scene.gpu_dy_joint_kinematic_ids_[i] ||
-                       scene.gpu_dy_integrated_poses_[ordinal].valid!=0u)
+                       scene.actors_[input.source_actor].last_ccd_generation==
+                            scene.rigid_integration_generation_)
                         throw std::runtime_error(
                             "Early Dy kinematic endpoint acquired integration ownership");
                 }
@@ -1032,9 +1042,7 @@ struct GpuPcmFrictionAnchorFixture {
                 owner,input,actor.inverse_mass,actor.dynamics.lock_flags,
                 actor.first_simulation_shape,actor.simulation_shape_count);
         }
-        if(scene.gpu_dy_free_velocities_.size()!=
-           scene.gpu_dy_integration_sources_.size()-scene.gpu_dy_bodies_.size())
-            throw std::runtime_error("Dy free velocity output retained solver prefix storage");
+        physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
     }
     static void verify_motion_reuse(const Scene& scene,BodyId id,
                                     std::uint32_t expected) {
