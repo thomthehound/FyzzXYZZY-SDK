@@ -10056,6 +10056,8 @@ void verify_gpu_free_integration(
             "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
+                metadata.actor_publication_mirror_bytes==
+                    actual.size()*sizeof(physx_gpu::SourceDyPreparedVelocityNative) &&
                 metadata.sleep_readback_bytes==
                     actual.size()*sizeof(native::GpuDySleepState) &&
                 metadata.free_velocity_readback_bytes<=

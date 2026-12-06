@@ -170,6 +170,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_numerical_bytes=0u,actor_numerical_upload_bytes=0u;
     std::size_t actor_numerical_upload_spans=0u;
     std::size_t actor_numerical_reuses=0u;
+    std::size_t actor_publication_mirror_bytes=0u;
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
     std::size_t integration_payload_reads=0u;
@@ -586,10 +587,11 @@ public:
             if(reuse_pose && !(state&actor_pose_valid))
                 throw std::logic_error("Dy staged pose is not resident");
             const bool pose_changed=!reuse_pose && refresh_actor_pose(
-                resident,input,(state&actor_pose_valid)!=0u);
+                resident,input,(state&actor_pose_mirror_valid)!=0u);
+            if(!reuse_pose)state|=actor_pose_mirror_valid;
             // Resident responding actors supply current sleep state at integration.
             const bool sleep_changed=(!resident_metadata || immovable) &&
-                (!(state&actor_metadata_valid) ||
+                (!(state&actor_metadata_valid) || !(state&actor_sleep_mirror_valid) ||
                  std::memcmp(&resident.wake_counter,
                              &input.wake_counter,sleep_bytes)!=0);
             std::uint8_t dirty=(metadata_changed?1u:0u)|
@@ -613,9 +615,11 @@ public:
                 }
                 state&=~actor_velocity_valid;
             }
-            if(sleep_changed)
+            if(sleep_changed) {
                 std::memcpy(&resident.wake_counter,
                             &input.wake_counter,sleep_bytes);
+                state|=actor_sleep_mirror_valid;
+            }
             state|=(metadata_changed?actor_prewitness_metadata:0u)|
                    (pose_changed?actor_prewitness_pose:0u);
             if(!(state&actor_prewitness_staged)) {
@@ -1656,6 +1660,7 @@ public:
         last_schedule_.actor_numerical_upload_bytes=0u;
         last_schedule_.actor_numerical_upload_spans=0u;
         last_schedule_.actor_numerical_reuses=0u;
+        last_schedule_.actor_publication_mirror_bytes=0u;
         const bool mutation_owned_numerical=device_world_motion && integration.mutation_owned();
         const auto record_prefix=std::max(integration_prefix_capacity_,
             (integration_record_bytes+127u)&~std::size_t{127u});
@@ -1835,9 +1840,13 @@ public:
                     // Authored and restored poses re-seed only their actor slot.
                     // Unchanged integrated poses remain the next device input.
                     if(device_world_motion) {
-                        if(!(source.active&native::gpu_dy_reuse_actor_pose) &&
-                           refresh_actor_pose(actor_local_host_[id],load_input(),
-                                              (state&actor_pose_valid)!=0u)) {
+                        bool pose_changed=false;
+                        if(!(source.active&native::gpu_dy_reuse_actor_pose)) {
+                            pose_changed=refresh_actor_pose(actor_local_host_[id],load_input(),
+                                (state&actor_pose_mirror_valid)!=0u);
+                            state|=actor_pose_mirror_valid;
+                        }
+                        if(pose_changed) {
                             state&=~actor_metadata_valid;
                             dirty|=8u;
                         }else if((state&actor_prewitness_pose)==0u)
@@ -1889,7 +1898,7 @@ public:
                 constexpr auto sleep_bytes=28u;
                 if(!(source.active&native::gpu_dy_reuse_actor_sleep)) {
                     const auto& input=load_input();
-                    if(!resident_valid ||
+                    if(!resident_valid || !(state&actor_sleep_mirror_valid) ||
                        std::memcmp(&cached.wake_counter,
                                    &input.wake_counter,sleep_bytes)!=0) {
                         std::memcpy(&cached.wake_counter,
@@ -1897,11 +1906,13 @@ public:
                         state&=~actor_metadata_valid;
                         dirty|=4u;
                     }
+                    state|=actor_sleep_mirror_valid;
                 }
                 // Every published body must explicitly reestablish its
                 // committed velocity after a successful device solve.
                 state&=~actor_velocity_valid;
-                if(!resident_valid && !resident_velocity_valid)dirty=15u;
+                if(!resident_valid && !resident_velocity_valid &&
+                   !(state&actor_pose_valid))dirty=15u;
                 if(dirty)pending_actor_locals_.push_back({id,dirty});
                 if(device_unconstrained_preparation) {
                     record.active|=32u;
@@ -4464,12 +4475,14 @@ public:
             for(std::size_t i=task.descriptor_begin;
                 i<task.descriptor_end;++i)
                 publish_descriptor(descriptors[i]);
-        // Conditional inactive actors retain their resident comparison state.
+        // Sc publishes the accepted pose and sleep state. The device
+        // owner retains only the velocity comparison needed by authored edits.
+        const bool sc_motion_publication=device_world_motion && integration.mutation_owned();
         const auto mirror_actor=[&](std::size_t index,bool free_body,
-                                    const native::GpuDyIntegrationSource& input) {
-            if(!(input.active&1u) ||
+                                    const SourceDyPackedIntegrationNative& record) {
+            if(!(record.active&1u) ||
                (!device_world_motion && !device_unconstrained_preparation))return;
-            const auto id=device_world_motion?input.source_actor:index;
+            const auto id=record.actor_slot;
             if(id>=actor_state_.size())
                 throw std::logic_error("Dy result has no resident actor owner");
             auto& resident=actor_local_host_[id];
@@ -4479,7 +4492,7 @@ public:
                     const auto velocity=integration.read_free_velocity(index);
                     for(unsigned axis=0u;axis<3u;++axis)
                         resident.linear_velocity[axis]=
-                            (input.lock_flags&(1u<<axis))
+                            (actor_numerical_[id].shape_count_and_locks&(1u<<axis))
                                 ?0.0f:velocity.linear_velocity[axis];
                     std::memcpy(resident.angular_velocity,
                                 velocity.angular_velocity,
@@ -4493,8 +4506,11 @@ public:
                                 sizeof(resident.angular_velocity));
                 }
                 state|=actor_velocity_valid;
+                last_schedule_.actor_publication_mirror_bytes+=24u;
             }
-            if(device_unconstrained_preparation) {
+            if(device_unconstrained_preparation && sc_motion_publication)
+                state&=~actor_sleep_mirror_valid;
+            else if(device_unconstrained_preparation) {
                 const auto& sleep=sleep_states[index];
                 for(const auto component:sleep.linear_acc)
                     if(!std::isfinite(component))
@@ -4512,25 +4528,27 @@ public:
                             sizeof(sleep.linear_acc));
                 std::memcpy(resident.sleep_angular_acc,sleep.angular_acc,
                             sizeof(sleep.angular_acc));
+                state|=actor_sleep_mirror_valid;
+                last_schedule_.actor_publication_mirror_bytes+=28u;
             }
-            if(device_world_motion) {
+            if(sc_motion_publication) {
+                state|=actor_pose_valid;
+                state&=~actor_pose_mirror_valid;
+            }else if(device_world_motion) {
                 const auto& pose=integrated_poses[index];
                 std::memcpy(resident.world_position,pose.position,
                             sizeof(resident.world_position));
                 std::memcpy(resident.world_orientation,pose.orientation,
                             sizeof(resident.world_orientation));
-                state|=actor_pose_valid;
+                state|=actor_pose_valid|actor_pose_mirror_valid;
+                last_schedule_.actor_publication_mirror_bytes+=28u;
             }
-        };
-        const auto result_index=[&](std::size_t index) -> std::size_t {
-            return pending.source_indexed_integration
-                ?packed_integration_[index].pose_index:index;
         };
         const auto fetch_pose=[&](std::size_t index,std::size_t row,std::uint32_t active) {
             auto& pose=integrated_poses[index];
             std::memcpy(&pose,pose_data+row*sizeof(pose),sizeof(pose));
             if(pose.valid==native::gpu_dy_integration_inactive &&
-               (active&native::gpu_dy_conditional_integration))
+               (active&source_dy_conditional_integration_flag))
                 return;
             if(pose.valid!=1u)
                 throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
@@ -4563,13 +4581,13 @@ public:
         // One source and result ordinal governs motion publication and
         // resident comparison state for solver and free-flight bodies.
         const auto publish_body=[&](std::size_t index,bool free_body) {
-            const auto input=integration.source(index);
-            if(device_world_motion && !(input.active&1u))return;
-            const auto row=result_index(index);
-            if(free_body || (input.active&1u))
-                fetch_pose(index,row,input.active);
+            const auto& record=packed_integration_[index];
+            if(device_world_motion && !(record.active&1u))return;
+            const auto row=pending.source_indexed_integration?record.pose_index:index;
+            if(free_body || (record.active&1u))
+                fetch_pose(index,row,record.active);
             if(!free_body &&
-               (input.active&native::gpu_dy_conditional_integration) &&
+               (record.active&source_dy_conditional_integration_flag) &&
                integrated_poses[index].valid!=1u)return;
             if(device_unconstrained_preparation) {
                 const auto* output=body_data+result_offsets[0]+row*52u;
@@ -4580,7 +4598,7 @@ public:
             }else if(!free_body)
                 std::memcpy(&bodies[index],
                     body_data+result_offsets[0]+index*48u,48u);
-            mirror_actor(index,free_body,input);
+            mirror_actor(index,free_body,record);
         };
         each_body_source([&](std::size_t index) {publish_body(index,false);});
         for(std::size_t index=bodies.size();index<integration.size();++index)
@@ -5516,6 +5534,8 @@ private:
         actor_prewitness_metadata=8u,
         actor_prewitness_pose=16u,
         actor_prewitness_staged=32u,
+        actor_pose_mirror_valid=64u,
+        actor_sleep_mirror_valid=128u,
         actor_prewitness_mask=actor_prewitness_metadata|actor_prewitness_pose|
             actor_prewitness_staged
     };
