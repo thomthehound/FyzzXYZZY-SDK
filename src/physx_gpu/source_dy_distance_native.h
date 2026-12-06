@@ -170,6 +170,7 @@ struct SourceDyLaunchStats {
     std::size_t integration_record_bytes=0u;
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
+    std::size_t integration_payload_reads=0u;
     std::size_t actor_view_bytes=0u,joint_view_bytes=0u;
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
@@ -1627,6 +1628,7 @@ public:
         integration_record_uploads_.clear();
         last_schedule_.integration_record_upload_bytes=0u;
         last_schedule_.integration_record_upload_spans=0u;
+        last_schedule_.integration_payload_reads=0u;
         // Coalesce changed records and short gaps in the resident source stream.
         const auto publish_integration_record=[&](std::size_t ordinal,
                                             const SourceDyPackedIntegrationNative& record) {
@@ -1677,49 +1679,56 @@ public:
                 publish_integration_record(ordinal,record);
                 continue;
             }
-            const auto& input=integration.authored(ordinal,authored);
-            record.shape_count_and_locks=(input.lock_flags&63u)|
-                ((input.active&1u)?input.source_shape_count<<6u:0u);
-            record.seconds=input.seconds;
-            record.active=(input.active&1u)|
-                (device_world_motion && (input.active&1u) ?(8u|128u):0u)|
-                (device_world_motion && (input.active&32u) ?source_dy_device_inertia_flag:0u)|
-                ((input.active&native::gpu_dy_conditional_integration)
+            const native::GpuDyBodyIntegrationInput* payload=nullptr;
+            const auto load_input=[&]() -> const native::GpuDyBodyIntegrationInput& {
+                if(!payload) {
+                    payload=&integration.authored(ordinal,authored);
+                    ++last_schedule_.integration_payload_reads;
+                }
+                return *payload;
+            };
+            record.shape_count_and_locks=(source.lock_flags&63u)|
+                ((source.active&1u)?source.source_shape_count<<6u:0u);
+            record.seconds=integration.record_seconds(ordinal);
+            record.active=(source.active&1u)|
+                (device_world_motion && (source.active&1u) ?(8u|128u):0u)|
+                (device_world_motion && (source.active&32u) ?source_dy_device_inertia_flag:0u)|
+                ((source.active&native::gpu_dy_conditional_integration)
                     ?source_dy_conditional_integration_flag:0u)|
-                ((input.active&native::gpu_dy_wake_integration)
+                ((source.active&native::gpu_dy_wake_integration)
                     ?source_dy_wake_integration_flag:0u);
             if((record.active&source_dy_wake_integration_flag) &&
                !(record.active&source_dy_conditional_integration_flag))
                 throw std::logic_error("Dormant Dy source lacks conditional integration");
             if((record.active&source_dy_conditional_integration_flag) &&
                (!source_indexed_integration || ordinal>=bodies.size() ||
-                !(input.active&1u)))
+                !(source.active&1u)))
                 throw std::logic_error("Conditional Dy integration lacks a Sc source");
             // Bits [8:13] are exact authored velocity-change components;
             // Bits 14 and 15 select device inertia and conditional integration.
             if((record.active&source_dy_device_inertia_flag)!=0u)
                 ++last_schedule_.device_world_inertia_bodies;
-            record.source_element=input.source_element;
-            record.counted_interactions=input.counted_interactions;
-            if(device_unconstrained_preparation && (input.active&1u))
+            record.source_element=source.source_element;
+            record.counted_interactions=source.counted_interactions;
+            if(device_unconstrained_preparation && (source.active&1u))
                 record.active|=64u;
-            if(input.active&1u) {
+            if(source.active&1u) {
                 const auto id=device_world_motion
-                    ?input.source_actor:narrow(ordinal);
+                    ?source.source_actor:narrow(ordinal);
                 record.actor_local_offset=narrow(std::size_t(id)*sizeof(SourceDyActorLocalNative));
                 auto& state=actor_state_[id];
                 const bool resident_valid=(state&actor_metadata_valid)!=0u;
                 const bool resident_velocity_valid=(state&actor_velocity_valid)!=0u;
                 std::uint8_t dirty=0u;
-                if(input.active&native::gpu_dy_staged_actor_local) {
+                if(source.active&native::gpu_dy_staged_actor_local) {
                     if((state&actor_prewitness_metadata)==0u)
                         ++last_schedule_.reused_actor_local_poses;
                     if((state&actor_prewitness_pose)==0u)
                         ++last_resident_pose_count_;
                 }else {
-                    if(!(input.active&native::gpu_dy_resident_actor_metadata) &&
+                    if(!(source.active&native::gpu_dy_resident_actor_metadata) &&
                        refresh_actor_metadata(actor_local_host_[id],
-                                              input,resident_valid)) {
+                                              load_input(),resident_valid)) {
                         state&=~actor_metadata_valid;
                         dirty|=1u;
                     }else if((state&actor_prewitness_metadata)==0u)
@@ -1727,8 +1736,8 @@ public:
                     // Authored and restored poses re-seed only their actor slot.
                     // Unchanged integrated poses remain the next device input.
                     if(device_world_motion) {
-                        if(!(input.active&native::gpu_dy_reuse_actor_pose) &&
-                           refresh_actor_pose(actor_local_host_[id],input,
+                        if(!(source.active&native::gpu_dy_reuse_actor_pose) &&
+                           refresh_actor_pose(actor_local_host_[id],load_input(),
                                               (state&actor_pose_valid)!=0u)) {
                             state&=~actor_metadata_valid;
                             dirty|=8u;
@@ -1750,21 +1759,23 @@ public:
                               offsetof(Local,angular_velocity)-resident_begin==12u &&
                               offsetof(Input,sqrt_inverse_inertia)-motion_begin==motion_bytes &&
                               offsetof(Local,wake_counter)-resident_begin==motion_bytes);
-                if(!(input.active&native::gpu_dy_reuse_actor_velocity) &&
-                   (!prior || std::memcmp(
-                    reinterpret_cast<const std::byte*>(&input)+motion_begin,
-                    reinterpret_cast<const std::byte*>(&resident)+resident_begin,
-                    motion_bytes)!=0)) {
-                    const float* prepared[2]{input.linear_velocity,input.angular_velocity};
-                    const float* previous[2]{resident.linear_velocity,resident.angular_velocity};
-                    for(unsigned stream=0u;stream<2u;++stream)
-                        for(unsigned axis=0u;axis<3u;++axis)
-                            if(!prior ||
-                               std::bit_cast<std::uint32_t>(prepared[stream][axis])!=
-                               std::bit_cast<std::uint32_t>(previous[stream][axis])) {
-                                changed|=1u<<(stream*3u+axis);
-                                prepared_velocity_components_.push_back(prepared[stream][axis]);
-                            }
+                if(!(source.active&native::gpu_dy_reuse_actor_velocity)) {
+                    const auto& input=load_input();
+                    if(!prior || std::memcmp(
+                        reinterpret_cast<const std::byte*>(&input)+motion_begin,
+                        reinterpret_cast<const std::byte*>(&resident)+resident_begin,
+                        motion_bytes)!=0) {
+                        const float* prepared[2]{input.linear_velocity,input.angular_velocity};
+                        const float* previous[2]{resident.linear_velocity,resident.angular_velocity};
+                        for(unsigned stream=0u;stream<2u;++stream)
+                            for(unsigned axis=0u;axis<3u;++axis)
+                                if(!prior ||
+                                   std::bit_cast<std::uint32_t>(prepared[stream][axis])!=
+                                   std::bit_cast<std::uint32_t>(previous[stream][axis])) {
+                                    changed|=1u<<(stream*3u+axis);
+                                    prepared_velocity_components_.push_back(prepared[stream][axis]);
+                                }
+                    }
                 }
                 if(changed==0u) {
                     ++last_schedule_.resident_velocity_reuses;
@@ -1777,14 +1788,16 @@ public:
                 // state between device frames and must re-authorize it.
                 auto& cached=actor_local_host_[id];
                 constexpr auto sleep_bytes=28u;
-                if(!(input.active&native::gpu_dy_reuse_actor_sleep) &&
-                   (!resident_valid ||
-                    std::memcmp(&cached.wake_counter,
-                                &input.wake_counter,sleep_bytes)!=0)) {
-                    std::memcpy(&cached.wake_counter,
-                                &input.wake_counter,sleep_bytes);
-                    state&=~actor_metadata_valid;
-                    dirty|=4u;
+                if(!(source.active&native::gpu_dy_reuse_actor_sleep)) {
+                    const auto& input=load_input();
+                    if(!resident_valid ||
+                       std::memcmp(&cached.wake_counter,
+                                   &input.wake_counter,sleep_bytes)!=0) {
+                        std::memcpy(&cached.wake_counter,
+                                    &input.wake_counter,sleep_bytes);
+                        state&=~actor_metadata_valid;
+                        dirty|=4u;
+                    }
                 }
                 // Every published body must explicitly reestablish its
                 // committed velocity after a successful device solve.
@@ -1793,32 +1806,35 @@ public:
                 if(dirty)pending_actor_locals_.push_back({id,dirty});
                 if(device_unconstrained_preparation) {
                     record.active|=32u;
-                    const float* streams[4]{
-                        input.pending_linear_velocity_delta,
-                        input.pending_linear_acceleration,
-                        input.pending_angular_velocity_delta,
-                        input.pending_angular_acceleration};
-                    std::uint32_t mask=0u;
+                    const bool exact_mask=(source.active&native::gpu_dy_force_mask_present)!=0u;
+                    std::uint32_t mask=exact_mask
+                        ?(source.active>>native::gpu_dy_force_mask_shift)&
+                            native::gpu_dy_force_component_mask:0u;
                     const auto force_begin=force_mod_components_.size();
-                    if(input.active&native::gpu_dy_force_mask_present) {
-                        mask=(input.active>>native::gpu_dy_force_mask_shift)&
-                            native::gpu_dy_force_component_mask;
-                        for(auto bits=mask;bits;bits&=bits-1u) {
-                            const auto component=std::countr_zero(bits);
-                            force_mod_components_.push_back(
-                                streams[component/3u][component%3u]);
-                        }
-                    }else {
-                        // Explicit numerical inputs supply the force vectors.
-                        constexpr std::array<float,3> zero{};
-                        for(unsigned stream=0u;stream<4u;++stream) {
-                            if(std::memcmp(streams[stream],zero.data(),sizeof(zero))==0)
-                                continue;
-                            for(unsigned axis=0u;axis<3u;++axis) {
-                                const auto value=streams[stream][axis];
-                                if(std::bit_cast<std::uint32_t>(value)!=0u) {
-                                    mask|=1u<<(stream*3u+axis);
-                                    force_mod_components_.push_back(value);
+                    if(mask || !exact_mask) {
+                        const auto& input=load_input();
+                        const float* streams[4]{
+                            input.pending_linear_velocity_delta,
+                            input.pending_linear_acceleration,
+                            input.pending_angular_velocity_delta,
+                            input.pending_angular_acceleration};
+                        if(exact_mask) {
+                            for(auto bits=mask;bits;bits&=bits-1u) {
+                                const auto component=std::countr_zero(bits);
+                                force_mod_components_.push_back(
+                                    streams[component/3u][component%3u]);
+                            }
+                        }else {
+                            constexpr std::array<float,3> zero{};
+                            for(unsigned stream=0u;stream<4u;++stream) {
+                                if(std::memcmp(streams[stream],zero.data(),sizeof(zero))==0)
+                                    continue;
+                                for(unsigned axis=0u;axis<3u;++axis) {
+                                    const auto value=streams[stream][axis];
+                                    if(std::bit_cast<std::uint32_t>(value)!=0u) {
+                                        mask|=1u<<(stream*3u+axis);
+                                        force_mod_components_.push_back(value);
+                                    }
                                 }
                             }
                         }
@@ -1826,9 +1842,10 @@ public:
                     record.active|=mask<<16u;
                     if(mask)record.force_offset=narrow(force_begin*sizeof(float));
                 }
-            }else if(input.active&16u) {
+            }else if(source.active&16u) {
                 // Infinite-mass kinematic joints contribute current
                 // velocity without creating a GPU-integrated actor.
+                const auto& input=load_input();
                 record.active=16u|(63u<<8u);
                 record.velocity_offset=narrow(
                     prepared_velocity_components_.size()*sizeof(float));
@@ -1842,23 +1859,24 @@ public:
             }
             if(source_indexed_integration) {
                 record.active|=source_dy_compact_result_flag;
-                if(input.active&1u) {
+                if(source.active&1u) {
                     record.pose_index=narrow(compact_result_rows++);
                     if(sparse_candidates && ordinal<bodies.size())
                         sparse_candidate_ordinals_.push_back(narrow(ordinal));
                 }
                 else if(ordinal>=bodies.size())
                     throw std::logic_error("Free Dy source is not active");
-            }else if((input.active&1u) && device_world_motion) {
+            }else if((source.active&1u) && device_world_motion) {
                 record.pose_index=invalid;
-            }else if((input.active&1u) && (input.active&2u)) {
-                if(!input.source_shape_count ||
+            }else if((source.active&1u) && (source.active&2u)) {
+                if(!source.source_shape_count ||
                    record.source_element==invalid)
                     throw std::logic_error("Source Dy resident pose lacks Sc ElementSim");
                 record.pose_index=invalid;
                 ++last_resident_pose_count_;
-            } else if(input.active&1u) {
+            } else if(source.active&1u) {
                 record.pose_index=narrow(host_poses_.size()*sizeof(SourceDyHostPoseNative));
+                const auto& input=load_input();
                 SourceDyHostPoseNative pose{};
                 std::memcpy(pose.position,input.position,sizeof(pose.position));
                 std::memcpy(pose.orientation,input.orientation,sizeof(pose.orientation));
@@ -1871,7 +1889,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=64u;
+        constexpr std::size_t integration_header_bytes=68u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -2842,7 +2860,7 @@ public:
                 ? source_allocation_bytes(pcm_pair_count,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,16> integration_header{
+        std::array<std::uint32_t,17> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -2855,7 +2873,7 @@ public:
             local_world_inertia?invalid:
                 (narrow(std::size_t(params[28])+offsets[16])|
                     (device_generated_inertia?1u:0u)),
-            0u,0u,0u,0u,0u};
+            0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds())};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -3829,7 +3847,8 @@ public:
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
             .friction_count=friction_count,
-            .uploaded_bytes=uploaded_bytes,.download_bytes=download_bytes,
+            .uploaded_bytes=uploaded_bytes+last_schedule_.integration_record_upload_bytes,
+            .download_bytes=download_bytes,
             .cpu_gu_bytes=cpu_gu.size_bytes(),
             .reused_pcm_rows=reused_pcm_rows,
             .compact_anchor_bytes=compact_anchor_bytes,

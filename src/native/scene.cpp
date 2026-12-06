@@ -11012,7 +11012,7 @@ void Scene::prepare_gpu_dy_integration_source(
               gpu_dy_force_mask_present|
               (std::uint32_t(actor.gpu_dy_force_mask)<<gpu_dy_force_mask_shift),
             id,actor.first_simulation_shape,actor.simulation_shape_count,
-            actor.inverse_mass,actor.dynamics.lock_flags};
+            actor.inverse_mass,actor.dynamics.lock_flags,actor.num_counted_interactions};
 }
 GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,bool staging) {
     auto sources=std::span{gpu_dy_integration_sources_};
@@ -11035,13 +11035,11 @@ void Scene::load_gpu_dy_integration_input(
     if(source.active==16u) {
         pack(input.linear_velocity,actor.velocity);
         pack(input.angular_velocity,actor.angular_velocity);
-        input.counted_interactions=0u;
     }else {
         const bool resident=(source.active&gpu_dy_resident_actor_metadata)!=0u;
         pack_gpu_dy_actor_input(source.source_actor,input,source.active,
             !staging || (source.active&0x100u)!=0u || !resident);
         if(!staging) {
-            input.counted_interactions=actor.num_counted_interactions;
             const auto mask=(source.active>>gpu_dy_force_mask_shift)&
                 gpu_dy_force_component_mask;
             if(mask&7u)pack(input.pending_linear_velocity_delta,actor.pending_linear_velocity_delta);
@@ -11056,6 +11054,7 @@ void Scene::load_gpu_dy_integration_input(
     input.source_shape_count=source.source_shape_count;
     input.source_element=source.source_element;
     input.lock_flags=source.lock_flags;
+    input.counted_interactions=source.counted_interactions;
     input.seconds=source.active==16u?0.f:seconds;
 }
 std::size_t Scene::gpu_dy_body_index(BodyId id) const {

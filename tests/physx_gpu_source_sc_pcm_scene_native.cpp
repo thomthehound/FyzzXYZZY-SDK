@@ -935,13 +935,15 @@ struct GpuPcmFrictionAnchorFixture {
             input.source_shape_count=0xffffffffu;
             input.source_inverse_mass=-1.f;
             input.lock_flags=0xffffffffu;
+            input.counted_interactions=0xffffffffu;
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
         for(const auto& input:scene.gpu_dy_integration_sources_)
             if(!input.active &&
                (input.source_inverse_mass!=0.f || input.source_shape_count!=0u ||
-                input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu))
+                input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu ||
+                input.counted_interactions!=0u))
                 throw std::runtime_error("Inactive Dy source retained live ownership");
         for(const auto& input:scene.gpu_dy_integration_sources_)
             if((input.active&1u) &&
@@ -4370,6 +4372,32 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     require(producer->dy_launch_stats().integration_record_upload_bytes==0u &&
             producer->dy_launch_stats().integration_record_upload_spans==0u,
         "Identical Dy source record was retransferred");
+
+    // A shared frame timestep changes the numerical header, not the
+    // resident per-ordinal records. The explicit payload is unchanged.
+    std::array<native::GpuDyIntegrationSource,1> sources{};
+    const auto& authored=inputs[0];
+    sources[0]={authored.active,authored.source_actor,authored.source_element,
+                authored.source_shape_count,authored.source_inverse_mass,
+                authored.lock_flags,authored.counted_interactions};
+    for(const float dt:{seconds,seconds*2.f}) {
+        poses={};
+        native::GpuDyIntegrationView view{
+            sources,{},&authored,dt,false,
+            [](const void* owner,const native::GpuDyIntegrationSource&,
+               float,bool,native::GpuDyBodyIntegrationInput& output) {
+                output=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
+            }};
+        producer->enqueue_gpu_dy_distance(
+            {},{},{},{},{},{},{},{},{},{},{},{},{},
+            view,poses);
+        producer->finish_gpu_dy_distance();
+        require(poses[0].valid==1u &&
+                std::fabs(poses[0].position[0]-(2.f+0.5f*dt))<0.002f &&
+                (dt==seconds ||
+                 producer->dy_launch_stats().integration_record_upload_bytes==0u),
+            "Dy frame timestep changed or retransferred resident numerical records");
+    }
     const auto commit_storage=physx_gpu::SourceScDeviceIslandFixture::
         dy_transient_storage_capacities(*producer);
     require(commit_storage[0]!=0u,"Missing numerical arena at commit gate");
@@ -6701,7 +6729,7 @@ void verify_resident_wide_device_response(
     const auto [uploaded,downloaded]=producer->dy_distance_transfer_bytes();
     require(!native::GpuPcmFrictionAnchorFixture::has_host_schedule(gpu),
         "Resident Dy allocated host task or ordinal records");
-    require(schedule.mapped_input_bytes==uploaded &&
+    require(schedule.mapped_input_bytes+schedule.integration_record_upload_bytes==uploaded &&
             schedule.mapped_result_bytes!=0u &&
             schedule.mapped_result_bytes+
                 schedule.device_contact_admission_readback_bytes==downloaded &&
@@ -9996,9 +10024,8 @@ void verify_gpu_free_integration(
                 (frame!=0u ||
                  (metadata.integration_record_upload_bytes==metadata.integration_record_bytes &&
                   metadata.integration_record_upload_spans==1u)) &&
-                (frame!=2u || metadata.integration_record_upload_bytes<=
-                    12u*sizeof(physx_gpu::SourceDyPackedIntegrationNative)),
-            "Resident Dy numerical record transfer exceeds changed source ranges");
+                (frame!=1u || metadata.integration_payload_reads==0u),
+            "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
                 metadata.sleep_readback_bytes==

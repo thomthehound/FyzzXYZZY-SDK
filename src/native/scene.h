@@ -293,9 +293,9 @@ struct GpuDyIntegrationSource {
     std::uint32_t active=0u,source_actor=0xffffffffu;
     std::uint32_t source_element=0xffffffffu,source_shape_count=0u;
     float source_inverse_mass=0.0f;
-    std::uint32_t lock_flags=0u;
+    std::uint32_t lock_flags=0u,counted_interactions=0u;
 };
-static_assert(sizeof(GpuDyIntegrationSource)==24u);
+static_assert(sizeof(GpuDyIntegrationSource)==28u);
 struct GpuDyIntegratedVelocity {
     float linear_velocity[3]{},angular_velocity[3]{};
 };
@@ -326,11 +326,15 @@ public:
         return loader_?sources_.size():explicit_.size();
     }
     bool empty() const noexcept {return size()==0u;}
+    float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
+    float record_seconds(std::size_t i) const noexcept {
+        return loader_?0.0f:explicit_[i].seconds;
+    }
     GpuDyIntegrationSource source(std::size_t i) const noexcept {
         if(loader_)return sources_[i];
         const auto& a=explicit_[i];
         return {a.active,a.source_actor,a.source_element,a.source_shape_count,
-                a.source_inverse_mass,a.lock_flags};
+                a.source_inverse_mass,a.lock_flags,a.counted_interactions};
     }
     void set_source(std::size_t i,const GpuDyIntegrationSource& a) const noexcept {
         if(loader_)sources_[i]=a;
@@ -342,6 +346,7 @@ public:
             out.source_shape_count=a.source_shape_count;
             out.source_inverse_mass=a.source_inverse_mass;
             out.lock_flags=a.lock_flags;
+            out.counted_interactions=a.counted_interactions;
         }
     }
     const GpuDyBodyIntegrationInput& authored(

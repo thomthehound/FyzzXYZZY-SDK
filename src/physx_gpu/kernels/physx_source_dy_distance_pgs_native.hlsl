@@ -81,6 +81,10 @@ uint sourceDyIntegrationRecord(uint ordinal) {
 uint sourceDyIntegrationFlags(uint ordinal) {
     return integrationRecords.Load(sourceDyIntegrationRecord(ordinal)+8u);
 }
+float sourceDyIntegrationSeconds(uint input) {
+    const uint seconds=arena.Load(p.integrationBias+64u);
+    return asfloat(seconds!=0u?seconds:integrationRecords.Load(input+4u));
+}
 uint sourceDyIntegrationLocal(uint input) {
     const uint offset=integrationRecords.Load(input+20u);
     return offset==invalidBody?invalidBody:arena.Load(p.integrationBias+48u)+offset;
@@ -734,7 +738,7 @@ bool sourceDyPreIntegrateBody(uint input,uint flags,uint local,
     if((flags&32u)==0u)return true;
     float3 linearVelocity,angular;
     if(!sourceDyBuildPreparedVelocity(input,flags,local,
-        asfloat(integrationRecords.Load(input+4u)),integrationRecords.Load(input)&63u,
+        sourceDyIntegrationSeconds(input),integrationRecords.Load(input)&63u,
         hasInverseInertia,inverseInertia,linearVelocity,angular))return false;
     scActorLocals.Store3(local+64u,asuint(linearVelocity));
     scActorLocals.Store3(local+76u,asuint(angular));
@@ -1970,7 +1974,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     if(desc.y!=invalidBody)sourceDyPreparedVelocity(desc.y,owned,vA,omegaA);
     if(desc.z!=invalidBody)sourceDyPreparedVelocity(desc.z,owned,vB,omegaB);
     const uint dtInput=mass0>0.0f?inputA:inputB;
-    const float dt=asfloat(integrationRecords.Load(dtInput+4u));
+    const float dt=sourceDyIntegrationSeconds(dtInput);
     if(!(dt>0.0f) || !isfinite(dt)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
@@ -2453,7 +2457,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     arena.Store(destination+28u,0u);
     const uint local=sourceDyIntegrationLocal(input);
     const uint locks=integrationRecords.Load(input)&63u;
-    const float dt=asfloat(integrationRecords.Load(input+4u));
+    const float dt=sourceDyIntegrationSeconds(input);
     float3 baseLinear,baseAngular;
     if(freeSource && (inputFlags&32u)!=0u) {
         if(!sourceDyBuildPreparedVelocity(input,inputFlags,local,dt,locks,
@@ -2750,7 +2754,7 @@ bool sourceDyPrepareLaneBody(uint ordinal,out SourceDyPreparedBody result) {
     const float3 inverseI=asfloat(scActorLocals.Load3(local+48u));
     if((flags&32u)!=0u) {
         if(!sourceDyBuildPreparedVelocity(input,flags,local,
-            asfloat(integrationRecords.Load(input+4u)),integrationRecords.Load(input)&63u,true,inverseI,
+            sourceDyIntegrationSeconds(input),integrationRecords.Load(input)&63u,true,inverseI,
             result.linearVelocity,result.angular))return false;
     }else {
         sourceDyAuthoredVelocity(input,flags,local,result.linearVelocity,result.angular);
