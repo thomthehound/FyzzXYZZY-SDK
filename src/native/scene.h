@@ -2017,6 +2017,7 @@ private:
         bool include_motion) const;
     GpuDyIntegrationSource prepare_gpu_dy_integration_source(
         BodyId id,GpuDyActorMetadataView metadata) const;
+    void own_gpu_dy_source_ordinal(std::size_t ordinal);
     void claim_gpu_dy_integration_source(BodyId id,std::size_t ordinal,
                                         std::uint32_t flags);
     void own_gpu_dy_dense_suffix(std::size_t first,std::size_t end);
