@@ -4222,13 +4222,8 @@ bool Scene::cached_friction_patch_valid(
         return false;
     constexpr float same_normal=0.999f;
     constexpr float correlation_distance=0.025f;
-    if(!frame.orientations_valid) {
-        frame.q0=mass_orientation(actor0);
-        frame.q1=mass_orientation(actor1);
-        frame.orientations_valid=true;
-    }
-    const auto& q0=frame.q0;
-    const auto& q1=frame.q1;
+    const auto& q0=frame.first.orientation(*this,actor0);
+    const auto& q1=frame.second.orientation(*this,actor1);
     const Vec3 old_normal_1_in_0=
         rotate_inverse(q0,rotate(q1,old.body1_normal));
     const auto dot=[](Vec3 a,Vec3 b) {
@@ -4236,13 +4231,8 @@ bool Scene::cached_friction_patch_valid(
     };
     if(dot(old.body0_normal,old_normal_1_in_0)<=same_normal)
         return false;
-    if(!frame.positions_valid) {
-        frame.p0=mass_position(actor0);
-        frame.p1=mass_position(actor1);
-        frame.positions_valid=true;
-    }
-    const auto& p0=frame.p0;
-    const auto& p1=frame.p1;
+    const auto& p0=frame.first.position(*this,actor0);
+    const auto& p1=frame.second.position(*this,actor1);
     for(std::size_t k=0;k<old.anchor_count;++k) {
         const Vec3 local=rotate(q1,old.body1_anchors[k]);
         const Vec3 world{local.x+p1.x,local.y+p1.y,local.z+p1.z};
@@ -9744,35 +9734,31 @@ void Scene::prepare_contact_constraints(
     const Actor& actor1 = actors_[id1];
     FrictionCorrelationFrame frame;
     const auto ensure_orientations=[&] {
-        if(frame.orientations_valid)return;
-        frame.q0=mass_orientation(actor0);
-        frame.q1=mass_orientation(actor1);
-        frame.orientations_valid=true;
+        frame.first.orientation(*this,actor0);
+        frame.second.orientation(*this,actor1);
     };
     const auto ensure_positions=[&] {
-        if(frame.positions_valid)return;
-        frame.p0=mass_position(actor0);
-        frame.p1=mass_position(actor1);
-        frame.positions_valid=true;
+        frame.first.position(*this,actor0);
+        frame.second.position(*this,actor1);
     };
     const auto local_point=[&](bool second,Vec3 world) {
         ensure_orientations();
         ensure_positions();
-        const auto& q=second?frame.q1:frame.q0;
-        const auto& p=second?frame.p1:frame.p0;
+        const auto& q=second?frame.second.q:frame.first.q;
+        const auto& p=second?frame.second.p:frame.first.p;
         return rotate(Quat{-q.x,-q.y,-q.z,q.w},
             {world.x-p.x,world.y-p.y,world.z-p.z});
     };
     const auto local_normal=[&](bool second,Vec3 world) {
         ensure_orientations();
-        const auto& q=second?frame.q1:frame.q0;
+        const auto& q=second?frame.second.q:frame.first.q;
         return rotate(Quat{-q.x,-q.y,-q.z,q.w},world);
     };
     const auto world_point=[&](Vec3 local) {
         ensure_orientations();
         ensure_positions();
-        const auto r=rotate(frame.q0,local);
-        const auto& p=frame.p0;
+        const auto r=rotate(frame.first.q,local);
+        const auto& p=frame.first.p;
         return Vec3{r.x+p.x,r.y+p.y,r.z+p.z};
     };
     const bool resident_pcm_material=gpu_normal_prep &&
@@ -9948,7 +9934,7 @@ void Scene::prepare_contact_constraints(
                         "Native source cached friction exceeds 32 patches");
                 FrictionPatch copied=old;
                 ensure_orientations();
-                copied.normal=rotate(frame.q0,old.body0_normal);
+                copied.normal=rotate(frame.first.q,old.body0_normal);
                 copied.contact_count=0;
                 copied.contact_ids.fill(0xffff);
                 copied.bounds_min={
@@ -10431,10 +10417,10 @@ void Scene::prepare_contact_constraints(
         for (std::size_t k=0;k<count;++k) {
             ensure_orientations();
             ensure_positions();
-            const Vec3 ra=rotate(frame.q0,patch.body0_anchors[k]);
-            const Vec3 rb=rotate(frame.q1,patch.body1_anchors[k]);
-            const auto& center0=frame.p0;
-            const auto& center1=frame.p1;
+            const Vec3 ra=rotate(frame.first.q,patch.body0_anchors[k]);
+            const Vec3 rb=rotate(frame.second.q,patch.body1_anchors[k]);
+            const auto& center0=frame.first.p;
+            const auto& center1=frame.second.p;
             const Vec3 error=suppress_slop(sub(
                 {ra.x+center0.x,ra.y+center0.y,ra.z+center0.z},
                 {rb.x+center1.x,rb.y+center1.y,rb.z+center1.z}),pair_slop);
@@ -11703,7 +11689,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
 }
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
-        std::size_t patch_index) {
+        std::size_t patch_index,const Actor& a,const Actor& b,
+        FrictionCorrelationFrame& frame) {
     const auto patch_begin=gpu_dy_contact_managers()[m.candidate_ordinal].patch_offset;
     auto& patch=friction_patches_[patch_index];
     const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
@@ -11713,11 +11700,8 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         patch_begin+patch_index-m.friction_patch_offset);
     patch.broken=returned.broken!=0u;
     if(m.pcm_result_index==0xffffffffu)return;
-    const auto& owner=island_edges_[m.edge_handle];
-    const bool reversed=owner.gu_order_reversed;
-    const Actor& a=actors_[reversed?owner.pair.b:owner.pair.a];
-    const Actor& b=actors_[reversed?owner.pair.a:owner.pair.b];
-    const auto prep_index=gpu_dy_contact_prep_slot(m.candidate_ordinal);
+    const auto prep_index=gpu_dy_source_body_order_
+        ?m.pcm_result_index:gpu_dy_contact_prep_slot(m.candidate_ordinal);
     if(prep_index>=gpu_dy_candidate_sources_.size())
         throw std::logic_error(
             "GPU Dy returned an unowned friction source");
@@ -11735,7 +11719,7 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
                     "GPU retained PCM friction selected an invalid source");
             const auto& old=next_friction_patches_[
                 previous.offset+choice-1u];
-            patch.normal=rotate(mass_orientation(a),old.body0_normal);
+            patch.normal=rotate(frame.first.orientation(*this,a),old.body0_normal);
             patch.body0_normal=old.body0_normal;
             patch.body1_normal=old.body1_normal;
             patch.body0_anchors=old.body0_anchors;
@@ -11760,8 +11744,8 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
          (count>1u && (report&0x1c0u)!=0u));
     Quat q0{},q1{};
     if(update_normal || update_anchors) {
-        q0=mass_orientation(a);
-        q1=mass_orientation(b);
+        q0=frame.first.orientation(*this,a);
+        q1=frame.second.orientation(*this,b);
     }
     if(update_normal) {
         const Vec3 normal=m.points.front().normal;
@@ -11772,8 +11756,8 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
     if(patch.disable_friction)return;
     Vec3 p0{},p1{};
     if(update_anchors) {
-        p0=mass_position(a);
-        p1=mass_position(b);
+        p0=frame.first.position(*this,a);
+        p1=frame.second.position(*this,b);
     }
     for(std::uint32_t k=0u;k<count;++k) {
         const std::uint32_t source=(report>>(3u+3u*k))&7u;
@@ -12314,10 +12298,16 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                 "Native Dy friction writeback exceeds correlated patches");
         const std::size_t friction_rows=gpu_dy_pose_ready_
             ?prepared_friction_rows_:solver_friction_rows_.size();
+        const auto& owner=island_edges_[manifold.edge_handle];
+        const bool reversed=owner.gu_order_reversed;
+        const auto& actor0=actors_[reversed?owner.pair.b:owner.pair.a];
+        const auto& actor1=actors_[reversed?owner.pair.a:owner.pair.b];
+        FrictionCorrelationFrame frame;
         for (std::size_t p=manifold.friction_patch_offset;
              p<manifold.friction_patch_offset+
                  manifold.friction_patch_count; ++p) {
-            if(gpu_dy_pose_ready_)publish_gpu_friction_patch(manifold,p);
+            if(gpu_dy_pose_ready_)
+                publish_gpu_friction_patch(manifold,p,actor0,actor1,frame);
             const auto& source=friction_patches_[p];
             if (!(source.pair==manifold.pair) || source.anchor_count>2 ||
                 source.row_offset>friction_rows ||
@@ -12332,11 +12322,8 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
             // DyFrictionCorrelation stores body0 anchors in Sc's
             // source-ordered frame, not the canonical Gu report pair.
             if(!source.anchor_count)continue;
-            const auto& owner=island_edges_[manifold.edge_handle];
-            const BodyId body0=owner.gu_order_reversed?owner.pair.b:owner.pair.a;
-            const auto& actor=actors_[body0];
-            const auto orientation=mass_orientation(actor);
-            const Vec3 center=mass_position(actor);
+            const auto& orientation=frame.first.orientation(*this,actor0);
+            const auto& center=frame.first.position(*this,actor0);
             std::span<const std::uint8_t> anchor_results;
             if(gpu_dy_pose_ready_) {
                 if((source.row_offset&1u)!=0u ||

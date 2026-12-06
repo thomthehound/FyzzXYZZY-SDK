@@ -1883,9 +1883,26 @@ private:
     // two source tangential constraint axes per anchor.
     using FrictionPatch=GpuDyFrictionPatchHistory;
     struct FrictionCorrelationFrame {
-        Quat q0{},q1{};
-        Vec3 p0{},p1{};
-        bool orientations_valid=false,positions_valid=false;
+        struct Endpoint {
+            Quat q{};
+            Vec3 p{};
+            bool orientation_valid=false,position_valid=false;
+            const Quat& orientation(const Scene& scene,const Actor& actor) {
+                if(!orientation_valid) {
+                    q=scene.mass_orientation(actor);
+                    orientation_valid=true;
+                }
+                return q;
+            }
+            const Vec3& position(const Scene& scene,const Actor& actor) {
+                if(!position_valid) {
+                    p=scene.mass_position(actor);
+                    position_valid=true;
+                }
+                return p;
+            }
+        };
+        Endpoint first{},second{};
     };
     bool cached_friction_patch_valid(
         const FrictionPatch& patch,const Actor& actor0,
@@ -2057,7 +2074,8 @@ private:
     void begin_contact_writeback();
     bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
     void publish_gpu_friction_patch(const ContactManifold& manifold,
-                                    std::size_t patch_index);
+        std::size_t patch_index,const Actor& a,const Actor& b,
+        FrictionCorrelationFrame& frame);
     void write_back_contacts(std::size_t first,std::size_t last);
     void update_threshold_stream(float seconds);
     void publish_contact_events();
