@@ -178,14 +178,15 @@ struct SourceScDeviceIslandLayout {
         }
         const bool parallel=node_count>256u || edge_count>256u;
         const auto passes=radix_passes(node_count);
-        // The primary range also holds speculative wake bits. Only
-        // intermediate radix passes need complete index streams.
+        // The first radix pass compacts runnable identities. Intermediate
+        // index streams need only the structural numerical capacity.
+        const auto numerical_items=std::uint64_t(node_count)+response_capacity;
         auto bytes=align(std::uint64_t(result.response_primary)+
-                         (parallel && passes>2u?combined:node_count)*4u);
+                         (parallel && passes>2u?numerical_items:node_count)*4u);
         if(parallel) {
             if(passes>1u) {
                 result.response_scratch=static_cast<std::size_t>(bytes);
-                bytes=align(bytes+combined*4u);
+                bytes=align(bytes+numerical_items*4u);
             }
             result.radix_histogram=static_cast<std::size_t>(bytes);
             bytes=align(bytes+((combined+127u)/128u)*256u*4u);
@@ -361,7 +362,7 @@ public:
         args[21]=SourceScDeviceIslandLayout::radix_passes(node_count);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
-            std::uint64_t(node_count)+edge_count);
+            std::uint64_t(node_count)+layout.response_capacity);
         args[24]=offset(layout.response_order,args[3]);
         args[19]=sources.contact_managers;
         args[25]=sources.joint_rows;
@@ -419,21 +420,21 @@ public:
         // roots. The compact block scan avoids atomic task ordering,
         // and the final scatter preserves the canonical root order.
         launch(3u,std::max(std::max(1u,node_count),
-                          retain_roots?edge_count:0u));
+                          retain_roots?layout.response_capacity:0u));
         const auto blocks=static_cast<std::uint32_t>(
             (std::uint64_t(node_count)+127u)/128u);
         launch(4u,blocks>128u?blocks:1u);
         if(blocks>128u)launch(5u,1u);
         launch(6u,node_count);
-        // A single root/type sort generates both body and response spans.
+        // The first root/type pass reads the graph; later passes consume
+        // only the compact numerical identity stream.
         const auto combined=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+edge_count);
-        for(std::uint32_t pass=0u;
-            pass<SourceScDeviceIslandLayout::radix_passes(node_count);
-            ++pass) {
-            launch(8u+pass*3u,combined);
+        for(std::uint32_t pass=0u;pass<args[21];++pass) {
+            const auto items=pass==0u?combined:args[23];
+            launch(8u+pass*3u,items);
             launch(9u+pass*3u,1u);
-            launch(10u+pass*3u,combined);
+            launch(10u+pass*3u,items);
         }
         // Response extents already belong to the device. Scan their
         // exact counts in bounded workgroups and retain the global
@@ -687,7 +688,8 @@ private:
             const auto operation=(phase-8u)%3u;
             const auto source=pass&1u?layout.response_scratch:layout.response_primary;
             const auto target=pass&1u?layout.response_primary:layout.response_scratch;
-            const auto items=nodes+edges;
+            const auto numerical_items=nodes+layout.response_capacity;
+            const auto items=pass==0u?nodes+edges:numerical_items;
             const auto histogram=((items+127u)/128u)*1024u;
             if(operation==1u) {
                 header(A::ReadWrite);
@@ -700,7 +702,7 @@ private:
                 if(operation==2u) {
                     if(pass+1u==SourceScDeviceIslandLayout::radix_passes(
                             static_cast<std::uint32_t>(nodes)))scatter();
-                    else work(target,items*4u,A::Write);
+                    else work(target,numerical_items*4u,A::Write);
                 }
             }
         }else throw std::logic_error("Unknown Sc admission phase access");
