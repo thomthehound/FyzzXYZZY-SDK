@@ -1336,13 +1336,27 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_pre_witness_pcm_capacity(const Scene& scene,
                                                 std::size_t expected_contacts) {
-        std::size_t expected_friction=0u;
+        std::size_t expected_friction=0u,expected_normal=0u;
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
+            const auto& request=scene.gpu_pcm_pairs_[i];
+            const auto& material=scene.gpu_dy_candidate_sources_.at(i).material;
             const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(i);
-            if(seed.row_offset!=expected_friction)
-                throw std::runtime_error("PCM friction source windows are not contiguous");
+            const auto& manager=scene.gpu_dy_manager_seeds_.at(request.candidate_ordinal);
+            if(material.max_contact_impulse==0.f) {
+                if(seed.counts!=0u || manager.patch!=0xffffffffu)
+                    throw std::runtime_error("Zero-response PCM acquired numerical rows");
+                continue;
+            }
+            const auto capacity=request.candidate_capacity==1u?1u:4u;
+            if(manager.patch!=i || manager.prep!=i ||
+               manager.source_begin!=expected_normal || (seed.counts&255u)!=capacity ||
+               seed.row_offset!=expected_friction)
+                throw std::runtime_error("PCM source windows are not contiguous");
+            expected_normal+=capacity;
             expected_friction+=expected_pcm_friction_rows(scene,i);
         }
+        if(expected_normal!=scene.gpu_dy_prewitness_contact_rows_)
+            throw std::runtime_error("PCM manager seeds do not cover the normal source rows");
         if(!scene.gpu_dy_source_body_order_ ||
            scene.gpu_dy_prewitness_contact_rows_!=expected_contacts ||
            scene.gpu_dy_prewitness_friction_rows_!=expected_friction ||

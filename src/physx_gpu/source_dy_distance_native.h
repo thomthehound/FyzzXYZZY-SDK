@@ -764,6 +764,13 @@ public:
             throw std::overflow_error("Source Dy contact prep descriptor overflow");
         bool reuse_material_table=prep_count!=0u &&
             packed_.size()==prep_count && !contact_materials_.empty();
+        const bool retained_pcm_materials=contact_sources.retained_pcm_materials;
+        if(retained_pcm_materials &&
+           (!contact_prep.empty() || compact_contact_prep.size()!=pcm_pair_count ||
+            !pcm_contacts || !pcm_pair_count))
+            throw std::logic_error("Retained Dy material table lacks its PCM source");
+        const bool reuse_retained_pcm=retained_pcm_materials &&
+            prior_actor_numerical && reuse_material_table;
         packed_.resize(prep_count);
         if(!reuse_material_table)contact_materials_.clear();
         std::unordered_map<SourceDyContactMaterialNative,std::uint32_t,
@@ -840,7 +847,16 @@ public:
                frame.seconds!=integration.frame_seconds())
                 throw std::logic_error("Dy compact contact sources lack their frame owner");
             accept_frame(frame);
-            for(std::size_t i=0u;i<compact_contact_prep.size();++i) {
+            if(reuse_retained_pcm) {
+                // Sc retained every PCM identity and authored coefficient.
+                // Only the numerical endpoint references are frame-local.
+                for(auto& packed:packed_) {
+                    packed.body0_source=0xffffffffu;
+                    packed.body1_source=0xffffffffu;
+                }
+                has_pcm_sources=true;
+                live_materials=contact_materials_.size();
+            }else for(std::size_t i=0u;i<compact_contact_prep.size();++i) {
                 const auto& material=contact_sources.candidates[i].material;
                 if(!material.prepared)
                     throw std::logic_error("Dy compact contact source lacks its material");
@@ -848,6 +864,8 @@ public:
             }
         }
         if(reuse_material_table)contact_materials_.resize(live_materials);
+        FYZZ_PROFILE_COUNTER("dy.retained_pcm_material_sources",
+            reuse_retained_pcm?prep_count:0u);
         }
         if(resident_capacity.tasks || resident_capacity.body_ordinals) {
             if(!device_admission || !resident_capacity.tasks ||
@@ -5026,7 +5044,7 @@ private:
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
         bool compact_contact_sources=false;
-            std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
+        std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
 
         std::array<std::size_t,6> result_offsets{};
         std::size_t output_bytes=0u;
