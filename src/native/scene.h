@@ -1856,7 +1856,7 @@ private:
     };
     void admit_solver_ordinal(BodyId id,bool gpu_integration);
     SolverBodyRow& prepared_solver_row(BodyId id);
-    bool prepare_solver_body(BodyId id,bool gpu_integration);
+    bool prepare_solver_body(BodyId id,bool gpu_integration,bool claim_source);
     // Source: DySolverContact.h::SolverContactPoint and
     // DySolverConstraintsShared.h::solveDynamicContacts. Each generated
     // contact owns its individual effective mass, angular Jacobians,
@@ -2776,7 +2776,6 @@ private:
     // Staging and dense solver ownership borrow the identity stream before publication.
     std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_;
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;
-    std::vector<std::uint64_t> gpu_dy_joined_ownership_;
     std::vector<BodyId> gpu_dy_joined_free_ids_;
     std::vector<BodyId> gpu_dy_free_ids_;
     bool gpu_dy_pose_ready_=false;

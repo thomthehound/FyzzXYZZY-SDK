@@ -8631,7 +8631,7 @@ Scene::SolverBodyRow& Scene::prepared_solver_row(BodyId id) {
     return solver_rows_[actor.solver_row_index];
 }
 
-bool Scene::prepare_solver_body(BodyId id,bool gpu_integration) {
+bool Scene::prepare_solver_body(BodyId id,bool gpu_integration,bool claim_source) {
     const Actor& actor=actors_[id];
     if(actor.solver_row_generation!=solver_preparation_generation_ ||
        !actor.solver_row_prepared)
@@ -8641,7 +8641,7 @@ bool Scene::prepare_solver_body(BodyId id,bool gpu_integration) {
             "Native rigid contact requires representable angular inertia");
     solver_active_ids_.push_back(id);
     if(gpu_integration) {
-        if(!gpu_dy_prewitness_solve_)
+        if(claim_source)
             own_gpu_dy_solver_source(id,actor.solver_row_index);
         return true;
     }
@@ -8701,7 +8701,6 @@ void Scene::prepare_solver_tasks() {
     }
     solver_active_ids_.clear();
     gpu_dy_solver_kinematic_ids_.clear();
-    gpu_dy_joined_ownership_.clear();
     gpu_dy_joined_free_ids_.clear();
     if(gpu_integration && !gpu_dy_prewitness_solve_)
         gpu_dy_integration_ownership_.clear();
@@ -8723,7 +8722,7 @@ void Scene::prepare_solver_tasks() {
             joined_sources_valid=false;
             return;
         }
-        own_gpu_dy_source_ordinal(gpu_dy_joined_ownership_,ordinal);
+        own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
     };
     // Preserve canonical source ordinals for joined device admission.
     if(joined_sources) {
@@ -8757,8 +8756,8 @@ void Scene::prepare_solver_tasks() {
             if(joint_endpoint && !body.solver_row_prepared) {
                 body.solver_row_prepared=true;
                 gpu_dy_solver_kinematic_ids_.push_back(id);
-                own_gpu_dy_solver_source(id,body.solver_row_index);
                 if(joined_sources)own_joined_prefix(id,true);
+                else own_gpu_dy_solver_source(id,body.solver_row_index);
             }
             return;
         }
@@ -8958,7 +8957,8 @@ void Scene::prepare_solver_tasks() {
             const auto& d=actors_[id].dynamics;
             task_pos_iters=std::max(task_pos_iters,d.position_iterations);
             task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
-            if(prepare_solver_body(id,gpu_integration)) {
+            if(prepare_solver_body(id,gpu_integration,
+                                   gpu_integration && !gpu_dy_prewitness_solve_ && !joined_sources)) {
                 ++prepared_solver_bodies;
                 if(joined_sources)own_joined_prefix(id,false);
             }else if(gpu_integration && !actors_[id].sleeping) {
@@ -8976,7 +8976,7 @@ void Scene::prepare_solver_tasks() {
                 }else if(joined_sources) {
                     const auto ordinal=gpu_dy_find_source_body_index(id);
                     if(ordinal<gpu_dy_early_actor_ids_.size()) {
-                        own_gpu_dy_source_ordinal(gpu_dy_joined_ownership_,ordinal);
+                        own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
                     }else {
                         if(joined_source_end>=invalid_solver_row)
                             throw std::overflow_error("Sc free-flight source ordinal overflow");
@@ -9027,7 +9027,6 @@ void Scene::prepare_solver_tasks() {
         if(joined_sources) {
             if(!joined_sources_valid)
                 throw std::logic_error("Sc responding source differs from solver order");
-            gpu_dy_integration_ownership_.swap(gpu_dy_joined_ownership_);
             own_gpu_dy_dense_suffix(joined_body_count,joined_source_end);
             gpu_dy_integration_sources_.resize(joined_source_end);
         }
@@ -9036,7 +9035,17 @@ void Scene::prepare_solver_tasks() {
     }
     if(gpu_dy_prewitness_solve_)
         throw std::logic_error("Submitted Dy solve lost its source body order");
-    FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
+    // Wide host tasks retain their prepared row order, not the joined graph.
+    if(joined_sources) {
+        gpu_dy_integration_ownership_.clear();
+        gpu_dy_joined_free_ids_.clear();
+        for(const BodyId id:gpu_dy_solver_kinematic_ids_)
+            own_gpu_dy_solver_source(id,actors_[id].solver_row_index);
+        for(const BodyId id:solver_active_ids_)
+            own_gpu_dy_solver_source(id,actors_[id].solver_row_index);
+    }
+    FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",joined_sources
+        ?gpu_dy_solver_kinematic_ids_.size()+solver_active_ids_.size():0u);
     constexpr std::uint32_t invalid_device_node=0xffffffffu;
     constexpr std::uint32_t nonresponding_device_node=1u<<17u;
     std::size_t device_responding_nodes=0u;
