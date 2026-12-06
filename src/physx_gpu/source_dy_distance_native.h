@@ -1840,19 +1840,22 @@ public:
             scattered_local_friction|=patch.row_offset!=local_friction_rows;
             if(!friction_row_map_.empty() || scattered_local_friction) {
                 if(friction_row_map_.empty())materialize_friction_map();
-                for(std::uint32_t row=0u;row<capacity;row+=2u) {
-                    const auto index=(patch.row_offset+row)/2u;
+                auto index=std::size_t(patch.row_offset)/2u;
+                auto remaining=capacity/2u;
+                while(remaining) {
+                    const auto shift=static_cast<unsigned>(index%32u);
+                    const auto count=std::min(remaining,32u-shift);
+                    const auto bits=((1u<<count)-1u)<<shift;
                     const auto block=2u+(index/32u)*3u;
                     auto& mask=friction_row_map_[block];
                     auto& continuation=friction_row_map_[block+1u];
-                    const auto bit=1u<<(index%32u);
-                    if(mask&bit)
+                    if(mask&bits)
                         throw std::logic_error("Exclusive Dy friction source aliases another owner");
-                    mask|=bit;
-                    if(continuation&bit) {
-                        continuation&=~bit;
-                        --shared_friction_anchors;
-                    }
+                    mask|=bits;
+                    shared_friction_anchors-=std::popcount(continuation&bits);
+                    continuation&=~bits;
+                    index+=count;
+                    remaining-=count;
                 }
             }
             local_friction_rows+=capacity;
@@ -1975,15 +1978,18 @@ public:
                     const auto second=std::size_t(patch.row_offset)/2u+1u;
                     if(second>=anchor_count)
                         throw std::logic_error("Dy two-anchor patch exceeds source capacity");
-                    if(friction_row_map_.empty())materialize_friction_map();
-                    const auto block=2u+(second/32u)*3u;
-                    auto& continuation=friction_row_map_[block+1u];
-                    const auto bit=1u<<(second%32u);
-                    if(continuation&bit)
-                        throw std::logic_error("Dy friction continuation aliases another patch");
-                    if((friction_row_map_[block]&bit)==0u) {
-                        continuation|=bit;
-                        ++shared_friction_anchors;
+                    if(!friction_row_map_.empty() ||
+                       second>=local_friction_rows/2u) {
+                        if(friction_row_map_.empty())materialize_friction_map();
+                        const auto block=2u+(second/32u)*3u;
+                        auto& continuation=friction_row_map_[block+1u];
+                        const auto bit=1u<<(second%32u);
+                        if(continuation&bit)
+                            throw std::logic_error("Dy friction continuation aliases another patch");
+                        if((friction_row_map_[block]&bit)==0u) {
+                            continuation|=bit;
+                            ++shared_friction_anchors;
+                        }
                     }
                 }
                 if(!retained_candidates.empty() && (patch.broken&0x10000000u)!=0u) {

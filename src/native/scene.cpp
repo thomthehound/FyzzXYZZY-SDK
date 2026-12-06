@@ -9562,7 +9562,7 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
 }
 
 void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
-        std::size_t prep_slot,const Actor& actor0,bool source_body_order,
+        std::size_t prep_slot,bool source_body_order,
         std::uint64_t next_cache_epoch) {
     if(manifold.count==0u)
         throw std::logic_error("Resident PCM has no contact run");
@@ -9584,10 +9584,7 @@ void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
         throw std::overflow_error(
             "Native source friction correlation exceeds 32 patches");
     FrictionPatch patch=retained?*retained:FrictionPatch{};
-    if(retained)
-        patch.normal=rotate(
-            mass_orientation(actor0),retained->body0_normal);
-    else {
+    if(!retained) {
         patch.pair=manifold.pair;
         patch.static_friction=material.static_friction;
         patch.dynamic_friction=material.dynamic_friction;
@@ -9650,9 +9647,7 @@ bool Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
        friction_capacity>gpu_dy_prewitness_friction_rows_-seed.row_offset)
         throw std::logic_error("Submitted PCM publication exceeds source rows");
     manifold.solver_offset=manager.source_begin;
-    const auto& owner=island_edges_[edge];
-    append_gpu_pcm_public_patch(manifold,pcm,
-        owner.gu_order_reversed?b:a,true,next_cache_epoch);
+    append_gpu_pcm_public_patch(manifold,pcm,true,next_cache_epoch);
     auto& patch=next_friction_patches_.back();
     patch.row_offset=seed.row_offset;
     if(patch.disable_friction)patch.anchor_count=0u;
@@ -9857,7 +9852,7 @@ void Scene::prepare_contact_constraints(
     std::array<std::size_t,max_source_patches> used_heads{};
     std::size_t kept=0u;
     if(resident_pcm) {
-        append_gpu_pcm_public_patch(manifold,prep_slot,actor0,source_body_order,
+        append_gpu_pcm_public_patch(manifold,prep_slot,source_body_order,
                                     next_cache_epoch);
     } else {
     contact_patch_scratch_.clear();
@@ -11729,7 +11724,6 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
                     "GPU retained PCM friction selected an invalid source");
             const auto& old=next_friction_patches_[
                 previous.offset+choice-1u];
-            patch.normal=rotate(frame.first.orientation(*this,a),old.body0_normal);
             patch.body0_normal=old.body0_normal;
             patch.body1_normal=old.body1_normal;
             patch.body0_anchors=old.body0_anchors;
@@ -11762,6 +11756,9 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         patch.normal=normal;
         patch.body0_normal=rotate_inverse(q0,normal);
         patch.body1_normal=rotate_inverse(q1,normal);
+    }else {
+        // The local history is authoritative until the device selects the patch.
+        patch.normal=rotate(frame.first.orientation(*this,a),patch.body0_normal);
     }
     if(patch.disable_friction)return;
     Vec3 p0{},p1{};

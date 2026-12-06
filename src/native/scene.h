@@ -2045,7 +2045,7 @@ private:
     void prepare_solver_tasks();
     void prepare_constraints(float seconds);
     void append_gpu_pcm_public_patch(ContactManifold& manifold,
-        std::size_t prep_slot,const Actor& actor0,bool source_body_order,
+        std::size_t prep_slot,bool source_body_order,
         std::uint64_t next_cache_epoch);
     bool publish_submitted_pcm_contact(ContactManifold& manifold,
         const Actor& a,const Actor& b,std::uint64_t next_cache_epoch);
