@@ -6561,6 +6561,9 @@ void verify_low_degree_resident_schedule(
         "Connected PCM island retained irrelevant host numerical fixups");
     require(schedule.contact_material_bytes==2u*sizeof(physx_gpu::SourceDyContactMaterialNative),
         "Resident contact managers did not share exact numerical materials");
+    require(schedule.shared_friction_basis_bytes==count*24u &&
+            schedule.friction_numerical_bytes==count*184u,
+        "Connected PCM patches duplicated their tangent basis");
     require(gpu.contacts().size()==count && cpu.contacts().size()==count,
         "Low-degree resident island changed contact membership");
     for(std::uint32_t i=0u;i<count;++i)
@@ -11197,7 +11200,7 @@ void verify_host_lane_packed_islands(
                     (device_admission ||
                      schedule.normal_numerical_bytes+schedule.local_normal_rows*44u==contacts*44u) &&
                     schedule.local_friction_rows>=cpu_bodies.size()*4u+2u &&
-                    schedule.friction_numerical_bytes==
+                    schedule.friction_numerical_bytes+schedule.shared_friction_basis_bytes==
                         (producer->dy_friction_prepared_rows()-schedule.local_friction_rows)*
                             sizeof(native::GpuDyFrictionRow),
                 "Packed single-patch contacts retained global numerical storage");
@@ -11205,7 +11208,7 @@ void verify_host_lane_packed_islands(
             if(schedule.local_friction_rows && schedule.friction_numerical_bytes)
                 require(schedule.friction_row_map_bytes>=2u*sizeof(std::uint32_t) &&
                         schedule.friction_row_map_bytes<=
-                            (1u+2u*((anchor_capacity+31u)/32u))*sizeof(std::uint32_t),
+                            (2u+3u*((anchor_capacity+31u)/32u))*sizeof(std::uint32_t),
                     "Mixed friction ownership retained a dense address map");
         }
         test::compound_compare_state(gpu.body_state(contact_gpu),cpu.body_state(contact_cpu),

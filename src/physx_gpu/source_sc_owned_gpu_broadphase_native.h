@@ -450,6 +450,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.device_inertia_bytes",schedule.device_inertia_generated_bytes);
         FYZZ_PROFILE_COUNTER("dy.world_inertia_numerical_bytes",schedule.world_inertia_numerical_bytes);
         FYZZ_PROFILE_COUNTER("dy.friction_row_map_bytes",schedule.friction_row_map_bytes);
+        FYZZ_PROFILE_COUNTER("dy.shared_friction_basis_bytes",schedule.shared_friction_basis_bytes);
         FYZZ_PROFILE_COUNTER("dy.actor_local_upload_bytes",schedule.actor_local_upload_bytes);
         FYZZ_PROFILE_COUNTER("dy.resident_joint_source_bytes",schedule.resident_joint_source_bytes);
         FYZZ_PROFILE_COUNTER("dy.prewitness_joint_upload_bytes",schedule.prewitness_joint_source_upload_bytes);

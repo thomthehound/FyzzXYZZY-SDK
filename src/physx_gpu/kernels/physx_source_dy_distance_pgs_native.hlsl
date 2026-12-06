@@ -2877,7 +2877,9 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,
                     return;
                 }
             }else {
-                impulses=sourceDyLoadImpulses(p.frictionBias+physical*52u+48u,52u,anchors*2u);
+                impulses=sourceDyLoadImpulses(p.frictionBias+physical+
+                    sourceDyFrictionBasisBytes+sourceDyFrictionImpulseOffset,
+                    sourceDyFrictionPayloadBytes,anchors*2u);
             }
         }
     }

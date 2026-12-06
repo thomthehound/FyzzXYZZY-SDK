@@ -45,18 +45,51 @@ bool contactImpulse(uint a,uint b,
     return true;
 }
 static const uint sourceDyLocalFrictionRow=0xfffffffeu;
+static const uint sourceDyFrictionBasisBytes=24u;
+static const uint sourceDyFrictionPayloadBytes=40u;
+static const uint sourceDyFrictionAnchorBytes=104u;
+static const uint sourceDyFrictionImpulseOffset=36u;
 bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
-    physical=patch.x;
+    physical=0u;
     const uint rows=patch.z*2u;
     if(patch.x>p.frictionCount || patch.z>2u ||
        rows>p.frictionCount-patch.x || (patch.x&1u)!=0u)return false;
     if(rows==0u)return true;
-    if((patch.w&0x02000000u)==0u)return true;
+    if((patch.w&0x02000000u)==0u) {
+        physical=(patch.x/2u)*sourceDyFrictionAnchorBytes;
+        return true;
+    }
     const uint map=sourceDyFrictionMapAddress();
     const uint header=arena.Load(map);
     if(header==0u) {
         physical=sourceDyLocalFrictionRow;
         return true;
+    }
+    if(header==0xfffffffdu) {
+        const uint capacity=arena.Load(map+4u);
+        const uint anchor=patch.x/2u,bit=anchor&31u;
+        const uint block=map+8u+(anchor>>5u)*12u;
+        const uint3 rank=arena.Load3(block);
+        const uint flag=1u<<bit;
+        const bool local=(rank.x&flag)!=0u;
+        if(rows==4u) {
+            const uint2 next=bit==31u?arena.Load2(block+12u):rank.xy;
+            const uint nextFlag=1u<<((bit+1u)&31u);
+            if(local!=((next.x&nextFlag)!=0u) ||
+               (!local && (next.y&nextFlag)==0u))return false;
+        }
+        if(local) {
+            physical=sourceDyLocalFrictionRow;
+            return true;
+        }
+        if((rank.y&flag)!=0u)return false;
+        const uint lower=flag-1u;
+        const uint globalBefore=bit-countbits(rank.x&lower);
+        const uint sharedBefore=countbits(rank.y&lower);
+        physical=rank.z+globalBefore*sourceDyFrictionAnchorBytes-
+            sharedBefore*sourceDyFrictionBasisBytes;
+        const uint bytes=sourceDyFrictionBasisBytes+rows*sourceDyFrictionPayloadBytes;
+        return physical<=capacity && bytes<=capacity-physical;
     }
     const uint capacity=header&0x7fffffffu;
     if((header&0x80000000u)!=0u) {
@@ -65,8 +98,10 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
             physical=sourceDyLocalFrictionRow;
             return rows<=prefix-patch.x;
         }
-        physical=patch.x-prefix;
-        return physical<=capacity && rows<=capacity-physical;
+        const uint first=patch.x-prefix;
+        if(first>capacity || rows>capacity-first)return false;
+        physical=(first/2u)*sourceDyFrictionAnchorBytes;
+        return true;
     }
     const uint anchor=patch.x/2u,bit=anchor&31u;
     const uint block=map+4u+(anchor>>5u)*8u;
@@ -83,8 +118,10 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
     }
     const uint before=rank.y+countbits(rank.x&((1u<<bit)-1u));
     if(before>anchor)return false;
-    physical=(anchor-before)*2u;
-    return physical<=capacity && rows<=capacity-physical;
+    const uint first=(anchor-before)*2u;
+    if(first>capacity || rows>capacity-first)return false;
+    physical=(first/2u)*sourceDyFrictionAnchorBytes;
+    return true;
 }
 struct SourceDyContactSpan {
     uint4 manager;
@@ -406,28 +443,35 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             (p.launchControl&0x20000000u)!=0u;
         precise float3 firstImpulse=0.0f;
         const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
-        const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase*52u;
+        const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase;
+        float3 basis0=0.0f,basis1=0.0f;
+        if(!localFriction) {
+            basis0=asfloat(arena.Load3(frictionAddress));
+            basis1=asfloat(arena.Load3(frictionAddress+12u));
+        }
         const uint rows=patch.z*2u;
         for(uint rowIndex=0u;rowIndex<rows;++rowIndex) {
             const uint k=patch.x+rowIndex;
-            const uint fo=localFriction?0u:frictionAddress+rowIndex*52u;
+            const uint fo=localFriction?0u:frictionAddress+
+                sourceDyFrictionBasisBytes+rowIndex*sourceDyFrictionPayloadBytes;
             float3 n,ja,jb,coefficients;
             if(localFriction) {
                 const SourceDyFrictionRow row=sourceDyReadRetainedFriction(
                     preparedFriction,rowIndex);
                 n=row.tangent;ja=row.ja;jb=row.jb;coefficients=row.coefficients;
             }else {
-                n=asfloat(arena.Load3(fo));
-                ja=asfloat(arena.Load3(fo+12u));
-                jb=asfloat(arena.Load3(fo+24u));
-                coefficients=asfloat(arena.Load3(fo+36u));
+                n=(rowIndex&1u)==0u?basis0:basis1;
+                ja=asfloat(arena.Load3(fo));
+                jb=asfloat(arena.Load3(fo+12u));
+                coefficients=asfloat(arena.Load3(fo+24u));
             }
             precise float tangentDelta=
                 sourceDyDot3(n,va)-sourceDyDot3(n,vb)+
                 sourceDyDot3(aa,ja)-sourceDyDot3(ab,jb);
             float oldForce;
             if(dyPointContact || cacheFriction)oldForce=sourceDyCachedImpulse(impulses,rowIndex);
-            else oldForce=dyWideInitial?0.0f:asfloat(arena.Load(fo+48u));
+            else oldForce=dyWideInitial?0.0f:
+                asfloat(arena.Load(fo+sourceDyFrictionImpulseOffset));
             float bias=biased?coefficients.y:0.0;
             precise float candidate=oldForce+
                 (coefficients.z-bias-tangentDelta)*coefficients.x;
@@ -448,7 +492,8 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
             if(dyPointContact || cacheFriction)sourceDySetCachedImpulse(impulses,rowIndex,nextForce);
-            else if(!finalPass)arena.Store(fo+48u,asuint(nextForce));
+            else if(!finalPass)
+                arena.Store(fo+sourceDyFrictionImpulseOffset,asuint(nextForce));
             broken=broken||saturated;
             if(publishAnchors) {
                 // Consecutive tangent rows form one world-space anchor.
@@ -787,7 +832,7 @@ void prepareContactRow(uint index,uint contactBegin,
     }
 }
 
-SourceDyFrictionRow prepareFrictionRow(uint index,float3 tangent,float3 r0,float3 r1,
+SourceDyFrictionRow prepareFrictionRow(uint address,float3 tangent,float3 r0,float3 r1,
                         float3 error,SourceDyContactBody a,SourceDyContactBody b,
                         float slop,float invDt,float rigidBias,uint errorAddress,
                         bool retain) {
@@ -813,11 +858,9 @@ SourceDyFrictionRow prepareFrictionRow(uint index,float3 tangent,float3 r0,float
     row.tangent=tangent;row.ja=ja;row.jb=jb;
     row.coefficients=float3(velocityMultiplier,bias,targetVelocity);
     if(!dyPointContact && !retain) {
-        const uint fo=p.frictionBias+index*52u;
-        arena.Store3(fo,asuint(row.tangent));
-        arena.Store3(fo+12u,asuint(row.ja));
-        arena.Store3(fo+24u,asuint(row.jb));
-        arena.Store4(fo+36u,asuint(float4(row.coefficients,0.0f)));
+        arena.Store3(address,asuint(row.ja));
+        arena.Store3(address+12u,asuint(row.jb));
+        arena.Store4(address+24u,asuint(float4(row.coefficients,0.0f)));
     }
     return row;
 }
@@ -1164,6 +1207,10 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
     if(local) {
         prepared.tangent0=tangent0;
         prepared.tangent1=tangent1;
+    }else {
+        const uint basis=p.frictionBias+frictionBase;
+        arena.Store3(basis,asuint(tangent0));
+        arena.Store3(basis+12u,asuint(tangent1));
     }
     for(uint anchor=0u;anchor<patch.z;++anchor) {
         const uint address=anchorBase+anchor*24u;
@@ -1174,10 +1221,12 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
         const float3 r0=sourceRigidRotate(a.orientation,localA);
         const float3 r1=sourceRigidRotate(b.orientation,localB);
         const float3 error=prepSlop((r0+a.position)-(r1+b.position),slop);
-        const uint row=local?0u:frictionBase+anchor*2u;
+        const uint row=local?0u:p.frictionBias+frictionBase+
+            sourceDyFrictionBasisBytes+anchor*2u*sourceDyFrictionPayloadBytes;
         [loop]
         for(uint axis=0u;axis<2u;++axis) {
-            const SourceDyFrictionRow tangent=prepareFrictionRow(row+axis,
+            const SourceDyFrictionRow tangent=prepareFrictionRow(
+                row+axis*sourceDyFrictionPayloadBytes,
                 axis==0u?tangent0:tangent1,r0,r1,error,a,b,
                 slop,invDt,rigidBias,errorAddress,local);
             if(local) {
