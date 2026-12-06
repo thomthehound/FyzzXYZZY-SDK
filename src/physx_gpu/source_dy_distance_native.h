@@ -4284,15 +4284,19 @@ public:
             };
             std::size_t pcm_contact_end=0u;
             for(const auto& manager:managers) {
-                const auto i=manager.patch;
-                if(i>=seeds.size())continue;
+                if(manager.empty() || manager.gu())continue;
+                const auto prep=manager.index();
+                if(prep>=packed_.size())
+                    throw std::logic_error("Dy witness result lost its PCM preparation");
+                const auto& pair=packed_[prep];
+                const auto i=pair.pcm_pair_index;
+                if(i>=seeds.size())
+                    throw std::logic_error("Dy witness result lost its PCM patch");
                 const auto& seed=seeds[i];
                 const auto capacity=seed.counts&255u;
                 const auto count=witnesses[i].count();
                 if(!capacity || count>capacity ||
-                   manager.prep>=packed_.size() ||
-                   packed_[manager.prep].pcm_pair_index!=i ||
-                   witnesses[i].edge!=packed_[manager.prep].pcm_edge ||
+                   witnesses[i].edge!=pair.pcm_edge ||
                    manager.source_begin!=pcm_contact_end)
                     throw std::logic_error("Dy witness result exceeds PCM source");
                 pcm_contact_end+=capacity;
