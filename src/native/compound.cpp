@@ -52,6 +52,7 @@ void Scene::wake_shape_partners(ShapeId id) {
             authored_activation_pending_|=partner.sleeping;
             partner.sleeping=false;
             partner.ready_for_sleep=false;
+            partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
             partner.wake_counter=std::max(partner.wake_counter,0.4f);
             partner.sleep_linear_acc={};
             partner.sleep_angular_acc={};
