@@ -871,6 +871,10 @@ public:
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         std::size_t integration_admission_visits=0u;
+        std::size_t actor_numerical_reuses=0u,actor_numerical_property_reads=0u;
+        const bool mutation_owned_numerical=device_world_motion && integration.mutation_owned();
+        actor_numerical_dirty_.clear();
+        actor_numerical_uploads_.clear();
         const auto metadata=actor_metadata();
         integration.each_owned_source([&](std::size_t ordinal) {
             ++integration_admission_visits;
@@ -957,6 +961,27 @@ public:
             }
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
             first_actor_slot=std::min(first_actor_slot,std::size_t(id));
+            if(needed_actor_slots>actor_numerical_.size()) {
+                actor_numerical_.resize(needed_actor_slots);
+                actor_numerical_valid_.resize(needed_actor_slots,0u);
+            }
+            auto& prior=actor_numerical_[id];
+            if(actor_numerical_valid_[id] && mutation_owned_numerical &&
+               prior.source_element==input.source_element &&
+               (prior.shape_count_and_locks>>6u)==input.source_shape_count) {
+                ++actor_numerical_reuses;
+            }else {
+                const auto properties=integration.numerical_properties(ordinal,input);
+                ++actor_numerical_property_reads;
+                const SourceDyActorNumericalNative numerical{
+                    (properties.lock_flags&63u)|(input.source_shape_count<<6u),
+                    input.source_element,properties.counted_interactions};
+                if(!actor_numerical_valid_[id] || prior!=numerical) {
+                    prior=numerical;
+                    actor_numerical_valid_[id]=1u;
+                    actor_numerical_dirty_.push_back(id);
+                }else ++actor_numerical_reuses;
+            }
         });
         exclusively_responding_rows&=active_prefix_count==bodies.size();
         if(source_indexed_integration && active_bodies-active_prefix_count!=free_bodies)
@@ -1668,19 +1693,12 @@ public:
         if(retained_integration_count>packed_integration_.size())
             throw std::logic_error("Dy retained numerical records exceed host mirror");
         packed_integration_.resize(integration.size());
-        if(needed_actor_slots>actor_numerical_.size()) {
-            actor_numerical_.resize(needed_actor_slots);
-            actor_numerical_valid_.resize(needed_actor_slots,0u);
-        }
-        actor_numerical_dirty_.clear();
-        actor_numerical_uploads_.clear();
         last_schedule_.actor_numerical_bytes=actor_numerical_bytes;
         last_schedule_.actor_numerical_upload_bytes=0u;
         last_schedule_.actor_numerical_upload_spans=0u;
-        last_schedule_.actor_numerical_reuses=0u;
-        last_schedule_.actor_numerical_property_reads=0u;
+        last_schedule_.actor_numerical_reuses=actor_numerical_reuses;
+        last_schedule_.actor_numerical_property_reads=actor_numerical_property_reads;
         last_schedule_.actor_publication_mirror_bytes=0u;
-        const bool mutation_owned_numerical=device_world_motion && integration.mutation_owned();
         const auto record_prefix=std::max(integration_prefix_capacity_,
             (integration_record_bytes+127u)&~std::size_t{127u});
         if(actor_numerical_prefix>std::numeric_limits<std::uint32_t>::max()-record_prefix)
@@ -1773,26 +1791,6 @@ public:
                 active|=64u;
             const auto id=device_world_motion?source.source_actor:narrow(ordinal);
             const auto actor_slot=(source.active&1u)?id:invalid;
-            if(source.active&1u) {
-                auto& prior=actor_numerical_[id];
-                // ElementSim admission remains authoritative for resolved
-                // shape handles. Sc invalidates all other authored changes.
-                if(actor_numerical_valid_[id] && mutation_owned_numerical &&
-                   prior.source_element==source.source_element) {
-                    ++last_schedule_.actor_numerical_reuses;
-                }else {
-                    const auto authored_properties=integration.numerical_properties(ordinal,source);
-                    ++last_schedule_.actor_numerical_property_reads;
-                    const SourceDyActorNumericalNative properties{
-                        (authored_properties.lock_flags&63u)|(source.source_shape_count<<6u),
-                        source.source_element,authored_properties.counted_interactions};
-                    if(!actor_numerical_valid_[id] || prior!=properties) {
-                        prior=properties;
-                        actor_numerical_valid_[id]=1u;
-                        actor_numerical_dirty_.push_back(id);
-                    }else ++last_schedule_.actor_numerical_reuses;
-                }
-            }
             std::uint32_t result_pose=invalid;
             if(source_indexed_integration && (source.active&1u)) {
                 result_pose=narrow(compact_result_rows++);
@@ -1998,8 +1996,8 @@ public:
             }else if((source.active&1u) && device_world_motion) {
                 record.pose_index=invalid;
             }else if((source.active&1u) && (source.active&2u)) {
-                if(!source.source_shape_count ||
-                   source.source_element==invalid)
+                if(!(actor_numerical_[id].shape_count_and_locks>>6u) ||
+                   actor_numerical_[id].source_element==invalid)
                     throw std::logic_error("Source Dy resident pose lacks Sc ElementSim");
                 record.pose_index=invalid;
                 ++last_resident_pose_count_;

@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace fyzz::physx_gpu {
@@ -324,16 +325,21 @@ public:
             records_[actor].aggregate_id==PX_INVALID_U32 &&
             records_[actor].motion==native::GpuBroadphaseBox::Motion::Dynamic;
     }
-    physx::Bp::ShapeHandle device_shape_cache_handle(BodyId actor) {
+    physx::Bp::ShapeHandle device_shape_cache_handle(BodyId actor,bool& resident) {
         if(actor>=handles_.size())
             throw std::out_of_range("Source Sc GPU body has no ElementSim");
-        if(!device_cache_eligible(actor))
+        if(!device_cache_eligible(actor)) {
+            resident=false;
             return std::numeric_limits<physx::Bp::ShapeHandle>::max();
-        // This solver submission will overwrite the original device
-        // shape cache. A later island deactivation can restore the Sc
-        // pose, so prior-frame authorization cannot survive the write.
-        records_[actor].device_cached_pose_valid=false;
+        }
+        // Claiming a writable cache consumes the previous pose authorization.
+        const bool authorized=std::exchange(records_[actor].device_cached_pose_valid,false);
+        resident=resident && authorized;
         return handles_[actor];
+    }
+    physx::Bp::ShapeHandle device_shape_cache_handle(BodyId actor) {
+        bool resident=false;
+        return device_shape_cache_handle(actor,resident);
     }
     bool has_authorized_device_cached_pose(BodyId actor) const noexcept {
         return device_cache_eligible(actor) &&

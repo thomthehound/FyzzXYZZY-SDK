@@ -357,9 +357,7 @@ public:
         const SourceDyShapeAdmission shape_admission{
             producer_.get(),[](void* owner,std::uint32_t shape,bool& resident) {
                 auto& producer=*static_cast<SourceScGpuBroadphaseProducerNative*>(owner);
-                // Read authorization before acquiring the writable cache handle.
-                resident=resident && producer.has_authorized_device_cached_pose(shape);
-                return producer.device_shape_cache_handle(shape);
+                return producer.device_shape_cache_handle(shape,resident);
             }};
         const auto deferred_points=pcm_
             ?pcm_->deferred_point_downloads():

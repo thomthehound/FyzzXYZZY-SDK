@@ -163,10 +163,16 @@ public:
         return source_sc_elements_ &&
             source_sc_elements_->has_authorized_device_cached_pose(actor);
     }
-    std::uint32_t device_shape_cache_handle(BodyId actor) {
-        if(!source_sc_elements_)
+    std::uint32_t device_shape_cache_handle(BodyId actor,bool& resident) {
+        if(!source_sc_elements_) {
+            resident=false;
             return std::numeric_limits<std::uint32_t>::max();
-        return source_sc_elements_->device_shape_cache_handle(actor);
+        }
+        return source_sc_elements_->device_shape_cache_handle(actor,resident);
+    }
+    std::uint32_t device_shape_cache_handle(BodyId actor) {
+        bool resident=false;
+        return device_shape_cache_handle(actor,resident);
     }
     void authorize_device_integrated_pose(BodyId actor) {
         // Aggregate members retain aggregate-owned bounds, not the
