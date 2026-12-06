@@ -8934,8 +8934,8 @@ void Scene::prepare_solver_tasks() {
                 }else {
                     if(manifold.prepared_friction_epoch!=next_cache_epoch)
                         throw std::logic_error("Submitted Gu manager lacks correlated sources");
-                    const auto& a=actors_[shapes_[manifold.pair.a].body];
-                    const auto& b=actors_[shapes_[manifold.pair.b].body];
+                    const auto& a=actors_[manager.pair.a];
+                    const auto& b=actors_[manager.pair.b];
                     if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
                          (b.motion==Motion::Dynamic && !b.sleeping))) {
                         if(manifold.friction_patch_count)
@@ -9626,8 +9626,9 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     manifold.solver_offset=prepared_contact_rows_;
     manifold.friction_patch_offset=next_friction_patches_.size();
     manifold.friction_patch_count=0u;
-    const auto& a=actors_[shapes_[manifold.pair.a].body];
-    const auto& b=actors_[shapes_[manifold.pair.b].body];
+    const auto& owner=island_edges_[edge];
+    const auto& a=actors_[owner.pair.a];
+    const auto& b=actors_[owner.pair.b];
     if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
          (b.motion==Motion::Dynamic && !b.sleeping)))return;
     solver_kinematic_participant_ |=
@@ -9642,9 +9643,9 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
         throw std::logic_error("Submitted PCM publication lost its preparation slot");
     const auto& prep=gpu_dy_contact_prep_pairs_[prep_slot];
     const auto& candidate=gpu_dy_candidate_sources_[prep_slot];
-    const bool reversed=island_edges_[edge].gu_order_reversed;
-    const auto id0=shapes_[reversed?manifold.pair.b:manifold.pair.a].body;
-    const auto id1=shapes_[reversed?manifold.pair.a:manifold.pair.b].body;
+    const bool reversed=owner.gu_order_reversed;
+    const auto id0=reversed?owner.pair.b:owner.pair.a;
+    const auto id1=reversed?owner.pair.a:owner.pair.b;
     if(prep.pcm_pair_index!=pcm || prep.pcm_edge!=edge ||
        prep.source_body0!=id0 || prep.source_body1!=id1 ||
        !candidate.material.prepared)
@@ -11715,9 +11716,10 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         patch_begin+patch_index-m.friction_patch_offset);
     patch.broken=returned.broken!=0u;
     if(m.pcm_result_index==0xffffffffu)return;
-    const bool reversed=island_edges_[m.edge_handle].gu_order_reversed;
-    const Actor& a=actors_[shapes_[reversed?m.pair.b:m.pair.a].body];
-    const Actor& b=actors_[shapes_[reversed?m.pair.a:m.pair.b].body];
+    const auto& owner=island_edges_[m.edge_handle];
+    const bool reversed=owner.gu_order_reversed;
+    const Actor& a=actors_[reversed?owner.pair.b:owner.pair.a];
+    const Actor& b=actors_[reversed?owner.pair.a:owner.pair.b];
     const auto prep_index=gpu_dy_contact_prep_slot(m.candidate_ordinal);
     if(prep_index>=gpu_dy_candidate_sources_.size())
         throw std::logic_error(
@@ -12237,15 +12239,19 @@ void Scene::begin_contact_writeback() {
     }
 }
 
-bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {
-    if(!gpu_dy_pose_ready_ || !gpu_broadphase_)return true;
-    const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
+static bool admits_contact_source(std::span<const std::uint32_t> admitted,
+                                  std::uint32_t source) {
     if(admitted.empty())return true;
-    const auto source=manifold.candidate_ordinal;
     if(source/32u>=admitted.size())
         throw std::logic_error(
             "Source contact manager exceeds resident admission capacity");
     return (admitted[source/32u]&(1u<<(source&31u)))!=0u;
+}
+
+bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {
+    if(!gpu_dy_pose_ready_ || !gpu_broadphase_)return true;
+    return admits_contact_source(gpu_broadphase_->gpu_dy_admitted_contact_sources(),
+                                 manifold.candidate_ordinal);
 }
 void Scene::write_back_contacts(std::size_t first,std::size_t last) {
     const bool deferred=gpu_dy_pose_ready_ && gpu_pcm_points_deferred_;
@@ -12254,8 +12260,11 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
     if(first>last || last>indexed_managers_.size() ||
        (deferred && (first!=0u || last!=indexed_managers_.size())))
         throw std::logic_error("Native Dy task owns an invalid Gu manager range");
+    const auto admitted=gpu_dy_pose_ready_ && gpu_broadphase_
+        ?gpu_broadphase_->gpu_dy_admitted_contact_sources()
+        :std::span<const std::uint32_t>{};
     const auto publish=[&](const ContactManifold& manifold) {
-        if(!gpu_dy_admits_contact(manifold)) {
+        if(!admits_contact_source(admitted,manifold.candidate_ordinal)) {
             if(manifold.friction_patch_offset>friction_impulse_writeback_.size() ||
                manifold.friction_patch_count>
                    friction_impulse_writeback_.size()-manifold.friction_patch_offset)
@@ -12325,10 +12334,10 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
             result.broken=source.broken;
             // DyFrictionCorrelation stores body0 anchors in Sc's
             // source-ordered frame, not the canonical Gu report pair.
-            const BodyId body0=shapes_[island_edges_[manifold.edge_handle]
-                .gu_order_reversed ? source.pair.b : source.pair.a].body;
-            const auto& actor=actors_[body0];
             if(!source.anchor_count)continue;
+            const auto& owner=island_edges_[manifold.edge_handle];
+            const BodyId body0=owner.gu_order_reversed?owner.pair.b:owner.pair.a;
+            const auto& actor=actors_[body0];
             const auto orientation=mass_orientation(actor);
             const Vec3 center=mass_position(actor);
             std::span<const std::uint8_t> anchor_results;
