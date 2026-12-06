@@ -65,6 +65,13 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
         physical=sourceDyLocalFrictionRow;
         return true;
     }
+    if(header==0xfffffffcu) {
+        const uint capacity=arena.Load(map+4u);
+        if((patch.x&3u)!=0u)return false;
+        physical=(patch.x/4u)*(2u*sourceDyFrictionAnchorBytes-sourceDyFrictionBasisBytes);
+        const uint bytes=sourceDyFrictionBasisBytes+rows*sourceDyFrictionPayloadBytes;
+        return physical<=capacity && bytes<=capacity-physical;
+    }
     if(header==0xfffffffdu) {
         const uint capacity=arena.Load(map+4u);
         const uint anchor=patch.x/2u,bit=anchor&31u;

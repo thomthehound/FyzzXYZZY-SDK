@@ -11602,6 +11602,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
         if(admitted.size()!=(gpu_dy_contact_managers().size()+31u)/32u)
             throw std::logic_error(
                 "Sc candidate admission has invalid source capacity");
+        if(!gpu_pcm_points_deferred_)
         for(std::size_t word=0u;word<admitted.size();++word) {
             std::uint32_t bits=admitted[word];
             while(bits) {
@@ -11680,9 +11681,8 @@ void Scene::validate_submitted_gpu_integration(std::size_t integrated) {
 }
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
-        std::size_t patch_index,const Actor& a,const Actor& b,
+        std::size_t patch_index,std::size_t patch_begin,const Actor& a,const Actor& b,
         FrictionCorrelationFrame& frame) {
-    const auto patch_begin=gpu_dy_contact_managers()[m.candidate_ordinal].patch_offset;
     auto& patch=friction_patches_[patch_index];
     const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
         return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});
@@ -12078,38 +12078,19 @@ void Scene::publish_contact_events() {
     // scene: no shadow contact-pair history or global event registry.
     next_contact_events_.clear();
     next_contact_event_points_.clear();
-    // Source ScNPhaseCore reports only active touching interactions
-    // (or a newly found touch), not every retained Gu manager in a
-    // sleeping accurate island. Collect the same Dy manager inputs and
-    // all Found touches, then restore canonical Gu-index order before
-    // combining with the independently ordered Lost stream.
-    contact_report_managers_.clear();
-    contact_report_managers_.insert(contact_report_managers_.end(),
-        indexed_managers_.begin(),indexed_managers_.end());
-    for(Pair pair:found_contacts_) {
-        const EdgeIndex edge=contact_edge_index(pair);
-        if(edge==invalid_edge || edge>=manifold_by_edge_.size() ||
-           manifold_by_edge_[edge].generation!=manifold_lookup_generation_ ||
-           manifold_by_edge_[edge].index>=manifolds_.size() ||
-           !(manifolds_[manifold_by_edge_[edge].index].pair==pair))
-            throw std::logic_error(
-                "Sc found touch has no published Gu contact manager");
-        contact_report_managers_.push_back(manifold_by_edge_[edge].index);
+    // Dense active scenes already have a complete canonical Gu stream.
+    // Sparse scenes sort only their active indices; Found touches merge in pair order.
+    const bool dense=indexed_managers_.size()==manifolds_.size();
+    std::span<const std::size_t> active=indexed_managers_;
+    if(!dense && !std::is_sorted(active.begin(),active.end())) {
+        contact_report_managers_.assign(active.begin(),active.end());
+        std::sort(contact_report_managers_.begin(),contact_report_managers_.end());
+        active=contact_report_managers_;
     }
-    std::sort(contact_report_managers_.begin(),
-              contact_report_managers_.end());
-    contact_report_managers_.erase(
-        std::unique(contact_report_managers_.begin(),
-                    contact_report_managers_.end()),
-        contact_report_managers_.end());
-    // Active manager order comes from islands, not Gu. Its original
-    // contact-point windows and the Sc event merge use Gu indices.
-    next_contact_events_.reserve(
-        contact_report_managers_.size()+lost_contacts_.size());
-    std::size_t report_points=0;
-    for(std::size_t index:contact_report_managers_)
-        report_points+=manifolds_[index].count;
-    next_contact_event_points_.reserve(report_points);
+    const auto active_count=dense?manifolds_.size():active.size();
+    const auto active_index=[&](std::size_t i) {return dense?i:active[i];};
+    next_contact_events_.reserve(active_count+found_contacts_.size()+lost_contacts_.size());
+    if(dense)next_contact_event_points_.reserve(contact_points_.size());
     const auto append_event=[&](Pair pair,ContactEventKind kind,std::uint8_t count,
                                 std::size_t offset,double impulse) {
         const Pair bodies=body_pair(pair);
@@ -12117,18 +12098,33 @@ void Scene::publish_contact_events() {
         next_contact_events_.push_back({reverse?bodies.b:bodies.a,reverse?bodies.a:bodies.b,
             kind,count,offset,impulse,reverse?pair.b:pair.a,reverse?pair.a:pair.b});
     };
-    std::size_t lost=0,found=0;
-    for(std::size_t index:contact_report_managers_) {
-        const auto& manifold=manifolds_[index];
+    std::size_t lost=0,found=0,current=0;
+    while(current<active_count || found<found_contacts_.size()) {
+        const auto index=current<active_count?active_index(current):invalid_instance;
+        const bool found_only=found<found_contacts_.size() &&
+            (index==invalid_instance || found_contacts_[found]<manifolds_[index].pair);
+        std::size_t selected=index;
+        if(found_only) {
+            const auto pair=found_contacts_[found];
+            const auto edge=contact_edge_index(pair);
+            if(edge==invalid_edge || edge>=manifold_by_edge_.size() ||
+               manifold_by_edge_[edge].generation!=manifold_lookup_generation_ ||
+               manifold_by_edge_[edge].index>=manifolds_.size() ||
+               !(manifolds_[manifold_by_edge_[edge].index].pair==pair))
+                throw std::logic_error("Sc found touch has no published Gu contact manager");
+            selected=manifold_by_edge_[edge].index;
+        }else {
+            do {++current;} while(current<active_count && active_index(current)==index);
+        }
+        const auto& manifold=manifolds_[selected];
         while(lost<lost_contacts_.size() &&
               lost_contacts_[lost]<manifold.pair) {
             const Pair pair=lost_contacts_[lost++];
             append_event(pair,ContactEventKind::Lost,0,next_contact_event_points_.size(),0.0);
         }
-        while(found<found_contacts_.size() &&
-              found_contacts_[found]<manifold.pair)++found;
         const bool is_new=found<found_contacts_.size() &&
             found_contacts_[found]==manifold.pair;
+        if(is_new)++found;
         // ScNPhaseCore::processPersistentContactEvents tests each
         // ShapeInteraction actor's Sc::ActorSim::isActive state. Kinematic
         // BodySims are active during target motion and their subsequent
@@ -12142,9 +12138,8 @@ void Scene::publish_contact_events() {
                     (actor.kinematic_target_pending ||
                      actor.kinematic_settling));
         };
-        if(!is_new &&
-           !sc_actor_active(shapes_[manifold.pair.a].body) &&
-           !sc_actor_active(shapes_[manifold.pair.b].body))
+        const auto bodies=body_pair(manifold.pair);
+        if(!is_new && !sc_actor_active(bodies.a) && !sc_actor_active(bodies.b))
             continue;
         if(manifold.contact_offset>normal_impulse_writeback_.size() ||
            manifold.count>normal_impulse_writeback_.size()-
@@ -12153,14 +12148,15 @@ void Scene::publish_contact_events() {
                 "Contact notification references unpublished Gu forces");
         double impulse=0.0;
         const auto offset=next_contact_event_points_.size();
+        const bool reverse_normal=island_edges_[manifold.edge_handle].gu_order_reversed !=
+            (bodies.a>bodies.b);
         for(std::size_t i=0;i<manifold.count;++i) {
             const std::size_t point_index=manifold.contact_offset+i;
             const auto& point=contact_points_[point_index];
             const double normal_force=normal_impulse_writeback_[point_index];
             impulse+=normal_force;
             Vec3 outward=point.normal;
-            if(island_edges_[manifold.edge_handle].gu_order_reversed !=
-               (shapes_[manifold.pair.a].body>shapes_[manifold.pair.b].body))
+            if(reverse_normal)
                 outward={-outward.x,-outward.y,-outward.z};
             next_contact_event_points_.push_back({
                 point.position,outward,point.separation,normal_force});
@@ -12237,8 +12233,8 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
     const auto admitted=gpu_dy_pose_ready_ && gpu_broadphase_
         ?gpu_broadphase_->gpu_dy_admitted_contact_sources()
         :std::span<const std::uint32_t>{};
-    const auto publish=[&](const ContactManifold& manifold) {
-        if(!admits_contact_source(admitted,manifold.candidate_ordinal)) {
+    const auto publish=[&](const ContactManifold& manifold,bool admitted_here) {
+        if(!admitted_here) {
             if(manifold.friction_patch_offset>friction_impulse_writeback_.size() ||
                manifold.friction_patch_count>
                    friction_impulse_writeback_.size()-manifold.friction_patch_offset)
@@ -12296,11 +12292,13 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
         const auto& actor0=actors_[reversed?owner.pair.b:owner.pair.a];
         const auto& actor1=actors_[reversed?owner.pair.a:owner.pair.b];
         FrictionCorrelationFrame frame;
+        const auto patch_begin=gpu_dy_pose_ready_
+            ?gpu_dy_contact_managers()[manifold.candidate_ordinal].patch_offset:0u;
         for (std::size_t p=manifold.friction_patch_offset;
              p<manifold.friction_patch_offset+
                  manifold.friction_patch_count; ++p) {
             if(gpu_dy_pose_ready_)
-                publish_gpu_friction_patch(manifold,p,actor0,actor1,frame);
+                publish_gpu_friction_patch(manifold,p,patch_begin,actor0,actor1,frame);
             const auto& source=friction_patches_[p];
             if (!(source.pair==manifold.pair) || source.anchor_count>2 ||
                 source.row_offset>friction_rows ||
@@ -12361,20 +12359,50 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
     if(deferred) {
         // Gu point and force windows share manager identity. Publish
         // both in source order while the current contact geometry is hot.
-        std::size_t patch_count=0u;
+        std::size_t patch_count=0u,validated=0u;
+        std::size_t prior_candidate=0u;
+        bool first_candidate=true;
         for(const auto& manifold:manifolds_) {
+            const auto candidate=manifold.candidate_ordinal;
+            const bool admitted_here=admits_contact_source(admitted,candidate);
+            if(!admitted.empty()) {
+                if(!first_candidate && candidate<=prior_candidate)
+                    throw std::logic_error("Sc Gu candidate order is not unique");
+                first_candidate=false;
+                prior_candidate=candidate;
+                if(admitted_here) {
+                    if(candidate>=previous_pairs_.size() ||
+                       candidate>=active_edge_handles_.size() ||
+                       active_edge_handles_[candidate]!=manifold.edge_handle ||
+                       !(previous_pairs_[candidate]==manifold.pair))
+                        throw std::logic_error("Sc device contact source differs from Gu");
+                    const auto edge=manifold.edge_handle;
+                    if(edge>=manifold_by_edge_.size() ||
+                       manifold_by_edge_[edge].generation!=manifold_lookup_generation_ ||
+                       manifold_by_edge_[edge].index!=
+                           static_cast<std::size_t>(&manifold-manifolds_.data()))
+                        throw std::logic_error("Sc device contact source lost its Gu manager");
+                    ++validated;
+                }
+            }
             materialize_gpu_pcm_manifold(manifold);
             if(manifold.prepared_friction_epoch!=friction_cache_epoch_)
                 continue;
-            publish(manifold);
+            publish(manifold,admitted_here);
             patch_count+=manifold.friction_patch_count;
         }
+        std::size_t admitted_count=0u;
+        for(const auto bits:admitted)admitted_count+=std::popcount(bits);
+        if(validated!=admitted_count)
+            throw std::logic_error("Sc device admission returned a contact without a Gu manager");
         if(patch_count!=friction_patches_.size())
             throw std::logic_error("Sc friction publication lost a prepared patch");
         gpu_pcm_points_deferred_=false;
     }else {
-        for(std::size_t manager=first;manager<last;++manager)
-            publish(manifolds_[indexed_managers_[manager]]);
+        for(std::size_t manager=first;manager<last;++manager) {
+            const auto& manifold=manifolds_[indexed_managers_[manager]];
+            publish(manifold,admits_contact_source(admitted,manifold.candidate_ordinal));
+        }
     }
 }
 void Scene::update_threshold_stream(float seconds) {

@@ -1827,6 +1827,13 @@ public:
             if(prefix%32u)
                 friction_row_map_[2u+(prefix/32u)*3u]=
                     (1u<<static_cast<unsigned>(prefix%32u))-1u;
+            // Before materialization shared pairs form a contiguous global prefix.
+            for(std::size_t i=0u;i<shared_friction_anchors/16u;++i)
+                friction_row_map_[3u+i*3u]=0xaaaaaaaau;
+            if(shared_friction_anchors%16u)
+                friction_row_map_[3u+(shared_friction_anchors/16u)*3u]=
+                    0xaaaaaaaau&((1u<<static_cast<unsigned>(
+                        2u*(shared_friction_anchors%16u)))-1u);
         };
         const auto reserve_local_friction=[&](const native::GpuDyContactPatch& patch) {
             ++last_schedule_.local_friction_source_visits;
@@ -1838,7 +1845,8 @@ public:
                capacity>friction_count-patch.row_offset)
                 throw std::logic_error("Exclusive Dy friction source range invalid");
             scattered_local_friction|=patch.row_offset!=local_friction_rows;
-            if(!friction_row_map_.empty() || scattered_local_friction) {
+            if(!friction_row_map_.empty() || scattered_local_friction ||
+               shared_friction_anchors) {
                 if(friction_row_map_.empty())materialize_friction_map();
                 auto index=std::size_t(patch.row_offset)/2u;
                 auto remaining=capacity/2u;
@@ -1978,8 +1986,11 @@ public:
                     const auto second=std::size_t(patch.row_offset)/2u+1u;
                     if(second>=anchor_count)
                         throw std::logic_error("Dy two-anchor patch exceeds source capacity");
-                    if(!friction_row_map_.empty() ||
-                       second>=local_friction_rows/2u) {
+                    if(friction_row_map_.empty() && !local_friction_rows &&
+                       patch.row_offset==shared_friction_anchors*4u) {
+                        ++shared_friction_anchors;
+                    }else if(!friction_row_map_.empty() ||
+                             second>=local_friction_rows/2u) {
                         if(friction_row_map_.empty())materialize_friction_map();
                         const auto block=2u+(second/32u)*3u;
                         auto& continuation=friction_row_map_[block+1u];
@@ -2314,7 +2325,15 @@ public:
             throw std::overflow_error("Dy friction numerical allocation exceeds address space");
         constexpr std::size_t friction_anchor_bytes=104u,friction_basis_bytes=24u;
         std::size_t friction_bytes=materialized_friction_rows/2u*friction_anchor_bytes;
-        if(shared_friction_anchors) {
+        if(shared_friction_anchors && friction_row_map_.empty() &&
+           !local_friction_rows && shared_friction_anchors*4u==friction_count) {
+            // Uniform two-anchor storage requires no rank table.
+            const auto saved=shared_friction_anchors*friction_basis_bytes;
+            friction_bytes-=saved;
+            friction_row_map_={0xfffffffcu,narrow(friction_bytes)};
+            last_schedule_.shared_friction_basis_bytes=saved;
+        }else if(shared_friction_anchors) {
+            if(friction_row_map_.empty())materialize_friction_map();
             std::size_t physical=0u,local_anchors=0u,shared=0u;
             for(std::size_t block=0u;block<friction_blocks;++block) {
                 const auto count=std::min<std::size_t>(32u,anchor_count-block*32u);

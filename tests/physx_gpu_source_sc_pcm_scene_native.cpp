@@ -6849,7 +6849,8 @@ void verify_low_degree_resident_schedule(
     require(schedule.contact_material_bytes==2u*sizeof(physx_gpu::SourceDyContactMaterialNative),
         "Resident contact managers did not share exact numerical materials");
     require(schedule.shared_friction_basis_bytes==count*24u &&
-            schedule.friction_numerical_bytes==count*184u,
+            schedule.friction_numerical_bytes==count*184u &&
+            schedule.friction_row_map_bytes==2u*sizeof(std::uint32_t),
         "Connected PCM patches duplicated their tangent basis");
     require(gpu.contacts().size()==count && cpu.contacts().size()==count,
         "Low-degree resident island changed contact membership");

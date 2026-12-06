@@ -2076,7 +2076,7 @@ private:
     void begin_contact_writeback();
     bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
     void publish_gpu_friction_patch(const ContactManifold& manifold,
-        std::size_t patch_index,const Actor& a,const Actor& b,
+        std::size_t patch_index,std::size_t patch_begin,const Actor& a,const Actor& b,
         FrictionCorrelationFrame& frame);
     void write_back_contacts(std::size_t first,std::size_t last);
     void update_threshold_stream(float seconds);
