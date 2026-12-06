@@ -190,6 +190,7 @@ struct SourceDyLaunchStats {
     std::size_t omitted_pcm_anchor_reservation_bytes=0u;
     std::size_t cpu_gu_manager_fixups=0u;
     std::size_t device_manager_seed_bytes=0u,device_manager_storage_bytes=0u;
+    std::size_t retained_manager_seed_bytes=0u;
     std::size_t device_manager_authored_count=0u;
     std::size_t device_patch_seed_bytes=0u,device_patch_storage_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
@@ -341,6 +342,7 @@ public:
     void invalidate_after_rollback() noexcept {
         release_motion_results();
         resident_schedule_committed_=false;
+        resident_manager_seed_layout_={};
         solved_since_commit_=false;
         committed_integration_count_=0u;
         actor_numerical_committed_=false;
@@ -495,6 +497,7 @@ public:
         observe(host_poses_,pose_working_set_);
         if(solved)return;
         resident_schedule_committed_=false;
+        resident_manager_seed_layout_={};
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
             arena_.deallocateDeferred();
@@ -753,6 +756,8 @@ public:
         if(!prior_actor_numerical)
             std::fill(actor_numerical_valid_.begin(),actor_numerical_valid_.end(),0u);
         const bool prior_schedule=std::exchange(resident_schedule_committed_,false);
+        const auto prior_manager_seeds=std::exchange(
+            resident_manager_seed_layout_,std::array<std::uint64_t,2>{});
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
         last_schedule_={};
         if(!contact_prep.empty() && !compact_contact_prep.empty())
@@ -2073,10 +2078,9 @@ public:
         // GPU reader; only scheduled descriptors require body references.
         const std::size_t inline_body_bytes=
             inline_bodies_.size()*sizeof(native::GpuDyContactPrepBody);
-        const std::size_t retained_begin=static_begin+inline_body_bytes;
-        if(retained_begin>std::numeric_limits<std::uint32_t>::max())
-            throw std::overflow_error(
-                "Retained GPU friction input exceeds address space");
+        const std::size_t patch_seed_begin=static_begin+inline_body_bytes;
+        if(patch_seed_begin>std::numeric_limits<std::uint32_t>::max())
+            throw std::overflow_error("Dy patch source offset exceeds address space");
         const auto stride=sizeof(native::GpuDyRetainedFrictionCandidate);
         const std::size_t retained_bytes=selected_retained*stride;
         const std::size_t retained_source_count=early_retained
@@ -2103,10 +2107,6 @@ public:
                 std::span<const native::GpuDyContactManifold>{gu_manager_sources_};
         const auto manager_seed_bytes=manager_seed_view.size_bytes();
         const auto gu_manager_bytes=gu_manager_view.size_bytes();
-        if(manager_seed_bytes>std::numeric_limits<std::uint32_t>::max()-retained_begin ||
-           gu_manager_bytes>std::numeric_limits<std::uint32_t>::max()-retained_begin-manager_seed_bytes)
-            throw std::overflow_error("Dy manager source table exceeds address space");
-        const std::size_t patch_seed_begin=retained_begin+manager_seed_bytes+gu_manager_bytes;
         const auto pcm_patch_seed_bytes=device_manager_sources
             ?pcm_pair_count*sizeof(SourceDyPcmPatchSeedNative):0u;
         const auto gu_patch_seed_bytes=device_manager_sources
@@ -2384,7 +2384,12 @@ public:
             ?last_schedule_.friction_row_map_bytes:0u;
         if(device_friction_map_bytes>std::numeric_limits<std::uint32_t>::max()-friction_map_begin)
             throw std::overflow_error("Dy friction source map exceeds address space");
-        const auto compact_prep_bytes=friction_map_begin+device_friction_map_bytes;
+        const auto manager_seed_begin=friction_map_begin+device_friction_map_bytes;
+        if(manager_seed_bytes>std::numeric_limits<std::uint32_t>::max()-manager_seed_begin ||
+           gu_manager_bytes>std::numeric_limits<std::uint32_t>::max()-
+               manager_seed_begin-manager_seed_bytes)
+            throw std::overflow_error("Dy manager source table exceeds address space");
+        const auto compact_prep_bytes=manager_seed_begin+manager_seed_bytes+gu_manager_bytes;
         last_schedule_.friction_numerical_bytes=friction_bytes;
         last_schedule_.local_friction_rows=local_friction_rows;
         constexpr std::size_t normal_row_bytes=44u;
@@ -2638,15 +2643,15 @@ public:
         // alongside Dy's other device-written numerical ranges.
         const std::array<std::size_t,count-2u> source_order=device_admission
             ? std::array<std::size_t,count-2u>{
-                1u,8u,9u,10u,11u,12u,14u,15u,13u,6u,7u,0u,2u,3u,4u,5u}
+                1u,8u,9u,10u,12u,14u,15u,11u,13u,6u,7u,0u,2u,3u,4u,5u}
             : device_initial_bodies
                 ? std::array<std::size_t,count-2u>{
-                1u,5u,8u,4u,9u,10u,11u,12u,14u,15u,13u,6u,7u,0u,2u,3u}
+                1u,5u,8u,4u,9u,10u,12u,14u,15u,11u,13u,6u,7u,0u,2u,3u}
             : device_partitions
                 ? std::array<std::size_t,count-2u>{
-                    0u,1u,5u,8u,4u,9u,10u,11u,12u,14u,15u,13u,6u,7u,2u,3u}
+                    0u,1u,5u,8u,4u,9u,10u,12u,14u,15u,11u,13u,6u,7u,2u,3u}
                 : std::array<std::size_t,count-2u>{
-                    0u,1u,5u,8u,2u,3u,4u,9u,10u,11u,12u,14u,15u,13u,6u,7u};
+                    0u,1u,5u,8u,2u,3u,4u,9u,10u,12u,14u,15u,11u,13u,6u,7u};
         std::array<std::size_t,count> order{};
         std::size_t order_count=0u;
         for(const auto slot:source_order) {
@@ -2750,7 +2755,6 @@ public:
         last_schedule_.omitted_partition_scratch_bytes=
             static_cast<std::size_t>(partition_workspace_bytes);
         const std::size_t uploaded_bytes=input_end-upload_begin;
-        last_schedule_.mapped_input_bytes=uploaded_bytes;
         const bool contract_input=input_working_set_.should_contract(
             uploaded_bytes,input_upload_capacity_);
         if(uploaded_bytes>input_upload_capacity_ || contract_input ||
@@ -2907,17 +2911,12 @@ public:
             const auto gu_begin=narrow(prep_bytes);
             write_input(offsets[11]+sizeof(contact_frame),&gu_begin,sizeof(gu_begin));
             const std::array<std::uint32_t,4> source_views{
-                device_manager_sources?narrow(retained_begin):0u,
+                device_manager_sources?narrow(manager_seed_begin):0u,
                 device_manager_sources?narrow(patch_seed_begin):0u,
                 device_friction_map_bytes?narrow(friction_map_begin):0u,
                 device_manager_sources?narrow(pcm_pair_count):0u};
             write_input(offsets[11]+20u,source_views.data(),sizeof(source_views));
             write_input(offsets[11]+material_begin,contact_materials_.data(),material_bytes);
-            if(device_manager_sources) {
-                write_input(offsets[11]+retained_begin,manager_seed_view.data(),manager_seed_bytes);
-                write_input(offsets[11]+retained_begin+manager_seed_bytes,
-                            gu_manager_view.data(),gu_manager_bytes);
-            }
         }
         if(!cpu_gu.empty())
             write_input(offsets[11]+prep_bytes,
@@ -3073,14 +3072,17 @@ public:
         const auto retained_record_bytes=retained_integration_count*integration_stride;
         const auto retained_prefix_bytes=(prior_actor_numerical?actor_numerical_prefix_capacity_:0u)+
             retained_record_bytes;
-        if(arena_working_set_.should_contract(allocation_bytes,arena_.getSize())) {
+        const auto previous_capacity=arena_.getSize();
+        const bool contract_arena=arena_working_set_.should_contract(
+            allocation_bytes,previous_capacity);
+        if(contract_arena) {
             arena_.resizeCopyPrefixAsync(allocation_bytes,retained_prefix_bytes,stream_,PX_FL);
             arena_working_set_.reset();
         }else {
-            const auto previous_capacity=arena_.getSize();
             arena_.allocateCopyPrefixAsync(allocation_bytes,retained_prefix_bytes,stream_,PX_FL);
             if(arena_.getSize()!=previous_capacity)arena_working_set_.reset();
         }
+        const bool arena_replaced=contract_arena || arena_.getSize()!=previous_capacity;
         integration_prefix_capacity_=record_prefix;
         actor_numerical_prefix_capacity_=actor_numerical_prefix;
         const auto arena_address=arena_.getDevicePtr();
@@ -3109,6 +3111,32 @@ public:
             joint_source_capacity_=next_joint_capacity;
         }
         const auto address=arena_address+integration_prefix;
+        const auto manager_offset=offsets[11]+manager_seed_begin;
+        const bool immutable_pcm_managers=direct_manager_sources && direct_pcm_patches &&
+            gu_manager_bytes==0u && pcm_pair_count==manifolds.size() &&
+            manager_seed_bytes!=0u;
+        const std::array<std::uint64_t,2> manager_layout{
+            address+manager_offset,manager_seed_bytes};
+        // With no trailing host anchors, immutable manager seeds end the input packet.
+        const bool retain_managers=immutable_pcm_managers && reuse_retained_pcm &&
+            prior_actor_numerical && !arena_replaced &&
+            manager_layout==prior_manager_seeds &&
+            device_generated_inertia && compact_anchor_bytes==0u;
+        std::size_t transfer_bytes=uploaded_bytes;
+        if(retain_managers) {
+            if(manager_offset<upload_begin ||
+               manager_offset+manager_seed_bytes>offsets[13] ||
+               offsets[13]+4u!=input_end)
+                throw std::logic_error("Retained Dy manager seeds do not end the input packet");
+            transfer_bytes=manager_offset-upload_begin;
+            last_schedule_.retained_manager_seed_bytes=manager_seed_bytes;
+        }else if(device_manager_sources) {
+            write_input(manager_offset,manager_seed_view.data(),manager_seed_bytes);
+            write_input(manager_offset+manager_seed_bytes,
+                        gu_manager_view.data(),gu_manager_bytes);
+        }
+        if(immutable_pcm_managers)resident_manager_seed_layout_=manager_layout;
+        last_schedule_.mapped_input_bytes=transfer_bytes;
         if(partition_dispatch_count_ &&
            ((device_admission && !resident_wide) ||
             partition_dispatch_count_>max_view_/16u ||
@@ -3418,9 +3446,9 @@ public:
         uploads.insert(uploads.end(),integration_record_uploads_.begin(),
                        integration_record_uploads_.end());
         input_map.close();
-        const auto target=addresses_.resolve(address+upload_begin,uploaded_bytes);
+        const auto target=addresses_.resolve(address+upload_begin,transfer_bytes);
         const compute::CopyCommand staged{input_upload_buffer_,0u,
-            target.buffer,target.offset,uploaded_bytes};
+            target.buffer,target.offset,transfer_bytes};
         stream_.queue_uploads(uploads,std::span(&staged,1u));
         actor_local_live_slots_=std::max(actor_local_live_slots_,needed_actor_slots);
         if(!joint_source_dirty_.empty())
@@ -4170,7 +4198,7 @@ public:
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
             .friction_count=friction_count,
-            .uploaded_bytes=uploaded_bytes+last_schedule_.integration_record_upload_bytes+
+            .uploaded_bytes=transfer_bytes+last_schedule_.integration_record_upload_bytes+
                 last_schedule_.actor_numerical_upload_bytes,
             .download_bytes=download_bytes,
             .cpu_gu_bytes=cpu_gu.size_bytes(),
@@ -5853,6 +5881,7 @@ private:
     std::size_t partition_dispatch_capacity_=0u;
     FrameWorkingSet partition_dispatch_working_set_;
     std::array<std::uint64_t,16> resident_schedule_layout_{};
+    std::array<std::uint64_t,2> resident_manager_seed_layout_{};
     bool resident_schedule_committed_=false,solved_since_commit_=false;
     std::array<bool,255> position_ends_{};
     std::uint32_t wide_iterations_=0u;
