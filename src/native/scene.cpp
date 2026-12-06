@@ -9062,45 +9062,39 @@ void Scene::prepare_solver_tasks() {
     FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
     constexpr std::uint32_t invalid_device_node=0xffffffffu;
     constexpr std::uint32_t nonresponding_device_node=1u<<17u;
+    std::size_t device_responding_nodes=0u;
     if(prepare_device_graph) {
         gpu_dy_island_node_flags_.assign(
             solver_ordinal_count_,nonresponding_device_node);
-        for(const BodyId id:solver_active_ids_) {
-            const auto& actor=actors_[id];
-            const auto ordinal=actor.solver_row_index;
-            if(actor.motion!=Motion::Dynamic || actor.sleeping ||
-               actor.solver_row_generation!=solver_preparation_generation_ ||
-               ordinal>=gpu_dy_island_node_flags_.size() ||
-               !actor.dynamics.position_iterations)
-                throw std::logic_error(
-                    "Resident Sc responding node lacks an accurate solver row");
+        gpu_dy_body_ordinals_.clear();
+        gpu_dy_island_edges_.reserve(
+            indexed_joints_.size()+indexed_managers_.size());
+    }
+    // Each graph edge resolves its endpoints into the shared node table.
+    const auto device_node=[&](BodyId id) {
+        const auto& actor=actors_[id];
+        if(actor.motion!=Motion::Dynamic || actor.sleeping ||
+           actor.solver_row_generation!=solver_preparation_generation_ ||
+           !actor.solver_row_prepared)
+            return invalid_device_node;
+        const auto ordinal=actor.solver_row_index;
+        if(ordinal>=invalid_device_node ||
+           ordinal>=gpu_dy_island_node_flags_.size() ||
+           !actor.dynamics.position_iterations)
+            throw std::logic_error(
+                "Resident Sc responding node lacks an accurate solver row");
+        auto& word=gpu_dy_island_node_flags_[ordinal];
+        if(word==nonresponding_device_node) {
             const auto pos=actor.dynamics.position_iterations;
             const auto vel=actor.dynamics.velocity_iterations;
             if(pos>std::numeric_limits<std::uint8_t>::max() ||
                vel>std::numeric_limits<std::uint8_t>::max())
                 throw std::out_of_range(
                     "Resident Sc island iteration word exceeds device encoding");
-            auto& word=gpu_dy_island_node_flags_[ordinal];
-            if(word!=nonresponding_device_node)
-                throw std::logic_error(
-                    "Resident Sc responding solver row assigned twice");
             word=pos|(std::uint32_t(vel)<<8u)|(1u<<16u);
+            ++device_responding_nodes;
         }
-        gpu_dy_body_ordinals_.clear();
-        gpu_dy_island_edges_.reserve(
-            indexed_joints_.size()+indexed_managers_.size());
-    }
-    const auto device_node=[&](BodyId id) {
-        const auto& actor=actors_[id];
-        if(actor.motion!=Motion::Dynamic ||
-           actor.solver_row_generation!=solver_preparation_generation_ ||
-           actor.solver_row_index>=gpu_dy_island_node_flags_.size() ||
-           (gpu_dy_island_node_flags_[actor.solver_row_index]&
-                nonresponding_device_node))
-            return invalid_device_node;
-        if(actor.solver_row_index>=invalid_device_node)
-            throw std::overflow_error("Sc solver row exceeds device ordinal");
-        return static_cast<std::uint32_t>(actor.solver_row_index);
+        return static_cast<std::uint32_t>(ordinal);
     };
     // The admitted non-compound rigid PGS descriptor path in
     // DyDynamics.cpp::setupDescTask consumes this indexed-manager
@@ -9389,6 +9383,8 @@ void Scene::prepare_solver_tasks() {
             source.index,dense_row(source.body0),
             dense_row(source.body1),source.row_count};
     }
+    if(prepare_device_graph && device_responding_nodes!=solver_active_ids_.size())
+        throw std::logic_error("Resident Sc graph omitted responding solver rows");
 }
 
 GpuDyJointInput Scene::pack_gpu_dy_joint_input(EdgeIndex edge_id) const {
