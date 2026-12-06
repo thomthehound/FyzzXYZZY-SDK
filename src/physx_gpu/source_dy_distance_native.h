@@ -1648,6 +1648,9 @@ public:
         }
         immovable_contact_preps_.clear();
         bool pending_device_contact_references=false;
+        const bool deferred_contact_endpoints=device_admission &&
+            device_world_motion && !device_admission->deferred_body_remap &&
+            source_descriptors;
         const auto ref_body=[&](float inverse_mass,std::uint32_t source_ordinal,
                                 std::uint32_t ordinal,BodyId actor,
                                 const native::GpuDyContactPrepBody* inline_body) -> std::uint32_t {
@@ -1657,9 +1660,7 @@ public:
                     "Source Dy descriptor disagrees with prepared contact body");
             if(ordinal==invalid)ordinal=source_ordinal;
             if(ordinal==native::gpu_dy_unresolved_solver_ordinal) {
-                if(!device_admission || !device_world_motion ||
-                   device_admission->deferred_body_remap ||
-                   !source_descriptors || actor==invalid ||
+                if(!deferred_contact_endpoints || actor==invalid ||
                    !std::isfinite(inverse_mass) || inverse_mass<0.f)
                     throw std::logic_error(
                         "Device contact source cannot defer its numerical body");
@@ -1852,16 +1853,8 @@ public:
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error(
                     "Source Dy contact preparation has invalid source bounds");
-            if(device_admission) {
-                // Sc owns the stable manager identity and resolves responding endpoints.
-                const auto first=compact_contact_prep.empty()
-                    ?contact_prep[manager.prep_index].body0.solver_ordinal
-                    :compact_contact_prep[manager.prep_index].solver_ordinal0;
-                const auto second=compact_contact_prep.empty()
-                    ?contact_prep[manager.prep_index].body1.solver_ordinal
-                    :compact_contact_prep[manager.prep_index].solver_ordinal1;
-                pack_manager(manager,first,second);
-            }
+            if(device_admission)
+                pack_manager(manager,invalid,invalid);
             const auto& pair=packed_.at(manager.prep_index);
             const bool pcm=pair.pcm_pair_index!=0xffffffffu;
             if(pcm && (manager.patch_count!=1u ||
@@ -1870,9 +1863,8 @@ public:
                        manager.order_offset!=0xffffffffu))
                 throw std::logic_error(
                     "Source PCM numerical count must be device-authored");
-            const auto capacity=pcm
-                ?patches[manager.patch_offset].contact_count
-                :manager.contact_count;
+            const auto first_patch=patches[manager.patch_offset];
+            const auto capacity=pcm?first_patch.contact_count:manager.contact_count;
             single_point_managers &= capacity<=1u;
             const bool exclusive=device_admission && capacity!=0u &&
                 (pcm || capacity==1u) && manager.patch_count==1u &&
@@ -1927,7 +1919,7 @@ public:
                     narrow(manager_index),pair.pcm_edge);
             for(std::size_t i=manager.patch_offset;
                 i<manager.patch_offset+manager.patch_count;++i) {
-                auto patch=patches[i];
+                auto patch=i==manager.patch_offset?first_patch:patches[i];
                 if(pcm && (patch.broken&0x80000000u)!=0u &&
                    patch.anchor_count!=0u && !retained_history) {
                     patch.broken|=0x40000000u;
@@ -4792,6 +4784,7 @@ public:
             motion_result_source_indexed_=pending.source_indexed_integration;
             mapped_result_offsets_=result_offsets;
             mapped_result_dense_=dense_result;
+            mapped_contact_ranges_={range_cache[2],range_cache[3]};
             motion_result_lease_.emplace(std::move(result));
         }else result_download_ranges_.clear();
     }
@@ -4820,12 +4813,13 @@ public:
         const auto extent=(mapped_result_offsets_[section+1u]-begin)/stride;
         if(first>extent || count>extent-first)
             throw std::logic_error("Source Dy mapped contact result exceeds extent");
-        std::size_t cached=0u;
-        return result_window(mapped_result_dense_,cached,begin+first*stride,count*stride);
+        return result_window(mapped_result_dense_,mapped_contact_ranges_[section-2u],
+                             begin+first*stride,count*stride);
     }
     void release_motion_results() noexcept {
         result_download_ranges_.clear();
         mapped_result_dense_={};
+        mapped_contact_ranges_={};
         motion_result_lease_.reset();
         motion_result_body_data_=nullptr;
         motion_result_pose_data_=nullptr;
@@ -5071,6 +5065,8 @@ private:
     bool motion_result_source_indexed_=false;
     std::array<std::size_t,6> mapped_result_offsets_{};
     std::span<const std::uint8_t> mapped_result_dense_{};
+    // Sc publishes mapped contact windows serially within the result lease.
+    mutable std::array<std::size_t,2> mapped_contact_ranges_{};
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
     struct ResultDownloadRange {
         std::size_t begin,end;
@@ -5091,12 +5087,17 @@ private:
                    bytes<=range.end-offset;
         };
         if(!contains(result_download_ranges_[cached])) {
-            const auto it=std::upper_bound(result_download_ranges_.begin(),
-                result_download_ranges_.end(),offset,
-                [](auto value,const auto& range){return value<range.begin;});
-            if(it==result_download_ranges_.begin() || !contains(*(it-1)))
-                throw std::logic_error("Dy admitted result was excluded by its witness");
-            cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
+            if(cached+1u<result_download_ranges_.size() &&
+               contains(result_download_ranges_[cached+1u])) {
+                ++cached;
+            }else {
+                const auto it=std::upper_bound(result_download_ranges_.begin(),
+                    result_download_ranges_.end(),offset,
+                    [](auto value,const auto& range){return value<range.begin;});
+                if(it==result_download_ranges_.begin() || !contains(*(it-1)))
+                    throw std::logic_error("Dy admitted result was excluded by its witness");
+                cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
+            }
         }
         const auto& range=result_download_ranges_[cached];
         return range.mapped.subspan(offset-range.begin,bytes);

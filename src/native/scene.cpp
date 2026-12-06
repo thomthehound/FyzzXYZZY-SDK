@@ -4439,11 +4439,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
         const auto& request=gpu_pcm_pairs_[pcm];
         const auto source=request.candidate_ordinal;
-        if(source>=previous_pairs_.size() ||
-           source<next_source ||
-           request.edge!=active_edge_handles_[source] ||
-           request.edge>=island_edges_.size() ||
-           !(island_edges_[request.edge].shapes==previous_pairs_[source]))
+        if(source>=previous_pairs_.size() || source<next_source)
             throw std::logic_error(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
         if(next_source<source)
@@ -4459,22 +4455,29 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         candidate.retained_full=false;
         // A completed early solve leaves authored source records intact.
         // Retained routing identifies the same finite manager and endpoints.
-        if(pcm<reusable_count && request.routing_retained &&
-           prep.pcm_pair_index==dense && prep.pcm_edge==request.edge &&
-           gpu_dy_contact_prep_sources_[dense]==source &&
-           candidate.material.prepared &&
-           candidate.material_shapes==Pair{request.first,request.second}) {
+        const bool retained=pcm<reusable_count && request.routing_retained &&
+            prep.pcm_pair_index==dense && prep.pcm_edge==request.edge &&
+            gpu_dy_contact_prep_sources_[dense]==source &&
+            candidate.material.prepared &&
+            candidate.material_shapes==Pair{request.first,request.second};
+        if(retained) {
+            if(gpu_dy_contact_prep_indices_[source]!=(dense|unadmitted_dy_prep))
+                throw std::logic_error("Retained PCM numerical source lost its mapping");
             ++gpu_dy_reused_contact_preps_;
         }else {
+            if(request.edge!=active_edge_handles_[source] ||
+               request.edge>=island_edges_.size() ||
+               !(island_edges_[request.edge].shapes==previous_pairs_[source]))
+                throw std::logic_error("PCM numerical source lost its Sc owner");
             prep.pcm_pair_index=dense;
             prep.pcm_edge=request.edge;
             prep.cpu_gu_offset=0xffffffffu;
             recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
                 request.edge,prep,candidate);
+            gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
+            gpu_dy_contact_prep_sources_[dense]=source;
         }
         const auto& material=candidate.material;
-        gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
-        gpu_dy_contact_prep_sources_[dense]=source;
         // A retained non-touching manager from a committed solve has no
         // current friction history to correlate.
         if(!reuse_submitted_sources || !request.routing_retained ||
