@@ -173,6 +173,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_publication_mirror_bytes=0u;
     std::size_t integration_admission_visits=0u,integration_packing_visits=0u;
     std::size_t integration_admission_materializations=0u;
+    std::size_t integration_source_bytes=0u,actor_numerical_property_reads=0u;
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
     std::size_t integration_payload_reads=0u;
@@ -897,16 +898,17 @@ public:
             }
             integration.publish_admission(ordinal,input,resolve_shape);
             const bool active=(input.active&1u)!=0u;
+            const auto inverse_mass=integration.inverse_mass(ordinal,input);
             if(ordinal<bodies.size()) {
                 if(active) {
                     active_prefix_end=ordinal+1u;
                     ++active_prefix_count;
                 }
-                exclusively_responding_rows&=active && input.source_inverse_mass>0.0f;
+                exclusively_responding_rows&=active && inverse_mass>0.0f;
                 source_indexed_integration|=
                     (input.active&native::gpu_dy_source_indexed_integration)!=0u;
                 if(device_initial_bodies && device_world_motion &&
-                   !active && input.source_inverse_mass!=0.0f)
+                   !active && inverse_mass!=0.0f)
                     throw std::logic_error(
                         "Native Dy inactive solver row has nonzero inverse mass");
                 if(active && (input.active&32u)==0u)
@@ -931,7 +933,7 @@ public:
             if(input.active&native::gpu_dy_resident_actor_metadata) {
                 if(!device_world_motion || id>=actor_state_.size() ||
                    !(actor_state_[id]&actor_metadata_valid) ||
-                   actor_local_host_[id].inverse_mass!=input.source_inverse_mass)
+                   actor_local_host_[id].inverse_mass!=inverse_mass)
                     throw std::logic_error("Dy integration metadata is not resident");
             }
             if(input.active&native::gpu_dy_staged_actor_local) {
@@ -939,7 +941,7 @@ public:
                     actor_metadata_valid|actor_pose_valid;
                 if(!device_world_motion || id>=actor_state_.size() ||
                    (actor_state_[id]&required)!=required ||
-                   actor_local_host_[id].inverse_mass!=input.source_inverse_mass)
+                   actor_local_host_[id].inverse_mass!=inverse_mass)
                     throw std::logic_error("Dy integration lacks its staged actor-local source");
             }
             const auto reuse=input.active&native::gpu_dy_actor_motion_mask;
@@ -1019,6 +1021,8 @@ public:
         last_schedule_.integration_admission_visits=integration_admission_visits;
         last_schedule_.integration_admission_materializations=
             integration.materializes_admission()?integration_admission_visits:0u;
+        last_schedule_.integration_source_bytes=integration.materializes_admission()
+            ?integration.size()*sizeof(native::GpuDyIntegrationSource):0u;
         last_schedule_.integration_record_bytes=integration.size()*sizeof(SourceDyPackedIntegrationNative);
         last_schedule_.free_candidate_scan_rows=free_prefix;
         last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
@@ -1236,7 +1240,7 @@ public:
             if(input.active&1u) {
                 if(ordinal>=bodies.size() || ordinal>=invalid/4u ||
                    inverse_mass!=(device_world_motion
-                       ?input.source_inverse_mass:bodies[ordinal].inverse_mass) ||
+                       ?integration.inverse_mass(ordinal,input):bodies[ordinal].inverse_mass) ||
                    (device_world_motion && actor!=invalid &&
                     input.source_actor!=actor))
                     throw std::logic_error(
@@ -1674,6 +1678,7 @@ public:
         last_schedule_.actor_numerical_upload_bytes=0u;
         last_schedule_.actor_numerical_upload_spans=0u;
         last_schedule_.actor_numerical_reuses=0u;
+        last_schedule_.actor_numerical_property_reads=0u;
         last_schedule_.actor_publication_mirror_bytes=0u;
         const bool mutation_owned_numerical=device_world_motion && integration.mutation_owned();
         const auto record_prefix=std::max(integration_prefix_capacity_,
@@ -1776,9 +1781,11 @@ public:
                    prior.source_element==source.source_element) {
                     ++last_schedule_.actor_numerical_reuses;
                 }else {
+                    const auto authored_properties=integration.numerical_properties(ordinal,source);
+                    ++last_schedule_.actor_numerical_property_reads;
                     const SourceDyActorNumericalNative properties{
-                        (source.lock_flags&63u)|(source.source_shape_count<<6u),
-                        source.source_element,source.counted_interactions};
+                        (authored_properties.lock_flags&63u)|(source.source_shape_count<<6u),
+                        source.source_element,authored_properties.counted_interactions};
                     if(!actor_numerical_valid_[id] || prior!=properties) {
                         prior=properties;
                         actor_numerical_valid_[id]=1u;
@@ -4735,6 +4742,7 @@ public:
         return last_contact_prep_upload_saving_;
     }
 private:
+    friend struct SourceScDeviceIslandFixture;
     // The authored mass frame and dynamics are two contiguous input ranges.
     static bool refresh_actor_metadata(SourceDyActorLocalNative& resident,
             const native::GpuDyBodyIntegrationInput& input,bool valid) {

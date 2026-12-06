@@ -297,10 +297,11 @@ static_assert(sizeof(GpuDyBodyIntegrationInput)==284u &&
 struct GpuDyIntegrationSource {
     std::uint32_t active=0u,source_actor=0xffffffffu;
     std::uint32_t source_element=0xffffffffu,source_shape_count=0u;
-    float source_inverse_mass=0.0f;
+};
+static_assert(sizeof(GpuDyIntegrationSource)==16u);
+struct GpuDyActorNumericalProperties {
     std::uint32_t lock_flags=0u,counted_interactions=0u;
 };
-static_assert(sizeof(GpuDyIntegrationSource)==28u);
 // An empty ownership view denotes a dense source range.
 inline bool gpu_dy_source_owned(std::span<const std::uint64_t> ownership,
                                 std::size_t ordinal) noexcept {
@@ -318,6 +319,9 @@ class GpuDyIntegrationView {
 public:
     using Loader=void (*)(const void*,const GpuDyIntegrationSource&,
                           float,bool,GpuDyBodyIntegrationInput&);
+    using MassLoader=float (*)(const void*,const GpuDyIntegrationSource&);
+    using NumericalLoader=GpuDyActorNumericalProperties (*)(
+        const void*,const GpuDyIntegrationSource&);
     using VelocityMask=std::uint32_t (*)(const void*,BodyId);
     using AdmissionLoader=GpuDyIntegrationSource (*)(const void*,std::size_t,
                                                      GpuDyActorMetadataView);
@@ -330,13 +334,16 @@ public:
     GpuDyIntegrationView(std::span<GpuDyIntegrationSource> sources,
                          std::span<GpuDyIntegratedVelocity> free_velocities,
                          const void* owner,float seconds,bool staging,Loader loader,
+                         MassLoader mass_loader,NumericalLoader numerical_loader,
                          std::span<const std::uint64_t> ownership={},
                          VelocityMask velocity_mask=nullptr,
                          AdmissionLoader admission_loader=nullptr)
         : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
           owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
+          mass_loader_(mass_loader),numerical_loader_(numerical_loader),
           velocity_mask_(velocity_mask),admission_loader_(admission_loader) {
-        if(!loader_ || !owner_ || free_velocities_.size()>sources_.size() ||
+        if(!loader_ || !mass_loader_ || !numerical_loader_ || !owner_ ||
+           free_velocities_.size()>sources_.size() ||
            (staging_ && (!free_velocities_.empty() || !ownership_.empty() || admission_loader_)) ||
            (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
             throw std::invalid_argument("Invalid Dy integration source view");
@@ -374,8 +381,15 @@ public:
         if(loader_)return gpu_dy_source_owned(ownership_,i)
             ?sources_[i]:GpuDyIntegrationSource{};
         const auto& a=explicit_[i];
-        return {a.active,a.source_actor,a.source_element,a.source_shape_count,
-                a.source_inverse_mass,a.lock_flags,a.counted_interactions};
+        return {a.active,a.source_actor,a.source_element,a.source_shape_count};
+    }
+    float inverse_mass(std::size_t i,const GpuDyIntegrationSource& a) const {
+        return loader_?mass_loader_(owner_,a):explicit_[i].source_inverse_mass;
+    }
+    GpuDyActorNumericalProperties numerical_properties(
+        std::size_t i,const GpuDyIntegrationSource& a) const {
+        if(loader_)return numerical_loader_(owner_,a);
+        return {explicit_[i].lock_flags,explicit_[i].counted_interactions};
     }
     bool materializes_admission() const noexcept {return admission_loader_!=nullptr;}
     GpuDyIntegrationSource admission_source(std::size_t i,GpuDyActorMetadataView metadata) const {
@@ -439,6 +453,8 @@ private:
     float seconds_=0.0f;
     bool staging_=false;
     Loader loader_=nullptr;
+    MassLoader mass_loader_=nullptr;
+    NumericalLoader numerical_loader_=nullptr;
     VelocityMask velocity_mask_=nullptr;
     AdmissionLoader admission_loader_=nullptr;
 };
