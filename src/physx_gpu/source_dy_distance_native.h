@@ -3,6 +3,7 @@
 #pragma once
 
 #include "native/scene.h"
+#include "hardware_profile.h"
 #include "fyzzxyzzy/native_gpu_world.h"
 #include "physx_gpu/source_native_view.h"
 #include "physx_gpu/source_frame_input_arena_native.h"
@@ -826,6 +827,8 @@ public:
             next_history_capacity_=std::max(next_history_capacity_,
                 std::size_t(source.pcm_edge)+1u);
         };
+        {
+        FYZZ_PROFILE_SCOPE("dy.pack_contact_materials");
         for(const auto& source:contact_prep) {
             accept_frame(source);
             append_source(source,source);
@@ -845,6 +848,7 @@ public:
             }
         }
         if(reuse_material_table)contact_materials_.resize(live_materials);
+        }
         if(resident_capacity.tasks || resident_capacity.body_ordinals) {
             if(!device_admission || !resident_capacity.tasks ||
                !tasks.empty() || !body_ordinals.empty() ||
@@ -1815,6 +1819,8 @@ public:
             }
             local_friction_rows+=capacity;
         };
+        {
+        FYZZ_PROFILE_SCOPE("dy.pack_contact_managers");
         for(std::size_t manager_index=0u;manager_index<manifolds.size();++manager_index) {
             const auto manager=manifolds[manager_index];
             if(!manager.patch_count) {
@@ -1980,6 +1986,7 @@ public:
                     retained_patch_inputs_.push_back({i,narrow(packed_first)});
                 }
             }
+        }
         }
         // Device-admitted PCM source windows may contain non-touching
         // candidates. Only admitted responses use working rows.
@@ -4523,6 +4530,8 @@ public:
             if(resident && pending.compact_contact_admission)
                 accept_pcm_history(origin.pcm_edge);
         };
+        {
+        FYZZ_PROFILE_SCOPE("dy.contact_result_decode");
         if(pending.device_admission) {
             if(pending.compact_contact_admission) {
                 // Device Sc exposes the original candidate ownership.
@@ -4573,6 +4582,7 @@ public:
             for(std::size_t i=task.descriptor_begin;
                 i<task.descriptor_end;++i)
                 publish_descriptor(descriptors[i]);
+        }
         // Sc owns host motion; Dy retains device authorization only.
         const bool sc_motion_publication=device_world_motion && integration.mutation_owned();
         const bool mapped_motion=sc_motion_publication &&
@@ -4708,9 +4718,12 @@ public:
                     body_data+result_offsets[0]+index*48u,48u);
             mirror_actor(index,free_body,record);
         };
-        each_body_source([&](std::size_t index) {publish_body(index,false);});
-        for(std::size_t index=bodies.size();index<integration.size();++index)
-            publish_body(index,true);
+        {
+            FYZZ_PROFILE_SCOPE("dy.motion_result_admission");
+            each_body_source([&](std::size_t index) {publish_body(index,false);});
+            for(std::size_t index=bodies.size();index<integration.size();++index)
+                publish_body(index,true);
+        }
         if(device_unconstrained_preparation && pending.source_indexed_integration) {
             last_schedule_.device_preintegrated_bodies=last_integrated_body_count_;
             last_schedule_.device_sleep_bodies=last_integrated_body_count_;
