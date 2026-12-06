@@ -564,12 +564,6 @@ float3 prepSlop(float3 value,float slop) {
 }
 // Packed body references distinguish inline standalone data (00),
 // integrated solver rows (01), and resident immovable actors (11).
-uint prepBodyOffset(uint source,uint offset) {
-    if((source&3u)==0u)return p.prepBias+source+offset;
-    const uint ordinal=source>>2u;
-    const uint base=p.integrationBias+44u+ordinal*36u;
-    return base+offset;
-}
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     if((source&3u)==3u) {
         const uint local=source&~3u;
@@ -586,7 +580,7 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
         position=asfloat(arena.Load3(base));
         orientation=asfloat(arena.Load4(base+80u));
     } else {
-        const uint input=p.integrationBias+44u+(source>>2u)*36u;
+        const uint input=sourceDyIntegrationRecord(source>>2u);
         return sourceDyMassPose(input,position,orientation);
     }
     return all(isfinite(position)) && all(isfinite(orientation));
@@ -603,9 +597,9 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
     body.immovable=(source&3u)==3u;
     if((source&3u)==1u) {
         const uint ordinal=source>>2u;
-        const uint input=p.integrationBias+44u+ordinal*36u;
-        const uint flags=arena.Load(input+8u);
-        const uint local=arena.Load(input+20u);
+        const uint input=sourceDyIntegrationRecord(ordinal);
+        const uint flags=integrationRecords.Load(input+8u);
+        const uint local=sourceDyIntegrationLocal(input);
         if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
             return false;
         sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);
@@ -627,7 +621,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
         body.inertia2=0.0f;
     }else {
         if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
-        const uint base=prepBodyOffset(source,0u);
+        const uint base=p.prepBias+source;
         body.velocity=asfloat(arena.Load3(base+12u));
         body.angular=asfloat(arena.Load3(base+24u));
         body.mass=asfloat(arena.Load(base+72u));
