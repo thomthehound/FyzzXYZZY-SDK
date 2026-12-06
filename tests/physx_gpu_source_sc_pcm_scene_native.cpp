@@ -9949,7 +9949,7 @@ void verify_gpu_free_integration(
             RigidBodyDynamics clamped{};
             clamped.gravity_enabled=false;
             clamped.angular_damping=0.0f;
-            clamped.lock_flags=LockLinearZ|LockAngularX;
+            clamped.lock_flags=LockLinearZ|LockAngularX|LockLinearY;
             clamped.max_linear_velocity=0.4f;
             clamped.max_angular_velocity=0.5f;
             cpu.set_dynamics(expected[15],clamped);

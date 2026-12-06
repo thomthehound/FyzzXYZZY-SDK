@@ -868,9 +868,9 @@ public:
         std::size_t active_prefix_end=0u,active_prefix_count=0u;
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
-        last_schedule_.integration_admission_visits=0u;
+        std::size_t integration_admission_visits=0u;
         integration.each_owned_source([&](std::size_t ordinal) {
-            ++last_schedule_.integration_admission_visits;
+            ++integration_admission_visits;
             auto input=integration.source(ordinal);
             if(shape_admission.resolve && !(input.active&16u)) {
                 const auto flags=input.active&
@@ -1013,6 +1013,7 @@ public:
             build_resident_launch_plan(wide_bounds,bodies.size(),
                                        descriptor_capacity,task_capacity);
         }
+        last_schedule_.integration_admission_visits=integration_admission_visits;
         last_schedule_.integration_record_bytes=integration.size()*sizeof(SourceDyPackedIntegrationNative);
         last_schedule_.free_candidate_scan_rows=free_prefix;
         last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
