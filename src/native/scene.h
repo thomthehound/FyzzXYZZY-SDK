@@ -297,6 +297,12 @@ struct GpuDyIntegrationSource {
     std::uint32_t lock_flags=0u,counted_interactions=0u;
 };
 static_assert(sizeof(GpuDyIntegrationSource)==28u);
+// An empty ownership view denotes a dense source range.
+inline bool gpu_dy_source_owned(std::span<const std::uint64_t> ownership,
+                                std::size_t ordinal) noexcept {
+    return ownership.empty() ||
+        (ownership[ordinal/64u]&(std::uint64_t{1}<<(ordinal%64u)))!=0u;
+}
 struct GpuDyIntegratedVelocity {
     float linear_velocity[3]{},angular_velocity[3]{};
 };
@@ -316,11 +322,13 @@ public:
     GpuDyIntegrationView(Range& inputs):explicit_(inputs) {}
     GpuDyIntegrationView(std::span<GpuDyIntegrationSource> sources,
                          std::span<GpuDyIntegratedVelocity> free_velocities,
-                         const void* owner,float seconds,bool staging,Loader loader)
-        : sources_(sources),free_velocities_(free_velocities),owner_(owner),
-          seconds_(seconds),staging_(staging),loader_(loader) {
+                         const void* owner,float seconds,bool staging,Loader loader,
+                         std::span<const std::uint64_t> ownership={})
+        : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
+          owner_(owner),seconds_(seconds),staging_(staging),loader_(loader) {
         if(!loader_ || !owner_ || free_velocities_.size()>sources_.size() ||
-           (staging_ && !free_velocities_.empty()))
+           (staging_ && (!free_velocities_.empty() || !ownership_.empty())) ||
+           (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
             throw std::invalid_argument("Invalid Dy integration source view");
     }
     std::size_t size() const noexcept {
@@ -332,14 +340,16 @@ public:
         return loader_?0.0f:explicit_[i].seconds;
     }
     GpuDyIntegrationSource source(std::size_t i) const noexcept {
-        if(loader_)return sources_[i];
+        if(loader_)return gpu_dy_source_owned(ownership_,i)
+            ?sources_[i]:GpuDyIntegrationSource{};
         const auto& a=explicit_[i];
         return {a.active,a.source_actor,a.source_element,a.source_shape_count,
                 a.source_inverse_mass,a.lock_flags,a.counted_interactions};
     }
     void set_source(std::size_t i,const GpuDyIntegrationSource& a) const noexcept {
-        if(loader_)sources_[i]=a;
-        else {
+        if(loader_) {
+            if(gpu_dy_source_owned(ownership_,i))sources_[i]=a;
+        }else {
             auto& out=explicit_[i];
             out.active=a.active;
             out.source_actor=a.source_actor;
@@ -353,6 +363,8 @@ public:
     const GpuDyBodyIntegrationInput& authored(
         std::size_t i,GpuDyBodyIntegrationInput& scratch) const {
         if(!loader_)return explicit_[i];
+        if(!gpu_dy_source_owned(ownership_,i))
+            throw std::logic_error("Dy authored payload has no numerical owner");
         loader_(owner_,sources_[i],seconds_,staging_,scratch);
         return scratch;
     }
@@ -385,6 +397,7 @@ private:
     std::span<GpuDyBodyIntegrationInput> explicit_{};
     std::span<GpuDyIntegrationSource> sources_{};
     std::span<GpuDyIntegratedVelocity> free_velocities_{};
+    std::span<const std::uint64_t> ownership_{};
     const void* owner_=nullptr;
     float seconds_=0.0f;
     bool staging_=false;
@@ -1940,6 +1953,10 @@ private:
     void prepare_gpu_dy_integration_source(
         BodyId id,GpuDyIntegrationSource& source,GpuDyActorMetadataView metadata) const;
     GpuDyIntegrationView gpu_dy_integration_view(float seconds,bool staging=false);
+    GpuDyIntegrationSource gpu_dy_integration_source(std::size_t ordinal) const noexcept {
+        return gpu_dy_source_owned(gpu_dy_integration_ownership_,ordinal)
+            ?gpu_dy_integration_sources_[ordinal]:GpuDyIntegrationSource{};
+    }
     void load_gpu_dy_integration_input(const GpuDyIntegrationSource& source,
         float seconds,bool staging,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
@@ -2618,6 +2635,7 @@ private:
     std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
     // Staging borrows a prefix of the compact source identity stream.
     std::vector<GpuDyIntegrationSource> gpu_dy_integration_sources_;
+    std::vector<std::uint64_t> gpu_dy_integration_ownership_;
     std::vector<GpuDyIntegratedVelocity> gpu_dy_free_velocities_;
     std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
     std::vector<GpuDySleepState> gpu_dy_sleep_states_;

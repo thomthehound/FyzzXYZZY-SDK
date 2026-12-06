@@ -316,6 +316,13 @@ struct SourceScDeviceIslandFixture {
 
 namespace fyzz::native {
 struct GpuPcmFrictionAnchorFixture {
+    static std::vector<GpuDyIntegrationSource> integration_sources(const Scene& scene) {
+        std::vector<GpuDyIntegrationSource> result;
+        result.reserve(scene.gpu_dy_integration_sources_.size());
+        for(std::size_t i=0u;i<scene.gpu_dy_integration_sources_.size();++i)
+            result.push_back(scene.gpu_dy_integration_source(i));
+        return result;
+    }
     static bool has_host_schedule(const Scene& scene) {
         return !scene.gpu_dy_tasks_.empty() || !scene.gpu_dy_body_ordinals_.empty();
     }
@@ -329,7 +336,7 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_compact_body_results(const Scene& scene,
                                             const physx_gpu::SourceDyLaunchStats& stats) {
-        const auto& inputs=scene.gpu_dy_integration_sources_;
+        const auto inputs=integration_sources(scene);
         const auto active=std::count_if(inputs.begin(),inputs.end(),
             [](const auto& input) { return (input.active&1u)!=0u; });
         std::size_t prefix_end=0u,prefix_count=0u;
@@ -818,6 +825,7 @@ struct GpuPcmFrictionAnchorFixture {
                     throw std::runtime_error(
                         "Early device Sc contact references an absent compact node");
         }
+        const auto sources=integration_sources(scene);
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
             const BodyId id=scene.gpu_dy_early_actor_ids_[i];
             const auto it=std::find(
@@ -832,15 +840,14 @@ struct GpuPcmFrictionAnchorFixture {
                 const bool active=expected!=0xffffffffu ||
                     free!=scene.gpu_dy_free_ids_.end();
                 if(i>=scene.gpu_dy_integration_sources_.size() ||
-                   ((scene.gpu_dy_integration_sources_[i].active&1u)!=0u)!=active ||
-                   (active && scene.gpu_dy_integration_sources_[i].source_actor!=id) ||
+                   ((sources[i].active&1u)!=0u)!=active ||
+                   (active && sources[i].source_actor!=id) ||
                    (free!=scene.gpu_dy_free_ids_.end() &&
                     scene.gpu_dy_free_ordinals_[free-scene.gpu_dy_free_ids_.begin()]!=i))
                     throw std::runtime_error(
                         "Device Sc source ordinal does not own its numerical body");
                 if(active && (scene.gpu_dy_integrated_poses_[i].valid!=1u ||
-                    std::count_if(scene.gpu_dy_integration_sources_.begin(),
-                        scene.gpu_dy_integration_sources_.end(),
+                    std::count_if(sources.begin(),sources.end(),
                         [id](const auto& input) {
                             return (input.active&1u) && input.source_actor==id;
                         })!=1))
@@ -856,7 +863,7 @@ struct GpuPcmFrictionAnchorFixture {
             if(scene.gpu_dy_prewitness_solve_)
                 for(std::size_t i=0u;i<scene.gpu_dy_joint_kinematic_ids_.size();++i) {
                     const auto ordinal=scene.gpu_dy_early_actor_ids_.size()+i;
-                    const auto& input=scene.gpu_dy_integration_sources_[ordinal];
+                    const auto& input=scene.gpu_dy_integration_source(ordinal);
                     if(input.active!=16u ||
                        input.source_actor!=scene.gpu_dy_joint_kinematic_ids_[i] ||
                        scene.gpu_dy_integrated_poses_[ordinal].valid!=0u)
@@ -942,13 +949,14 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
-        for(const auto& input:scene.gpu_dy_integration_sources_)
+        const auto sources=integration_sources(scene);
+        for(const auto& input:sources)
             if(!input.active &&
                (input.source_inverse_mass!=0.f || input.source_shape_count!=0u ||
                 input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu ||
                 input.counted_interactions!=0u))
                 throw std::runtime_error("Inactive Dy source retained live ownership");
-        for(const auto& input:scene.gpu_dy_integration_sources_)
+        for(const auto& input:sources)
             if((input.active&1u) &&
                (input.source_actor>=scene.actors_.size() ||
                 input.source_inverse_mass!=scene.actors_[input.source_actor].inverse_mass ||
@@ -960,20 +968,20 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_motion_reuse(const Scene& scene,BodyId id,
                                     std::uint32_t expected) {
-        const auto it=std::find_if(scene.gpu_dy_integration_sources_.begin(),
-            scene.gpu_dy_integration_sources_.end(),[id](const auto& source) {
+        const auto sources=integration_sources(scene);
+        const auto it=std::find_if(sources.begin(),sources.end(),[id](const auto& source) {
                 return (source.active&1u) && source.source_actor==id;
             });
-        if(it==scene.gpu_dy_integration_sources_.end() ||
+        if(it==sources.end() ||
            (it->active&gpu_dy_actor_motion_mask)!=expected)
             throw std::runtime_error("Dy actor motion reuse differs from authored changes");
     }
     static void verify_force_source(const Scene& scene,BodyId id,std::uint32_t mask) {
-        const auto it=std::find_if(scene.gpu_dy_integration_sources_.begin(),
-            scene.gpu_dy_integration_sources_.end(),[id](const auto& source) {
+        const auto sources=integration_sources(scene);
+        const auto it=std::find_if(sources.begin(),sources.end(),[id](const auto& source) {
                 return (source.active&1u) && source.source_actor==id;
             });
-        if(it==scene.gpu_dy_integration_sources_.end() ||
+        if(it==sources.end() ||
            !(it->active&gpu_dy_force_mask_present) ||
            ((it->active>>gpu_dy_force_mask_shift)&gpu_dy_force_component_mask)!=mask)
             throw std::runtime_error("Dy force source differs from authored components");
@@ -995,11 +1003,11 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& actor=scene.actors_[id];
             const auto ordinal=scene.gpu_dy_body_index(id);
             if(ordinal>=scene.gpu_dy_integration_sources_.size() ||
-               scene.gpu_dy_integration_sources_[ordinal].source_inverse_mass!=
+               scene.gpu_dy_integration_source(ordinal).source_inverse_mass!=
                    actor.inverse_mass)
                 throw std::runtime_error(
                     "GPU resident actor input lost its authoritative inverse mass");
-            const auto& input=scene.gpu_dy_integration_sources_[ordinal];
+            const auto& input=scene.gpu_dy_integration_source(ordinal);
             const bool selected=actor_has_selected_source(scene,id);
             const bool staged=(input.active&gpu_dy_staged_actor_local)!=0u;
             constexpr auto reused=gpu_dy_resident_actor_metadata|gpu_dy_reuse_actor_pose;
@@ -1013,13 +1021,13 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& ids=scene.gpu_dy_prewitness_solve_
             ?scene.gpu_dy_joint_kinematic_ids_:scene.gpu_dy_solver_kinematic_ids_;
         const auto count=std::count(ids.begin(),ids.end(),id);
+        const auto sources=integration_sources(scene);
         const auto ordinal=scene.gpu_dy_body_index(id);
         if(count!=1 || ordinal>=scene.gpu_dy_bodies_.size() ||
            ordinal>=scene.gpu_dy_integration_sources_.size() ||
-           scene.gpu_dy_integration_sources_[ordinal].active!=16u ||
-           scene.gpu_dy_integration_sources_[ordinal].source_actor!=id ||
-           std::count_if(scene.gpu_dy_integration_sources_.begin(),
-                         scene.gpu_dy_integration_sources_.end(),
+           scene.gpu_dy_integration_source(ordinal).active!=16u ||
+           scene.gpu_dy_integration_source(ordinal).source_actor!=id ||
+           std::count_if(sources.begin(),sources.end(),
                          [id](const auto& input) {
                              return input.active && input.source_actor==id;
                          })!=1)
