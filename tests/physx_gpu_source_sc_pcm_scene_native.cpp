@@ -4389,7 +4389,7 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
                 output=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
             }};
         producer->enqueue_gpu_dy_distance(
-            {},{},{},{},{},{},{},{},{},{},{},{},{},
+            {},{},{},{},{},{},{},{},{},{},{},{},{},{},
             view,poses);
         producer->finish_gpu_dy_distance();
         require(poses[0].valid==1u &&
