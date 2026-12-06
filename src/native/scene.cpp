@@ -10103,20 +10103,24 @@ void Scene::prepare_contact_constraints(
             prep.inverse_mass0=resident0?actor0.inverse_mass:0.0f;
             prep.inverse_mass1=resident1?actor1.inverse_mass:0.0f;
         }
-        // Early device graphs resolve responding endpoints from source admission.
-        if(!source_body_order &&
-           (!gpu_dy_early_islands_ || !gpu_dy_early_joint_edges_.empty())) {
-            const auto pack_ordinal=[&](const Actor& actor) {
-                if(!rigid_node(actor.motion))return invalid_solver_row;
-                if(actor.solver_row_generation!=solver_preparation_generation_ ||
-                   actor.solver_row_index>=solver_ordinal_count_ ||
-                   actor.solver_row_index>=invalid_solver_row)
-                    throw std::logic_error(
-                        "GPU Dy contact preparation lacks a solver row");
-                return static_cast<std::uint32_t>(actor.solver_row_index);
-            };
-            prep.solver_ordinal0=pack_ordinal(actor0);
-            prep.solver_ordinal1=pack_ordinal(actor1);
+        if(!source_body_order) {
+            // Contact-only host tasks resolve endpoints from their descriptors.
+            if(gpu_dy_early_islands_ && gpu_dy_early_joint_edges_.empty()) {
+                prep.solver_ordinal0=invalid_solver_row;
+                prep.solver_ordinal1=invalid_solver_row;
+            }else {
+                const auto pack_ordinal=[&](const Actor& actor) {
+                    if(!rigid_node(actor.motion))return invalid_solver_row;
+                    if(actor.solver_row_generation!=solver_preparation_generation_ ||
+                       actor.solver_row_index>=solver_ordinal_count_ ||
+                       actor.solver_row_index>=invalid_solver_row)
+                        throw std::logic_error(
+                            "GPU Dy contact preparation lacks a solver row");
+                    return static_cast<std::uint32_t>(actor.solver_row_index);
+                };
+                prep.solver_ordinal0=pack_ordinal(actor0);
+                prep.solver_ordinal1=pack_ordinal(actor1);
+            }
         }
         if(pcm_index==0xffffffffu) {
             if(gpu_dy_gu_inputs_.size()>=
@@ -11458,12 +11462,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         :GpuDyResidentScheduleCapacity{};
     gpu_dy_body_ordinals_.resize(device_admission?0u:solver_active_ids_.size());
     FYZZ_PROFILE_COUNTER("dy.device_island_selected",device_admission?1u:0u);
-    if(gpu_dy_early_islands_ && gpu_dy_early_joint_edges_.empty() &&
-       !gpu_dy_source_body_order_)
-        for(auto& prep:gpu_dy_contact_prep_pairs_) {
-            prep.solver_ordinal0=invalid_solver_row;
-            prep.solver_ordinal1=invalid_solver_row;
-        }
     // The world-motion stage reads inverse mass from the actor-local
     // input. This body span carries only result capacity, not a second
     // host-authored mass stream.

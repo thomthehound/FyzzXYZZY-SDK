@@ -11,6 +11,7 @@
 #include "convex_gpu_case.h"
 
 #include <algorithm>
+#include <numeric>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -757,6 +758,33 @@ struct GpuPcmFrictionAnchorFixture {
             scene.gpu_dy_actor_selection_epoch_);
         const auto joints=scene.gpu_dy_early_joint_edges_.size();
         const bool source_body_order=scene.gpu_dy_source_body_order_;
+        if(source_body_order && !scene.gpu_dy_prewitness_solve_) {
+            const auto owned=std::accumulate(
+                scene.gpu_dy_integration_ownership_.begin(),
+                scene.gpu_dy_integration_ownership_.end(),std::size_t{0},
+                [](std::size_t count,std::uint64_t bits) {
+                    return count+std::popcount(bits);
+                });
+            if(owned!=scene.solver_active_ids_.size()+
+                       scene.gpu_dy_free_ids_.size()+
+                       scene.gpu_dy_solver_kinematic_ids_.size())
+                throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
+            const auto verify_source=[&](BodyId id,std::size_t ordinal,bool kinematic) {
+                if(ordinal>=scene.gpu_dy_integration_sources_.size())
+                    throw std::runtime_error("Joined Sc source exceeds numerical extent");
+                const auto source=scene.gpu_dy_integration_source(ordinal);
+                if(source.source_actor!=id ||
+                   (kinematic?source.active!=16u:!(source.active&1u)))
+                    throw std::runtime_error("Joined Sc source lost its task identity");
+            };
+            for(const auto id:scene.solver_active_ids_)
+                verify_source(id,scene.gpu_dy_source_body_index(id),false);
+            for(const auto id:scene.gpu_dy_solver_kinematic_ids_)
+                verify_source(id,scene.gpu_dy_source_body_index(id),true);
+            for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i)
+                verify_source(scene.gpu_dy_free_ids_[i],
+                              scene.gpu_dy_free_result_ordinal(i),false);
+        }
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
            scene.gpu_dy_early_actor_ids_.empty() ||
