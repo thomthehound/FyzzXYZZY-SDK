@@ -3155,7 +3155,7 @@ public:
                prior_patch_seeds[1]==patch_layout[1] &&
                patch_offset+pcm_patch_seed_bytes==manager_offset) {
                 // A prior device-relative fixup must be restored even if Sc's seed is unchanged.
-                const auto dirty_end=std::min(pcm_pair_count,std::max({
+                const auto dirty_end=std::min<std::size_t>(pcm_pair_count,std::max({
                     pcm_patches.dirty_end,pcm_patch_fixup_end,
                     static_cast<std::size_t>(prior_patch_seeds[3])}));
                 patch_upload_bytes=dirty_end*sizeof(SourceDyPcmPatchSeedNative);
