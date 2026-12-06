@@ -1168,16 +1168,14 @@ public:
             // An awake zero-inverse-mass dynamic still has source motion.
             // GPU preintegration owns it, unlike static/kinematic inline
             // participants whose velocities Sc prepares independently.
-            const bool active_dynamic=ordinal!=invalid &&
-                ordinal<integration.size() &&
-                (integration.source(ordinal).active&1u)!=0u;
-            if(active_dynamic) {
+            const auto input=ordinal<integration.size()
+                ?integration.source(ordinal):native::GpuDyIntegrationSource{};
+            if(input.active&1u) {
                 if(ordinal>=bodies.size() || ordinal>=invalid/4u ||
                    inverse_mass!=(device_world_motion
-                       ?integration.source(ordinal).source_inverse_mass
-                       :bodies[ordinal].inverse_mass) ||
+                       ?input.source_inverse_mass:bodies[ordinal].inverse_mass) ||
                    (device_world_motion && actor!=invalid &&
-                    integration.source(ordinal).source_actor!=actor))
+                    input.source_actor!=actor))
                     throw std::logic_error(
                         "Active source Dy contact body has no matching solver row");
                 return (ordinal<<2u)|1u;
@@ -1677,25 +1675,30 @@ public:
                     (state&actor_velocity_valid);
                 const auto& resident=actor_local_host_[id];
                 const auto velocity_begin=prepared_velocity_components_.size();
-                const auto append_velocity=[&](const float* prepared,
-                                               const float* previous,
-                                               unsigned first_bit) {
-                    if(!prior) {
-                        changed|=7u<<first_bit;
-                        prepared_velocity_components_.insert(
-                            prepared_velocity_components_.end(),prepared,prepared+3u);
-                        return;
-                    }
-                    if(std::memcmp(prepared,previous,3u*sizeof(float))==0)return;
-                    for(unsigned axis=0u;axis<3u;++axis)
-                        if(std::bit_cast<std::uint32_t>(prepared[axis])!=
-                           std::bit_cast<std::uint32_t>(previous[axis])) {
-                            changed|=1u<<(first_bit+axis);
-                            prepared_velocity_components_.push_back(prepared[axis]);
-                        }
-                };
-                append_velocity(input.linear_velocity,resident.linear_velocity,0u);
-                append_velocity(input.angular_velocity,resident.angular_velocity,3u);
+                using Input=native::GpuDyBodyIntegrationInput;
+                using Local=SourceDyActorLocalNative;
+                constexpr auto motion_begin=offsetof(Input,linear_velocity);
+                constexpr auto resident_begin=offsetof(Local,linear_velocity);
+                constexpr auto motion_bytes=6u*sizeof(float);
+                static_assert(offsetof(Input,angular_velocity)-motion_begin==12u &&
+                              offsetof(Local,angular_velocity)-resident_begin==12u &&
+                              offsetof(Input,sqrt_inverse_inertia)-motion_begin==motion_bytes &&
+                              offsetof(Local,wake_counter)-resident_begin==motion_bytes);
+                if(!prior || std::memcmp(
+                    reinterpret_cast<const std::byte*>(&input)+motion_begin,
+                    reinterpret_cast<const std::byte*>(&resident)+resident_begin,
+                    motion_bytes)!=0) {
+                    const float* prepared[2]{input.linear_velocity,input.angular_velocity};
+                    const float* previous[2]{resident.linear_velocity,resident.angular_velocity};
+                    for(unsigned stream=0u;stream<2u;++stream)
+                        for(unsigned axis=0u;axis<3u;++axis)
+                            if(!prior ||
+                               std::bit_cast<std::uint32_t>(prepared[stream][axis])!=
+                               std::bit_cast<std::uint32_t>(previous[stream][axis])) {
+                                changed|=1u<<(stream*3u+axis);
+                                prepared_velocity_components_.push_back(prepared[stream][axis]);
+                            }
+                }
                 if(changed==0u) {
                     ++last_schedule_.resident_velocity_reuses;
                 }else {
@@ -4243,9 +4246,9 @@ public:
                 i<task.descriptor_end;++i)
                 publish_descriptor(descriptors[i]);
         // Conditional inactive actors retain their resident comparison state.
-        const auto mirror_actor=[&](std::size_t index,bool free_body) {
+        const auto mirror_actor=[&](std::size_t index,bool free_body,
+                                    const native::GpuDyIntegrationSource& input) {
             if(!device_world_motion && !device_unconstrained_preparation)return;
-            const auto input=integration.source(index);
             if(!(input.active&1u) &&
                (free_body || !device_world_motion || !input.active))return;
             const auto id=input.source_actor;
@@ -4304,12 +4307,11 @@ public:
             return pending.source_indexed_integration
                 ?packed_integration_[index].pose_index:index;
         };
-        const auto fetch_pose=[&](std::size_t index) {
+        const auto fetch_pose=[&](std::size_t index,std::size_t row,std::uint32_t active) {
             auto& pose=integrated_poses[index];
-            std::memcpy(&pose,pose_data+
-                result_index(index)*sizeof(pose),sizeof(pose));
+            std::memcpy(&pose,pose_data+row*sizeof(pose),sizeof(pose));
             if(pose.valid==native::gpu_dy_integration_inactive &&
-               (integration.source(index).active&native::gpu_dy_conditional_integration))
+               (active&native::gpu_dy_conditional_integration))
                 return;
             if(pose.valid!=1u)
                 throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
@@ -4336,30 +4338,30 @@ public:
                     for(const auto index:body_ordinals)checked_visit(index);
             }
         };
-        each_body_source([&](std::size_t index) {
-            if(integration.source(index).active&1u)fetch_pose(index);
-            if((integration.source(index).active&native::gpu_dy_conditional_integration) &&
+        // One source and result ordinal governs motion publication and
+        // resident comparison state for solver and free-flight bodies.
+        const auto publish_body=[&](std::size_t index,bool free_body) {
+            const auto input=integration.source(index);
+            const auto row=result_index(index);
+            if(free_body || (input.active&1u))
+                fetch_pose(index,row,input.active);
+            if(!free_body &&
+               (input.active&native::gpu_dy_conditional_integration) &&
                integrated_poses[index].valid!=1u)return;
             if(device_unconstrained_preparation) {
-                const auto* output=body_data+result_offsets[0]+result_index(index)*52u;
-                std::memcpy(&bodies[index],output,24u);
+                const auto* output=body_data+result_offsets[0]+row*52u;
+                if(free_body)integration.publish_free_velocity(index,output);
+                else std::memcpy(&bodies[index],output,24u);
                 std::memcpy(&sleep_states[index],output+24u,
                             sizeof(native::GpuDySleepState));
-            }else
+            }else if(!free_body)
                 std::memcpy(&bodies[index],
                     body_data+result_offsets[0]+index*48u,48u);
-            mirror_actor(index,false);
-        });
-        for(std::size_t index=bodies.size();index<integration.size();++index) {
-            fetch_pose(index);
-            if(device_unconstrained_preparation) {
-                const auto* output=body_data+result_offsets[0]+result_index(index)*52u;
-                integration.publish_free_velocity(index,output);
-                std::memcpy(&sleep_states[index],output+24u,
-                            sizeof(native::GpuDySleepState));
-            }
-            mirror_actor(index,true);
-        }
+            mirror_actor(index,free_body,input);
+        };
+        each_body_source([&](std::size_t index) {publish_body(index,false);});
+        for(std::size_t index=bodies.size();index<integration.size();++index)
+            publish_body(index,true);
         if(device_unconstrained_preparation && pending.source_indexed_integration) {
             last_schedule_.device_preintegrated_bodies=last_integrated_body_count_;
             last_schedule_.device_sleep_bodies=last_integrated_body_count_;
