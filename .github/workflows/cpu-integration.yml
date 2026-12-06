@@ -435,8 +435,13 @@ jobs:
           if ! command -v gdb >/dev/null 2>&1; then
             sudo apt-get install -y gdb
           fi
-          python3 - <<'PY'
+          validation=0
+          if sudo apt-get install -y --no-install-recommends vulkan-validationlayers; then
+            validation=1
+          fi
+          FYZZ_DIAGNOSTIC_VALIDATION="$validation" python3 - <<'PY'
           import json
+          import os
           import pathlib
           import subprocess
 
@@ -446,21 +451,45 @@ jobs:
                     if ":" in line}
           tests = json.loads(subprocess.check_output(
               ["ctest", "--test-dir", str(build), "--show-only=json-v1"], text=True))
-          for test in tests["tests"]:
-              if test["name"] not in failed:
-                  continue
+          cases = [test for test in tests["tests"] if test["name"] in failed]
+
+          def run(test, label, command, env=None, timeout=90):
               properties = {p["name"]: p["value"] for p in test["properties"]}
-              print("Backtrace:", test["name"], flush=True)
+              print(label + ": " + test["name"], flush=True)
               try:
-                  subprocess.run(
-                      ["gdb", "--batch", "-ex", "set pagination off",
-                       "-ex", "set print thread-events off",
-                       "-ex", "set debuginfod enabled off", "-ex", "run",
-                       "-ex", "bt 30", "-ex", "info registers",
-                       "-ex", "thread apply all bt 8", "--args", *test["command"]],
-                      cwd=properties.get("WORKING_DIRECTORY", str(build)), timeout=90)
+                  result = subprocess.run(command,
+                      cwd=properties.get("WORKING_DIRECTORY", str(build)),
+                      env=env, timeout=timeout)
+                  print(label + " exit status:", result.returncode, flush=True)
               except subprocess.TimeoutExpired:
-                  print("Backtrace capture timed out", flush=True)
+                  print(label + " timed out", flush=True)
+
+          for test in cases:
+              run(test, "Backtrace",
+                  ["gdb", "--batch", "-ex", "set pagination off",
+                   "-ex", "set print thread-events off",
+                   "-ex", "set debuginfod enabled off", "-ex", "run",
+                   "-ex", "p $_siginfo", "-ex", "x/12i $pc",
+                   "-ex", "info registers", "-ex", "info proc mappings",
+                   "-ex", "bt 30", "-ex", "thread 1", "-ex", "bt 40",
+                   "--args", *test["command"]])
+
+          # Compare execution modes on a single failing case without
+          # changing the authoritative qualification result.
+          if cases:
+              test = next((t for t in cases if t["name"].endswith("_distance_solver")),
+                          cases[0])
+              if os.environ["FYZZ_DIAGNOSTIC_VALIDATION"] == "1":
+                  validation_env = dict(os.environ,
+                      VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation",
+                      VK_LAYER_GPUAV_ENABLE="1",
+                      VK_LAYER_VALIDATE_SYNC="1")
+                  run(test, "GPU validation", test["command"], validation_env,
+                      timeout=120)
+              optimized_env = dict(os.environ)
+              optimized_env.pop("GALLIVM_PERF", None)
+              run(test, "Default JIT optimization", test["command"], optimized_env,
+                  timeout=120)
           PY
       - name: Validate independent SDK outputs and summarize metrics
         if: matrix.suite == 'source'
