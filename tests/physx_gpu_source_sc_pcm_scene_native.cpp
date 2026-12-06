@@ -986,6 +986,22 @@ struct GpuPcmFrictionAnchorFixture {
                     "GPU integration lost its actor-local source ownership");
         }
     }
+    static void verify_kinematic_joint_source(const Scene& scene,BodyId id) {
+        const auto& ids=scene.gpu_dy_prewitness_solve_
+            ?scene.gpu_dy_joint_kinematic_ids_:scene.gpu_dy_solver_kinematic_ids_;
+        const auto count=std::count(ids.begin(),ids.end(),id);
+        const auto ordinal=scene.gpu_dy_body_index(id);
+        if(count!=1 || ordinal>=scene.gpu_dy_bodies_.size() ||
+           ordinal>=scene.gpu_dy_integration_inputs_.size() ||
+           scene.gpu_dy_integration_inputs_[ordinal].active!=16u ||
+           scene.gpu_dy_integration_inputs_[ordinal].source_actor!=id ||
+           std::count_if(scene.gpu_dy_integration_inputs_.begin(),
+                         scene.gpu_dy_integration_inputs_.end(),
+                         [id](const auto& input) {
+                             return input.active && input.source_actor==id;
+                         })!=1)
+            throw std::runtime_error("Joint kinematic does not own one velocity source");
+    }
     static void verify_resident_joint_rows(const Scene& scene) {
         const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
             ?scene.gpu_dy_early_joint_edges_
@@ -4384,6 +4400,16 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     high_actor[0].source_actor=64u;
     staged_joint[0].source_slot=64u;
     producer->begin_gpu_dy_actor_sources();
+    const auto before_rejected_extent=
+        physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer);
+    bool rejected_extent=false;
+    try {producer->enqueue_gpu_dy_actor_sources(high_actor,1u);}
+    catch(const std::overflow_error&) {rejected_extent=true;}
+    require(rejected_extent &&
+            physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer)==
+                before_rejected_extent &&
+            !producer->gpu_dy_actor_metadata().contains(64u),
+        "Dy actor source escaped its declared slot extent");
     producer->enqueue_gpu_dy_actor_sources(high_actor,65u);
     producer->enqueue_gpu_dy_joint_sources(staged_joint);
     require(physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer)==
@@ -8566,6 +8592,8 @@ void verify_joint_only_device_admission(
         gpu.step(dt);
         native::GpuPcmFrictionAnchorFixture::
             verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::
+            verify_kinematic_joint_source(gpu,kgpu);
         const auto stats=producer->dy_launch_stats();
         require(stats.device_admitted_tasks==2u &&
                 stats.device_admitted_descriptors==2u &&
@@ -8886,6 +8914,8 @@ void verify_gpu_distance_solver(
             verify_resident_joint_rows(gpu);
         native::GpuPcmFrictionAnchorFixture::
             verify_resident_mass_inputs(gpu);
+        native::GpuPcmFrictionAnchorFixture::
+            verify_kinematic_joint_source(gpu,kinematic_gpu);
         require(producer->dy_launch_stats().device_joint_input_rows>=4u &&
                 producer->dy_launch_stats().device_joint_geometry_count>=4u &&
                 producer->dy_launch_stats().device_joint_metadata_upload_bytes<=
