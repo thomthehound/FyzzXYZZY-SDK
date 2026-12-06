@@ -11697,20 +11697,11 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     if(!solver_contact_points_.empty() ||
        gpu_dy_contact_force_count_!=prepared_contact_rows_)
         throw std::logic_error("GPU Dy returned mismatched contact force slots");
-    if(gpu_pcm_points_deferred_) {
-        FYZZ_PROFILE_SCOPE("sc.pcm_result_publish");
+    if(gpu_pcm_points_deferred_)
         gpu_broadphase_->finish_deferred_gpu_pcm_points();
-        std::size_t patch_count=0u;
-        for(const auto& manifold:manifolds_) {
-            materialize_gpu_pcm_manifold(manifold);
-            if(manifold.prepared_friction_epoch!=friction_cache_epoch_)
-                continue;
-            patch_count+=manifold.friction_patch_count;
-        }
-        if(patch_count!=friction_patches_.size())
-            throw std::logic_error("Sc friction publication lost a prepared patch");
-        gpu_pcm_points_deferred_=false;
-    }
+    // Contact reports use pre-integration poses. All device results are
+    // available at this join, before any solver-end task publishes motion.
+    write_back_contacts(0u,indexed_managers_.size());
 }
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
@@ -12257,15 +12248,13 @@ bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {
     return (admitted[source/32u]&(1u<<(source&31u)))!=0u;
 }
 void Scene::write_back_contacts(std::size_t first,std::size_t last) {
-    FYZZ_PROFILE_SCOPE_IF("sc.contact_writeback",first!=last);
-    // PxsSolverEndTask writes the Gu-indexed force/patch windows owned
-    // by this source island task before the task completion edge. The
-    // zeroed Gu arena is prepared once, not once per task.
-    if(first>last || last>indexed_managers_.size())
+    const bool deferred=gpu_dy_pose_ready_ && gpu_pcm_points_deferred_;
+    FYZZ_PROFILE_SCOPE_IF("sc.contact_writeback",!deferred && first!=last);
+    FYZZ_PROFILE_SCOPE_IF("sc.contact_point_force_publish",deferred);
+    if(first>last || last>indexed_managers_.size() ||
+       (deferred && (first!=0u || last!=indexed_managers_.size())))
         throw std::logic_error("Native Dy task owns an invalid Gu manager range");
-    for(std::size_t manager=first;manager<last;++manager) {
-        const std::size_t manifold_index=indexed_managers_[manager];
-        const auto& manifold=manifolds_[manifold_index];
+    const auto publish=[&](const ContactManifold& manifold) {
         if(!gpu_dy_admits_contact(manifold)) {
             if(manifold.friction_patch_offset>friction_impulse_writeback_.size() ||
                manifold.friction_patch_count>
@@ -12277,14 +12266,14 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                 friction_impulse_writeback_[i]={};
                 friction_impulse_writeback_[i].pair=manifold.pair;
             }
-            continue;
+            return;
         }
         if(manifold.prepared_friction_epoch!=friction_cache_epoch_ ||
            manifold.contact_offset>contact_points_.size() ||
            manifold.count>contact_points_.size()-manifold.contact_offset)
             throw std::logic_error(
                 "Active Dy writeback references invalid Gu contact owner");
-        if(manifold.friction_patch_count==0)continue;
+        if(manifold.friction_patch_count==0)return;
         const std::size_t row_count=gpu_dy_pose_ready_
             ?gpu_dy_contact_force_count_:solver_contact_points_.size();
         if(manifold.solver_offset>row_count ||
@@ -12382,6 +12371,24 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                         "Native Dy friction impulse writeback is not finite");
             }
         }
+    };
+    if(deferred) {
+        // Gu point and force windows share manager identity. Publish
+        // both in source order while the current contact geometry is hot.
+        std::size_t patch_count=0u;
+        for(const auto& manifold:manifolds_) {
+            materialize_gpu_pcm_manifold(manifold);
+            if(manifold.prepared_friction_epoch!=friction_cache_epoch_)
+                continue;
+            publish(manifold);
+            patch_count+=manifold.friction_patch_count;
+        }
+        if(patch_count!=friction_patches_.size())
+            throw std::logic_error("Sc friction publication lost a prepared patch");
+        gpu_pcm_points_deferred_=false;
+    }else {
+        for(std::size_t manager=first;manager<last;++manager)
+            publish(manifolds_[indexed_managers_[manager]]);
     }
 }
 void Scene::update_threshold_stream(float seconds) {
@@ -13724,10 +13731,9 @@ void Scene::integrate_solver_task(
 void Scene::complete_solver_end_task(
     std::size_t task_index,float seconds,std::vector<BodyId>& ready_nodes) {
     FYZZ_PROFILE_SCOPE_IF("dy.integrate_sleep",!gpu_dy_active());
-    // PxsSolverEndTask owns the contiguous source task chain through
-    // writeback, final-velocity publication, integrateCore and
-    // sleepCheck. Task boundaries already reflect accurate island
-    // ownership; no actor or Gu manager may appear in a second chain.
+    // CPU tasks publish their disjoint contact and velocity windows.
+    // Device contacts publish at the result join; task completion owns
+    // the remaining body integration and sleep publication.
     if(task_index>=solver_tasks_.size())
         throw std::out_of_range("Unknown source PxsSolverEndTask");
     const auto& task=solver_tasks_[task_index];
@@ -13735,9 +13741,10 @@ void Scene::complete_solver_end_task(
         ? solver_tasks_[task_index-1].manager_end:0;
     const std::size_t first_body=task_index
         ? solver_tasks_[task_index-1].solver_body_end:0;
-    write_back_contacts(first_manager,task.manager_end);
-    if(!gpu_dy_pose_ready_)
+    if(!gpu_dy_pose_ready_) {
+        write_back_contacts(first_manager,task.manager_end);
         publish_solver_bodies(first_body,task.solver_body_end);
+    }
     integrate_solver_task(task_index,seconds,ready_nodes);
 }
 void Scene::step(float seconds) {
