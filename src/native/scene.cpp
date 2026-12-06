@@ -8863,13 +8863,27 @@ void Scene::prepare_solver_tasks() {
     std::size_t task_first_batch=0;
     std::size_t prepared_solver_bodies=0,prior_task_bodies=0;
     std::size_t responding_task_count=0;
+    std::size_t task_responding_constraints=0;
     bool wide_source_task=false;
+    bool wide_responding_task=false;
+    const bool late_graph_candidate=device_sc_grouping && !gpu_dy_early_islands_;
+    const auto count_responding_constraint=[&](const Actor& a,const Actor& b) {
+        if(!late_graph_candidate ||
+           task_responding_constraints>=gpu_dy_wide_task_threshold)return;
+        const bool dynamic_a=a.motion==Motion::Dynamic;
+        const bool dynamic_b=b.motion==Motion::Dynamic;
+        if((dynamic_a || dynamic_b) &&
+           (!dynamic_a || !a.sleeping) && (!dynamic_b || !b.sleeping))
+            ++task_responding_constraints;
+    };
     std::uint8_t task_pos_iters=0, task_vel_iters=0;
     const auto emit_task=[&](std::size_t batch_end) {
         const auto bodies=prepared_solver_bodies-prior_task_bodies;
         responding_task_count+=bodies!=0u;
         wide_source_task|=bodies>=gpu_dy_wide_task_threshold &&
             task_constraint_count>=gpu_dy_wide_task_threshold;
+        wide_responding_task|=bodies>=gpu_dy_wide_task_threshold &&
+            task_responding_constraints>=gpu_dy_wide_task_threshold;
         prior_task_bodies=prepared_solver_bodies;
         sort_constraints();
         solver_tasks_.push_back({task_first_batch,batch_end,
@@ -8879,6 +8893,7 @@ void Scene::prepare_solver_tasks() {
         task_first_batch=batch_end;
         task_body_count=0;
         task_constraint_count=0;
+        task_responding_constraints=0;
         task_pos_iters=task_vel_iters=0;
     };
     // Source DyDynamicsContext::updatePostKinematic combines consecutive
@@ -8922,6 +8937,7 @@ void Scene::prepare_solver_tasks() {
             prepare_kinematic(pair.b);
             const Actor& first=actors_[pair.a];
             const Actor& second=actors_[pair.b];
+            count_responding_constraint(first,second);
             const bool responds=std::min(
                 first.dynamics.max_contact_impulse,
                 second.dynamics.max_contact_impulse)!=0.0f;
@@ -8942,6 +8958,7 @@ void Scene::prepare_solver_tasks() {
                joint.constraint_id==invalid_edge)
                 throw std::logic_error("Source 1D constraint is not admitted");
             indexed_joints_.push_back(edge);
+            count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
             for(BodyId id:{joint.pair.a,joint.pair.b}) {
                 prepare_kinematic(id,true);
                 admit_dynamic(id,true);
@@ -9007,52 +9024,12 @@ void Scene::prepare_solver_tasks() {
     }
     if(task_body_count)
         emit_task(active_accurate_island_batches_.size());
-    bool prepare_device_graph=device_sc_grouping &&
-        !gpu_dy_early_islands_ &&
+    // Wide responding tasks own device coloring without compact island admission.
+    const bool prepare_device_graph=late_graph_candidate &&
+        !wide_responding_task &&
         gpu_dy_responding_island_count_>responding_task_count &&
         gpu_dy_responding_island_count_<=
             gpu_broadphase_->gpu_dy_direct_task_limit();
-    // Wide tasks retain their own GPU coloring. Select the owner
-    // before packing any host descriptors. Sleeping sources do not
-    // contribute to the actual numerical width.
-    if(prepare_device_graph && wide_source_task) {
-        const auto responds=[&](BodyId id0,BodyId id1) {
-            const auto& a=actors_[id0];
-            const auto& b=actors_[id1];
-            const bool dynamic_a=a.motion==Motion::Dynamic;
-            const bool dynamic_b=b.motion==Motion::Dynamic;
-            return (dynamic_a || dynamic_b) &&
-                (!dynamic_a || !a.sleeping) &&
-                (!dynamic_b || !b.sleeping);
-        };
-        std::size_t previous_managers=0u,previous_joints=0u;
-        std::size_t previous_bodies=0u;
-        for(const auto& task:solver_tasks_) {
-            const auto potential=task.manager_end-previous_managers+
-                task.joint_end-previous_joints;
-            if(potential>=gpu_dy_wide_task_threshold &&
-               task.solver_body_end-previous_bodies>=
-                   gpu_dy_wide_task_threshold) {
-                std::size_t responding=0u;
-                for(std::size_t i=previous_joints;i<task.joint_end;++i) {
-                    const auto pair=island_edges_[indexed_joints_[i]].pair;
-                    responding+=responds(pair.a,pair.b)?1u:0u;
-                }
-                for(std::size_t i=previous_managers;i<task.manager_end;++i) {
-                    const auto pair=manifolds_[indexed_managers_[i]].pair;
-                    responding+=responds(shapes_[pair.a].body,
-                                          shapes_[pair.b].body)?1u:0u;
-                }
-                if(responding>=gpu_dy_wide_task_threshold) {
-                    prepare_device_graph=false;
-                    break;
-                }
-            }
-            previous_managers=task.manager_end;
-            previous_joints=task.joint_end;
-            previous_bodies=task.solver_body_end;
-        }
-    }
     if(!gpu_dy_early_islands_) {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_island_edges_.clear();
