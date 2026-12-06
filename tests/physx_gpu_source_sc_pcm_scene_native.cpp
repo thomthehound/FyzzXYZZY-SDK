@@ -353,7 +353,8 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Resident Dy free candidate extent differs from source activity");
         constexpr auto stride=sizeof(GpuDyIntegratedPose)+
             sizeof(physx_gpu::SourceDyPreparedVelocityNative)+sizeof(GpuDySleepState);
-        if(stats.integration_record_bytes!=inputs.size()*36u)
+        if(stats.integration_record_bytes!=inputs.size()*
+                sizeof(physx_gpu::SourceDyPackedIntegrationNative))
             throw std::runtime_error("Resident Dy integration input extent changed");
         if(!scene.gpu_dy_source_body_order_ ||
            stats.body_result_bytes!=std::size_t(active)*stride ||
@@ -6745,7 +6746,8 @@ void verify_resident_wide_device_response(
     const auto [uploaded,downloaded]=producer->dy_distance_transfer_bytes();
     require(!native::GpuPcmFrictionAnchorFixture::has_host_schedule(gpu),
         "Resident Dy allocated host task or ordinal records");
-    require(schedule.mapped_input_bytes+schedule.integration_record_upload_bytes==uploaded &&
+    require(schedule.mapped_input_bytes+schedule.integration_record_upload_bytes+
+                schedule.actor_numerical_upload_bytes==uploaded &&
             schedule.mapped_result_bytes!=0u &&
             schedule.mapped_result_bytes+
                 schedule.device_contact_admission_readback_bytes==downloaded &&
@@ -10046,7 +10048,10 @@ void verify_gpu_free_integration(
                   metadata.integration_record_upload_spans==1u)) &&
                 (frame!=1u || (metadata.integration_payload_reads==0u &&
                  metadata.resident_integration_records>=actual.size()-1u)) &&
-                (frame!=2u || metadata.unchanged_integration_records>=actual.size()-2u),
+                (frame!=2u || metadata.unchanged_integration_records>=actual.size()-2u) &&
+                (frame!=0u || metadata.actor_numerical_upload_bytes==
+                    actual.size()*sizeof(physx_gpu::SourceDyActorNumericalNative)) &&
+                (frame!=1u || metadata.actor_numerical_upload_bytes==0u),
             "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
