@@ -1412,19 +1412,21 @@ void Scene::publish_integrated_shape_bounds(BodyId,Actor& actor,
         }
         refresh_shape_pose(shape);
         if(shape.geometry==Geometry::Plane)continue;
-        if(shape.simulation_shape_enabled)
-            gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
-        if(shape.simulation_shape_enabled && gpu_broadphase_snapshot_current_) {
-            const auto slot=shape.gpu_broadphase_slot;
-            if(slot>=gpu_broadphase_boxes_.size() ||
-               gpu_broadphase_boxes_[slot].id!=id)
-                throw std::logic_error("Integrated shape missing from GPU SAP input");
-            auto& box=gpu_broadphase_boxes_[slot];
-            box.position=shape.position;
-            box.orientation=shape.orientation;
+        if(shape.simulation_shape_enabled) {
+            if(gpu_broadphase_snapshot_current_) {
+                const auto slot=shape.gpu_broadphase_slot;
+                if(slot>=gpu_broadphase_boxes_.size() ||
+                   gpu_broadphase_boxes_[slot].id!=id)
+                    throw std::logic_error("Integrated shape missing from GPU SAP input");
+                auto& box=gpu_broadphase_boxes_[slot];
+                box.position=shape.position;
+                box.orientation=shape.orientation;
+            }
+            if(device_pose)
+                gpu_broadphase_->publish_device_integrated_pose(id,shape.contact_offset);
+            else
+                gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
         }
-        if(device_pose && shape.simulation_shape_enabled)
-            gpu_broadphase_->authorize_device_integrated_pose(id);
         shape.cached_bounds_current=true;
     }
 }

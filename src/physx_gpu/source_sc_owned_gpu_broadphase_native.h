@@ -700,8 +700,8 @@ public:
             throw std::logic_error("Source Sc/Dy primitive PCM is unavailable");
         pcm_->upload_host_contacts(requests,results,edge_capacity);
     }
-    void authorize_device_integrated_pose(BodyId id) override {
-        producer_->authorize_device_integrated_pose(id);
+    void publish_device_integrated_pose(BodyId id,float offset) override {
+        producer_->publish_device_integrated_pose(id,offset);
     }
     void mark_shape_bounds_changed(BodyId id,float offset) override {
         producer_->mark_shape_bounds_changed(id,offset);

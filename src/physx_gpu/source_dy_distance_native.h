@@ -581,7 +581,8 @@ public:
             bool metadata_changed=false;
             if(resident_metadata) {
                 if(!(state&actor_metadata_valid) ||
-                   resident.inverse_mass!=input.source_inverse_mass)
+                   (!inputs.mutation_owned() &&
+                    resident.inverse_mass!=input.source_inverse_mass))
                     throw std::logic_error("Dy actor metadata is not resident");
                 ++prewitness_actor_metadata_reuses_;
             }else {
@@ -902,7 +903,26 @@ public:
             }
             integration.publish_admission(ordinal,input,resolve_shape);
             const bool active=(input.active&1u)!=0u;
-            const auto inverse_mass=integration.inverse_mass(ordinal,input);
+            const auto id=active
+                ?(device_world_motion?input.source_actor:narrow(ordinal)):invalid;
+            const bool resident_metadata=active &&
+                (input.active&native::gpu_dy_resident_actor_metadata);
+            const bool staged_metadata=active &&
+                (input.active&native::gpu_dy_staged_actor_local);
+            const bool reuse_metadata=resident_metadata || staged_metadata;
+            if(reuse_metadata) {
+                const auto required=actor_metadata_valid|
+                    (staged_metadata?actor_prewitness_staged|actor_pose_valid:0u);
+                if(!device_world_motion || id>=actor_state_.size() ||
+                   (actor_state_[id]&required)!=required)
+                    throw std::logic_error("Dy integration metadata is not resident");
+            }
+            const auto inverse_mass=mutation_owned_numerical && reuse_metadata
+                ?actor_local_host_[id].inverse_mass
+                :integration.inverse_mass(ordinal,input);
+            if(reuse_metadata && !mutation_owned_numerical &&
+               actor_local_host_[id].inverse_mass!=inverse_mass)
+                throw std::logic_error("Dy integration metadata disagrees with its source");
             if(ordinal<bodies.size()) {
                 if(active) {
                     active_prefix_end=ordinal+1u;
@@ -929,25 +949,10 @@ public:
             }
             if(!active)return;
             ++active_bodies;
-            const auto id=device_world_motion?input.source_actor:narrow(ordinal);
             if(id==invalid ||
                id>(invalid-128u)/sizeof(SourceDyActorLocalNative))
                 throw std::overflow_error(
                     "Source Dy rigid actor local-pose index exceeds GPU address space");
-            if(input.active&native::gpu_dy_resident_actor_metadata) {
-                if(!device_world_motion || id>=actor_state_.size() ||
-                   !(actor_state_[id]&actor_metadata_valid) ||
-                   actor_local_host_[id].inverse_mass!=inverse_mass)
-                    throw std::logic_error("Dy integration metadata is not resident");
-            }
-            if(input.active&native::gpu_dy_staged_actor_local) {
-                constexpr auto required=actor_prewitness_staged|
-                    actor_metadata_valid|actor_pose_valid;
-                if(!device_world_motion || id>=actor_state_.size() ||
-                   (actor_state_[id]&required)!=required ||
-                   actor_local_host_[id].inverse_mass!=inverse_mass)
-                    throw std::logic_error("Dy integration lacks its staged actor-local source");
-            }
             const auto reuse=input.active&native::gpu_dy_actor_motion_mask;
             if(reuse) {
                 const auto required=

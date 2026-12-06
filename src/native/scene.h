@@ -981,8 +981,7 @@ public:
     virtual std::span<const std::uint32_t> gpu_dy_admitted_contact_sources() const {
         throw std::logic_error("Source GPU Dy contact admission is unavailable");
     }
-    // Sc's afterIntegration authorizes the source ElementSim device pose.
-    virtual void authorize_device_integrated_pose(BodyId) {
+    virtual void publish_device_integrated_pose(BodyId,float) {
         throw std::logic_error("Source GPU owner has no device pose cache");
     }
     virtual void mark_shape_bounds_changed(

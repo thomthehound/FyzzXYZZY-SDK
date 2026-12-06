@@ -10012,14 +10012,13 @@ void verify_gpu_free_integration(
             }
         }
         if(frame==4u) {
-            // Recenter the compound and change its principal mass frame.
-            // Sc's authored edit must replace exactly this GPU actor's
-            // resident local transform before contact preparation.
+            // Change the compound's mass and principal frame independently
+            // of the unchanged actors' resident metadata.
             const Transform edited{{-0.35f,0.1f,0.05f},{}};
             cpu.set_shape_local_pose(expected_shape,edited);
             gpu.set_shape_local_pose(actual_shape,edited);
-            cpu.update_mass_properties(expected[expected.size()-2u],1.f);
-            gpu.update_mass_properties(actual[actual.size()-2u],1.f);
+            cpu.update_mass_properties(expected[expected.size()-2u],1.25f);
+            gpu.update_mass_properties(actual[actual.size()-2u],1.25f);
             require(!producer->gpu_dy_actor_metadata().contains(
                         actual[actual.size()-2u]) &&
                     producer->gpu_dy_actor_metadata().contains(actual[15]),
