@@ -1359,18 +1359,10 @@ public:
         sparse_candidate_ordinals_.clear();
         if(sparse_candidates) {
             sparse_candidate_ordinals_.reserve(active_prefix_count);
-            const auto append_candidate=[&](std::size_t ordinal) {
-                if(ordinal<active_prefix_end && (packed_integration_[ordinal].active&1u))
+            visit_active_integration_prefix(ownership,active_prefix_end,active_prefix_count,
+                [&](std::size_t ordinal) {
                     sparse_candidate_ordinals_.push_back(narrow(ordinal));
-            };
-            if(ownership.empty()) {
-                for(std::size_t ordinal=0u;ordinal<active_prefix_end;++ordinal)
-                    append_candidate(ordinal);
-            }else {
-                for(std::size_t word=0u;word<(active_prefix_end+63u)/64u;++word)
-                    for(auto bits=ownership[word];bits;bits&=bits-1u)
-                        append_candidate(word*64u+std::countr_zero(bits));
-            }
+                });
         }
         const auto free_prefix=source_indexed_integration
             ?(sparse_candidates?active_prefix_count:active_prefix_end):0u;
@@ -1636,12 +1628,17 @@ public:
                 ?integration.source(ordinal):native::GpuDyIntegrationSource{};
             if(input.active&1u) {
                 if(ordinal>=bodies.size() || ordinal>=invalid/4u ||
-                   inverse_mass!=(device_world_motion
-                       ?integration.inverse_mass(ordinal,input):bodies[ordinal].inverse_mass) ||
                    (device_world_motion && actor!=invalid &&
                     input.source_actor!=actor))
                     throw std::logic_error(
                         "Active source Dy contact body has no matching solver row");
+                const auto admitted_mass=mutation_owned_numerical
+                    ?actor_local_host_[input.source_actor].inverse_mass
+                    :device_world_motion?integration.inverse_mass(ordinal,input)
+                        :bodies[ordinal].inverse_mass;
+                if(inverse_mass!=admitted_mass)
+                    throw std::logic_error(
+                        "Active source Dy contact body has no matching solver mass");
                 return (ordinal<<2u)|1u;
             }
             if(inverse_mass>0.f)
@@ -4643,12 +4640,9 @@ public:
             if(pending.source_indexed_integration) {
                 if(!sparse_candidate_ordinals_.empty()) {
                     for(const auto index:sparse_candidate_ordinals_)visit(index);
-                }else if(pending.active_prefix_count==pending.active_prefix_end) {
-                    for(std::size_t index=0u;index<pending.active_prefix_end;++index)
-                        visit(index);
                 }else {
-                    for(std::size_t index=0u;index<pending.active_prefix_end;++index)
-                        if(packed_integration_[index].active&1u)visit(index);
+                    visit_active_integration_prefix(integration.ownership(),
+                        pending.active_prefix_end,pending.active_prefix_count,visit);
                 }
             }else {
                 const auto checked_visit=[&](std::uint32_t index) {
@@ -4779,6 +4773,27 @@ public:
 private:
     friend struct SourceScDeviceIslandFixture;
     // The authored mass frame and dynamics are two contiguous input ranges.
+    template<class Visitor>
+    void visit_active_integration_prefix(std::span<const std::uint64_t> ownership,
+            std::size_t end,std::size_t count,Visitor&& visit) const {
+        if(count==end) {
+            for(std::size_t ordinal=0u;ordinal<end;++ordinal)visit(ordinal);
+            return;
+        }
+        if(ownership.empty()) {
+            for(std::size_t ordinal=0u;ordinal<end;++ordinal)
+                if(packed_integration_[ordinal].active&1u)visit(ordinal);
+            return;
+        }
+        for(std::size_t word=0u;word<(end+63u)/64u;++word) {
+            for(auto bits=ownership[word];bits;bits&=bits-1u) {
+                const auto ordinal=word*64u+std::countr_zero(bits);
+                if(ordinal<end && (packed_integration_[ordinal].active&1u))
+                    visit(ordinal);
+            }
+        }
+    }
+
     static bool refresh_actor_metadata(SourceDyActorLocalNative& resident,
             const native::GpuDyBodyIntegrationInput& input,bool valid) {
         using Input=native::GpuDyBodyIntegrationInput;

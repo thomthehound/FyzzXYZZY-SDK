@@ -1065,6 +1065,17 @@ struct GpuPcmFrictionAnchorFixture {
                :scene.solver_ordinal_count_))
             throw std::runtime_error(
                 "GPU world-motion results lack the admitted body count");
+        if(!scene.gpu_dy_body_ordinals_.empty()) {
+            if(scene.gpu_dy_body_ordinals_.size()!=scene.solver_active_ids_.size())
+                throw std::runtime_error("Host task ordinals differ from responding bodies");
+            for(std::size_t i=0u;i<scene.gpu_dy_body_ordinals_.size();++i) {
+                const auto ordinal=scene.gpu_dy_body_ordinals_[i];
+                if(ordinal>=scene.gpu_dy_bodies_.size() ||
+                   scene.gpu_dy_integration_source(ordinal).source_actor!=
+                       scene.solver_active_ids_[i])
+                    throw std::runtime_error("Host task ordinal lost its actor owner");
+            }
+        }
         for(const auto& body:scene.gpu_dy_bodies_)
             if(body.inverse_mass!=0.0f)
                 throw std::runtime_error(

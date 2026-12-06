@@ -8665,8 +8665,11 @@ bool Scene::prepare_solver_body(BodyId id,bool gpu_integration) {
             "Native rigid contact requires representable angular inertia");
     solver_active_ids_.push_back(id);
     if(gpu_integration) {
-        if(!gpu_dy_prewitness_solve_)
+        if(!gpu_dy_prewitness_solve_) {
             own_gpu_dy_solver_source(id,actor.solver_row_index);
+            gpu_dy_body_ordinals_.push_back(
+                static_cast<std::uint32_t>(actor.solver_row_index));
+        }
         return true;
     }
     auto& row=prepared_solver_row(id);
@@ -8724,6 +8727,7 @@ void Scene::prepare_solver_tasks() {
         solver_preparation_generation_=1;
     }
     solver_active_ids_.clear();
+    gpu_dy_body_ordinals_.clear();
     gpu_dy_solver_kinematic_ids_.clear();
     gpu_dy_joined_ownership_.clear();
     gpu_dy_joined_free_ids_.clear();
@@ -9070,6 +9074,7 @@ void Scene::prepare_solver_tasks() {
     FYZZ_PROFILE_COUNTER("dy.source_response_capacity",
         device_source_responses?gpu_dy_island_edges_.size():0u);
     if(device_source_responses) {
+        gpu_dy_body_ordinals_.clear();
         gpu_dy_source_body_order_=true;
         if(joined_sources) {
             if(!joined_sources_valid)
@@ -9089,11 +9094,13 @@ void Scene::prepare_solver_tasks() {
     if(prepare_device_graph) {
         gpu_dy_island_node_flags_.assign(
             solver_ordinal_count_,nonresponding_device_node);
-        for(const BodyId id:solver_active_ids_) {
+        for(const auto ordinal:gpu_dy_body_ordinals_) {
+            const auto id=gpu_dy_integration_sources_[ordinal].source_actor;
             const auto& actor=actors_[id];
             if(actor.motion!=Motion::Dynamic || actor.sleeping ||
                actor.solver_row_generation!=solver_preparation_generation_ ||
-               actor.solver_row_index>=gpu_dy_island_node_flags_.size() ||
+               actor.solver_row_index!=ordinal ||
+               ordinal>=gpu_dy_island_node_flags_.size() ||
                !actor.dynamics.position_iterations)
                 throw std::logic_error(
                     "Resident Sc responding node lacks an accurate solver row");
@@ -9103,12 +9110,13 @@ void Scene::prepare_solver_tasks() {
                vel>std::numeric_limits<std::uint8_t>::max())
                 throw std::out_of_range(
                     "Resident Sc island iteration word exceeds device encoding");
-            auto& word=gpu_dy_island_node_flags_[actor.solver_row_index];
+            auto& word=gpu_dy_island_node_flags_[ordinal];
             if(word!=nonresponding_device_node)
                 throw std::logic_error(
                     "Resident Sc responding solver row assigned twice");
             word=pos|(std::uint32_t(vel)<<8u)|(1u<<16u);
         }
+        gpu_dy_body_ordinals_.clear();
         gpu_dy_island_edges_.reserve(
             indexed_joints_.size()+indexed_managers_.size());
     }
@@ -11463,7 +11471,9 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             early_device_admission?early_task_capacity:gpu_dy_responding_island_count_,
             early_device_admission?gpu_dy_early_actor_ids_.size():solver_active_ids_.size()}
         :GpuDyResidentScheduleCapacity{};
-    gpu_dy_body_ordinals_.resize(device_admission?0u:solver_active_ids_.size());
+    if(gpu_dy_body_ordinals_.size()!=
+       (device_admission?0u:solver_active_ids_.size()))
+        throw std::logic_error("Sc task ordinals differ from numerical ownership");
     FYZZ_PROFILE_COUNTER("dy.device_island_selected",device_admission?1u:0u);
     // The world-motion stage reads inverse mass from the actor-local
     // input. This body span carries only result capacity, not a second
@@ -11495,9 +11505,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             "Source GPU joint preparation retained CPU rows or omitted joint sources");
 
     if(!device_admission) {
-        for(std::size_t i=0;i<solver_active_ids_.size();++i)
-            gpu_dy_body_ordinals_[i]=narrow(
-                actors_[solver_active_ids_[i]].solver_row_index);
         for(const auto& task:solver_tasks_) {
             const auto prev=gpu_dy_tasks_.empty()
                 ?GpuDyDistanceTask{}:gpu_dy_tasks_.back();
@@ -13522,9 +13529,18 @@ void Scene::integrate_solver_task(
                 std::size_t pose_index;
                 if(solved_contact) {
                     if(solved_index>=task.solver_body_end ||
-                       solver_active_ids_[solved_index++]!=id)
+                       solver_active_ids_[solved_index]!=id)
                         throw std::logic_error("GPU Dy solver-body publication order invalid");
-                    pose_index=gpu_dy_body_index(id);
+                    if(gpu_dy_source_body_order_) {
+                        if(id>=gpu_dy_source_ordinals_.size())
+                            throw std::logic_error("Sc solver result lacks a source ordinal");
+                        pose_index=gpu_dy_source_ordinals_[id];
+                    }else if(!gpu_dy_body_ordinals_.empty()) {
+                        pose_index=gpu_dy_body_ordinals_[solved_index];
+                    }else {
+                        pose_index=actor.solver_row_index;
+                    }
+                    ++solved_index;
                 }else {
                     if(free_index>=task.gpu_free_end ||
                        gpu_dy_free_ids_[free_index]!=id)
