@@ -8814,8 +8814,16 @@ void Scene::prepare_solver_tasks() {
     // Each accurate island owns a contiguous range in both streams.
     solver_tasks_.clear();
     gpu_dy_free_ids_.clear();
-    gpu_dy_source_body_order_=false;
+    gpu_dy_source_body_order_=gpu_dy_prewitness_solve_;
     gpu_dy_responding_island_count_=0u;
+    if(gpu_dy_prewitness_solve_) {
+        if(friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("Native friction cache epoch exhausted");
+        prepared_contact_rows_=gpu_dy_contact_force_count_;
+        next_friction_by_edge_.resize(island_edges_.size());
+        solver_kinematic_participant_=false;
+    }
+    const auto next_cache_epoch=friction_cache_epoch_+1u;
     const bool device_sc_grouping=gpu_integration &&
         gpu_dy_device_admission_enabled_ &&
         gpu_broadphase_->has_gpu_pcm_box() &&
@@ -8908,7 +8916,31 @@ void Scene::prepare_solver_tasks() {
                !(manifolds_[manifold_by_edge_[edge].index].pair==manager.shapes))
                 throw std::logic_error(
                     "Active PhysX island has an unindexed contact manager");
-            indexed_managers_.push_back(manifold_by_edge_[edge].index);
+            const auto manager_index=manifold_by_edge_[edge].index;
+            indexed_managers_.push_back(manager_index);
+            if(gpu_dy_prewitness_solve_) {
+                auto& manifold=manifolds_[manager_index];
+                step_checkpoint_.save_manifold_solver_metadata(*this,manager_index);
+                if(manifold.pcm_result_index!=0xffffffffu) {
+                    publish_submitted_pcm_contact(manifold,next_cache_epoch);
+                }else {
+                    if(manifold.prepared_friction_epoch!=next_cache_epoch)
+                        throw std::logic_error("Submitted Gu manager lacks correlated sources");
+                    const auto& a=actors_[shapes_[manifold.pair.a].body];
+                    const auto& b=actors_[shapes_[manifold.pair.b].body];
+                    if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
+                         (b.motion==Motion::Dynamic && !b.sleeping))) {
+                        if(manifold.friction_patch_count)
+                            next_friction_by_edge_[manifold.edge_handle].epoch=0u;
+                        manifold.friction_patch_count=0;
+                        manifold.solver_offset=prepared_contact_rows_;
+                        manifold.friction_patch_offset=0u;
+                    }else {
+                        solver_kinematic_participant_ |=
+                            a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
+                    }
+                }
+            }
             const Pair pair=manager.pair;
             prepare_kinematic(pair.a);
             prepare_kinematic(pair.b);
@@ -10515,7 +10547,7 @@ void Scene::prepare_constraints(float seconds) {
         gpu_dy_candidate_sources_.clear();
         gpu_dy_candidate_sources_compacted_=false;
     }
-    solver_kinematic_participant_=false;
+    if(!gpu_dy_prewitness_solve_)solver_kinematic_participant_=false;
     if(gpu_normal_prep && !gpu_dy_source_body_order_)
         prepare_gpu_dy_joint_sources(indexed_joints_,false,prewitness_joint_sources);
     if(!gpu_normal_prep)for(EdgeIndex edge_id:indexed_joints_) {
@@ -10699,34 +10731,14 @@ void Scene::prepare_constraints(float seconds) {
     if(friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
         throw std::overflow_error("Native friction cache epoch exhausted");
     const auto next_cache_epoch=friction_cache_epoch_+1;
-    next_friction_by_edge_.resize(island_edges_.size());
-    for(std::size_t manager_index:indexed_managers_) {
-        auto& manifold=manifolds_[manager_index];
-        step_checkpoint_.save_manifold_solver_metadata(*this,manager_index);
-        if(gpu_dy_prewitness_solve_ &&
-           manifold.pcm_result_index==0xffffffffu) {
-            if(manifold.prepared_friction_epoch!=next_cache_epoch)
-                throw std::logic_error("Submitted Gu manager lacks correlated sources");
-            const auto& a=actors_[shapes_[manifold.pair.a].body];
-            const auto& b=actors_[shapes_[manifold.pair.b].body];
-            if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
-                 (b.motion==Motion::Dynamic && !b.sleeping))) {
-                if(manifold.friction_patch_count)
-                    next_friction_by_edge_[manifold.edge_handle].epoch=0u;
-                manifold.friction_patch_count=0;
-                manifold.solver_offset=prepared_contact_rows_;
-                manifold.friction_patch_offset=0u;
-                continue;
-            }
-            solver_kinematic_participant_ |=
-                a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
-            continue;
-        }
-        if(gpu_dy_prewitness_solve_)
-            publish_submitted_pcm_contact(manifold,next_cache_epoch);
-        else
+    if(!gpu_dy_prewitness_solve_) {
+        next_friction_by_edge_.resize(island_edges_.size());
+        for(std::size_t manager_index:indexed_managers_) {
+            auto& manifold=manifolds_[manager_index];
+            step_checkpoint_.save_manifold_solver_metadata(*this,manager_index);
             prepare_contact_constraints(manifold,seconds,gpu_normal_prep,
                 gpu_dy_source_body_order_,false,next_cache_epoch);
+        }
     }
     // Preserve public island-task patch order independently of numerical
     // source ordinals. Move correlated patches in place, without rebuilding them.
