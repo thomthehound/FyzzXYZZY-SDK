@@ -466,6 +466,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.actor_numerical_reuses",schedule.actor_numerical_reuses);
         FYZZ_PROFILE_COUNTER("dy.actor_publication_mirror_bytes",schedule.actor_publication_mirror_bytes);
         FYZZ_PROFILE_COUNTER("dy.integration_admission_visits",schedule.integration_admission_visits);
+        FYZZ_PROFILE_COUNTER("dy.integration_admission_materializations",schedule.integration_admission_materializations);
         FYZZ_PROFILE_COUNTER("dy.integration_packing_visits",schedule.integration_packing_visits);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);

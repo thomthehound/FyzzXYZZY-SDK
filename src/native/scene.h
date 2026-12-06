@@ -319,6 +319,8 @@ public:
     using Loader=void (*)(const void*,const GpuDyIntegrationSource&,
                           float,bool,GpuDyBodyIntegrationInput&);
     using VelocityMask=std::uint32_t (*)(const void*,BodyId);
+    using AdmissionLoader=GpuDyIntegrationSource (*)(const void*,std::size_t,
+                                                     GpuDyActorMetadataView);
     GpuDyIntegrationView()=default;
     GpuDyIntegrationView(std::span<GpuDyBodyIntegrationInput> inputs)
         : explicit_(inputs) {}
@@ -329,12 +331,13 @@ public:
                          std::span<GpuDyIntegratedVelocity> free_velocities,
                          const void* owner,float seconds,bool staging,Loader loader,
                          std::span<const std::uint64_t> ownership={},
-                         VelocityMask velocity_mask=nullptr)
+                         VelocityMask velocity_mask=nullptr,
+                         AdmissionLoader admission_loader=nullptr)
         : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
           owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
-          velocity_mask_(velocity_mask) {
+          velocity_mask_(velocity_mask),admission_loader_(admission_loader) {
         if(!loader_ || !owner_ || free_velocities_.size()>sources_.size() ||
-           (staging_ && (!free_velocities_.empty() || !ownership_.empty())) ||
+           (staging_ && (!free_velocities_.empty() || !ownership_.empty() || admission_loader_)) ||
            (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
             throw std::invalid_argument("Invalid Dy integration source view");
     }
@@ -374,7 +377,17 @@ public:
         return {a.active,a.source_actor,a.source_element,a.source_shape_count,
                 a.source_inverse_mass,a.lock_flags,a.counted_interactions};
     }
-    void set_shape_admission(std::size_t i,const GpuDyIntegrationSource& a) const noexcept {
+    bool materializes_admission() const noexcept {return admission_loader_!=nullptr;}
+    GpuDyIntegrationSource admission_source(std::size_t i,GpuDyActorMetadataView metadata) const {
+        return admission_loader_?admission_loader_(owner_,i,metadata):source(i);
+    }
+    void publish_admission(std::size_t i,const GpuDyIntegrationSource& a,
+                           bool shape_resolved) const noexcept {
+        if(admission_loader_) {
+            sources_[i]=a;
+            return;
+        }
+        if(!shape_resolved)return;
         const auto publish=[&](auto& out) {
             out.active=a.active;
             out.source_element=a.source_element;
@@ -427,6 +440,7 @@ private:
     bool staging_=false;
     Loader loader_=nullptr;
     VelocityMask velocity_mask_=nullptr;
+    AdmissionLoader admission_loader_=nullptr;
 };
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
@@ -1976,9 +1990,11 @@ private:
     void pack_gpu_dy_actor_input(
         BodyId id,GpuDyBodyIntegrationInput& input,std::uint32_t source_flags,
         bool include_motion) const;
-    void prepare_gpu_dy_integration_source(
-        BodyId id,GpuDyIntegrationSource& source,GpuDyActorMetadataView metadata) const;
-    GpuDyIntegrationView gpu_dy_integration_view(float seconds,bool staging=false);
+    GpuDyIntegrationSource prepare_gpu_dy_integration_source(
+        BodyId id,GpuDyActorMetadataView metadata) const;
+    enum class GpuDySourceMode { Claimed,Scheduled,Staging };
+    GpuDyIntegrationView gpu_dy_integration_view(
+        float seconds,GpuDySourceMode mode=GpuDySourceMode::Claimed);
     GpuDyIntegrationSource gpu_dy_integration_source(std::size_t ordinal) const noexcept {
         return gpu_dy_source_owned(gpu_dy_integration_ownership_,ordinal)
             ?gpu_dy_integration_sources_[ordinal]:GpuDyIntegrationSource{};

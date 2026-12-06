@@ -172,6 +172,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_numerical_reuses=0u;
     std::size_t actor_publication_mirror_bytes=0u;
     std::size_t integration_admission_visits=0u,integration_packing_visits=0u;
+    std::size_t integration_admission_materializations=0u;
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
     std::size_t integration_payload_reads=0u;
@@ -869,10 +870,12 @@ public:
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         std::size_t integration_admission_visits=0u;
+        const auto metadata=actor_metadata();
         integration.each_owned_source([&](std::size_t ordinal) {
             ++integration_admission_visits;
-            auto input=integration.source(ordinal);
-            if(shape_admission.resolve && !(input.active&16u)) {
+            auto input=integration.admission_source(ordinal,metadata);
+            const bool resolve_shape=shape_admission.resolve && !(input.active&16u);
+            if(resolve_shape) {
                 const auto flags=input.active&
                     (32u|native::gpu_dy_source_indexed_integration|
                      native::gpu_dy_conditional_integration|
@@ -891,8 +894,8 @@ public:
                         input.source_shape_count=0u;
                     else if(resident)input.active|=2u;
                 }
-                integration.set_shape_admission(ordinal,input);
             }
+            integration.publish_admission(ordinal,input,resolve_shape);
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
                 if(active) {
@@ -1014,6 +1017,8 @@ public:
                                        descriptor_capacity,task_capacity);
         }
         last_schedule_.integration_admission_visits=integration_admission_visits;
+        last_schedule_.integration_admission_materializations=
+            integration.materializes_admission()?integration_admission_visits:0u;
         last_schedule_.integration_record_bytes=integration.size()*sizeof(SourceDyPackedIntegrationNative);
         last_schedule_.free_candidate_scan_rows=free_prefix;
         last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
@@ -1835,6 +1840,7 @@ public:
                 auto& state=actor_state_[id];
                 const bool resident_valid=(state&actor_metadata_valid)!=0u;
                 const bool resident_velocity_valid=(state&actor_velocity_valid)!=0u;
+                const bool resident_velocity_mirror_valid=(state&actor_pose_mirror_valid)!=0u;
                 std::uint8_t dirty=0u;
                 if(source.active&native::gpu_dy_staged_actor_local) {
                     if((state&actor_prewitness_metadata)==0u)
@@ -1884,7 +1890,7 @@ public:
                     }else {
                         const auto& resident=actor_local_host_[id];
                         const float* previous[2]{resident.linear_velocity,resident.angular_velocity};
-                        const bool mirror_valid=prior && (state&actor_pose_mirror_valid);
+                        const bool mirror_valid=prior && resident_velocity_mirror_valid;
                         for(unsigned stream=0u;stream<2u;++stream)
                             for(unsigned axis=0u;axis<3u;++axis)
                                 if(!mirror_valid ||

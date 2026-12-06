@@ -360,6 +360,7 @@ struct GpuPcmFrictionAnchorFixture {
             ?inputs.size():static_cast<std::size_t>(std::count_if(inputs.begin(),inputs.end(),
                 [](const auto& source){return source.active!=0u;}));
         if(stats.integration_admission_visits!=owned ||
+           stats.integration_admission_materializations!=owned ||
            stats.integration_packing_visits<owned ||
            stats.integration_packing_visits>inputs.size())
             throw std::runtime_error("Dy numerical traversal differs from source ownership");
@@ -10057,7 +10058,8 @@ void verify_gpu_free_integration(
                 metadata.integration_record_bytes==
                     actual.size()*sizeof(physx_gpu::SourceDyPackedIntegrationNative),
             "Free integration view exceeds its current actor sources");
-        require(metadata.integration_record_upload_bytes<=metadata.integration_record_bytes &&
+        require(metadata.integration_admission_materializations==actual.size() &&
+                metadata.integration_record_upload_bytes<=metadata.integration_record_bytes &&
                 (frame!=0u ||
                  (metadata.integration_record_upload_bytes==metadata.integration_record_bytes &&
                   metadata.integration_record_upload_spans==1u)) &&
