@@ -10087,7 +10087,7 @@ void verify_gpu_free_integration(
                     actual.size()*sizeof(physx_gpu::SourceDyPackedIntegrationNative),
             "Free integration view exceeds its current actor sources");
         require(metadata.integration_admission_materializations==actual.size() &&
-                metadata.integration_source_bytes==actual.size()*sizeof(GpuDySourceIdentity) &&
+                metadata.integration_source_bytes==actual.size()*sizeof(native::GpuDySourceIdentity) &&
                 (frame!=0u || metadata.actor_numerical_property_reads==actual.size()) &&
                 (frame!=1u || metadata.actor_numerical_property_reads==0u) &&
                 metadata.integration_record_upload_bytes<=metadata.integration_record_bytes &&
