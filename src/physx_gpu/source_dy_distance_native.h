@@ -515,8 +515,7 @@ public:
     }
 
     void enqueue_actor_sources(
-        std::span<const native::GpuDyBodyIntegrationInput> inputs,
-        std::size_t actor_slot_end) {
+        native::GpuDyIntegrationView inputs,std::size_t actor_slot_end) {
         if(pending_solve_)
             throw std::logic_error("Dy actor source overlaps a numerical epoch");
         if(inputs.empty()) {
@@ -531,14 +530,17 @@ public:
         reserve_actor_local_slots(actor_slot_end);
         std::size_t needed_actor_slots=0u;
         constexpr std::size_t velocity_bytes=24u,sleep_bytes=28u;
-        for(const auto& input:inputs) {
-            const auto id=input.source_actor;
-            if(!(input.active&1u) || id>=actor_slot_end ||
+        native::GpuDyBodyIntegrationInput scratch{};
+        for(std::size_t i=0u;i<inputs.size();++i) {
+            const auto source=inputs.source(i);
+            const auto id=source.source_actor;
+            if(!(source.active&1u) || id>=actor_slot_end ||
                id>(std::numeric_limits<std::uint32_t>::max()-128u)/
                       sizeof(SourceDyActorLocalNative))
                 throw std::overflow_error(
                     "Pre-witness Dy actor lacks a valid source slot");
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
+            const auto& input=inputs.authored(i,scratch);
             auto& resident=actor_local_host_[id];
             auto& state=actor_state_[id];
             const bool resident_metadata=
@@ -620,7 +622,7 @@ public:
                std::span<const native::GpuDyContactManifold> manifolds,
                std::span<const std::uint32_t> contact_order,
                std::span<const native::GpuDyContactPrepPair> contact_prep,
-               std::span<native::GpuDyBodyIntegrationInput> integration,
+               native::GpuDyIntegrationView integration,
                std::span<native::GpuDyIntegratedPose> integrated_poses,
                CudaDeviceAddressMap::Address pcm_contacts,
                std::uint32_t pcm_pair_count,
@@ -663,7 +665,7 @@ public:
                std::span<const native::GpuDyContactManifold> dense_manifolds,
                std::span<const std::uint32_t> contact_order,
                std::span<const native::GpuDyContactPrepPair> contact_prep,
-               std::span<native::GpuDyBodyIntegrationInput> integration,
+               native::GpuDyIntegrationView integration,
                std::span<native::GpuDyIntegratedPose> integrated_poses,
                CudaDeviceAddressMap::Address pcm_contacts,
                std::uint32_t pcm_pair_count,
@@ -827,7 +829,7 @@ public:
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
-            auto& input=integration[ordinal];
+            auto input=integration.source(ordinal);
             if(shape_admission.resolve && !(input.active&16u)) {
                 const auto flags=input.active&
                     (32u|native::gpu_dy_source_indexed_integration|
@@ -846,6 +848,7 @@ public:
                         input.source_shape_count=0u;
                     else if(resident)input.active|=2u;
                 }
+                integration.set_source(ordinal,input);
             }
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
@@ -1167,14 +1170,14 @@ public:
             // participants whose velocities Sc prepares independently.
             const bool active_dynamic=ordinal!=invalid &&
                 ordinal<integration.size() &&
-                (integration[ordinal].active&1u)!=0u;
+                (integration.source(ordinal).active&1u)!=0u;
             if(active_dynamic) {
                 if(ordinal>=bodies.size() || ordinal>=invalid/4u ||
                    inverse_mass!=(device_world_motion
-                       ?integration[ordinal].source_inverse_mass
+                       ?integration.source(ordinal).source_inverse_mass
                        :bodies[ordinal].inverse_mass) ||
                    (device_world_motion && actor!=invalid &&
-                    integration[ordinal].source_actor!=actor))
+                    integration.source(ordinal).source_actor!=actor))
                     throw std::logic_error(
                         "Active source Dy contact body has no matching solver row");
                 return (ordinal<<2u)|1u;
@@ -1598,10 +1601,11 @@ public:
         packed_integration_.reserve(integration.size());
         reserve_actor_local_slots(needed_actor_slots);
         std::size_t compact_result_rows=0u;
+        native::GpuDyBodyIntegrationInput authored{};
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
-            const auto& input=integration[ordinal];
+            const auto source=integration.source(ordinal);
             SourceDyPackedIntegrationNative record{};
-            if(device_world_motion && !input.active) {
+            if(device_world_motion && !source.active) {
                 if(source_indexed_integration) {
                     if(ordinal>=bodies.size())
                         throw std::logic_error("Free Dy source is not active");
@@ -1610,6 +1614,7 @@ public:
                 packed_integration_.push_back(record);
                 continue;
             }
+            const auto& input=integration.authored(ordinal,authored);
             record.shape_count_and_locks=(input.lock_flags&63u)|
                 ((input.active&1u)?input.source_shape_count<<6u:0u);
             record.seconds=input.seconds;
@@ -2150,7 +2155,7 @@ public:
             body_ordinals.data(),tasks.data(),nullptr,nullptr,
             patches.dense.data(),
             manifolds.dense.data(),contact_order.data(),
-            contact_prep.data(),integration.data(),nullptr,tiles_.data(),
+            contact_prep.data(),nullptr,nullptr,tiles_.data(),
             nullptr,nullptr,nullptr};
         // Both full contact and friction solver rows live on device.
         // Sc returns normal impulses and compact per-anchor friction;
@@ -2935,11 +2940,11 @@ public:
         if(!device_generated_inertia) {
             constexpr std::array<float,9> zero_inertia{};
             for(std::size_t i=0u;i<bodies.size();++i) {
-                const auto& input=integration[i];
+                const auto source=integration.source(i);
                 const bool host_inertia=!device_world_motion ||
-                    ((input.active&1u) && !(input.active&32u));
+                    ((source.active&1u) && !(source.active&32u));
                 write_input(offsets[16]+i*9u*sizeof(float),
-                            host_inertia?input.sqrt_inverse_inertia:
+                            host_inertia?integration.authored(i,authored).sqrt_inverse_inertia:
                                          zero_inertia.data(),
                             9u*sizeof(float));
             }
@@ -4240,7 +4245,7 @@ public:
         // Conditional inactive actors retain their resident comparison state.
         const auto mirror_actor=[&](std::size_t index,bool free_body) {
             if(!device_world_motion && !device_unconstrained_preparation)return;
-            const auto& input=integration[index];
+            const auto input=integration.source(index);
             if(!(input.active&1u) &&
                (free_body || !device_world_motion || !input.active))return;
             const auto id=input.source_actor;
@@ -4248,12 +4253,13 @@ public:
             auto& state=actor_state_[id];
             if(device_world_motion) {
                 if(free_body) {
+                    const auto velocity=integration.read_free_velocity(index);
                     for(unsigned axis=0u;axis<3u;++axis)
                         resident.linear_velocity[axis]=
                             (input.lock_flags&(1u<<axis))
-                                ?0.0f:input.linear_velocity[axis];
+                                ?0.0f:velocity.linear_velocity[axis];
                     std::memcpy(resident.angular_velocity,
-                                input.angular_velocity,
+                                velocity.angular_velocity,
                                 sizeof(resident.angular_velocity));
                 }else {
                     std::memcpy(resident.linear_velocity,
@@ -4303,7 +4309,7 @@ public:
             std::memcpy(&pose,pose_data+
                 result_index(index)*sizeof(pose),sizeof(pose));
             if(pose.valid==native::gpu_dy_integration_inactive &&
-               (integration[index].active&native::gpu_dy_conditional_integration))
+               (integration.source(index).active&native::gpu_dy_conditional_integration))
                 return;
             if(pose.valid!=1u)
                 throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
@@ -4331,8 +4337,8 @@ public:
             }
         };
         each_body_source([&](std::size_t index) {
-            if(integration[index].active&1u)fetch_pose(index);
-            if((integration[index].active&native::gpu_dy_conditional_integration) &&
+            if(integration.source(index).active&1u)fetch_pose(index);
+            if((integration.source(index).active&native::gpu_dy_conditional_integration) &&
                integrated_poses[index].valid!=1u)return;
             if(device_unconstrained_preparation) {
                 const auto* output=body_data+result_offsets[0]+result_index(index)*52u;
@@ -4347,10 +4353,8 @@ public:
         for(std::size_t index=bodies.size();index<integration.size();++index) {
             fetch_pose(index);
             if(device_unconstrained_preparation) {
-                auto& input=integration[index];
                 const auto* output=body_data+result_offsets[0]+result_index(index)*52u;
-                std::memcpy(input.linear_velocity,output,12u);
-                std::memcpy(input.angular_velocity,output+12u,12u);
+                integration.publish_free_velocity(index,output);
                 std::memcpy(&sleep_states[index],output+24u,
                             sizeof(native::GpuDySleepState));
             }
@@ -4568,7 +4572,7 @@ private:
         std::span<native::GpuDyFrictionWriteback> friction{};
         std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses{};
         native::GpuDyContactPatchView patches{};
-        std::span<native::GpuDyBodyIntegrationInput> integration{};
+        native::GpuDyIntegrationView integration{};
         std::span<native::GpuDyIntegratedPose> integrated_poses{};
         std::span<native::GpuDySleepState> sleep_states{};
         std::span<const native::GpuDyDistanceDescriptor> descriptors{};

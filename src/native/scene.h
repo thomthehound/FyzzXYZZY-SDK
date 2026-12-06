@@ -11,6 +11,8 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <stdexcept>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -268,6 +270,102 @@ static_assert(sizeof(GpuDyBodyIntegrationInput)==284u &&
               offsetof(GpuDyBodyIntegrationInput,counted_interactions)==252u &&
               offsetof(GpuDyBodyIntegrationInput,actor_position)==256u &&
               offsetof(GpuDyBodyIntegrationInput,actor_orientation)==268u);
+// Source identity and admission are independent of the authored payload.
+struct GpuDyIntegrationSource {
+    std::uint32_t active=0u,source_actor=0xffffffffu;
+    std::uint32_t source_element=0xffffffffu,source_shape_count=0u;
+    float source_inverse_mass=0.0f;
+    std::uint32_t lock_flags=0u;
+};
+static_assert(sizeof(GpuDyIntegrationSource)==24u);
+struct GpuDyIntegratedVelocity {
+    float linear_velocity[3]{},angular_velocity[3]{};
+};
+static_assert(sizeof(GpuDyIntegratedVelocity)==24u);
+
+// Sc sources supply authored fields on demand; explicit numerical clients
+// supply their own payload. Both feed the same numerical packer.
+class GpuDyIntegrationView {
+public:
+    using Loader=void (*)(const void*,const GpuDyIntegrationSource&,
+                          float,bool,GpuDyBodyIntegrationInput&);
+    GpuDyIntegrationView()=default;
+    GpuDyIntegrationView(std::span<GpuDyBodyIntegrationInput> inputs)
+        : explicit_(inputs) {}
+    template<class Range>
+        requires std::is_constructible_v<std::span<GpuDyBodyIntegrationInput>,Range&>
+    GpuDyIntegrationView(Range& inputs):explicit_(inputs) {}
+    GpuDyIntegrationView(std::span<GpuDyIntegrationSource> sources,
+                         std::span<GpuDyIntegratedVelocity> free_velocities,
+                         const void* owner,float seconds,bool staging,Loader loader)
+        : sources_(sources),free_velocities_(free_velocities),owner_(owner),
+          seconds_(seconds),staging_(staging),loader_(loader) {
+        if(!loader_ || !owner_ || free_velocities_.size()>sources_.size() ||
+           (staging_ && !free_velocities_.empty()))
+            throw std::invalid_argument("Invalid Dy integration source view");
+    }
+    std::size_t size() const noexcept {
+        return loader_?sources_.size():explicit_.size();
+    }
+    bool empty() const noexcept {return size()==0u;}
+    GpuDyIntegrationSource source(std::size_t i) const noexcept {
+        if(loader_)return sources_[i];
+        const auto& a=explicit_[i];
+        return {a.active,a.source_actor,a.source_element,a.source_shape_count,
+                a.source_inverse_mass,a.lock_flags};
+    }
+    void set_source(std::size_t i,const GpuDyIntegrationSource& a) const noexcept {
+        if(loader_)sources_[i]=a;
+        else {
+            auto& out=explicit_[i];
+            out.active=a.active;
+            out.source_actor=a.source_actor;
+            out.source_element=a.source_element;
+            out.source_shape_count=a.source_shape_count;
+            out.source_inverse_mass=a.source_inverse_mass;
+            out.lock_flags=a.lock_flags;
+        }
+    }
+    const GpuDyBodyIntegrationInput& authored(
+        std::size_t i,GpuDyBodyIntegrationInput& scratch) const {
+        if(!loader_)return explicit_[i];
+        loader_(owner_,sources_[i],seconds_,staging_,scratch);
+        return scratch;
+    }
+    void publish_free_velocity(std::size_t i,const void* output) const {
+        const auto* data=static_cast<const std::byte*>(output);
+        if(loader_) {
+            auto& v=free_velocity(i);
+            std::memcpy(&v,data,sizeof(v));
+        }else {
+            auto& v=explicit_[i];
+            std::memcpy(v.linear_velocity,data,12u);
+            std::memcpy(v.angular_velocity,data+12u,12u);
+        }
+    }
+    GpuDyIntegratedVelocity read_free_velocity(std::size_t i) const {
+        if(loader_)return free_velocity(i);
+        const auto& v=explicit_[i];
+        GpuDyIntegratedVelocity result{};
+        std::copy_n(v.linear_velocity,3u,result.linear_velocity);
+        std::copy_n(v.angular_velocity,3u,result.angular_velocity);
+        return result;
+    }
+private:
+    GpuDyIntegratedVelocity& free_velocity(std::size_t i) const {
+        const auto begin=sources_.size()-free_velocities_.size();
+        if(i<begin || i>=sources_.size())
+            throw std::logic_error("Dy free velocity has no source slot");
+        return free_velocities_[i-begin];
+    }
+    std::span<GpuDyBodyIntegrationInput> explicit_{};
+    std::span<GpuDyIntegrationSource> sources_{};
+    std::span<GpuDyIntegratedVelocity> free_velocities_{};
+    const void* owner_=nullptr;
+    float seconds_=0.0f;
+    bool staging_=false;
+    Loader loader_=nullptr;
+};
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
     std::uint32_t valid=0u;
@@ -725,7 +823,7 @@ public:
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
     virtual void enqueue_gpu_dy_actor_sources(
-        std::span<const GpuDyBodyIntegrationInput>,std::size_t) {
+        GpuDyIntegrationView,std::size_t) {
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
     virtual std::uint32_t gpu_dy_direct_task_limit() const noexcept {
@@ -755,7 +853,7 @@ public:
         std::span<const GpuDyContactManifold>,
         std::span<const std::uint32_t>,
         std::span<const GpuDyContactPrepPair>,
-        std::span<GpuDyBodyIntegrationInput>,
+        GpuDyIntegrationView,
         std::span<GpuDyIntegratedPose>,bool /*device_partitions*/=false,
         std::span<GpuDyFrictionAnchorImpulse> /*anchor_impulses*/={},
         bool /*device_initial_bodies*/=false,
@@ -1813,9 +1911,11 @@ private:
     void pack_gpu_dy_actor_input(
         BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
         bool resident_metadata=false,bool include_motion=true) const;
-    void pack_gpu_dy_integration_input(
-        BodyId id,float seconds,GpuDyBodyIntegrationInput& input,
-        GpuDyActorMetadataView metadata) const;
+    void prepare_gpu_dy_integration_source(
+        BodyId id,GpuDyIntegrationSource& source,GpuDyActorMetadataView metadata) const;
+    GpuDyIntegrationView gpu_dy_integration_view(float seconds,bool staging=false);
+    void load_gpu_dy_integration_input(const GpuDyIntegrationSource& source,
+        float seconds,bool staging,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
                                     bool include_dormant=false);
@@ -2489,8 +2589,9 @@ private:
     // Reused transient upload/readback spans, converted directly from
     // the original source Dy task, constraint and body row storage.
     std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
-    // Actor staging borrows a prefix; numerical admission owns the full span.
-    std::vector<GpuDyBodyIntegrationInput> gpu_dy_integration_inputs_;
+    // Staging borrows a prefix of the compact source identity stream.
+    std::vector<GpuDyIntegrationSource> gpu_dy_integration_sources_;
+    std::vector<GpuDyIntegratedVelocity> gpu_dy_free_velocities_;
     std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
     std::vector<GpuDySleepState> gpu_dy_sleep_states_;
     std::vector<BodyId> gpu_dy_free_ids_;

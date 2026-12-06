@@ -299,7 +299,7 @@ public:
         dy_distance_->discard_unconsumed_retained_friction_sources();
     }
     void enqueue_gpu_dy_actor_sources(
-        std::span<const native::GpuDyBodyIntegrationInput> inputs,
+        native::GpuDyIntegrationView inputs,
         std::size_t actor_slot_end) override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy actor stage is unavailable");
@@ -324,7 +324,7 @@ public:
         std::span<const native::GpuDyContactManifold> manifolds,
         std::span<const std::uint32_t> contact_order,
         std::span<const native::GpuDyContactPrepPair> contact_prep,
-        std::span<native::GpuDyBodyIntegrationInput> integration,
+        native::GpuDyIntegrationView integration,
         std::span<native::GpuDyIntegratedPose> integrated_poses,
         bool device_partitions=false,
         std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses={},

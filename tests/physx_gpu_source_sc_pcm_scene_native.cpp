@@ -320,7 +320,7 @@ struct GpuPcmFrictionAnchorFixture {
         return !scene.gpu_dy_tasks_.empty() || !scene.gpu_dy_body_ordinals_.empty();
     }
     static std::size_t compact_host_schedule_result_bytes(const Scene& scene) {
-        const auto integrated=scene.gpu_dy_integration_inputs_.size();
+        const auto integrated=scene.gpu_dy_integration_sources_.size();
         return integrated*(52u+32u)+
             scene.gpu_dy_tasks_.size()*sizeof(std::uint32_t)+
             scene.gpu_dy_contact_forces_.size()*sizeof(float)+
@@ -329,7 +329,7 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_compact_body_results(const Scene& scene,
                                             const physx_gpu::SourceDyLaunchStats& stats) {
-        const auto& inputs=scene.gpu_dy_integration_inputs_;
+        const auto& inputs=scene.gpu_dy_integration_sources_;
         const auto active=std::count_if(inputs.begin(),inputs.end(),
             [](const auto& input) { return (input.active&1u)!=0u; });
         std::size_t prefix_end=0u,prefix_count=0u;
@@ -828,16 +828,16 @@ struct GpuPcmFrictionAnchorFixture {
                     scene.gpu_dy_free_ids_.end(),id);
                 const bool active=expected!=0xffffffffu ||
                     free!=scene.gpu_dy_free_ids_.end();
-                if(i>=scene.gpu_dy_integration_inputs_.size() ||
-                   ((scene.gpu_dy_integration_inputs_[i].active&1u)!=0u)!=active ||
-                   (active && scene.gpu_dy_integration_inputs_[i].source_actor!=id) ||
+                if(i>=scene.gpu_dy_integration_sources_.size() ||
+                   ((scene.gpu_dy_integration_sources_[i].active&1u)!=0u)!=active ||
+                   (active && scene.gpu_dy_integration_sources_[i].source_actor!=id) ||
                    (free!=scene.gpu_dy_free_ids_.end() &&
                     scene.gpu_dy_free_ordinals_[free-scene.gpu_dy_free_ids_.begin()]!=i))
                     throw std::runtime_error(
                         "Device Sc source ordinal does not own its numerical body");
                 if(active && (scene.gpu_dy_integrated_poses_[i].valid!=1u ||
-                    std::count_if(scene.gpu_dy_integration_inputs_.begin(),
-                        scene.gpu_dy_integration_inputs_.end(),
+                    std::count_if(scene.gpu_dy_integration_sources_.begin(),
+                        scene.gpu_dy_integration_sources_.end(),
                         [id](const auto& input) {
                             return (input.active&1u) && input.source_actor==id;
                         })!=1))
@@ -853,7 +853,7 @@ struct GpuPcmFrictionAnchorFixture {
             if(scene.gpu_dy_prewitness_solve_)
                 for(std::size_t i=0u;i<scene.gpu_dy_joint_kinematic_ids_.size();++i) {
                     const auto ordinal=scene.gpu_dy_early_actor_ids_.size()+i;
-                    const auto& input=scene.gpu_dy_integration_inputs_[ordinal];
+                    const auto& input=scene.gpu_dy_integration_sources_[ordinal];
                     if(input.active!=16u ||
                        input.source_actor!=scene.gpu_dy_joint_kinematic_ids_[i] ||
                        scene.gpu_dy_integrated_poses_[ordinal].valid!=0u)
@@ -928,34 +928,30 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void poison_integration_scratch(Scene& scene) {
-        for(auto& input:scene.gpu_dy_integration_inputs_) {
+        for(auto& input:scene.gpu_dy_integration_sources_) {
             input.active=0xffffffffu;
             input.source_actor=0xffffffffu;
             input.source_element=0xfffffffeu;
             input.source_shape_count=0xffffffffu;
             input.source_inverse_mass=-1.f;
             input.lock_flags=0xffffffffu;
-            input.seconds=-1.f;
-            input.position[0]=12345.f;
-            input.linear_damping=-1.f;
-            input.actor_position[0]=12345.f;
-            input.sqrt_inverse_inertia[0]=12345.f;
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
-        for(const auto& input:scene.gpu_dy_integration_inputs_)
+        for(const auto& input:scene.gpu_dy_integration_sources_)
             if(!input.active &&
                (input.source_inverse_mass!=0.f || input.source_shape_count!=0u ||
                 input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu))
                 throw std::runtime_error("Inactive Dy source retained live ownership");
-        if(!std::any_of(scene.gpu_dy_integration_inputs_.begin(),
-                       scene.gpu_dy_integration_inputs_.end(),
-                       [](const auto& input) {
-                           return (input.active&1u) &&
-                               input.position[0]==12345.f;
-                       }))
-            throw std::runtime_error(
-                "Native Dy integration reset unused source storage");
+        for(const auto& input:scene.gpu_dy_integration_sources_)
+            if((input.active&1u) &&
+               (input.source_actor>=scene.actors_.size() ||
+                input.source_inverse_mass!=scene.actors_[input.source_actor].inverse_mass ||
+                input.lock_flags!=scene.actors_[input.source_actor].dynamics.lock_flags))
+                throw std::runtime_error("Native Dy integration retained stale source fields");
+        if(scene.gpu_dy_free_velocities_.size()!=
+           scene.gpu_dy_integration_sources_.size()-scene.gpu_dy_bodies_.size())
+            throw std::runtime_error("Dy free velocity output retained solver prefix storage");
     }
     static void verify_resident_mass_inputs(const Scene& scene) {
         if(!scene.solver_rows_.empty())
@@ -973,12 +969,12 @@ struct GpuPcmFrictionAnchorFixture {
         for(const BodyId id:scene.solver_active_ids_) {
             const auto& actor=scene.actors_[id];
             const auto ordinal=scene.gpu_dy_body_index(id);
-            if(ordinal>=scene.gpu_dy_integration_inputs_.size() ||
-               scene.gpu_dy_integration_inputs_[ordinal].source_inverse_mass!=
+            if(ordinal>=scene.gpu_dy_integration_sources_.size() ||
+               scene.gpu_dy_integration_sources_[ordinal].source_inverse_mass!=
                    actor.inverse_mass)
                 throw std::runtime_error(
                     "GPU resident actor input lost its authoritative inverse mass");
-            const auto& input=scene.gpu_dy_integration_inputs_[ordinal];
+            const auto& input=scene.gpu_dy_integration_sources_[ordinal];
             if(input.source_actor!=id ||
                (actor_has_staged_source(scene,id) !=
                 ((input.active&gpu_dy_staged_actor_local)!=0u)))
@@ -992,11 +988,11 @@ struct GpuPcmFrictionAnchorFixture {
         const auto count=std::count(ids.begin(),ids.end(),id);
         const auto ordinal=scene.gpu_dy_body_index(id);
         if(count!=1 || ordinal>=scene.gpu_dy_bodies_.size() ||
-           ordinal>=scene.gpu_dy_integration_inputs_.size() ||
-           scene.gpu_dy_integration_inputs_[ordinal].active!=16u ||
-           scene.gpu_dy_integration_inputs_[ordinal].source_actor!=id ||
-           std::count_if(scene.gpu_dy_integration_inputs_.begin(),
-                         scene.gpu_dy_integration_inputs_.end(),
+           ordinal>=scene.gpu_dy_integration_sources_.size() ||
+           scene.gpu_dy_integration_sources_[ordinal].active!=16u ||
+           scene.gpu_dy_integration_sources_[ordinal].source_actor!=id ||
+           std::count_if(scene.gpu_dy_integration_sources_.begin(),
+                         scene.gpu_dy_integration_sources_.end(),
                          [id](const auto& input) {
                              return input.active && input.source_actor==id;
                          })!=1)
