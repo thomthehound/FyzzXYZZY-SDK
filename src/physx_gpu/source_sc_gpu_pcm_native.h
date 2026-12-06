@@ -892,9 +892,10 @@ public:
             island_node_singleton_ && response_capacity!=0u;
         bool retain_roots=committed &&
             node_count==island_node_count_ && edge_count==island_edge_count_ &&
-            sources.contact_managers==island_contact_count_;
+            sources.contact_managers==island_contact_count_ &&
+            response_capacity==island_response_capacity_;
         island_layout_=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,sources.contact_managers);
+            node_count,edge_count,sources.contact_managers,response_capacity);
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
@@ -963,7 +964,7 @@ public:
         island_stage_.append(stream_,addresses_,
             source_edges,device_edge_history_address(),source_nodes,
             island_work_.getDevicePtr(),indirect_address_,
-            node_count,edge_count,edge_capacity,sources,retain_roots);
+            node_count,edge_count,edge_capacity,sources,island_layout_,retain_roots);
         last_island_dispatches_=stream_.commands().size()-before_islands;
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,

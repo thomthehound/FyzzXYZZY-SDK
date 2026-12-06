@@ -94,9 +94,13 @@ void verify(Context& context,const char* filename) {
             count=std::max(count,edge.source_index+1u);
         }
         if(limits)sources=*limits;
+        const auto responses=static_cast<std::uint32_t>(std::count_if(
+            edges.begin(),edges.end(),[](const auto& edge) {
+                return (edge.kind&source_sc_device_island_no_response_bit)==0u;
+            }));
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,static_cast<std::uint32_t>(edges.size()),
-            sources.contact_managers);
+            sources.contact_managers,responses);
         const auto input_bytes=std::max<std::size_t>(
             sizeof(SourceScDeviceIslandEdge),
             edges.size()*sizeof(SourceScDeviceIslandEdge));
@@ -152,6 +156,7 @@ void verify(Context& context,const char* filename) {
             require(previous->node_count==node_count &&
                     previous->edge_count==edges.size() &&
                     previous->contact_count==sources.contact_managers &&
+                    previous->first.response_capacity==responses &&
                     previous->second.size()==layout.bytes,
                     "Retained Sc fixture layout changed");
             context.upload(output_buffer,0u,previous->second.data(),layout.bytes);
@@ -159,7 +164,7 @@ void verify(Context& context,const char* filename) {
         SourceSapDmaNative stream(context,addresses);
         stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
-                     static_cast<std::uint32_t>(touches.size()),sources,
+                     static_cast<std::uint32_t>(touches.size()),sources,layout,
                      previous!=nullptr);
         if(node_count<=256u && edges.size()<=256u)
             require(stream.commands().size()==1u,
@@ -203,15 +208,15 @@ void verify(Context& context,const char* filename) {
             require(first_histogram && final_scatter,
                     "Missing radix producer or final scatter");
             const bool contact_rows=sources.contact_managers!=0u;
-            const std::size_t blocks=(edges.size()+127u)/128u;
+            const std::size_t blocks=(responses+127u)/128u;
             require(prefix_phases==std::array<bool,5>{
-                        contact_rows && !edges.empty() &&
-                            (edges.size()<=128u || edges.size()>512u),
-                        contact_rows && edges.size()>512u,
+                        contact_rows && responses!=0u &&
+                            (responses<=128u || responses>512u),
+                        contact_rows && responses>512u,
                         contact_rows && blocks>128u,
-                        contact_rows && edges.size()>512u,
+                        contact_rows && responses>512u,
                         contact_rows &&
-                            edges.size()>128u && edges.size()<=512u},
+                            responses>128u && responses<=512u},
                 "Sc contact-prefix schedule includes unnecessary dispatches");
         }
         if(!node_count && (!edges.empty() || !touches.empty())) {
@@ -232,7 +237,7 @@ void verify(Context& context,const char* filename) {
             stage.append_body_remap(stream,addresses,node_addr,output_addr,
                                     dispatch_addr,node_count,static_cast<std::uint32_t>(
                                         edges.size()),
-                                    remap_capacity.value_or(node_count),
+                                    remap_capacity.value_or(node_count),layout,
                                     joint_row_capacity,
                                     static_cast<std::uint32_t>(
                                         joint_remap.size()),
@@ -637,6 +642,43 @@ void verify(Context& context,const char* filename) {
                     " prefix="+std::to_string(prefix)+
                     " expected_prefix="+std::to_string(expected_prefix));
             if(!local)expected_prefix+=contacts;
+        }
+    }
+    // A large candidate graph can have few possible responses, and
+    // physical touch can reduce the numerical scan further.
+    for(const std::uint32_t capacity:{0u,1u,128u,129u,512u,513u,1024u}) {
+        constexpr std::uint32_t nodes=1024u;
+        std::vector<SourceScDeviceIslandEdge> edges;
+        std::vector<std::uint32_t> touches(nodes,0u);
+        for(std::uint32_t i=0u;i<nodes;++i) {
+            const bool responds=i<capacity;
+            edges.push_back({i,i,invalid,i,responds?0u:
+                source_sc_device_island_no_response_bit});
+            if(!responds || i%127u==0u)
+                touches[i]=0x20201u;
+        }
+        const std::vector<std::uint32_t> flags(nodes,
+            4u|source_sc_device_island_active_bit|
+            source_sc_device_island_contact_task_bit);
+        const auto result=evaluate(nodes,edges,touches,flags);
+        no_errors(result);
+        check_task_mapping(result);
+        const auto expected=capacity?(capacity-1u)/127u+1u:0u;
+        require(header(result).admitted_edges==expected &&
+                result.first.response_capacity==capacity,
+                "Sc response extent followed connectivity-only edges");
+        const auto aligned=(std::size_t(capacity)*4u+15u)&~std::size_t(15u);
+        require(result.first.body_order-result.first.response_order==aligned &&
+                result.first.response_extents-result.first.response_tokens==aligned &&
+                result.first.response_prefixes-result.first.response_extents==aligned &&
+                result.first.contact_admissions-result.first.response_prefixes==aligned,
+                "Sc numerical response storage retained candidate capacity");
+        for(std::uint32_t i=0u;i<expected;++i) {
+            require(load<std::uint32_t>(result.second,
+                        result.first.response_order+i*4u)==i*127u &&
+                    load<std::uint32_t>(result.second,
+                        result.first.response_prefixes+i*4u)==i*2u,
+                    "Sparse Sc numerical prefix lost admitted rows");
         }
     }
     // One-point contacts in a coupled island require physical rows.

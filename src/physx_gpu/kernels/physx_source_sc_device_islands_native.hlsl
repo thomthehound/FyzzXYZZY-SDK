@@ -862,7 +862,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             if(lane.x==0u)reject(128u);
             return;
         }
-        for(uint start=0u;start<p.edgeCount;start+=128u) {
+        for(uint start=0u;start<responses;start+=128u) {
             const uint item=start+lane.x;
             const uint extent=item<responses
                 ?work.Load(p.extentBias+item*4u):0u;
@@ -883,9 +883,14 @@ void main(uint3 thread:SV_DispatchThreadID,
     }
     if(p.phase>=34u && p.phase<=37u) {
         const uint responses=work.Load(p.workBias+12u);
-        const uint blocks=(p.edgeCount+127u)/128u;
+        if(responses>p.edgeCount) {
+            if(index==0u)reject(128u);
+            return;
+        }
+        const uint blocks=(responses+127u)/128u;
         const uint groups=(blocks+127u)/128u;
         if(p.phase==34u) {
+            if(index/128u>=blocks)return;
             const uint extent=index<responses
                 ?work.Load(p.extentBias+index*4u):0u;
             const uint amount=materializedNormalCount(extent);
@@ -902,6 +907,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             return;
         }
         if(p.phase==35u) {
+            if(index/128u>=groups)return;
             const uint amount=index<blocks
                 ?work.Load(p.histBias+index*4u):0u;
             compactContactScan[lane.x]=amount;
@@ -917,7 +923,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             return;
         }
         if(p.phase==36u) {
-            if(group.x!=0u)return;
+            if(group.x!=0u || blocks<=128u)return;
             if(lane.x==0u)contactGroupCarry=0u;
             GroupMemoryBarrierWithGroupSync();
             for(uint start=0u;start<groups;start+=128u) {
