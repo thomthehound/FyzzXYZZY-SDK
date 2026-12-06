@@ -884,9 +884,10 @@ void main(uint3 thread:SV_DispatchThreadID,
     if(p.phase>=34u && p.phase<=37u) {
         const uint responses=work.Load(p.workBias+12u);
         if(responses>p.edgeCount) {
-            if(index==0u)reject(128u);
+            if(p.phase==34u && index==0u)reject(128u);
             return;
         }
+        const uint capacityBlocks=(p.edgeCount+127u)/128u;
         const uint blocks=(responses+127u)/128u;
         const uint groups=(blocks+127u)/128u;
         if(p.phase==34u) {
@@ -918,7 +919,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                            compactContactScan[lane.x]-amount);
             if(lane.x==127u)
                 work.Store(p.histBias+
-                    (blocks+(p.first>>7u)+group.x)*4u,
+                    (capacityBlocks+(p.first>>7u)+group.x)*4u,
                     blocks<=128u?0u:compactContactScan[127u]);
             return;
         }
@@ -929,12 +930,12 @@ void main(uint3 thread:SV_DispatchThreadID,
             for(uint start=0u;start<groups;start+=128u) {
                 const uint i=start+lane.x;
                 const uint amount=i<groups
-                    ?work.Load(p.histBias+(blocks+i)*4u):0u;
+                    ?work.Load(p.histBias+(capacityBlocks+i)*4u):0u;
                 compactContactScan[lane.x]=amount;
                 GroupMemoryBarrierWithGroupSync();
                 scanContactBlock(lane.x);
                 if(i<groups)
-                    work.Store(p.histBias+(blocks+i)*4u,
+                    work.Store(p.histBias+(capacityBlocks+i)*4u,
                                contactGroupCarry+
                                compactContactScan[lane.x]-amount);
                 GroupMemoryBarrierWithGroupSync();
@@ -950,7 +951,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             const uint local=work.Load(p.contactPrefixBias+index*4u);
             const uint blockOffset=work.Load(p.histBias+block*4u);
             const uint groupOffset=work.Load(
-                p.histBias+(blocks+groupIndex)*4u);
+                p.histBias+(capacityBlocks+groupIndex)*4u);
             work.Store(p.contactPrefixBias+index*4u,
                        local+blockOffset+groupOffset);
         }

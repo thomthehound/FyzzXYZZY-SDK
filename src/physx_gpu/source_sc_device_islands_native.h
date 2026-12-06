@@ -668,7 +668,7 @@ private:
         }else if(phase>=34u && phase<=38u) {
             const auto contact_blocks=(std::size_t(layout.response_capacity)+127u)/128u;
             const auto contact_groups=(contact_blocks+127u)/128u;
-            header(phase==38u?A::ReadWrite:A::Read);
+            header(phase==34u || phase==38u?A::ReadWrite:A::Read);
             if(phase==34u || phase==38u) {
                 work(layout.response_extents,response_bytes,A::Read);
                 work(layout.response_prefixes,response_bytes,A::Write);
