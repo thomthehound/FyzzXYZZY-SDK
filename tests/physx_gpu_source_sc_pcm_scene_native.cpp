@@ -356,6 +356,13 @@ struct GpuPcmFrictionAnchorFixture {
         if(stats.integration_record_bytes!=inputs.size()*
                 sizeof(physx_gpu::SourceDyPackedIntegrationNative))
             throw std::runtime_error("Resident Dy integration input extent changed");
+        const auto owned=scene.gpu_dy_integration_ownership_.empty()
+            ?inputs.size():static_cast<std::size_t>(std::count_if(inputs.begin(),inputs.end(),
+                [](const auto& source){return source.active!=0u;}));
+        if(stats.integration_admission_visits!=owned ||
+           stats.integration_packing_visits<owned ||
+           stats.integration_packing_visits>inputs.size())
+            throw std::runtime_error("Dy numerical traversal differs from source ownership");
         if(!scene.gpu_dy_source_body_order_ ||
            stats.body_result_bytes!=std::size_t(active)*stride ||
            stats.omitted_inactive_result_bytes!=(inputs.size()-std::size_t(active))*stride)
@@ -10052,7 +10059,9 @@ void verify_gpu_free_integration(
                 (frame!=0u || metadata.actor_numerical_upload_bytes==
                     actual.size()*sizeof(physx_gpu::SourceDyActorNumericalNative)) &&
                 (frame!=1u || (metadata.actor_numerical_upload_bytes==0u &&
-                 metadata.actor_numerical_reuses==actual.size())),
+                 metadata.actor_numerical_reuses==actual.size())) &&
+                (frame!=3u || metadata.actor_numerical_upload_bytes>=
+                    sizeof(physx_gpu::SourceDyActorNumericalNative)),
             "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&

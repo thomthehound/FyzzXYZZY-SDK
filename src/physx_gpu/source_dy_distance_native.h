@@ -171,6 +171,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_numerical_upload_spans=0u;
     std::size_t actor_numerical_reuses=0u;
     std::size_t actor_publication_mirror_bytes=0u;
+    std::size_t integration_admission_visits=0u,integration_packing_visits=0u;
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
     std::size_t integration_payload_reads=0u;
@@ -478,6 +479,7 @@ public:
         if(integration_working_set_.should_contract(
                solved?packed_integration_.size():0u,packed_integration_.capacity())) {
             std::vector<SourceDyPackedIntegrationNative>{}.swap(packed_integration_);
+            std::vector<std::uint64_t>{}.swap(integration_ownership_);
             integration_prefix_capacity_=0u;
             committed_integration_count_=0u;
             integration_working_set_.reset();
@@ -526,6 +528,7 @@ public:
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     actor_numerical_.capacity()*sizeof(SourceDyActorNumericalNative)+
                     actor_numerical_valid_.capacity()*sizeof(std::uint8_t)+
+                    integration_ownership_.capacity()*sizeof(std::uint64_t)+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
                 force_mod_components_.capacity()*sizeof(float),
@@ -865,7 +868,9 @@ public:
         std::size_t active_prefix_end=0u,active_prefix_count=0u;
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
-        for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
+        last_schedule_.integration_admission_visits=0u;
+        integration.each_owned_source([&](std::size_t ordinal) {
+            ++last_schedule_.integration_admission_visits;
             auto input=integration.source(ordinal);
             if(shape_admission.resolve && !(input.active&16u)) {
                 const auto flags=input.active&
@@ -913,7 +918,7 @@ public:
                         "Source Dy attached shape span exceeds AABB capacity");
                 has_shape_targets=true;
             }
-            if(!active)continue;
+            if(!active)return;
             ++active_bodies;
             const auto id=device_world_motion?input.source_actor:narrow(ordinal);
             if(id==invalid ||
@@ -947,7 +952,10 @@ public:
             }
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
             first_actor_slot=std::min(first_actor_slot,std::size_t(id));
-        }
+        });
+        exclusively_responding_rows&=active_prefix_count==bodies.size();
+        if(source_indexed_integration && active_bodies-active_prefix_count!=free_bodies)
+            throw std::logic_error("Free Dy source is not active");
         if(has_shape_targets && (!shape_cache || !shape_bounds || !shape_geometry))
             throw std::logic_error("Source Sc GPU integration shape buffers are missing");
         if(source_indexed_integration &&
@@ -1714,19 +1722,22 @@ public:
         force_mod_components_.clear();
         std::size_t compact_result_rows=0u;
         native::GpuDyBodyIntegrationInput authored{};
-        for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
+        last_schedule_.integration_packing_visits=0u;
+        const auto inactive_flags=8u|(source_indexed_integration
+            ?source_dy_compact_result_flag:0u);
+        const auto pack_source=[&](std::size_t ordinal) {
+            ++last_schedule_.integration_packing_visits;
             const auto source=integration.source(ordinal);
             if(device_world_motion && !source.active) {
                 SourceDyPackedIntegrationNative record{};
                 if(source_indexed_integration && ordinal>=bodies.size())
                     throw std::logic_error("Free Dy source is not active");
                 // World-motion holes own neither a standalone delta nor an actor.
-                record.active=8u|(source_indexed_integration
-                    ?source_dy_compact_result_flag:0u);
+                record.active=inactive_flags;
                 if(ordinal>=retained_integration_count ||
                    packed_integration_[ordinal].active!=record.active)
                     publish_integration_record(ordinal,record);
-                continue;
+                return;
             }
             const auto record_seconds=integration.record_seconds(ordinal);
             auto active=(source.active&1u)|
@@ -1805,7 +1816,7 @@ public:
                     prior={record_seconds,active,result_pose,actor_slot,invalid,invalid};
                     queue_integration_record(ordinal);
                 }
-                continue;
+                return;
             }
             SourceDyPackedIntegrationNative record{};
             record.seconds=record_seconds;
@@ -1989,7 +2000,35 @@ public:
                 host_poses_.push_back(pose);
             }
             publish_integration_record(ordinal,record);
+        };
+        const auto ownership=integration.ownership();
+        if(device_world_motion && !ownership.empty()) {
+            // A retained hole has no numerical source. Visit owned rows,
+            // released rows, and rows without a committed record.
+            constexpr auto all=std::numeric_limits<std::uint64_t>::max();
+            const auto low_bits=[](std::size_t count) {
+                return count>=64u?std::numeric_limits<std::uint64_t>::max():
+                    (std::uint64_t{1}<<count)-1u;
+            };
+            const bool same_holes=integration_inactive_flags_==inactive_flags;
+            for(std::size_t word=0u;word<ownership.size();++word) {
+                const auto first=word*64u;
+                const auto extent=low_bits(integration.size()-first);
+                const auto retained=first<retained_integration_count
+                    ?low_bits(retained_integration_count-first):0u;
+                const auto prior=same_holes && word<integration_ownership_.size()
+                    ?integration_ownership_[word]:all;
+                const auto visits=(ownership[word]|prior|~retained)&extent;
+                for(auto bits=visits;bits;bits&=bits-1u)
+                    pack_source(first+std::countr_zero(bits));
+            }
+            integration_ownership_.assign(ownership.begin(),ownership.end());
+        }else {
+            for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal)
+                pack_source(ordinal);
+            integration_ownership_.clear();
         }
+        integration_inactive_flags_=device_world_motion?inactive_flags:0u;
         last_schedule_.integration_record_upload_spans=integration_record_uploads_.size();
         // Actor order need not match solver order. Adjacent dirty slots
         // share an upload without transferring unaffected actor properties.
@@ -5516,6 +5555,8 @@ private:
     std::size_t prewitness_retained_source_count_=0u;
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
+    std::vector<std::uint64_t> integration_ownership_;
+    std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
     std::size_t committed_integration_count_=0u,integration_prefix_capacity_=0u;
     std::vector<SourceDyActorNumericalNative> actor_numerical_;

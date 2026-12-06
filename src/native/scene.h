@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <bit>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -339,6 +340,21 @@ public:
     bool empty() const noexcept {return size()==0u;}
     float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
     bool mutation_owned() const noexcept {return mutation_owned_;}
+    std::span<const std::uint64_t> ownership() const noexcept {return ownership_;}
+    template<class Visitor>
+    void each_owned_source(Visitor&& visit) const {
+        if(ownership_.empty()) {
+            for(std::size_t i=0u;i<size();++i)visit(i);
+            return;
+        }
+        for(std::size_t word=0u;word<ownership_.size();++word)
+            for(auto bits=ownership_[word];bits;bits&=bits-1u) {
+                const auto ordinal=word*64u+std::countr_zero(bits);
+                if(ordinal>=size())
+                    throw std::logic_error("Dy numerical ownership exceeds source extent");
+                visit(ordinal);
+            }
+    }
     float record_seconds(std::size_t i) const noexcept {
         return loader_?0.0f:explicit_[i].seconds;
     }
