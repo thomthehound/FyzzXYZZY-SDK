@@ -4449,10 +4449,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         const auto dense=static_cast<std::uint32_t>(pcm);
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
         auto& candidate=gpu_dy_candidate_sources_[dense];
-        candidate.retained_first=0u;
-        candidate.retained_count=0u;
-        candidate.retained_single_patch=0xffffffffu;
-        candidate.retained_full=false;
         // A completed early solve leaves authored source records intact.
         // Retained routing identifies the same finite manager and endpoints.
         const bool retained=pcm<reusable_count && request.routing_retained &&
@@ -4478,11 +4474,18 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             gpu_dy_contact_prep_sources_[dense]=source;
         }
         const auto& material=candidate.material;
-        // A retained non-touching manager from a committed solve has no
-        // current friction history to correlate.
-        if(!reuse_submitted_sources || !request.routing_retained ||
-           request.previously_touching) {
-            prepare_pcm_friction_source(pcm);
+        // Empty selections stay empty for retained non-touching sources.
+        // A lost touch revokes its previous selection without correlating.
+        if(!retained || request.previously_touching ||
+           candidate.retained_count!=0u ||
+           candidate.retained_single_patch!=0xffffffffu) {
+            candidate.retained_first=0u;
+            candidate.retained_count=0u;
+            candidate.retained_single_patch=0xffffffffu;
+            candidate.retained_full=false;
+        }
+        if(!retained || request.previously_touching) {
+            prepare_pcm_friction_source(pcm,retained);
             ++history_candidates;
         }
         if(collect_immovable && material.max_contact_impulse!=0.f) {
@@ -4584,7 +4587,7 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
     gpu_dy_prewitness_friction_rows_=friction;
     gpu_dy_contact_force_count_=contacts;
 }
-void Scene::prepare_pcm_friction_source(std::size_t i) {
+void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     auto& request=gpu_pcm_pairs_[i];
     request.friction_history_mask=0u;
     request.friction_eligible_mask=0u;
@@ -4625,12 +4628,16 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     const bool response_eligible=material.prepared &&
         material.max_contact_impulse!=0.0f;
     const auto compatible=[&](const FrictionPatch& old) {
+        // A current single PCM patch carries the committed material of
+        // its retained numerical source. Changed sources correlate by
+        // coefficients; pose and anchor validity are checked independently.
         return response_eligible &&
-            old.restitution==material.restitution &&
-            old.damping==material.damping &&
-            old.acceleration_spring==material.acceleration_spring &&
-            old.static_friction==material.static_friction &&
-            old.dynamic_friction==material.dynamic_friction;
+            ((retained_material && history.count==1u) ||
+             (old.restitution==material.restitution &&
+              old.damping==material.damping &&
+              old.acceleration_spring==material.acceleration_spring &&
+              old.static_friction==material.static_friction &&
+              old.dynamic_friction==material.dynamic_friction));
     };
     FrictionCorrelationFrame frame;
     if(history.count==1u) {

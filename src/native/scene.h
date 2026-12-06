@@ -1980,7 +1980,7 @@ private:
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false);
     void reserve_gpu_dy_pcm_source_rows();
-    void prepare_pcm_friction_source(std::size_t index);
+    void prepare_pcm_friction_source(std::size_t index,bool retained_material=false);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
     // Original contact-manager addEdge/setEdgeConnected/removeConnection
