@@ -697,7 +697,7 @@ public:
                std::span<const std::uint32_t> partition_ends,
                native::GpuDyBodyOrdinalView body_ordinals,
                std::span<native::GpuDyDistanceTask> tasks,
-               std::span<float> contact_forces,
+               native::GpuDyOutputView<float> contact_forces,
                std::span<const native::GpuDyGuContactInput> cpu_gu,
                std::span<native::GpuDyFrictionWriteback> friction,
                std::span<const native::GpuDyFrictionAnchorInput> anchors,
@@ -716,7 +716,7 @@ public:
                CudaDeviceAddressMap::Address convex_vertices,
                std::uint32_t convex_vertex_count,
                bool device_partitions=false,
-               std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses={},
+               native::GpuDyOutputView<native::GpuDyFrictionAnchorImpulse> anchor_impulses={},
                bool device_initial_bodies=false,
                bool device_world_motion=false,
                bool device_unconstrained_preparation=false,
@@ -851,6 +851,9 @@ public:
         const bool mapped_motion=integrated_poses.empty() &&
             device_world_motion && device_unconstrained_preparation &&
             integration.mutation_owned();
+        if((!contact_forces.has_host_rows() || !anchor_impulses.has_host_rows()) &&
+           !mapped_motion)
+            throw std::invalid_argument("Dy device contact extent requires mapped result ownership");
         if(!bodies.has_host_rows() &&
            !(mapped_motion && device_initial_bodies))
             throw std::invalid_argument("Dy device body extent requires mapped motion ownership");
@@ -4459,7 +4462,7 @@ public:
                        begin>source_begin+exact_contacts ||
                        count>source_begin+exact_contacts-begin)
                         throw std::logic_error("Source Dy contact writeback index invalid");
-                    if(count)
+                    if(count && contact_forces.has_host_rows())
                         std::memcpy(contact_forces.data()+begin,
                             result_at(2u,result_offsets[2]+begin*sizeof(float),
                                       count*sizeof(float)),count*sizeof(float));
@@ -4469,8 +4472,9 @@ public:
                        index>=source_begin+exact_contacts)
                         throw std::logic_error(
                             "Source Dy contact writeback index invalid");
-                    std::memcpy(&contact_forces[index],
-                        result_at(2u,result_offsets[2]+index*4u,4u),4u);
+                    if(contact_forces.has_host_rows())
+                        std::memcpy(&contact_forces[index],
+                            result_at(2u,result_offsets[2]+index*4u,4u),4u);
                 }
                 if(resident_extent)
                     patch.contact_count=static_cast<std::uint32_t>(count);
@@ -4496,7 +4500,7 @@ public:
                     if(patch.row_offset&1u)
                         throw std::logic_error(
                             "Source Dy friction anchor range is misaligned");
-                    if(anchor_count) {
+                    if(anchor_count && anchor_impulses.has_host_rows()) {
                         const auto first=patch.row_offset/2u;
                         std::memcpy(anchor_impulses.data()+first,
                             result_at(3u,result_offsets[3]+
@@ -4761,6 +4765,12 @@ public:
             motion_result_pose_data_=pose_data;
             motion_result_rows_=(result_offsets[1]-result_offsets[0])/52u;
             motion_result_source_indexed_=pending.source_indexed_integration;
+            mapped_result_offsets_=result_offsets;
+            mapped_result_ranges_.clear();
+            mapped_result_ranges_.reserve(result_download_ranges_.size());
+            for(std::size_t i=0u;i<result_download_ranges_.size();++i)
+                mapped_result_ranges_.push_back(result.view(i));
+            mapped_result_cache_={};
             motion_result_lease_.emplace(std::move(result));
         }
     }
@@ -4781,7 +4791,36 @@ public:
         }
         return out;
     }
+    std::span<const std::uint8_t> contact_result(std::size_t section,
+            std::size_t first,std::size_t count,std::size_t stride) const {
+        if(!motion_result_lease_ || (section!=2u && section!=3u))
+            throw std::logic_error("Source Dy mapped contact result has no owner");
+        const auto begin=mapped_result_offsets_[section];
+        const auto extent=(mapped_result_offsets_[section+1u]-begin)/stride;
+        if(first>extent || count>extent-first)
+            throw std::logic_error("Source Dy mapped contact result exceeds extent");
+        if(!count)return {};
+        const auto offset=begin+first*stride;
+        const auto bytes=count*stride;
+        if(result_download_ranges_.empty())
+            return {motion_result_body_data_+offset,bytes};
+        const auto contains=[&](const auto& range) {
+            return offset>=range.begin && offset<=range.end && bytes<=range.end-offset;
+        };
+        auto& cached=mapped_result_cache_[section-2u];
+        if(!contains(result_download_ranges_[cached])) {
+            const auto it=std::upper_bound(result_download_ranges_.begin(),
+                result_download_ranges_.end(),offset,
+                [](auto value,const auto& range){return value<range.begin;});
+            if(it==result_download_ranges_.begin() || !contains(*(it-1)))
+                throw std::logic_error("Dy admitted contact result was excluded by its witness");
+            cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
+        }
+        return mapped_result_ranges_[cached].subspan(
+            offset-result_download_ranges_[cached].begin,bytes);
+    }
     void release_motion_results() noexcept {
+        mapped_result_ranges_.clear();
         motion_result_lease_.reset();
         motion_result_body_data_=nullptr;
         motion_result_pose_data_=nullptr;
@@ -4982,9 +5021,9 @@ private:
     struct PendingSolve {
         native::GpuDyBodyView bodies{};
         std::span<native::GpuDyDistanceTask> tasks{};
-        std::span<float> contact_forces{};
+        native::GpuDyOutputView<float> contact_forces{};
         std::span<native::GpuDyFrictionWriteback> friction{};
-        std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses{};
+        native::GpuDyOutputView<native::GpuDyFrictionAnchorImpulse> anchor_impulses{};
         native::GpuDyContactPatchView patches{};
         native::GpuDyIntegrationView integration{};
         std::span<native::GpuDyIntegratedPose> integrated_poses{};
@@ -5027,6 +5066,9 @@ private:
     const std::uint8_t* motion_result_pose_data_=nullptr;
     std::size_t motion_result_rows_=0u;
     bool motion_result_source_indexed_=false;
+    std::array<std::size_t,6> mapped_result_offsets_{};
+    std::vector<std::span<const std::uint8_t>> mapped_result_ranges_;
+    mutable std::array<std::size_t,2> mapped_result_cache_{};
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
     struct ResultDownloadRange {std::size_t begin,end;};
     std::vector<ResultDownloadRange> result_download_ranges_;

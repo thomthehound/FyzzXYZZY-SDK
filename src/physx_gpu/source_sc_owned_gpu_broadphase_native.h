@@ -319,7 +319,7 @@ public:
         std::span<const std::uint32_t> partitions,
         native::GpuDyBodyOrdinalView ordinals,
         std::span<native::GpuDyDistanceTask> tasks,
-        std::span<float> contact_forces,
+        native::GpuDyOutputView<float> contact_forces,
         std::span<const native::GpuDyGuContactInput> cpu_gu,
         std::span<native::GpuDyFrictionWriteback> friction,
         std::span<const native::GpuDyFrictionAnchorInput> anchors,
@@ -330,7 +330,7 @@ public:
         native::GpuDyIntegrationView integration,
         std::span<native::GpuDyIntegratedPose> integrated_poses,
         bool device_partitions=false,
-        std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses={},
+        native::GpuDyOutputView<native::GpuDyFrictionAnchorImpulse> anchor_impulses={},
         bool device_initial_bodies=false,
         bool device_world_motion=false,
         bool device_unconstrained_preparation=false,
@@ -503,6 +503,16 @@ public:
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy shader is not installed");
         return dy_distance_->motion_result(index);
+    }
+    std::span<const std::uint8_t> gpu_dy_normal_results(
+            std::size_t first,std::size_t count) const override {
+        if(!dy_distance_)throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->contact_result(2u,first,count,sizeof(float));
+    }
+    std::span<const std::uint8_t> gpu_dy_anchor_results(
+            std::size_t first,std::size_t count) const override {
+        if(!dy_distance_)throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->contact_result(3u,first,count,sizeof(native::GpuDyFrictionAnchorImpulse));
     }
     void release_gpu_dy_motion_results() noexcept override {
         if(dy_distance_)dy_distance_->release_motion_results();

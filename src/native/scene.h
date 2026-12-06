@@ -233,6 +233,28 @@ private:
     std::span<GpuDyDistanceBody> rows_{};
     std::size_t count_=0u;
 };
+// Device-owned outputs carry an extent without allocating a host mirror.
+template<class T>
+class GpuDyOutputView {
+public:
+    GpuDyOutputView()=default;
+    explicit GpuDyOutputView(std::size_t count):count_(count) {}
+    GpuDyOutputView(std::span<T> rows):rows_(rows),count_(rows.size()) {}
+    template<class Range>
+        requires std::is_constructible_v<std::span<T>,Range&>
+    GpuDyOutputView(Range& rows):GpuDyOutputView(std::span<T>{rows}) {}
+    std::size_t size() const noexcept {return count_;}
+    bool empty() const noexcept {return count_==0u;}
+    bool has_host_rows() const noexcept {return rows_.size()==count_;}
+    T* data() const noexcept {return rows_.data();}
+    T& operator[](std::size_t i) const {
+        if(i>=rows_.size())throw std::logic_error("Dy output has no host row");
+        return rows_[i];
+    }
+private:
+    std::span<T> rows_{};
+    std::size_t count_=0u;
+};
 // Host task order borrows actor ownership; explicit numerical clients supply ordinals.
 class GpuDyBodyOrdinalView {
 public:
@@ -1005,7 +1027,7 @@ public:
         std::span<const std::uint32_t>,
         GpuDyBodyOrdinalView,
         std::span<GpuDyDistanceTask>,
-        std::span<float>,
+        GpuDyOutputView<float>,
         std::span<const GpuDyGuContactInput>,
         std::span<GpuDyFrictionWriteback>,
         std::span<const GpuDyFrictionAnchorInput>,
@@ -1015,7 +1037,7 @@ public:
         std::span<const GpuDyContactPrepPair>,
         GpuDyIntegrationView,
         std::span<GpuDyIntegratedPose>,bool /*device_partitions*/=false,
-        std::span<GpuDyFrictionAnchorImpulse> /*anchor_impulses*/={},
+        GpuDyOutputView<GpuDyFrictionAnchorImpulse> /*anchor_impulses*/={},
         bool /*device_initial_bodies*/=false,
         bool /*device_world_motion*/=false,
         bool /*device_unconstrained_preparation*/=false,
@@ -1038,6 +1060,12 @@ public:
     }
     virtual GpuDyMotionResult gpu_dy_motion_result(std::size_t) const {
         throw std::logic_error("Source GPU Dy motion result is unavailable");
+    }
+    virtual std::span<const std::uint8_t> gpu_dy_normal_results(std::size_t,std::size_t) const {
+        throw std::logic_error("Source GPU Dy normal results are unavailable");
+    }
+    virtual std::span<const std::uint8_t> gpu_dy_anchor_results(std::size_t,std::size_t) const {
+        throw std::logic_error("Source GPU Dy anchor results are unavailable");
     }
     virtual void release_gpu_dy_motion_results() noexcept {}
     virtual std::span<const std::uint32_t> gpu_dy_admitted_response_tokens() const {
@@ -2820,9 +2848,9 @@ private:
     bool gpu_dy_prewitness_solve_=false;
     std::size_t gpu_dy_prewitness_contact_rows_=0u;
     std::size_t gpu_dy_prewitness_friction_rows_=0u;
-    std::vector<float> gpu_dy_contact_forces_;
+    std::size_t gpu_dy_contact_force_count_=0u;
     std::vector<GpuDyGuContactInput> gpu_dy_gu_inputs_;
-    std::vector<GpuDyFrictionAnchorImpulse> gpu_dy_friction_impulses_;
+    std::size_t gpu_dy_friction_impulse_count_=0u;
     std::vector<GpuDyFrictionAnchorInput> gpu_dy_friction_anchors_;
     std::size_t gpu_dy_pcm_anchor_prefix_=0u;
     std::size_t gpu_dy_anchor_count() const noexcept {

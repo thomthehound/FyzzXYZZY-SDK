@@ -49,7 +49,8 @@ struct SourceScDeviceIslandFixture {
     static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
         if(dy.motion_result_lease_ || dy.motion_result_body_data_ ||
-           dy.motion_result_pose_data_ || dy.motion_result_rows_)
+           dy.motion_result_pose_data_ || dy.motion_result_rows_ ||
+           !dy.mapped_result_ranges_.empty())
             throw std::runtime_error("Sc retained mapped Dy motion after task completion");
     }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
@@ -358,8 +359,8 @@ struct GpuPcmFrictionAnchorFixture {
         const auto integrated=scene.gpu_dy_integration_sources_.size();
         return integrated*(52u+32u)+
             scene.gpu_dy_tasks_.size()*sizeof(std::uint32_t)+
-            scene.gpu_dy_contact_forces_.size()*sizeof(float)+
-            scene.gpu_dy_friction_impulses_.size()*sizeof(GpuDyFrictionAnchorImpulse)+
+            scene.gpu_dy_contact_force_count_*sizeof(float)+
+            scene.gpu_dy_friction_impulse_count_*sizeof(GpuDyFrictionAnchorImpulse)+
             scene.gpu_dy_patch_count()*sizeof(std::uint32_t);
     }
     static void verify_compact_body_results(const Scene& scene,
@@ -1240,7 +1241,7 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static std::string describe_dy_force_ownership(const Scene& scene) {
         std::string result=" forces=";
-        for(const auto force:scene.gpu_dy_contact_forces_)
+        for(const auto force:scene.normal_impulse_writeback_)
             result+=" "+std::to_string(force);
         for(const auto& m:scene.manifolds_) {
             result+=" [edge="+std::to_string(m.edge_handle)+
@@ -1369,9 +1370,12 @@ struct GpuPcmFrictionAnchorFixture {
                 published[m.solver_offset+j]=true;
             }
         }
-        for(std::size_t i=0u;i<published.size();++i)
-            if(!published[i] && scene.gpu_dy_contact_forces_[i]!=0.f)
-                throw std::runtime_error("Unadmitted PCM source returned a normal force");
+        for(const auto& m:scene.manifolds_) {
+            if(scene.gpu_dy_admits_contact(m) && m.friction_patch_count)continue;
+            for(std::size_t i=0u;i<m.count;++i)
+                if(scene.normal_impulse_writeback_[m.contact_offset+i]!=0.0)
+                    throw std::runtime_error("Unadmitted PCM source published a normal force");
+        }
     }
     static void verify_device_contact_order(const Scene& scene,
                                             bool require_pcm,
@@ -1456,7 +1460,7 @@ struct GpuPcmFrictionAnchorFixture {
            (require_cpu && !cpu_count) ||
            scene.gpu_dy_contact_order_.size()!=cpu_count ||
            scene.gpu_dy_gu_inputs_.size()!=cpu_count ||
-           scene.gpu_dy_contact_forces_.size()!=scene.prepared_contact_rows_ ||
+           scene.gpu_dy_contact_force_count_!=scene.prepared_contact_rows_ ||
            scene.gpu_dy_anchor_count()*2u!=
                scene.prepared_friction_rows_ ||
            !scene.solver_contact_points_.empty() ||

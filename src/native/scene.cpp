@@ -4596,7 +4596,7 @@ void Scene::reserve_gpu_dy_pcm_source_rows() {
     gpu_dy_pcm_anchor_prefix_=friction/2u;
     gpu_dy_prewitness_contact_rows_=contacts;
     gpu_dy_prewitness_friction_rows_=friction;
-    gpu_dy_contact_forces_.assign(contacts,0.f);
+    gpu_dy_contact_force_count_=contacts;
 }
 void Scene::prepare_pcm_friction_source(std::size_t i) {
     auto& request=gpu_pcm_pairs_[i];
@@ -6162,7 +6162,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(explicit_order_cursor!=gpu_dy_contact_order_.size() ||
            explicit_order_cursor!=gpu_dy_gu_inputs_.size())
             throw std::logic_error("Early CPU Gu geometry/order is incomplete");
-        gpu_dy_contact_forces_.resize(prepared_contact_rows_);
+        gpu_dy_contact_force_count_=prepared_contact_rows_;
         const auto nodes=gpu_dy_early_actor_ids_.size();
         const auto body_count=nodes+gpu_dy_joint_kinematic_ids_.size();
         gpu_dy_body_count_=body_count;
@@ -6170,17 +6170,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const GpuDyResidentScheduleCapacity resident_capacity{
             std::min(nodes,gpu_dy_island_edges_.size()),nodes};
         const auto integration_count=body_count+gpu_dy_free_ids_.size();
-        gpu_dy_friction_impulses_.resize(gpu_dy_anchor_count());
+        gpu_dy_friction_impulse_count_=gpu_dy_anchor_count();
         gpu_dy_integration_sources_.resize(integration_count);
         gpu_dy_integration_ownership_.clear();
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         gpu_broadphase_->enqueue_gpu_dy_distance(
             GpuDyBodyView{gpu_dy_body_count_},{},{},{},{},gpu_dy_tasks_,
-            gpu_dy_contact_forces_,gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
+            GpuDyOutputView<float>{gpu_dy_contact_force_count_},gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
             gpu_dy_patches_,gpu_dy_manifolds_,gpu_dy_contact_order_,{},
             gpu_dy_integration_view(step_seconds,GpuDySourceMode::Scheduled),
             {},true,
-            gpu_dy_friction_impulses_,true,true,true,{},
+            GpuDyOutputView<GpuDyFrictionAnchorImpulse>{gpu_dy_friction_impulse_count_},true,true,true,{},
             gpu_dy_joint_inputs_,false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
             resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers(),
@@ -10463,7 +10463,7 @@ void Scene::prepare_constraints(float seconds) {
     };
     solver_contact_points_.clear();
     prepared_contact_rows_=gpu_dy_prewitness_solve_
-        ?gpu_dy_contact_forces_.size():gpu_dy_source_body_order_
+        ?gpu_dy_contact_force_count_:gpu_dy_source_body_order_
             ?gpu_dy_prewitness_contact_rows_:0u;
     if(!gpu_dy_prewitness_solve_) {
         gpu_dy_gu_inputs_.clear();
@@ -11488,7 +11488,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // geometry needs a compact source upload.
     if(!solver_contact_points_.empty())
         throw std::logic_error("GPU Dy materialized CPU numerical contact rows");
-    gpu_dy_contact_forces_.resize(prepared_contact_rows_);
+    gpu_dy_contact_force_count_=prepared_contact_rows_;
     // One source friction anchor generates the two correlated tangents.
     // The device constructs both 56-byte tangent rows and returns one
     // combined world impulse per source friction anchor.
@@ -11497,7 +11497,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
        gpu_dy_anchor_count()!=prepared_friction_rows_/2u)
         throw std::logic_error(
             "GPU Dy must consume only source-correlated friction anchors");
-    gpu_dy_friction_impulses_.resize(gpu_dy_anchor_count());
+    gpu_dy_friction_impulse_count_=gpu_dy_anchor_count();
     // Early PCM descriptors already occupy their source slots.
     // CPU Gu appends correlated patches; host tasks retain compact order.
     if(!early_device_admission) {
@@ -11585,12 +11585,12 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         GpuDyBodyView{gpu_dy_body_count_},{},dy_descriptors,
         {},device_admission?GpuDyBodyOrdinalView{}:gpu_dy_host_body_ordinals(),
         gpu_dy_tasks_,
-        gpu_dy_contact_forces_,gpu_dy_gu_inputs_,
+        GpuDyOutputView<float>{gpu_dy_contact_force_count_},gpu_dy_gu_inputs_,
         {},gpu_dy_friction_anchors_,
         gpu_dy_patches_,gpu_dy_manifolds_,gpu_dy_contact_order_,
         {},
         gpu_dy_integration_view(seconds),{},true,
-        gpu_dy_friction_impulses_,true,true,true,{},
+        GpuDyOutputView<GpuDyFrictionAnchorImpulse>{gpu_dy_friction_impulse_count_},true,true,true,{},
         gpu_dy_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
         gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
@@ -11600,7 +11600,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         if(!gpu_dy_source_body_order_ ||
            solver_active_ids_.size()+gpu_dy_free_ids_.size()>
                gpu_dy_integration_sources_.size() ||
-           gpu_dy_contact_forces_.size()!=prepared_contact_rows_ ||
+           gpu_dy_contact_force_count_!=prepared_contact_rows_ ||
            gpu_dy_anchor_count()!=prepared_friction_rows_/2u ||
            gpu_dy_gu_inputs_.size()!=gpu_dy_contact_order_.size())
             throw std::logic_error("Submitted Dy sources changed at Sc publication");
@@ -11682,7 +11682,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // Dy keeps transient PGS deltas on device. Sc receives world-space
     // final and position-phase velocities needed by its task continuations.
     if(!solver_contact_points_.empty() ||
-       gpu_dy_contact_forces_.size()!=prepared_contact_rows_)
+       gpu_dy_contact_force_count_!=prepared_contact_rows_)
         throw std::logic_error("GPU Dy returned mismatched contact force slots");
     if(gpu_pcm_points_deferred_) {
         FYZZ_PROFILE_SCOPE("sc.pcm_result_publish");
@@ -12271,17 +12271,20 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                 "Active Dy writeback references invalid Gu contact owner");
         if(manifold.friction_patch_count==0)continue;
         const std::size_t row_count=gpu_dy_pose_ready_
-            ?gpu_dy_contact_forces_.size():solver_contact_points_.size();
+            ?gpu_dy_contact_force_count_:solver_contact_points_.size();
         if(manifold.solver_offset>row_count ||
            manifold.count>row_count-manifold.solver_offset)
             throw std::logic_error(
                 "Native Dy contact writeback offset exceeds solver rows");
+        const auto normal_results=gpu_dy_pose_ready_
+            ?gpu_broadphase_->gpu_dy_normal_results(manifold.solver_offset,manifold.count)
+            :std::span<const std::uint8_t>{};
         for (std::size_t i=0;i<manifold.count;++i) {
-            const double impulse=gpu_dy_pose_ready_
-                ?static_cast<double>(gpu_dy_contact_forces_[
-                    manifold.solver_offset+i])
-                :static_cast<double>(solver_contact_points_[
-                    manifold.solver_offset+i].applied_force);
+            float force=0.f;
+            if(gpu_dy_pose_ready_)
+                std::memcpy(&force,normal_results.data()+i*sizeof(force),sizeof(force));
+            else force=solver_contact_points_[manifold.solver_offset+i].applied_force;
+            const double impulse=force;
             // Source DySolverConstraintsShared::solveDynamicContacts
             // clamps the compliant recurrence from above, but does NOT
             // clamp it to zero after multiplying the previous impulse
@@ -12324,6 +12327,15 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
             if(!source.anchor_count)continue;
             const auto orientation=mass_orientation(actor);
             const Vec3 center=mass_position(actor);
+            std::span<const std::uint8_t> anchor_results;
+            if(gpu_dy_pose_ready_) {
+                if((source.row_offset&1u)!=0u ||
+                   source.row_offset/2u>gpu_dy_friction_impulse_count_ ||
+                   source.anchor_count>gpu_dy_friction_impulse_count_-source.row_offset/2u)
+                    throw std::logic_error("Source GPU friction anchor writeback range invalid");
+                anchor_results=gpu_broadphase_->gpu_dy_anchor_results(
+                    source.row_offset/2u,source.anchor_count);
+            }
             for (std::size_t k=0;k<source.anchor_count;++k) {
                 const Vec3 local=source.body0_anchors[k];
                 const Vec3 rotated=rotate(orientation,local);
@@ -12332,12 +12344,8 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                 // world impulse by summing both tangent vectors scaled
                 // by each source SolverContactFriction::appliedForce.
                 if(gpu_dy_pose_ready_) {
-                    if((source.row_offset&1u)!=0u ||
-                       source.row_offset/2u+k>=gpu_dy_friction_impulses_.size())
-                        throw std::logic_error(
-                            "Source GPU friction anchor writeback range invalid");
-                    const auto& impulse=
-                        gpu_dy_friction_impulses_[source.row_offset/2u+k];
+                    GpuDyFrictionAnchorImpulse impulse{};
+                    std::memcpy(&impulse,anchor_results.data()+k*sizeof(impulse),sizeof(impulse));
                     result.anchor_impulses[k]={
                         impulse.world[0],impulse.world[1],impulse.world[2]};
                 }else {
