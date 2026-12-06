@@ -9094,12 +9094,11 @@ void Scene::prepare_solver_tasks() {
     if(prepare_device_graph) {
         gpu_dy_island_node_flags_.assign(
             solver_ordinal_count_,nonresponding_device_node);
-        for(const auto ordinal:gpu_dy_body_ordinals_) {
-            const auto id=gpu_dy_integration_sources_[ordinal].source_actor;
+        for(const BodyId id:solver_active_ids_) {
             const auto& actor=actors_[id];
+            const auto ordinal=actor.solver_row_index;
             if(actor.motion!=Motion::Dynamic || actor.sleeping ||
                actor.solver_row_generation!=solver_preparation_generation_ ||
-               actor.solver_row_index!=ordinal ||
                ordinal>=gpu_dy_island_node_flags_.size() ||
                !actor.dynamics.position_iterations)
                 throw std::logic_error(

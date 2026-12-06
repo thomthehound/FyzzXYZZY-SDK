@@ -4772,7 +4772,6 @@ public:
     }
 private:
     friend struct SourceScDeviceIslandFixture;
-    // The authored mass frame and dynamics are two contiguous input ranges.
     template<class Visitor>
     void visit_active_integration_prefix(std::span<const std::uint64_t> ownership,
             std::size_t end,std::size_t count,Visitor&& visit) const {
@@ -4794,6 +4793,7 @@ private:
         }
     }
 
+    // The authored mass frame and dynamics are two contiguous input ranges.
     static bool refresh_actor_metadata(SourceDyActorLocalNative& resident,
             const native::GpuDyBodyIntegrationInput& input,bool valid) {
         using Input=native::GpuDyBodyIntegrationInput;
