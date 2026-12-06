@@ -6178,7 +6178,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Kinematic joint rows have no integrated result.
         std::fill_n(gpu_dy_integrated_poses_.begin()+nodes,
                     gpu_dy_joint_kinematic_ids_.size(),GpuDyIntegratedPose{});
-        FYZZ_PROFILE_COUNTER("sc.dy_source_claims",0u);
+        FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         gpu_broadphase_->enqueue_gpu_dy_distance(
             gpu_dy_bodies_,{},{},{},gpu_dy_body_ordinals_,gpu_dy_tasks_,
             gpu_dy_contact_forces_,gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
@@ -11434,6 +11434,9 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     }
     if(early_device_admission) {
         // The same actor-to-source map addresses candidate and suffix results.
+        // A retained graph may predate newly authored free-flight actors.
+        if(gpu_dy_source_ordinals_.size()<actors_.size())
+            gpu_dy_source_ordinals_.resize(actors_.size());
         for(const BodyId id:gpu_dy_free_ids_) {
             const auto source=gpu_dy_find_source_body_index(id);
             if(source<gpu_dy_early_actor_ids_.size()) {
@@ -11442,8 +11445,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                 continue;
             }
             claim_gpu_dy_integration_source(id,integration_count,0u);
-            if(id>=gpu_dy_source_ordinals_.size())
-                throw std::logic_error("Sc free-flight actor lacks a source slot");
             gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(integration_count++);
         }
         gpu_dy_integration_ownership_.resize((integration_count+63u)/64u,0u);
@@ -11458,7 +11459,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     gpu_dy_free_velocities_.resize(integration_count-body_count);
     gpu_dy_integrated_poses_.resize(integration_count);
     gpu_dy_sleep_states_.resize(integration_count);
-    FYZZ_PROFILE_COUNTER("sc.dy_source_claims",
+    FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",
         gpu_dy_early_islands_
             ?solver_active_ids_.size()+gpu_dy_solver_kinematic_ids_.size()+
                 (early_device_admission?gpu_dy_free_ids_.size():0u)
