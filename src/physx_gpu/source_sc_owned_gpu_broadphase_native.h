@@ -317,7 +317,7 @@ public:
         std::span<native::GpuDyJointRow> rows,
         std::span<const native::GpuDyDistanceDescriptor> descriptors,
         std::span<const std::uint32_t> partitions,
-        std::span<const std::uint32_t> ordinals,
+        native::GpuDyBodyOrdinalView ordinals,
         std::span<native::GpuDyDistanceTask> tasks,
         std::span<float> contact_forces,
         std::span<const native::GpuDyGuContactInput> cpu_gu,

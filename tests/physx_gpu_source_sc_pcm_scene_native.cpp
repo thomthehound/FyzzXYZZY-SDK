@@ -352,7 +352,7 @@ struct GpuPcmFrictionAnchorFixture {
         return result;
     }
     static bool has_host_schedule(const Scene& scene) {
-        return !scene.gpu_dy_tasks_.empty() || !scene.gpu_dy_body_ordinals_.empty();
+        return !scene.gpu_dy_tasks_.empty();
     }
     static std::size_t compact_host_schedule_result_bytes(const Scene& scene) {
         const auto integrated=scene.gpu_dy_integration_sources_.size();
@@ -1073,11 +1073,12 @@ struct GpuPcmFrictionAnchorFixture {
                :scene.solver_ordinal_count_))
             throw std::runtime_error(
                 "GPU world-motion results lack the admitted body count");
-        if(!scene.gpu_dy_body_ordinals_.empty()) {
-            if(scene.gpu_dy_body_ordinals_.size()!=scene.solver_active_ids_.size())
+        if(!scene.gpu_dy_tasks_.empty()) {
+            const auto ordinals=scene.gpu_dy_host_body_ordinals();
+            if(scene.gpu_dy_tasks_.back().body_end!=ordinals.size())
                 throw std::runtime_error("Host task ordinals differ from responding bodies");
-            for(std::size_t i=0u;i<scene.gpu_dy_body_ordinals_.size();++i) {
-                const auto ordinal=scene.gpu_dy_body_ordinals_[i];
+            for(std::size_t i=0u;i<ordinals.size();++i) {
+                const auto ordinal=ordinals[i];
                 if(ordinal>=scene.gpu_dy_body_count_ ||
                    scene.gpu_dy_integration_source(ordinal).source_actor!=
                        scene.solver_active_ids_[i])

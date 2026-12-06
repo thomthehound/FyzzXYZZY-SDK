@@ -695,7 +695,7 @@ public:
                std::span<native::GpuDyJointRow> rows,
                std::span<const native::GpuDyDistanceDescriptor> descriptors,
                std::span<const std::uint32_t> partition_ends,
-               std::span<const std::uint32_t> body_ordinals,
+               native::GpuDyBodyOrdinalView body_ordinals,
                std::span<native::GpuDyDistanceTask> tasks,
                std::span<float> contact_forces,
                std::span<const native::GpuDyGuContactInput> cpu_gu,
@@ -2745,8 +2745,19 @@ public:
                (!device_initial_bodies || i!=0u) &&
                (!device_partitions || (i!=2u && i!=3u)) &&
                (!device_admission || (i!=4u && i!=5u)) &&
-               (!device_manager_sources || i!=9u))
+               (!device_manager_sources || i!=9u) &&
+               (i!=4u || !body_ordinals.generated()))
                 write_input(offsets[i],sources[i],bytes[i]);
+        if(!device_admission && body_ordinals.generated() && ordinal_bytes) {
+            const auto offset=offsets[4];
+            if(offset<upload_begin || offset>input_end || ordinal_bytes>input_end-offset)
+                throw std::out_of_range("Dy task ordinals have no upload span");
+            auto* target=input_map.data+(offset-upload_begin);
+            for(std::size_t i=0u;i<body_ordinals.size();++i) {
+                const auto ordinal=body_ordinals[i];
+                std::memcpy(target+i*sizeof(ordinal),&ordinal,sizeof(ordinal));
+            }
+        }
         if(device_manager_sources) {
             const auto seed_base=offsets[11]+patch_seed_begin;
             if(direct_pcm_patches) {
@@ -4671,7 +4682,8 @@ public:
                     for(std::size_t i=0u;i<device_ordinals.size()/sizeof(std::uint32_t);++i)
                         checked_visit(device_body_index(i));
                 else
-                    for(const auto index:body_ordinals)checked_visit(index);
+                    for(std::size_t i=0u;i<body_ordinals.size();++i)
+                        checked_visit(body_ordinals[i]);
             }
         };
         // One result ordinal governs motion publication and device authorization.
@@ -4978,7 +4990,7 @@ private:
         std::span<native::GpuDyIntegratedPose> integrated_poses{};
         std::span<native::GpuDySleepState> sleep_states{};
         std::span<const native::GpuDyDistanceDescriptor> descriptors{};
-        std::span<const std::uint32_t> body_ordinals{};
+        native::GpuDyBodyOrdinalView body_ordinals{};
         std::span<const std::uint32_t> source_to_solver_row{};
         bool compact_contact_admission=false;
         bool source_indexed_integration=false;

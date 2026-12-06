@@ -233,6 +233,35 @@ private:
     std::span<GpuDyDistanceBody> rows_{};
     std::size_t count_=0u;
 };
+// Host task order borrows actor ownership; explicit numerical clients supply ordinals.
+class GpuDyBodyOrdinalView {
+public:
+    using Loader=std::uint32_t (*)(const void*,std::size_t);
+    GpuDyBodyOrdinalView()=default;
+    GpuDyBodyOrdinalView(std::span<const std::uint32_t> rows)
+        :rows_(rows),count_(rows.size()) {}
+    template<class Range>
+        requires std::is_constructible_v<std::span<const std::uint32_t>,Range&>
+    GpuDyBodyOrdinalView(Range& rows)
+        :GpuDyBodyOrdinalView(std::span<const std::uint32_t>{rows}) {}
+    GpuDyBodyOrdinalView(std::size_t count,const void* owner,Loader loader)
+        :count_(count),owner_(owner),loader_(loader) {
+        if(!owner_ || !loader_)throw std::invalid_argument("Dy ordinal view lacks owner");
+    }
+    std::size_t size() const noexcept {return count_;}
+    bool empty() const noexcept {return count_==0u;}
+    bool generated() const noexcept {return loader_!=nullptr;}
+    const std::uint32_t* data() const noexcept {return rows_.data();}
+    std::uint32_t operator[](std::size_t i) const {
+        if(i>=count_)throw std::out_of_range("Dy task ordinal exceeds extent");
+        return loader_?loader_(owner_,i):rows_[i];
+    }
+private:
+    std::span<const std::uint32_t> rows_{};
+    std::size_t count_=0u;
+    const void* owner_=nullptr;
+    Loader loader_=nullptr;
+};
 // Source-indexed dynamic bodies share one integration slot, regardless
 // of whether their accurate component admits a numerical solver task.
 inline constexpr std::uint32_t gpu_dy_source_indexed_integration=0x200u;
@@ -974,7 +1003,7 @@ public:
         std::span<GpuDyJointRow>,
         std::span<const GpuDyDistanceDescriptor>,
         std::span<const std::uint32_t>,
-        std::span<const std::uint32_t>,
+        GpuDyBodyOrdinalView,
         std::span<GpuDyDistanceTask>,
         std::span<float>,
         std::span<const GpuDyGuContactInput>,
@@ -2054,6 +2083,7 @@ private:
     void own_gpu_dy_solver_source(BodyId id,std::size_t ordinal);
     void own_gpu_dy_dense_suffix(std::size_t first,std::size_t end);
     std::size_t gpu_dy_free_result_ordinal(std::size_t index) const;
+    GpuDyBodyOrdinalView gpu_dy_host_body_ordinals() const;
     enum class GpuDySourceMode { Claimed,Scheduled,Staging };
     GpuDyIntegrationView gpu_dy_integration_view(
         float seconds,GpuDySourceMode mode=GpuDySourceMode::Claimed);
@@ -2749,7 +2779,6 @@ private:
     std::size_t gpu_dy_joint_row_count_=0u;
     std::vector<GpuDyJointInput> gpu_dy_joint_inputs_;
     std::vector<std::uint32_t> gpu_dy_joint_source_slots_;
-    std::vector<std::uint32_t> gpu_dy_body_ordinals_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
     std::vector<GpuDyIslandEdge> gpu_dy_island_edges_;
