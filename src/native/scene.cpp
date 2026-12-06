@@ -4444,7 +4444,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
     std::uint32_t next_source=0u;
-    [[maybe_unused]] std::size_t recomputed=0u;
+    [[maybe_unused]] std::size_t recomputed=0u,history_candidates=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
         const auto& request=gpu_pcm_pairs_[pcm];
         const auto source=request.candidate_ordinal;
@@ -4464,6 +4464,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         auto& candidate=gpu_dy_candidate_sources_[dense];
         candidate.contact_begin=0xffffffffu;
         candidate.friction_begin=0xffffffffu;
+        candidate.retained_first=0u;
+        candidate.retained_count=0u;
+        candidate.retained_single_patch=0xffffffffu;
+        candidate.retained_full=false;
         // A completed early solve leaves authored source records intact.
         // Retained routing identifies the same finite manager and endpoints.
         if(pcm<reusable_count && request.routing_retained &&
@@ -4482,7 +4486,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         const auto& material=candidate.material;
         gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
         gpu_dy_contact_prep_sources_[dense]=source;
-        prepare_pcm_friction_source(pcm);
+        // A retained non-touching manager from a committed solve has no
+        // current friction history to correlate.
+        if(!reuse_submitted_sources || !request.routing_retained ||
+           request.previously_touching) {
+            prepare_pcm_friction_source(pcm);
+            ++history_candidates;
+        }
         if(collect_immovable && material.max_contact_impulse!=0.f) {
             if(prep.solver_ordinal0==invalid_solver_row)
                 append_gpu_dy_actor_source(prep.source_body0,true);
@@ -4496,6 +4506,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
     FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
+    FYZZ_PROFILE_COUNTER("pcm.friction_history_candidates",history_candidates);
 }
 static std::uint32_t pcm_friction_row_capacity(
     const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
@@ -4585,13 +4596,6 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     auto& request=gpu_pcm_pairs_[i];
     request.friction_history_mask=0u;
     request.friction_eligible_mask=0u;
-    if(!gpu_dy_candidate_sources_.empty()) {
-        auto& source=gpu_dy_candidate_sources_[i];
-        source.retained_first=0u;
-        source.retained_count=0u;
-        source.retained_single_patch=0xffffffffu;
-        source.retained_full=false;
-    }
     if(friction_patches_.empty())return;
     const EdgeIndex edge=request.edge;
     if(edge>=friction_by_edge_.size())return;
