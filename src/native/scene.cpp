@@ -8986,53 +8986,39 @@ void Scene::prepare_solver_tasks() {
             throw std::logic_error("Source 1D constraint island list truncated");
         task_body_count+=island.count;
         task_constraint_count+=island.contact_count+island.constraint_count;
-        // Only islands with prepared numerical bodies can gain a Dy task
-        // from device island admission; free-flight islands are separate.
-        const auto prepared_before_island=prepared_solver_bodies;
-        // DyDynamics.cpp::preIntegrationParallel accumulates the
-        // maximum PxsBodyCore solverIterationCounts word over precisely
-        // this source task's node array, including unconstrained bodies.
-        for(std::size_t node=accurate_island_offsets_[batch];
-            node<accurate_island_offsets_[batch+1];++node) {
-            const BodyId id=accurate_island_nodes_[node];
-            if(!gpu_dy_prewitness_solve_) {
+        // Submitted device tasks require only the island publication ranges.
+        // Their body streams are collected while committing motion results.
+        if(!gpu_dy_prewitness_solve_) {
+            const auto prepared_before_island=prepared_solver_bodies;
+            for(std::size_t node=accurate_island_offsets_[batch];
+                node<accurate_island_offsets_[batch+1];++node) {
+                const BodyId id=accurate_island_nodes_[node];
                 const auto& d=actors_[id].dynamics;
                 task_pos_iters=std::max(task_pos_iters,d.position_iterations);
                 task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
-            }
-            if(prepare_solver_body(id,gpu_integration,
-                                   gpu_integration && !gpu_dy_prewitness_solve_ && !joined_sources)) {
-                ++prepared_solver_bodies;
-                if(joined_sources)own_joined_prefix(id,false);
-            }else if(gpu_integration && !actors_[id].sleeping) {
-                if(gpu_dy_prewitness_solve_) {
-                    if(id>=gpu_dy_source_ordinals_.size())
-                        throw std::logic_error("Submitted free-flight source has no ordinal");
-                    const auto ordinal=gpu_dy_source_ordinals_[id];
-                    if(ordinal>=gpu_dy_integration_sources_.size() ||
-                       (ordinal>=gpu_dy_early_actor_ids_.size() &&
-                        ordinal<gpu_dy_body_count_))
-                        throw std::logic_error("Submitted free-flight source is missing");
-                    const auto source=gpu_dy_integration_source(ordinal);
-                    if(source.source_actor!=id || !(source.active&1u))
-                        throw std::logic_error("Submitted free-flight source is missing");
-                }else if(joined_sources) {
-                    const auto ordinal=gpu_dy_find_source_body_index(id);
-                    if(ordinal<gpu_dy_early_actor_ids_.size()) {
-                        own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
-                    }else {
-                        if(joined_source_end>=invalid_solver_row)
-                            throw std::overflow_error("Sc free-flight source ordinal overflow");
-                        gpu_dy_source_ordinals_[id]=
-                            static_cast<std::uint32_t>(joined_source_end++);
-                        gpu_dy_joined_free_ids_.push_back(id);
+                if(prepare_solver_body(id,gpu_integration,
+                                       gpu_integration && !joined_sources)) {
+                    ++prepared_solver_bodies;
+                    if(joined_sources)own_joined_prefix(id,false);
+                }else if(gpu_integration && !actors_[id].sleeping) {
+                    if(joined_sources) {
+                        const auto ordinal=gpu_dy_find_source_body_index(id);
+                        if(ordinal<gpu_dy_early_actor_ids_.size()) {
+                            own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
+                        }else {
+                            if(joined_source_end>=invalid_solver_row)
+                                throw std::overflow_error("Sc free-flight source ordinal overflow");
+                            gpu_dy_source_ordinals_[id]=
+                                static_cast<std::uint32_t>(joined_source_end++);
+                            gpu_dy_joined_free_ids_.push_back(id);
+                        }
                     }
+                    gpu_dy_free_ids_.push_back(id);
                 }
-                gpu_dy_free_ids_.push_back(id);
             }
+            if(prepared_solver_bodies!=prepared_before_island)
+                ++gpu_dy_responding_island_count_;
         }
-        if(prepared_solver_bodies!=prepared_before_island)
-            ++gpu_dy_responding_island_count_;
         // Device Sc admits individual compact islands from the grouped
         // source range. Other GPU tasks retain CPU's island boundaries.
         if(enhanced_determinism_ ||
@@ -11401,7 +11387,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
         throw std::logic_error("GPU Dy source patch contact stream truncated");
 }
 
-void Scene::solve_gpu_distance_constraints(float seconds) {
+std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
     FYZZ_PROFILE_SCOPE("dy.gpu_enqueue_join");
     // Source Dy owns task, body and 1D row order; the device receives
     // transient packed views of those exact prepared source inputs.
@@ -11409,7 +11395,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
        solver_active_ids_.empty() && gpu_dy_free_ids_.empty()) {
         materialize_gpu_pcm_points();
         begin_contact_writeback();
-        return;
+        return 0u;
     }
     bool device_admission=gpu_dy_prewitness_solve_;
     if(!gpu_dy_prewitness_solve_) {
@@ -11595,8 +11581,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     }else {
         // Consume submitted ordinals without rewriting borrowed storage.
         if(!gpu_dy_source_body_order_ ||
-           solver_active_ids_.size()+gpu_dy_free_ids_.size()>
-               gpu_dy_integration_sources_.size() ||
            gpu_dy_contact_force_count_!=prepared_contact_rows_ ||
            gpu_dy_anchor_count()!=prepared_friction_rows_/2u ||
            gpu_dy_gu_inputs_.size()!=gpu_dy_contact_order_.size())
@@ -11611,43 +11595,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     {
         FYZZ_PROFILE_SCOPE("dy.result_join");
         integrated=gpu_broadphase_->finish_gpu_dy_distance();
-    }
-    if(gpu_dy_prewitness_solve_) {
-        const auto reject_integration=[&]() {
-            std::string message="Submitted Dy integration disagrees with Sc activity: frame="+
-                std::to_string(frame_index_)+
-                " integrated="+std::to_string(integrated)+
-                " solver="+std::to_string(solver_active_ids_.size())+
-                " free="+std::to_string(gpu_dy_free_ids_.size())+
-                " candidates="+std::to_string(gpu_dy_early_actor_ids_.size())+
-                " found="+std::to_string(found_contacts_.size())+
-                " lost="+std::to_string(lost_contacts_.size());
-            for(std::size_t ordinal=0u;ordinal<gpu_dy_integration_sources_.size();++ordinal) {
-                const auto input=gpu_dy_integration_source(ordinal);
-                if(!input.active)continue;
-                const auto id=input.source_actor;
-                const auto& actor=actors_[id];
-                const bool solved=std::find(solver_active_ids_.begin(),
-                    solver_active_ids_.end(),id)!=solver_active_ids_.end();
-                const bool free=std::find(gpu_dy_free_ids_.begin(),
-                    gpu_dy_free_ids_.end(),id)!=gpu_dy_free_ids_.end();
-                const auto valid=gpu_broadphase_->gpu_dy_motion_result(ordinal).pose.valid;
-                if((valid==1u)==(solved || free))continue;
-                message+=" [actor="+std::to_string(id)+
-                    " ordinal="+std::to_string(ordinal)+
-                    " input="+std::to_string(input.active)+
-                    " node="+std::to_string(ordinal<gpu_dy_early_actor_ids_.size()
-                        ?gpu_dy_island_node_flags_[ordinal]:0u)+
-                    " pose="+std::to_string(valid)+
-                    " sleeping="+std::to_string(actor.sleeping)+
-                    " ready="+std::to_string(actor.ready_for_sleep)+
-                    " solved="+std::to_string(solved)+
-                    " free="+std::to_string(free)+"]";
-            }
-            throw std::logic_error(message);
-        };
-        if(integrated!=solver_active_ids_.size()+gpu_dy_free_ids_.size())
-            reject_integration();
     }
     if(device_admission) {
         FYZZ_PROFILE_SCOPE("sc.contact_admission_validate");
@@ -11691,6 +11638,45 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // Contact reports use pre-integration poses. All device results are
     // available at this join, before any solver-end task publishes motion.
     write_back_contacts(0u,indexed_managers_.size());
+    return integrated;
+}
+
+void Scene::validate_submitted_gpu_integration(std::size_t integrated) {
+    const auto reject_integration=[&]() {
+        std::string message="Submitted Dy integration disagrees with Sc activity: frame="+
+            std::to_string(frame_index_)+
+            " integrated="+std::to_string(integrated)+
+            " solver="+std::to_string(solver_active_ids_.size())+
+            " free="+std::to_string(gpu_dy_free_ids_.size())+
+            " candidates="+std::to_string(gpu_dy_early_actor_ids_.size())+
+            " found="+std::to_string(found_contacts_.size())+
+            " lost="+std::to_string(lost_contacts_.size());
+        for(std::size_t ordinal=0u;ordinal<gpu_dy_integration_sources_.size();++ordinal) {
+            const auto input=gpu_dy_integration_source(ordinal);
+            if(!input.active)continue;
+            const auto id=input.source_actor;
+            const auto& actor=actors_[id];
+            const bool solved=std::find(solver_active_ids_.begin(),
+                solver_active_ids_.end(),id)!=solver_active_ids_.end();
+            const bool free=std::find(gpu_dy_free_ids_.begin(),
+                gpu_dy_free_ids_.end(),id)!=gpu_dy_free_ids_.end();
+            const auto valid=gpu_broadphase_->gpu_dy_motion_result(ordinal).pose.valid;
+            if((valid==1u)==(solved || free))continue;
+            message+=" [actor="+std::to_string(id)+
+                " ordinal="+std::to_string(ordinal)+
+                " input="+std::to_string(input.active)+
+                " node="+std::to_string(ordinal<gpu_dy_early_actor_ids_.size()
+                    ?gpu_dy_island_node_flags_[ordinal]:0u)+
+                " pose="+std::to_string(valid)+
+                " sleeping="+std::to_string(actor.sleeping)+
+                " ready="+std::to_string(actor.ready_for_sleep)+
+                " solved="+std::to_string(solved)+
+                " free="+std::to_string(free)+"]";
+        }
+        throw std::logic_error(message);
+    };
+    if(integrated!=solver_active_ids_.size()+gpu_dy_free_ids_.size())
+        reject_integration();
 }
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
@@ -13503,13 +13489,15 @@ void Scene::integrate_solver_task(
     // its accurate-island batch range. Caller and worker only mutate
     // actors inside mutually exclusive task groups. The frame journal
     // has pre-recorded every active rigid actor before parallel entry.
-    const auto& task=solver_tasks_[task_index];
+    auto& task=solver_tasks_[task_index];
+    const bool submitted=gpu_dy_prewitness_solve_ && gpu_dy_pose_ready_;
     auto free_index=task_index?solver_tasks_[task_index-1].gpu_free_end:0u;
     auto solved_index=task_index?solver_tasks_[task_index-1].solver_body_end:0u;
     const bool gravity_overflow=gpu_dy_pose_ready_ && !std::isfinite(-9.81f*seconds);
         for(std::size_t batch=task.first_batch;
             batch<task.batch_end;++batch) {
         const auto island=active_accurate_island_batches_[batch];
+        const auto solved_before_island=solver_active_ids_.size();
         for(std::size_t index=accurate_island_offsets_[island];
             index<accurate_island_offsets_[island+1];++index) {
             const BodyId id=accurate_island_nodes_[index];
@@ -13523,7 +13511,15 @@ void Scene::integrate_solver_task(
                 actor.solver_row_prepared;
             if(gpu_dy_pose_ready_) {
                 std::size_t pose_index;
-                if(solved_contact) {
+                if(submitted) {
+                    if(id>=gpu_dy_source_ordinals_.size())
+                        throw std::logic_error("Submitted Dy result lacks a source ordinal");
+                    pose_index=gpu_dy_source_ordinals_[id];
+                    if((pose_index>=gpu_dy_early_actor_ids_.size() &&
+                        pose_index<gpu_dy_body_count_) ||
+                       (solved_contact && pose_index!=actor.solver_row_index))
+                        throw std::logic_error("Submitted Dy result has an invalid source ordinal");
+                }else if(solved_contact) {
                     if(solved_index>=task.solver_body_end ||
                        solver_active_ids_[solved_index]!=id)
                         throw std::logic_error("GPU Dy solver-body publication order invalid");
@@ -13546,8 +13542,20 @@ void Scene::integrate_solver_task(
                     throw std::logic_error(
                         "Source GPU Dy integrateCore result missing");
                 const auto source=gpu_dy_integration_source(pose_index);
-                if(source.source_actor!=id)
+                if(source.source_actor!=id || (submitted && !(source.active&1u)))
                     throw std::logic_error("Source GPU Dy result lost actor ownership");
+                if(submitted) {
+                    if(solved_contact) {
+                        if(!actor.angular_inertia_available)
+                            throw std::logic_error(
+                                "Native rigid contact requires representable angular inertia");
+                        solver_active_ids_.push_back(id);
+                        ++solved_index;
+                    }else {
+                        gpu_dy_free_ids_.push_back(id);
+                        ++free_index;
+                    }
+                }
                 const auto& d=actor.dynamics;
                 if(d.gravity_enabled && gravity_overflow)
                     throw std::overflow_error(
@@ -13723,8 +13731,13 @@ void Scene::integrate_solver_task(
                 actor.sleep_angular_acc={};
             }
         }
+        if(submitted && solver_active_ids_.size()!=solved_before_island)
+            ++gpu_dy_responding_island_count_;
         }
-    if(gpu_dy_pose_ready_ &&
+    if(submitted) {
+        task.solver_body_end=solved_index;
+        task.gpu_free_end=free_index;
+    }else if(gpu_dy_pose_ready_ &&
        (solved_index!=task.solver_body_end || free_index!=task.gpu_free_end))
         throw std::logic_error("GPU Dy integration omitted task body results");
 }
@@ -13876,7 +13889,8 @@ void Scene::step(float seconds) {
     prepare_constraints(seconds);
     const bool gpu_dy_distance=gpu_dy_active();
     gpu_dy_pose_ready_=false;
-    if(gpu_dy_distance)solve_gpu_distance_constraints(seconds);
+    std::size_t integrated=0u;
+    if(gpu_dy_distance)integrated=solve_gpu_distance_constraints(seconds);
     else begin_contact_writeback();
     // Each source Dy group owns independent accurate islands and disjoint
     // contact, friction, distance and solver-body rows. Admit complete
@@ -13965,6 +13979,8 @@ void Scene::step(float seconds) {
             join.finish_solver_task(i);
         }
     }
+    if(gpu_dy_prewitness_solve_)
+        validate_submitted_gpu_integration(integrated);
     if(!solver_tasks_.empty())dirty_=true;
     // Each actual PxsSolverEndTask now contributes its own completion
     // edge immediately after integrateCore/sleepCheck. The worker and

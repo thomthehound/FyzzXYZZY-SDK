@@ -2063,7 +2063,8 @@ private:
         std::span<const Pair> lost_pairs,
         std::span<const ContactManifold> previous_manifolds);
     void prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacity);
-    void solve_gpu_distance_constraints(float seconds);
+    std::size_t solve_gpu_distance_constraints(float seconds);
+    void validate_submitted_gpu_integration(std::size_t integrated);
     std::size_t gpu_dy_body_index(BodyId id) const;
     std::size_t gpu_dy_source_body_index(BodyId id) const;
     std::size_t gpu_dy_find_source_body_index(BodyId id) const;

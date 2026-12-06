@@ -770,6 +770,33 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
+        if(scene.gpu_dy_prewitness_solve_) {
+            std::size_t solved=0u,free=0u;
+            for(const auto& task:scene.solver_tasks_) {
+                for(std::size_t batch=task.first_batch;batch<task.batch_end;++batch) {
+                    const auto island=scene.active_accurate_island_batches_[batch];
+                    for(std::size_t node=scene.accurate_island_offsets_[island];
+                        node<scene.accurate_island_offsets_[island+1];++node) {
+                        const auto id=scene.accurate_island_nodes_[node];
+                        const auto& actor=scene.actors_[id];
+                        if(actor.sleeping)continue;
+                        if(actor.solver_row_generation==scene.solver_preparation_generation_ &&
+                           actor.solver_row_prepared) {
+                            if(solved>=scene.solver_active_ids_.size() ||
+                               scene.solver_active_ids_[solved++]!=id)
+                                throw std::runtime_error("Submitted task lost responding body order");
+                        }else if(free>=scene.gpu_dy_free_ids_.size() ||
+                                 scene.gpu_dy_free_ids_[free++]!=id)
+                            throw std::runtime_error("Submitted task lost free body order");
+                    }
+                }
+                if(solved!=task.solver_body_end || free!=task.gpu_free_end)
+                    throw std::runtime_error("Submitted task body publication range is incomplete");
+            }
+            if(solved!=scene.solver_active_ids_.size() ||
+               free!=scene.gpu_dy_free_ids_.size())
+                throw std::runtime_error("Submitted task publication omitted body results");
+        }
         const auto stamped=std::count(
             scene.gpu_dy_actor_selection_epochs_.begin(),
             scene.gpu_dy_actor_selection_epochs_.end(),
