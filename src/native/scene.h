@@ -356,6 +356,9 @@ public:
            (!staging_ && !admission_loader_) ||
            (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
             throw std::invalid_argument("Invalid Dy integration source view");
+        const auto tail=sources_.size()%64u;
+        if(!ownership_.empty() && tail && (ownership_.back()>>tail))
+            throw std::logic_error("Dy numerical ownership exceeds source extent");
     }
     std::size_t size() const noexcept {
         return loader_?sources_.size():explicit_.size();
@@ -376,20 +379,6 @@ public:
         return velocity_mask_(owner_,id);
     }
     std::span<const std::uint64_t> ownership() const noexcept {return ownership_;}
-    template<class Visitor>
-    void each_owned_source(Visitor&& visit) const {
-        if(ownership_.empty()) {
-            for(std::size_t i=0u;i<size();++i)visit(i);
-            return;
-        }
-        for(std::size_t word=0u;word<ownership_.size();++word)
-            for(auto bits=ownership_[word];bits;bits&=bits-1u) {
-                const auto ordinal=word*64u+std::countr_zero(bits);
-                if(ordinal>=size())
-                    throw std::logic_error("Dy numerical ownership exceeds source extent");
-                visit(ordinal);
-            }
-    }
     float record_seconds(std::size_t i) const noexcept {
         return loader_?0.0f:explicit_[i].seconds;
     }

@@ -53,6 +53,10 @@ struct SourceScDeviceIslandFixture {
         return owner.dy_distance_?owner.dy_distance_->transient_storage_capacities():
             std::array<std::size_t,8>{};
     }
+    static std::size_t dy_actor_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.dy_distance_->actor_local_capacity_;
+    }
     static std::uint64_t solver_heap_bytes(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.manager_->getDeviceHeapStats().stats[physx::PxsHeapStats::eSOLVER];
@@ -4602,6 +4606,37 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             poses[0].valid==1u,
         "Rejected joined-PCM GPU Dy epoch corrupted its subsequent retry");
     producer->commit_gpu_step();
+
+    // Grow the actor prefix while retaining the first ordinal record.
+    const auto grown_count=physx_gpu::SourceScDeviceIslandFixture::
+        dy_actor_capacity(*producer)+1u;
+    std::vector<native::GpuDyBodyIntegrationInput> grown_inputs(grown_count,inputs[0]);
+    std::vector<native::GpuDyIntegratedPose> grown_poses(grown_count);
+    for(std::size_t i=0u;i<grown_count;++i) {
+        grown_inputs[i].source_actor=static_cast<BodyId>(i);
+        grown_inputs[i].position[0]+=static_cast<float>(i);
+        grown_inputs[i].actor_position[0]+=static_cast<float>(i);
+    }
+    for(unsigned pass=0u;pass<2u;++pass) {
+        std::array<native::GpuPcmBoxResult,1> growth_witness{};
+        producer->enqueue_gpu_pcm_box_contacts(request,growth_witness);
+        producer->enqueue_gpu_dy_distance(
+            {},{},{},{},{},{},{},{},{},{},{},{},{},{},
+            grown_inputs,grown_poses);
+        producer->finish_gpu_dy_distance();
+        producer->finish_gpu_pcm_box_contacts();
+        const auto stats=producer->dy_launch_stats();
+        require(stats.integration_record_upload_bytes==
+                    (pass==0u?grown_count*sizeof(physx_gpu::SourceDyPackedIntegrationNative):0u) &&
+                stats.integration_record_upload_spans==(pass==0u?1u:0u),
+            "Dy actor prefix growth did not relocate ordinal records exactly once");
+        for(std::size_t i=0u;i<grown_count;++i)
+            require(grown_poses[i].valid==1u &&
+                    std::abs(grown_poses[i].position[0]-
+                        (grown_inputs[i].position[0]+0.5f*seconds))<0.002f,
+                "Dy actor prefix growth lost an integrated ordinal");
+        producer->commit_gpu_step();
+    }
 
     // Without a numerical consumer the same compact Sc header fetch
     // must provide the full public Gu witnesses at the later boundary.

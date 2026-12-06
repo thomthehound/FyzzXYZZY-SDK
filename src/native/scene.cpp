@@ -11083,7 +11083,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                 const auto id=scene.gpu_dy_early_actor_ids_[ordinal];
                 const auto& actor=scene.actors_[id];
                 auto source=scene.prepare_gpu_dy_integration_source(id,metadata);
-                source.active|=32u|gpu_dy_source_indexed_integration|
+                source.active|=32u|
                     ((actor.sleeping || actor.ready_for_sleep)
                         ?gpu_dy_conditional_integration:0u)|
                     (actor.sleeping?gpu_dy_wake_integration:0u);
@@ -11420,8 +11420,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                (early_device_admission && (ordinal>=gpu_dy_early_actor_ids_.size() ||
                                            gpu_dy_early_actor_ids_[ordinal]!=id)))
                 throw std::logic_error("Sc responding source differs from solver order");
-            claim_gpu_dy_integration_source(id,ordinal,
-                32u|(early_device_admission?gpu_dy_source_indexed_integration:0u));
+            claim_gpu_dy_integration_source(id,ordinal,32u);
         }
         for(const BodyId id:gpu_dy_solver_kinematic_ids_) {
             const auto& actor=actors_[id];
@@ -11443,8 +11442,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         for(const BodyId id:gpu_dy_free_ids_) {
             const auto source=gpu_dy_find_source_body_index(id);
             if(source<gpu_dy_early_actor_ids_.size()) {
-                claim_gpu_dy_integration_source(id,source,
-                    32u|gpu_dy_source_indexed_integration);
+                claim_gpu_dy_integration_source(id,source,32u);
                 continue;
             }
             claim_gpu_dy_integration_source(id,integration_count,0u);
