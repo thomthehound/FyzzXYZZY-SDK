@@ -1057,6 +1057,9 @@ struct GpuPcmFrictionAnchorFixture {
                :scene.solver_ordinal_count_))
             throw std::runtime_error(
                 "GPU world-motion results lack the admitted body count");
+        if(!scene.gpu_dy_prewitness_solve_ &&
+           scene.gpu_dy_solver_row_actors_.size()!=scene.solver_ordinal_count_)
+            throw std::runtime_error("GPU solver row identity extent differs from task admission");
         for(const auto& body:scene.gpu_dy_bodies_)
             if(body.inverse_mass!=0.0f)
                 throw std::runtime_error(
@@ -1064,6 +1067,10 @@ struct GpuPcmFrictionAnchorFixture {
         for(const BodyId id:scene.solver_active_ids_) {
             const auto& actor=scene.actors_[id];
             const auto ordinal=scene.gpu_dy_body_index(id);
+            if(!scene.gpu_dy_prewitness_solve_ &&
+               (actor.solver_row_index>=scene.gpu_dy_solver_row_actors_.size() ||
+                scene.gpu_dy_solver_row_actors_[actor.solver_row_index]!=id))
+                throw std::runtime_error("GPU task row lost its actor owner");
             if(ordinal>=scene.gpu_dy_integration_sources_.size())
                 throw std::runtime_error("GPU resident actor input lost its ordinal");
             const auto input=scene.gpu_dy_integration_source(ordinal);

@@ -8639,7 +8639,10 @@ void Scene::prepare_active_accurate_island_batches() {
 void Scene::admit_solver_ordinal(BodyId id,bool gpu_integration) {
     auto& actor=actors_[id];
     if(actor.solver_row_generation==solver_preparation_generation_)return;
-    if(!gpu_integration)solver_rows_.emplace_back();
+    if(gpu_integration)
+        gpu_dy_solver_row_actors_.push_back(id);
+    else
+        solver_rows_.emplace_back();
     actor.solver_row_index=solver_ordinal_count_++;
     actor.solver_row_generation=solver_preparation_generation_;
     actor.solver_row_prepared=false;
@@ -8665,8 +8668,9 @@ bool Scene::prepare_solver_body(BodyId id,bool gpu_integration) {
             "Native rigid contact requires representable angular inertia");
     solver_active_ids_.push_back(id);
     if(gpu_integration) {
-        if(!gpu_dy_prewitness_solve_ && !gpu_dy_early_islands_)
-            claim_gpu_dy_integration_source(id,actor.solver_row_index,32u);
+        if(!gpu_dy_prewitness_solve_)
+            own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,
+                                      actor.solver_row_index);
         return true;
     }
     auto& row=prepared_solver_row(id);
@@ -8725,6 +8729,9 @@ void Scene::prepare_solver_tasks() {
     }
     solver_active_ids_.clear();
     gpu_dy_solver_kinematic_ids_.clear();
+    gpu_dy_solver_row_actors_.clear();
+    gpu_dy_joined_ownership_.clear();
+    gpu_dy_joined_free_ids_.clear();
     if(gpu_integration && !gpu_dy_prewitness_solve_)
         gpu_dy_integration_ownership_.clear();
     indexed_managers_.clear();
@@ -8745,7 +8752,7 @@ void Scene::prepare_solver_tasks() {
             joined_sources_valid=false;
             return;
         }
-        own_gpu_dy_source_ordinal(ordinal);
+        own_gpu_dy_source_ordinal(gpu_dy_joined_ownership_,ordinal);
     };
     // Preserve canonical source ordinals for joined device admission.
     if(joined_sources) {
@@ -8779,10 +8786,9 @@ void Scene::prepare_solver_tasks() {
             if(joint_endpoint && !body.solver_row_prepared) {
                 body.solver_row_prepared=true;
                 gpu_dy_solver_kinematic_ids_.push_back(id);
-                if(joined_sources)
-                    own_joined_prefix(id,true);
-                else
-                    claim_gpu_dy_integration_source(id,body.solver_row_index,16u);
+                own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,
+                                          body.solver_row_index);
+                if(joined_sources)own_joined_prefix(id,true);
             }
             return;
         }
@@ -8983,11 +8989,13 @@ void Scene::prepare_solver_tasks() {
                 }else if(joined_sources) {
                     const auto ordinal=gpu_dy_find_source_body_index(id);
                     if(ordinal<gpu_dy_early_actor_ids_.size()) {
-                        own_gpu_dy_source_ordinal(ordinal);
+                        own_gpu_dy_source_ordinal(gpu_dy_joined_ownership_,ordinal);
                     }else {
-                        claim_gpu_dy_integration_source(id,joined_source_end,0u);
+                        if(joined_source_end>=invalid_solver_row)
+                            throw std::overflow_error("Sc free-flight source ordinal overflow");
                         gpu_dy_source_ordinals_[id]=
                             static_cast<std::uint32_t>(joined_source_end++);
+                        gpu_dy_joined_free_ids_.push_back(id);
                     }
                 }
                 gpu_dy_free_ids_.push_back(id);
@@ -9072,24 +9080,16 @@ void Scene::prepare_solver_tasks() {
         if(joined_sources) {
             if(!joined_sources_valid)
                 throw std::logic_error("Sc responding source differs from solver order");
+            gpu_dy_integration_ownership_.swap(gpu_dy_joined_ownership_);
+            own_gpu_dy_dense_suffix(joined_body_count,joined_source_end);
             gpu_dy_integration_sources_.resize(joined_source_end);
-            gpu_dy_integration_ownership_.resize((joined_source_end+63u)/64u,0u);
         }
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         return;
     }
     if(gpu_dy_prewitness_solve_)
         throw std::logic_error("Submitted Dy solve lost its source body order");
-    // Host-authored tasks use their own solver ordinals.
-    if(joined_sources) {
-        gpu_dy_integration_ownership_.clear();
-        for(const BodyId id:solver_active_ids_)
-            claim_gpu_dy_integration_source(id,actors_[id].solver_row_index,32u);
-        for(const BodyId id:gpu_dy_solver_kinematic_ids_)
-            claim_gpu_dy_integration_source(id,actors_[id].solver_row_index,16u);
-    }
-    FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",
-        joined_sources?solver_active_ids_.size()+gpu_dy_solver_kinematic_ids_.size():0u);
+    FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
     constexpr std::uint32_t invalid_device_node=0xffffffffu;
     constexpr std::uint32_t nonresponding_device_node=1u<<17u;
     if(prepare_device_graph) {
@@ -11077,26 +11077,18 @@ GpuDyIntegrationSource Scene::prepare_gpu_dy_integration_source(
               (std::uint32_t(actor.gpu_dy_force_mask)<<gpu_dy_force_mask_shift),
             id,actor.first_simulation_shape,actor.simulation_shape_count};
 }
-void Scene::own_gpu_dy_source_ordinal(std::size_t ordinal) {
+void Scene::own_gpu_dy_source_ordinal(
+    std::vector<std::uint64_t>& ownership,std::size_t ordinal) {
     if(ordinal>=invalid_solver_row)
         throw std::overflow_error("Sc numerical body source exceeds its range");
     const auto word_index=ordinal/64u;
-    if(word_index>=gpu_dy_integration_ownership_.size())
-        gpu_dy_integration_ownership_.resize(word_index+1u,0u);
-    auto& word=gpu_dy_integration_ownership_[word_index];
+    if(word_index>=ownership.size())
+        ownership.resize(word_index+1u,0u);
+    auto& word=ownership[word_index];
     const auto bit=std::uint64_t{1}<<(ordinal%64u);
     if(word&bit)
         throw std::logic_error("Sc actor duplicates a numerical body source");
     word|=bit;
-}
-void Scene::claim_gpu_dy_integration_source(
-    BodyId id,std::size_t ordinal,std::uint32_t flags) {
-    own_gpu_dy_source_ordinal(ordinal);
-    if(ordinal>=gpu_dy_integration_sources_.size())
-        gpu_dy_integration_sources_.resize(ordinal+1u);
-    auto& claim=gpu_dy_integration_sources_[ordinal];
-    claim.source_actor=id;
-    claim.active=flags;
 }
 void Scene::own_gpu_dy_dense_suffix(std::size_t first,std::size_t end) {
     gpu_dy_integration_ownership_.resize((end+63u)/64u,0u);
@@ -11166,17 +11158,28 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                 if(kinematic<scene.gpu_dy_joint_kinematic_ids_.size())
                     return GpuDyIntegrationSource{16u,
                         scene.gpu_dy_joint_kinematic_ids_[kinematic]};
+                const auto free=kinematic-scene.gpu_dy_joint_kinematic_ids_.size();
+                if(free>=scene.gpu_dy_joined_free_ids_.size())
+                    throw std::logic_error("Joined Sc free-flight source exceeds task ownership");
+                return scene.prepare_gpu_dy_integration_source(
+                    scene.gpu_dy_joined_free_ids_[free],metadata);
             }else if(ordinal>=scene.gpu_dy_bodies_.size()) {
                 const auto free=ordinal-scene.gpu_dy_bodies_.size();
                 if(free>=scene.gpu_dy_free_ids_.size())
                     throw std::logic_error("Sc free-flight source exceeds task ownership");
                 return scene.prepare_gpu_dy_integration_source(scene.gpu_dy_free_ids_[free],metadata);
             }
-            const auto& claim=scene.gpu_dy_integration_sources_[ordinal];
-            if(claim.active==16u)
-                return GpuDyIntegrationSource{16u,claim.source_actor};
-            auto source=scene.prepare_gpu_dy_integration_source(claim.source_actor,metadata);
-            source.active|=claim.active;
+            if(ordinal>=scene.gpu_dy_solver_row_actors_.size())
+                throw std::logic_error("Sc numerical source exceeds solver row ownership");
+            const auto id=scene.gpu_dy_solver_row_actors_[ordinal];
+            const auto& actor=scene.actors_[id];
+            if(actor.solver_row_generation!=scene.solver_preparation_generation_ ||
+               actor.solver_row_index!=ordinal || !actor.solver_row_prepared)
+                throw std::logic_error("Sc numerical source lacks its prepared solver row");
+            if(actor.motion==Motion::Kinematic)
+                return GpuDyIntegrationSource{16u,id};
+            auto source=scene.prepare_gpu_dy_integration_source(id,metadata);
+            source.active|=32u;
             return source;
         };
     }

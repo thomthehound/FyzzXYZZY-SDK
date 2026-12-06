@@ -2017,9 +2017,8 @@ private:
         bool include_motion) const;
     GpuDyIntegrationSource prepare_gpu_dy_integration_source(
         BodyId id,GpuDyActorMetadataView metadata) const;
-    void own_gpu_dy_source_ordinal(std::size_t ordinal);
-    void claim_gpu_dy_integration_source(BodyId id,std::size_t ordinal,
-                                        std::uint32_t flags);
+    static void own_gpu_dy_source_ordinal(
+        std::vector<std::uint64_t>& ownership,std::size_t ordinal);
     void own_gpu_dy_dense_suffix(std::size_t first,std::size_t end);
     std::size_t gpu_dy_free_result_ordinal(std::size_t index) const;
     enum class GpuDySourceMode { Claimed,Scheduled,Staging };
@@ -2702,12 +2701,15 @@ private:
     // free-flight actors before the original island owner is integrated.
     std::vector<BodyId> solver_active_ids_;
     std::vector<BodyId> gpu_dy_solver_kinematic_ids_;
+    std::vector<BodyId> gpu_dy_solver_row_actors_;
     // Reused transient upload/readback spans, converted directly from
     // the original source Dy task, constraint and body row storage.
     std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
     // Staging borrows a prefix of the compact source identity stream.
     std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_;
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;
+    std::vector<std::uint64_t> gpu_dy_joined_ownership_;
+    std::vector<BodyId> gpu_dy_joined_free_ids_;
     std::vector<GpuDyIntegratedVelocity> gpu_dy_free_velocities_;
     std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
     std::vector<GpuDySleepState> gpu_dy_sleep_states_;
