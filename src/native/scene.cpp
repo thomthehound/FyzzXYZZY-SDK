@@ -8699,6 +8699,7 @@ void Scene::prepare_solver_tasks() {
         solver_preparation_generation_=1;
     }
     solver_active_ids_.clear();
+    gpu_dy_solver_kinematic_ids_.clear();
     indexed_managers_.clear();
     indexed_joints_.clear();
     world_solver_row_ = {};
@@ -8723,14 +8724,23 @@ void Scene::prepare_solver_tasks() {
         }
     }
     // Shared kinematic endpoints own one nonresponding row per frame.
-    const auto prepare_kinematic=[&](BodyId id) {
+    const auto prepare_kinematic=[&](BodyId id,bool joint_endpoint=false) {
         if(gpu_dy_prewitness_solve_)return;
         auto& body=actors_[id];
         if(body.motion!=Motion::Kinematic || !body.alive)return;
+        if(gpu_integration) {
+            admit_solver_ordinal(id,true);
+            // Contact-only kinematics use resident actor-local motion.
+            // Only 1D endpoints need a numerical velocity row.
+            if(joint_endpoint && !body.solver_row_prepared) {
+                body.solver_row_prepared=true;
+                gpu_dy_solver_kinematic_ids_.push_back(id);
+            }
+            return;
+        }
         if(body.solver_row_generation==solver_preparation_generation_)return;
-        admit_solver_ordinal(id,gpu_integration);
+        admit_solver_ordinal(id,false);
         body.solver_row_prepared=true;
-        if(gpu_integration)return;
         auto& row=prepared_solver_row(id);
         row.data.position=mass_position(body);
         row.data.orientation=mass_orientation(body);
@@ -8888,7 +8898,7 @@ void Scene::prepare_solver_tasks() {
                 throw std::logic_error("Source 1D constraint is not admitted");
             indexed_joints_.push_back(edge);
             for(BodyId id:{joint.pair.a,joint.pair.b}) {
-                prepare_kinematic(id);
+                prepare_kinematic(id,true);
                 admit_dynamic(id,true);
             }
         }
@@ -10892,6 +10902,7 @@ void Scene::begin_gpu_dy_actor_staging() {
     if(gpu_dy_actor_stage_epochs_.size()<actors_.size())
         gpu_dy_actor_stage_epochs_.resize(actors_.size(),0u);
     gpu_dy_actor_stage_count_=0u;
+    gpu_dy_actor_stage_slot_end_=0u;
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant) {
@@ -10914,6 +10925,8 @@ void Scene::append_gpu_dy_actor_source(
         input.source_inverse_mass=0.0f;
     }
     gpu_dy_actor_stage_epochs_[id]=gpu_dy_actor_stage_epoch_;
+    gpu_dy_actor_stage_slot_end_=std::max(
+        gpu_dy_actor_stage_slot_end_,std::size_t(id)+1u);
     ++gpu_dy_staged_actor_count_;
 }
 void Scene::submit_gpu_dy_actor_staging() {
@@ -10921,8 +10934,10 @@ void Scene::submit_gpu_dy_actor_staging() {
     if(gpu_dy_actor_stage_count_)
         gpu_broadphase_->enqueue_gpu_dy_actor_sources(
             std::span<const GpuDyBodyIntegrationInput>(
-                gpu_dy_integration_inputs_).first(gpu_dy_actor_stage_count_));
+                gpu_dy_integration_inputs_).first(gpu_dy_actor_stage_count_),
+            gpu_dy_actor_stage_slot_end_);
     gpu_dy_actor_stage_count_=0u;
+    gpu_dy_actor_stage_slot_end_=0u;
 }
 void Scene::pack_gpu_dy_actor_input(
     BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
@@ -11266,24 +11281,25 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     }
     // Kinematic 1D endpoints contribute authored velocities but are
     // not integrated or treated as dynamic solver-body owners.
-    for(const EdgeIndex edge:indexed_joints_) {
-        const auto pair=island_edges_[edge].pair;
-        for(const BodyId id:{pair.a,pair.b}) {
-            const auto& actor=actors_[id];
-            if(actor.motion!=Motion::Kinematic)continue;
-            if(actor.solver_row_generation!=solver_preparation_generation_ ||
-               actor.solver_row_index>=solver_ordinal_count_)
-                throw std::logic_error(
-                    "Source GPU 1D kinematic lacks its prepared row");
-            auto& input=gpu_dy_integration_inputs_[gpu_dy_body_index(id)];
-            if(input.active==16u)continue;
-            if(input.active)
-                throw std::logic_error("Kinematic joint source aliases an active integration");
-            input={};
-            input.active=16u;
-            pack(input.linear_velocity,actor.velocity);
-            pack(input.angular_velocity,actor.angular_velocity);
-        }
+    for(const BodyId id:gpu_dy_solver_kinematic_ids_) {
+        const auto& actor=actors_[id];
+        if(actor.motion!=Motion::Kinematic ||
+           !actor.solver_row_prepared ||
+           actor.solver_row_generation!=solver_preparation_generation_ ||
+           actor.solver_row_index>=solver_ordinal_count_)
+            throw std::logic_error(
+                "Source GPU 1D kinematic lacks its prepared row");
+        const auto ordinal=gpu_dy_body_index(id);
+        if(ordinal>=gpu_dy_bodies_.size())
+            throw std::logic_error("Kinematic joint source exceeds body capacity");
+        auto& input=gpu_dy_integration_inputs_[ordinal];
+        if(input.active)
+            throw std::logic_error("Kinematic joint source aliases an active integration");
+        input={};
+        input.source_actor=id;
+        input.active=16u;
+        pack(input.linear_velocity,actor.velocity);
+        pack(input.angular_velocity,actor.angular_velocity);
     }
     for(std::size_t i=0;i<gpu_dy_free_ids_.size();++i) {
         const auto ordinal=gpu_dy_free_ordinals_[i];

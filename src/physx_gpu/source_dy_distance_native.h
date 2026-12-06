@@ -33,6 +33,11 @@
 
 namespace fyzz::physx_gpu {
 
+struct SourceDyShapeAdmission {
+    void* owner=nullptr;
+    std::uint32_t (*resolve)(void*,std::uint32_t,bool&)=nullptr;
+};
+
 // Device-authored PCM contact extent travels with the existing patch report.
 inline constexpr auto source_dy_pcm_extent_valid_bit=native::gpu_dy_pcm_extent_valid_bit;
 inline constexpr auto source_dy_pcm_extent_shift=native::gpu_dy_pcm_extent_shift;
@@ -510,26 +515,30 @@ public:
     }
 
     void enqueue_actor_sources(
-        std::span<const native::GpuDyBodyIntegrationInput> inputs) {
+        std::span<const native::GpuDyBodyIntegrationInput> inputs,
+        std::size_t actor_slot_end) {
         if(pending_solve_)
             throw std::logic_error("Dy actor source overlaps a numerical epoch");
-        if(inputs.empty())return;
+        if(inputs.empty()) {
+            if(actor_slot_end)
+                throw std::invalid_argument("Empty Dy actor batch has a source extent");
+            return;
+        }
+        if(!actor_slot_end)
+            throw std::invalid_argument("Dy actor batch lacks a source extent");
         const std::size_t first_staged_slot=prewitness_actor_slots_.size();
         pending_actor_locals_.clear();
+        reserve_actor_local_slots(actor_slot_end);
         std::size_t needed_actor_slots=0u;
+        constexpr std::size_t velocity_bytes=24u,sleep_bytes=28u;
         for(const auto& input:inputs) {
             const auto id=input.source_actor;
-            if(!(input.active&1u) || id==0xffffffffu ||
+            if(!(input.active&1u) || id>=actor_slot_end ||
                id>(std::numeric_limits<std::uint32_t>::max()-128u)/
                       sizeof(SourceDyActorLocalNative))
                 throw std::overflow_error(
                     "Pre-witness Dy actor lacks a valid source slot");
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
-        }
-        reserve_actor_local_slots(needed_actor_slots);
-        constexpr std::size_t velocity_bytes=24u,sleep_bytes=28u;
-        for(const auto& input:inputs) {
-            const auto id=input.source_actor;
             auto& resident=actor_local_host_[id];
             auto& state=actor_state_[id];
             const bool resident_metadata=
@@ -584,6 +593,8 @@ public:
             }
             if(dirty)pending_actor_locals_.push_back({id,dirty});
         }
+        if(needed_actor_slots!=actor_slot_end)
+            throw std::invalid_argument("Dy actor batch source extent is not exact");
         build_actor_local_uploads();
         for(const auto& upload:actor_local_uploads_)
             prewitness_actor_local_upload_bytes_+=upload.bytes;
@@ -681,7 +692,8 @@ public:
          std::span<const native::GpuDyJointSource> joint_records={},
          native::GpuDyResidentManagerSources resident_managers={},
           native::GpuDyPcmPatchSources pcm_patches={},
-          native::GpuDyPcmAnchorSources pcm_anchors={}) {
+          native::GpuDyPcmAnchorSources pcm_anchors={},
+          SourceDyShapeAdmission shape_admission={}) {
         if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
            (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
@@ -815,7 +827,26 @@ public:
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
-            const auto& input=integration[ordinal];
+            auto& input=integration[ordinal];
+            if(shape_admission.resolve && !(input.active&16u)) {
+                const auto flags=input.active&
+                    (32u|native::gpu_dy_source_indexed_integration|
+                     native::gpu_dy_conditional_integration|
+                     native::gpu_dy_wake_integration|
+                     native::gpu_dy_staged_actor_local|
+                     native::gpu_dy_resident_actor_metadata);
+                if(!input.active || input.source_element==invalid)
+                    input.active=(input.active&1u)|flags;
+                else {
+                    bool resident=(input.active&4u)!=0u;
+                    input.source_element=shape_admission.resolve(
+                        shape_admission.owner,input.source_element,resident);
+                    input.active=1u|flags;
+                    if(input.source_element==invalid)
+                        input.source_shape_count=0u;
+                    else if(resident)input.active|=2u;
+                }
+            }
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
                 if(active) {

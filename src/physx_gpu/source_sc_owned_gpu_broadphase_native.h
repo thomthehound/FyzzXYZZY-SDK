@@ -299,10 +299,11 @@ public:
         dy_distance_->discard_unconsumed_retained_friction_sources();
     }
     void enqueue_gpu_dy_actor_sources(
-        std::span<const native::GpuDyBodyIntegrationInput> inputs) override {
+        std::span<const native::GpuDyBodyIntegrationInput> inputs,
+        std::size_t actor_slot_end) override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy actor stage is unavailable");
-        dy_distance_->enqueue_actor_sources(inputs);
+        dy_distance_->enqueue_actor_sources(inputs,actor_slot_end);
     }
     std::uint32_t gpu_dy_direct_task_limit() const noexcept override {
         return dy_distance_
@@ -350,31 +351,13 @@ public:
         if(pcm_ && !pcm_->device_contact_ready())
             throw std::logic_error(
                 "Source Dy cannot consume an incomplete PCM contact epoch");
-        // Resolve the first attached shape into the ElementSim cache.
-        // Body integration also covers shapes without a device target.
-        for(auto& input:integration) {
-            if(input.active&16u)continue;
-            const auto dy_flags=input.active&
-                (32u|native::gpu_dy_source_indexed_integration|
-                 native::gpu_dy_conditional_integration|
-                 native::gpu_dy_wake_integration|
-                 native::gpu_dy_staged_actor_local|
-                 native::gpu_dy_resident_actor_metadata);
-            if(!input.active || input.source_element==0xffffffffu) {
-                input.active=(input.active&1u)|dy_flags;
-                continue;
-            }
-            // Authorization is consumed by this device submission. Read
-            // it before obtaining the writable ElementSim handle.
-            const bool resident=(input.active&4u)!=0u &&
-                producer_->has_authorized_device_cached_pose(input.source_element);
-            input.active=1u|(resident?2u:0u)|dy_flags;
-            input.source_element=producer_->device_shape_cache_handle(input.source_element);
-            if(input.source_element==0xffffffffu) {
-                input.source_shape_count=0u;
-                input.active=1u|dy_flags;
-            }
-        }
+        const SourceDyShapeAdmission shape_admission{
+            producer_.get(),[](void* owner,std::uint32_t shape,bool& resident) {
+                auto& producer=*static_cast<SourceScGpuBroadphaseProducerNative*>(owner);
+                // Read authorization before acquiring the writable cache handle.
+                resident=resident && producer.has_authorized_device_cached_pose(shape);
+                return producer.device_shape_cache_handle(shape);
+            }};
         const auto deferred_points=pcm_
             ?pcm_->deferred_point_downloads():
              std::span<const compute::DownloadSpan>{};
@@ -411,7 +394,8 @@ public:
                             compact_contact_admission,compact_contact_prep,
                             retained_candidates,
                             pcm_ && pcm_->needs_witness_before_point_dma(),
-                            wide_bounds,resident_capacity,joint_sources,resident_managers,pcm_patches,pcm_anchors);
+                            wide_bounds,resident_capacity,joint_sources,resident_managers,
+                            pcm_patches,pcm_anchors,shape_admission);
         if(!deferred_points.empty())
             pcm_->mark_deferred_points_in_numerical();
         ++dy_distance_dispatch_count_;

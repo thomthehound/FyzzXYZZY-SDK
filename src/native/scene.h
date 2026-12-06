@@ -725,7 +725,7 @@ public:
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
     virtual void enqueue_gpu_dy_actor_sources(
-        std::span<const GpuDyBodyIntegrationInput>) {
+        std::span<const GpuDyBodyIntegrationInput>,std::size_t) {
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
     virtual std::uint32_t gpu_dy_direct_task_limit() const noexcept {
@@ -2485,6 +2485,7 @@ private:
     // Prepared contact bodies for the current frame; avoids re-preparing
     // free-flight actors before the original island owner is integrated.
     std::vector<BodyId> solver_active_ids_;
+    std::vector<BodyId> gpu_dy_solver_kinematic_ids_;
     // Reused transient upload/readback spans, converted directly from
     // the original source Dy task, constraint and body row storage.
     std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
@@ -2531,6 +2532,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
     std::uint32_t gpu_dy_actor_stage_epoch_=0u;
     std::size_t gpu_dy_actor_stage_count_=0u;
+    std::size_t gpu_dy_actor_stage_slot_end_=0u;
     std::size_t gpu_dy_staged_actor_count_=0u;
     // One canonical joint index serves ascending uploads and descending Dy rows.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;

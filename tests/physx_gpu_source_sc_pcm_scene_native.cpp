@@ -4256,8 +4256,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         body.max_angular_speed_squared=100.f;
         body.wake_counter=0.4f;
         producer->begin_gpu_dy_actor_sources();
-        producer->enqueue_gpu_dy_actor_sources(inputs);
-        producer->enqueue_gpu_dy_actor_sources(inputs);
+        producer->enqueue_gpu_dy_actor_sources(inputs,1u);
+        producer->enqueue_gpu_dy_actor_sources(inputs,1u);
         producer->enqueue_gpu_pcm_box_contacts(request,witness);
         producer->enqueue_gpu_dy_distance(
             {},{},{},{},{},{},{},{},{},{},{},{},{},{},
@@ -4384,7 +4384,7 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     high_actor[0].source_actor=64u;
     staged_joint[0].source_slot=64u;
     producer->begin_gpu_dy_actor_sources();
-    producer->enqueue_gpu_dy_actor_sources(high_actor);
+    producer->enqueue_gpu_dy_actor_sources(high_actor,65u);
     producer->enqueue_gpu_dy_joint_sources(staged_joint);
     require(physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer)==
                 sizeof(physx_gpu::SourceDyActorLocalNative)+
@@ -4416,7 +4416,7 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     std::array<native::GpuPcmBoxResult,0> idle_witness{};
     producer->enqueue_gpu_pcm_box_contacts(idle_pairs,idle_witness);
     producer->begin_gpu_dy_actor_sources();
-    producer->enqueue_gpu_dy_actor_sources(high_actor);
+    producer->enqueue_gpu_dy_actor_sources(high_actor,65u);
     producer->enqueue_gpu_dy_joint_sources(staged_joint);
     require(physx_gpu::SourceScDeviceIslandFixture::
                 recorded_copy_bytes(*producer)>0u,
