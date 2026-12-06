@@ -4100,7 +4100,6 @@ public:
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
             .compact_contact_sources=!compact_contact_prep.empty(),
-            .pcm_candidates=contact_sources.candidates,
             .pcm_anchor_prefix=contact_sources.prefix_count,
             .pcm_pair_count=pcm_pair_count,
             .result_offsets=result_offsets,
@@ -4165,13 +4164,13 @@ public:
            (pending.compact_friction || pending.friction_count==0u) &&
            pending.compact_contact_sources &&
            packed_.size()>=pending.pcm_pair_count &&
-           pending.pcm_candidates.size()>=pending.pcm_pair_count) {
+           !pending.manifolds.resident.seeds.empty()) {
             if(witnesses.size()!=pending.pcm_pair_count)
                 throw std::logic_error("Dy result DMA lost its PCM witness table");
             const auto whole=deferred_result_downloads_.front();
             const auto& offsets=pending.result_offsets;
             const auto& seeds=pending.patches.pcm.seeds;
-            const auto candidates=pending.pcm_candidates;
+            const auto managers=pending.manifolds.resident.seeds;
             // Bound copy fragmentation independently of candidate count.
             // The three contact sections share one source traversal.
             constexpr std::size_t merge_gap=256u,max_section_spans=32u;
@@ -4198,20 +4197,22 @@ public:
                 ranges[count++]={first,end};
             };
             std::size_t pcm_contact_end=0u;
-            for(std::size_t i=0u;i<seeds.size();++i) {
+            for(const auto& manager:managers) {
+                const auto i=manager.patch;
+                if(i>=seeds.size())continue;
                 const auto& seed=seeds[i];
                 const auto capacity=seed.counts&255u;
-                if(!capacity)continue;
-                const auto& source=candidates[i];
                 const auto count=witnesses[i].count();
-                if(count>capacity ||
-                   witnesses[i].edge!=packed_[i].pcm_edge)
+                if(!capacity || count>capacity ||
+                   manager.prep>=packed_.size() ||
+                   packed_[manager.prep].pcm_pair_index!=i ||
+                   witnesses[i].edge!=packed_[manager.prep].pcm_edge ||
+                   manager.source_begin!=pcm_contact_end)
                     throw std::logic_error("Dy witness result exceeds PCM source");
-                pcm_contact_end=std::max(pcm_contact_end,
-                    std::size_t(source.contact_begin)+capacity);
+                pcm_contact_end+=capacity;
                 if(!count)continue;
-                add_range(0u,offsets[2]+std::size_t(source.contact_begin)*4u,
-                    offsets[2]+(std::size_t(source.contact_begin)+count)*4u);
+                add_range(0u,offsets[2]+std::size_t(manager.source_begin)*4u,
+                    offsets[2]+(std::size_t(manager.source_begin)+count)*4u);
                 if((seed.flags&0x80000000u)!=0u) {
                     const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
                     const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*12u;
@@ -5025,8 +5026,7 @@ private:
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
         bool compact_contact_sources=false;
-        std::span<const native::GpuDyCandidateSource> pcm_candidates{};
-        std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
+            std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
 
         std::array<std::size_t,6> result_offsets{};
         std::size_t output_bytes=0u;

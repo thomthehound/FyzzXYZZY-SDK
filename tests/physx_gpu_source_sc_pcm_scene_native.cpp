@@ -1338,8 +1338,8 @@ struct GpuPcmFrictionAnchorFixture {
                                                 std::size_t expected_contacts) {
         std::size_t expected_friction=0u;
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
-            const auto& source=scene.gpu_dy_candidate_sources_.at(i);
-            if(source.friction_begin!=expected_friction)
+            const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(i);
+            if(seed.row_offset!=expected_friction)
                 throw std::runtime_error("PCM friction source windows are not contiguous");
             expected_friction+=expected_pcm_friction_rows(scene,i);
         }
@@ -1429,9 +1429,10 @@ struct GpuPcmFrictionAnchorFixture {
                         "GPU Dy PCM capacity disagrees with published Gu contacts");
                 pcm_count+=manager.count;
                 if(scene.gpu_dy_source_body_order_) {
-                    const auto slot=scene.gpu_dy_contact_prep_slot(manager.candidate_ordinal);
-                    const auto& source=scene.gpu_dy_candidate_sources_[slot];
-                    if(manager.solver_offset!=source.contact_begin ||
+                    const auto& numerical=scene.gpu_dy_manager_seeds_.at(manager.candidate_ordinal);
+                    const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(manager.pcm_result_index);
+                    if(numerical.patch!=manager.pcm_result_index ||
+                       manager.solver_offset!=numerical.source_begin ||
                        manager.solver_offset>scene.gpu_dy_prewitness_contact_rows_ ||
                        capacity>scene.gpu_dy_prewitness_contact_rows_-manager.solver_offset)
                         throw std::runtime_error(
@@ -1439,7 +1440,7 @@ struct GpuPcmFrictionAnchorFixture {
                     const auto& patch=scene.friction_patches_[
                         manager.friction_patch_offset];
                     if(!patch.disable_friction &&
-                       (patch.row_offset!=source.friction_begin ||
+                       (patch.row_offset!=seed.row_offset ||
                         patch.row_offset>scene.gpu_dy_prewitness_friction_rows_ ||
                         expected_pcm_friction_rows(scene,manager.pcm_result_index)>
                             scene.gpu_dy_prewitness_friction_rows_-patch.row_offset))

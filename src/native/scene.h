@@ -109,7 +109,6 @@ struct GpuDyCandidateSource {
     std::uint32_t retained_first=0u,retained_count=0u;
     std::uint32_t retained_single_patch=0xffffffffu;
     bool retained_full=false;
-    std::uint32_t contact_begin=0xffffffffu,friction_begin=0xffffffffu;
 };
 // Gu PCM contacts remain keyed by Sc's original contact-manager EdgeIndex.
 // These are borrowed per-frame views; GPU state belongs to the same Sc edge.
