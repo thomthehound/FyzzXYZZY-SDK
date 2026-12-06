@@ -4411,6 +4411,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     bool reserve_pcm_rows) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_reused_contact_preps_=0u;
+    gpu_dy_reused_pcm_seed_pairs_=0u;
     gpu_dy_history_candidates_.clear();
     gpu_dy_contact_frame_={};
     if(!gpu_dy_active() || seconds<=0.0f) {
@@ -4443,6 +4444,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
     std::size_t contacts=0u,friction=0u;
+    const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
+    const auto prior_manager_count=gpu_dy_manager_seeds_.size();
     if(reserve_pcm_rows) {
         // Patch slots follow the PCM producer; manager slots follow Sc candidates.
         gpu_dy_patches_.clear();
@@ -4528,9 +4531,17 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         }
         if(reserve_pcm_rows) {
             gpu_dy_pcm_patch_reports_[pcm]=0u;
+            const bool stable_source=retained && !request.previously_touching &&
+                pcm<prior_patch_count && source<prior_manager_count;
+            auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
+            auto& manager=gpu_dy_manager_seeds_[source];
             if(material.max_contact_impulse==0.f) {
-                author_patch(pcm,{});
-                gpu_dy_manager_seeds_[source]={};
+                if(stable_source && seed.counts==0u && manager.empty())
+                    ++gpu_dy_reused_pcm_seed_pairs_;
+                else {
+                    author_patch(pcm,{});
+                    manager={};
+                }
             }else {
                 const auto capacity=request.candidate_capacity==1u?1u:4u;
                 const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
@@ -4541,29 +4552,45 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 contacts+=capacity;
                 friction+=friction_capacity;
                 const bool grow=!material.disable_friction;
-                const FrictionPatch* previous=nullptr;
-                if(grow && candidate.retained_single_patch!=0xffffffffu) {
-                    if(candidate.retained_count ||
-                       candidate.retained_single_patch>=friction_patches_.size())
-                        throw std::logic_error("PCM patch lacks its retained source");
-                    previous=&friction_patches_[candidate.retained_single_patch];
+                const auto stable_flags=(grow?0x80000000u:0u)|
+                    (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u);
+                // Retained routing and material own the seed coefficients.
+                // Only row addresses can move for a history-free source.
+                if(stable_source && seed.counts==capacity &&
+                   seed.flags==stable_flags && seed.retained==0u &&
+                   manager.source==dense) {
+                    const bool patch_moved=seed.row_offset!=friction_begin;
+                    const bool manager_moved=manager.source_begin!=contact_begin;
+                    if(patch_moved) {
+                        seed.row_offset=friction_begin;
+                        gpu_dy_pcm_patch_dirty_end_=
+                            std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
+                    }
+                    if(manager_moved)manager.source_begin=contact_begin;
+                    if(!patch_moved && !manager_moved)++gpu_dy_reused_pcm_seed_pairs_;
+                }else {
+                    const FrictionPatch* previous=nullptr;
+                    if(grow && candidate.retained_single_patch!=0xffffffffu) {
+                        if(candidate.retained_count ||
+                           candidate.retained_single_patch>=friction_patches_.size())
+                            throw std::logic_error("PCM patch lacks its retained source");
+                        previous=&friction_patches_[candidate.retained_single_patch];
+                    }
+                    const auto anchors=previous?previous->anchor_count:0u;
+                    const bool select=grow && candidate.retained_count!=0u;
+                    if(anchors>2u || anchors>friction_capacity/2u ||
+                       candidate.retained_count>32u)
+                        throw std::logic_error("PCM retained patch exceeds source capacity");
+                    author_patch(pcm,{
+                        friction_begin,capacity|(anchors<<8u),
+                        stable_flags|(anchors?0x20000000u:0u)|
+                            (select?0x10000000u|(candidate.retained_count<<8u)|
+                                (candidate.retained_full?0x04000000u:0u):0u),
+                        material.static_friction,material.dynamic_friction,
+                        select?candidate.retained_first:
+                            anchors?encode_dy_cached_normal(previous->body0_normal):0u});
+                    manager={dense,contact_begin};
                 }
-                const auto anchors=previous?previous->anchor_count:0u;
-                const bool select=grow && candidate.retained_count!=0u;
-                if(anchors>2u || anchors>friction_capacity/2u ||
-                   candidate.retained_count>32u)
-                    throw std::logic_error("PCM retained patch exceeds source capacity");
-                author_patch(pcm,{
-                    friction_begin,capacity|(anchors<<8u),
-                    (grow?0x80000000u:0u)|
-                        (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
-                        (anchors?0x20000000u:0u)|
-                        (select?0x10000000u|(candidate.retained_count<<8u)|
-                            (candidate.retained_full?0x04000000u:0u):0u),
-                    material.static_friction,material.dynamic_friction,
-                    select?candidate.retained_first:
-                        anchors?encode_dy_cached_normal(previous->body0_normal):0u});
-                gpu_dy_manager_seeds_[source]={dense,contact_begin};
             }
         }
         if(collect_immovable && material.max_contact_impulse!=0.f) {
@@ -4588,6 +4615,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
     FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
+    FYZZ_PROFILE_COUNTER("dy.reused_pcm_seed_pairs",gpu_dy_reused_pcm_seed_pairs_);
     FYZZ_PROFILE_COUNTER("pcm.friction_history_candidates",history_candidates);
 }
 void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {

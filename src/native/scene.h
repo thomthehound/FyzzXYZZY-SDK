@@ -3034,6 +3034,7 @@ private:
     bool gpu_dy_materials_valid_=true;
     bool gpu_dy_candidate_sources_compacted_=false;
     std::size_t gpu_dy_reused_contact_preps_=0u;
+    std::size_t gpu_dy_reused_pcm_seed_pairs_=0u;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame
