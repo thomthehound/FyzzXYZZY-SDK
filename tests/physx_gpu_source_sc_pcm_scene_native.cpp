@@ -1339,6 +1339,9 @@ struct GpuPcmFrictionAnchorFixture {
     static bool source_bp_contains(const Scene& scene,Pair shapes) {
         return scene.sap_pairs_.find(shapes)!=Scene::SapPairManager::invalid;
     }
+    static void release_pcm_point_scratch(Scene& scene) {
+        std::vector<ContactPoint>{}.swap(scene.next_contact_points_);
+    }
     static void verify_pcm_contact_arena(const Scene& scene) {
         const auto* base=scene.contact_points_.data();
         std::size_t next=0u;
@@ -1350,6 +1353,12 @@ struct GpuPcmFrictionAnchorFixture {
                manager.points.data()!=base+next)
                 throw std::runtime_error(
                     "Sc published noncontiguous Gu and PCM contact ranges");
+            const auto edge=manager.edge_handle;
+            if(edge>=scene.manifold_by_edge_.size() ||
+               scene.manifold_by_edge_[edge].generation!=scene.manifold_lookup_generation_ ||
+               scene.manifold_by_edge_[edge].index!=
+                   static_cast<std::size_t>(&manager-scene.manifolds_.data()))
+                throw std::runtime_error("Sc PCM point window lost its manager lookup");
             next+=manager.count;
         }
         if(next!=scene.contact_points_.size())
@@ -6562,9 +6571,11 @@ void verify_early_pcm_island_pipeline(
             material.dynamic_friction=0.2f;
             cpu.set_material(a[0],material);
             gpu.set_material(b[0],material);
+            native::GpuPcmFrictionAnchorFixture::release_pcm_point_scratch(gpu);
         }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
         native::GpuPcmFrictionAnchorFixture::
             verify_pcm_candidate_ownership(gpu);
         if(enhanced_determinism)

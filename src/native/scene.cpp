@@ -5307,7 +5307,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             bool nodes_changed=!reuse_graph ||
                 gpu_dy_island_node_flags_.size()!=gpu_dy_early_actor_ids_.size();
             gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());
-            begin_gpu_dy_actor_staging();
+            if(!all_dynamic_available)begin_gpu_dy_actor_staging();
             for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
                 const auto id=gpu_dy_early_actor_ids_[i];
                 const auto& actor=actors_[id];
@@ -5323,11 +5323,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
                 early_wake_groups|=actor.sleeping && possible_wake(id);
-                early_actor_inputs_valid&=actor.alive &&
-                    actor.motion==Motion::Dynamic && actor.angular_inertia_available;
-                append_gpu_dy_actor_source(id,false,true);
+                early_actor_inputs_valid&=actor.angular_inertia_available;
+                if(!all_dynamic_available)
+                    append_gpu_dy_actor_source(id,false,true);
             }
-            submit_gpu_dy_actor_staging();
+            if(!all_dynamic_available)submit_gpu_dy_actor_staging();
             // Label potentially waking groups independently of accurate roots.
             if(early_wake_groups) {
                 const auto count=gpu_dy_early_actor_ids_.size();
