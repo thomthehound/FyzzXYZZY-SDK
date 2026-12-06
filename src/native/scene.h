@@ -219,11 +219,29 @@ inline constexpr std::uint32_t gpu_dy_wake_integration=0x800u;
 // Actor-local metadata and pose already belong to this source epoch.
 inline constexpr std::uint32_t gpu_dy_staged_actor_local=0x1000u;
 inline constexpr std::uint32_t gpu_dy_resident_actor_metadata=0x2000u;
+// Sc motion publication authorizes these fields until an authored edit.
+inline constexpr std::uint32_t gpu_dy_reuse_actor_pose=0x4000u;
+inline constexpr std::uint32_t gpu_dy_reuse_actor_velocity=0x8000u;
+inline constexpr std::uint32_t gpu_dy_reuse_actor_sleep=0x20000000u;
+inline constexpr std::uint32_t gpu_dy_actor_motion_mask=
+    gpu_dy_reuse_actor_pose|gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+inline constexpr std::uint32_t gpu_dy_force_mask_present=0x10000000u;
+inline constexpr unsigned gpu_dy_force_mask_shift=16u;
+inline constexpr std::uint32_t gpu_dy_force_component_mask=0xfffu;
+inline constexpr std::uint32_t gpu_dy_force_source_mask=
+    gpu_dy_force_mask_present|(gpu_dy_force_component_mask<<gpu_dy_force_mask_shift);
 struct GpuDyActorMetadataView {
     std::span<const std::uint8_t> state{};
-    std::uint8_t valid_mask=0u;
-    bool contains(BodyId id) const noexcept {
-        return id<state.size() && (state[id]&valid_mask)!=0u;
+    std::uint8_t valid_mask=0u,pose_mask=0u,velocity_mask=0u;
+    bool has(BodyId id,std::uint8_t mask) const noexcept {
+        return mask && id<state.size() && (state[id]&mask)==mask;
+    }
+    bool contains(BodyId id) const noexcept {return has(id,valid_mask);}
+    std::uint32_t reusable_motion(BodyId id,std::uint32_t dirty) const noexcept {
+        return ((has(id,pose_mask)?gpu_dy_reuse_actor_pose:0u)|
+                (has(id,velocity_mask)?gpu_dy_reuse_actor_velocity:0u)|
+                (has(id,valid_mask) && has(id,velocity_mask)
+                    ?gpu_dy_reuse_actor_sleep:0u))&~dirty;
     }
 };
 inline constexpr std::uint32_t gpu_dy_integration_inactive=2u;
@@ -1595,6 +1613,8 @@ private:
         Vec3 pending_linear_velocity_delta{};
         Vec3 pending_linear_acceleration{};
         Vec3 pending_angular_acceleration{};
+        std::uint32_t gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+        std::uint16_t gpu_dy_force_mask=0u;
         // ScBodyCore::BodyCore initializes the PxsBodyCore wake counter
         // to 20 * 0.02 seconds; Dy::sleepCheck accumulates unscaled
         // motion energies until this source counter expires.
@@ -1909,8 +1929,8 @@ private:
                                    bool source_order,bool staged_sources);
     bool gpu_dy_actor_source_staged(BodyId id) const;
     void pack_gpu_dy_actor_input(
-        BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
-        bool resident_metadata=false,bool include_motion=true) const;
+        BodyId id,GpuDyBodyIntegrationInput& input,std::uint32_t source_flags,
+        bool include_motion) const;
     void prepare_gpu_dy_integration_source(
         BodyId id,GpuDyIntegrationSource& source,GpuDyActorMetadataView metadata) const;
     GpuDyIntegrationView gpu_dy_integration_view(float seconds,bool staging=false);
@@ -2313,6 +2333,7 @@ private:
             bool activating=false;
             bool kinematic_target_pending=false;
             bool kinematic_settling=false;
+            std::uint16_t gpu_dy_force_mask=0u;
         };
         struct ShapeBounds {
             ShapeId id;

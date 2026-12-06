@@ -314,7 +314,7 @@ public:
         retained_sources_.deallocate();
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
-        return {actor_state_,actor_metadata_valid};
+        return {actor_state_,actor_metadata_valid,actor_pose_valid,actor_velocity_valid};
     }
     void invalidate_actor_metadata(BodyId id) noexcept {
         if(id<actor_state_.size())actor_state_[id]&=~actor_metadata_valid;
@@ -556,7 +556,10 @@ public:
                 metadata_changed=refresh_actor_metadata(
                     resident,input,(state&actor_metadata_valid)!=0u);
             }
-            const bool pose_changed=refresh_actor_pose(
+            const bool reuse_pose=(input.active&native::gpu_dy_reuse_actor_pose)!=0u;
+            if(reuse_pose && !(state&actor_pose_valid))
+                throw std::logic_error("Dy staged pose is not resident");
+            const bool pose_changed=!reuse_pose && refresh_actor_pose(
                 resident,input,(state&actor_pose_valid)!=0u);
             // Resident responding actors supply current sleep state at integration.
             const bool sleep_changed=(!resident_metadata || immovable) &&
@@ -836,7 +839,8 @@ public:
                      native::gpu_dy_conditional_integration|
                      native::gpu_dy_wake_integration|
                      native::gpu_dy_staged_actor_local|
-                     native::gpu_dy_resident_actor_metadata);
+                     native::gpu_dy_resident_actor_metadata|
+                    native::gpu_dy_actor_motion_mask|native::gpu_dy_force_source_mask);
                 if(!input.active || input.source_element==invalid)
                     input.active=(input.active&1u)|flags;
                 else {
@@ -895,6 +899,17 @@ public:
                    (actor_state_[id]&required)!=required ||
                    actor_local_host_[id].inverse_mass!=input.source_inverse_mass)
                     throw std::logic_error("Dy integration lacks its staged actor-local source");
+            }
+            const auto reuse=input.active&native::gpu_dy_actor_motion_mask;
+            if(reuse) {
+                const auto required=
+                    ((reuse&native::gpu_dy_reuse_actor_pose)?actor_pose_valid:0u)|
+                    ((reuse&native::gpu_dy_reuse_actor_velocity)?actor_velocity_valid:0u)|
+                    ((reuse&native::gpu_dy_reuse_actor_sleep)
+                        ?actor_metadata_valid|actor_velocity_valid:0u);
+                if(!device_world_motion || id>=actor_state_.size() ||
+                   (actor_state_[id]&required)!=required)
+                    throw std::logic_error("Dy motion reuse lacks resident state");
             }
             needed_actor_slots=std::max(needed_actor_slots,std::size_t(id)+1u);
             first_actor_slot=std::min(first_actor_slot,std::size_t(id));
@@ -1662,7 +1677,8 @@ public:
                     // Authored and restored poses re-seed only their actor slot.
                     // Unchanged integrated poses remain the next device input.
                     if(device_world_motion) {
-                        if(refresh_actor_pose(actor_local_host_[id],input,
+                        if(!(input.active&native::gpu_dy_reuse_actor_pose) &&
+                           refresh_actor_pose(actor_local_host_[id],input,
                                               (state&actor_pose_valid)!=0u)) {
                             state&=~actor_metadata_valid;
                             dirty|=8u;
@@ -1684,10 +1700,11 @@ public:
                               offsetof(Local,angular_velocity)-resident_begin==12u &&
                               offsetof(Input,sqrt_inverse_inertia)-motion_begin==motion_bytes &&
                               offsetof(Local,wake_counter)-resident_begin==motion_bytes);
-                if(!prior || std::memcmp(
+                if(!(input.active&native::gpu_dy_reuse_actor_velocity) &&
+                   (!prior || std::memcmp(
                     reinterpret_cast<const std::byte*>(&input)+motion_begin,
                     reinterpret_cast<const std::byte*>(&resident)+resident_begin,
-                    motion_bytes)!=0) {
+                    motion_bytes)!=0)) {
                     const float* prepared[2]{input.linear_velocity,input.angular_velocity};
                     const float* previous[2]{resident.linear_velocity,resident.angular_velocity};
                     for(unsigned stream=0u;stream<2u;++stream)
@@ -1710,9 +1727,10 @@ public:
                 // state between device frames and must re-authorize it.
                 auto& cached=actor_local_host_[id];
                 constexpr auto sleep_bytes=28u;
-                if(!resident_valid ||
-                   std::memcmp(&cached.wake_counter,
-                               &input.wake_counter,sleep_bytes)!=0) {
+                if(!(input.active&native::gpu_dy_reuse_actor_sleep) &&
+                   (!resident_valid ||
+                    std::memcmp(&cached.wake_counter,
+                                &input.wake_counter,sleep_bytes)!=0)) {
                     std::memcpy(&cached.wake_counter,
                                 &input.wake_counter,sleep_bytes);
                     state&=~actor_metadata_valid;
@@ -1732,15 +1750,26 @@ public:
                         input.pending_angular_acceleration};
                     std::uint32_t mask=0u;
                     const auto force_begin=force_mod_components_.size();
-                    constexpr std::array<float,3> zero{};
-                    for(unsigned stream=0u;stream<4u;++stream) {
-                        if(std::memcmp(streams[stream],zero.data(),sizeof(zero))==0)
-                            continue;
-                        for(unsigned axis=0u;axis<3u;++axis) {
-                            const auto value=streams[stream][axis];
-                            if(std::bit_cast<std::uint32_t>(value)!=0u) {
-                                mask|=1u<<(stream*3u+axis);
-                                force_mod_components_.push_back(value);
+                    if(input.active&native::gpu_dy_force_mask_present) {
+                        mask=(input.active>>native::gpu_dy_force_mask_shift)&
+                            native::gpu_dy_force_component_mask;
+                        for(auto bits=mask;bits;bits&=bits-1u) {
+                            const auto component=std::countr_zero(bits);
+                            force_mod_components_.push_back(
+                                streams[component/3u][component%3u]);
+                        }
+                    }else {
+                        // Explicit numerical inputs supply the force vectors.
+                        constexpr std::array<float,3> zero{};
+                        for(unsigned stream=0u;stream<4u;++stream) {
+                            if(std::memcmp(streams[stream],zero.data(),sizeof(zero))==0)
+                                continue;
+                            for(unsigned axis=0u;axis<3u;++axis) {
+                                const auto value=streams[stream][axis];
+                                if(std::bit_cast<std::uint32_t>(value)!=0u) {
+                                    mask|=1u<<(stream*3u+axis);
+                                    force_mod_components_.push_back(value);
+                                }
                             }
                         }
                     }

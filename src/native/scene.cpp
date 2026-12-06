@@ -47,6 +47,11 @@ void lock_angular_axes(Vec3& v,std::uint32_t flags) noexcept {
     if(flags & LockAngularY)v.y=0.0f;
     if(flags & LockAngularZ)v.z=0.0f;
 }
+std::uint16_t force_component_mask(Vec3 v) noexcept {
+    return std::uint16_t((std::bit_cast<std::uint32_t>(v.x)!=0u?1u:0u)|
+                         (std::bit_cast<std::uint32_t>(v.y)!=0u?2u:0u)|
+                         (std::bit_cast<std::uint32_t>(v.z)!=0u?4u:0u));
+}
 bool finite(Vec3 v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
@@ -673,6 +678,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
     }
     // NpRigidDynamic::setGlobalPose wakes even on an idempotent edit.
     if(actor.motion==Motion::Dynamic) {
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         if(actor.sleeping) {
             if(!actor.activating)queue_node_activation(id);
             actor.activating=true;
@@ -709,6 +715,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
     // Authored transforms are discontinuities: retained strong-friction
     // anchors must not bridge either a translation or an orientation edit.
     erase_body_friction_history(id);
+    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_pose;
     actor.position=position;
     actor.orientation=normalized;
     invalidate_body_shapes(id);
@@ -725,6 +732,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         if(!dynamic.activating)queue_node_activation(other);
         dynamic.activating=true;
         authored_activation_pending_=true;
+        dynamic.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         dynamic.sleeping=false;
         dynamic.ready_for_sleep=false;
         dynamic.wake_counter=std::max(dynamic.wake_counter,0.4f);
@@ -770,6 +778,7 @@ void Scene::set_velocity(BodyId id, Vec3 velocity) {
     // Publish the source wake before changing velocity; an allocator
     // failure must not commit half of an authored state change.
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
+    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
     actor.velocity = velocity;
     // NpRigidDynamic::setLinearVelocity wakes a dynamic body and resets
     // its solver sleep preparation, not the authoritative island graph.
@@ -799,6 +808,7 @@ void Scene::set_angular_velocity(BodyId id, Vec3 velocity) {
         throw std::logic_error(
             "Angular inertia is not representable in PhysX float body state");
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
+    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
     actor.angular_velocity = velocity;
     // NpRigidDynamic::wakeUpInternalNoKinematicTest preserves the
     // accumulated Dy sleep filter of an already active actor. Only
@@ -862,6 +872,11 @@ void Scene::add_spatial_velocity_mod(BodyId id, Vec3 value,
     // the existing actor/island without replacing solver ownership.
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
     destination=total;
+    const unsigned shift=(angular?6u:0u)+(per_second?3u:0u);
+    actor.gpu_dy_force_mask=std::uint16_t(
+        (actor.gpu_dy_force_mask&~(7u<<shift))|
+        (std::uint32_t(force_component_mask(total))<<shift));
+    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
     if(actor.sleeping) {
         actor.activating=true;
         authored_activation_pending_=true;
@@ -888,6 +903,8 @@ void Scene::clear_spatial_velocity_mod(BodyId id, ForceMode mode,
         : (per_second ? actor.pending_linear_acceleration
                       : actor.pending_linear_velocity_delta);
     destination={};
+    const unsigned shift=(angular?6u:0u)+(per_second?3u:0u);
+    actor.gpu_dy_force_mask=std::uint16_t(actor.gpu_dy_force_mask&~(7u<<shift));
 }
 void Scene::set_kinematic_target(BodyId id, Vec3 position, Quat orientation) {
     auto& actor=require(id);
@@ -938,6 +955,7 @@ void Scene::set_kinematic_target(BodyId id, Vec3 position, Quat orientation) {
            (!partner.sleeping && !partner.ready_for_sleep))continue;
         if(!partner.activating)queue_node_activation(other);
         partner.activating=true;
+        partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         partner.sleeping=false;
         partner.ready_for_sleep=false;
         partner.wake_counter=std::max(partner.wake_counter,0.4f);
@@ -996,6 +1014,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
            (!partner.sleeping && !partner.ready_for_sleep))continue;
         if(!partner.activating)queue_node_activation(other);
         partner.activating=true;
+        partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         partner.sleeping=false;
         partner.ready_for_sleep=false;
         partner.wake_counter=std::max(partner.wake_counter,0.4f);
@@ -1010,7 +1029,9 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         actor.kinematic_settling=false;
     }
     if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
+    actor.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
     if(enabled) {
+        actor.gpu_dy_force_mask=0u;
         actor.motion=Motion::Kinematic;
         --live_dynamic_count_;
         actor.velocity={};
@@ -1254,6 +1275,7 @@ void Scene::remove(BodyId id) {
         if(!partner.activating)queue_node_activation(other);
         partner.activating=true;
         authored_activation_pending_=true;
+        partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         partner.sleeping=false;
         partner.ready_for_sleep=false;
         partner.wake_counter=std::max(partner.wake_counter,0.4f);
@@ -2147,6 +2169,7 @@ void Scene::reconcile_integrated_deactivations() {
             continue;
         // IslandSim is authoritative over Dy's later sleepCheck and
         // final integrated velocities on this same frame.
+        body.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
         body.position=body.last_ccd_position;
         body.orientation=body.last_ccd_orientation;
         body.velocity={};
@@ -7898,6 +7921,7 @@ void Scene::activate_published_islands() noexcept {
                 // this genuine node activation into the accurate
                 // IslandSim's independently ordered mActivatingNodes.
                 append(accurate_islands_,id);
+                body.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
                 body.sleeping=false;
                 body.ready_for_sleep=false;
                 body.wake_counter=std::max(body.wake_counter,0.4f);
@@ -8188,6 +8212,8 @@ void Scene::deactivate_ready_accurate_islands() noexcept {
             accurate_islands_.nodes_to_deactivate.push_back(node);
             // ScBodySim::deactivate clears velocities and pending motion.
             // The surviving Gu contact managers are not retired here.
+            actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+            actor.gpu_dy_force_mask=0u;
             actor.sleeping=true;
             actor.wake_counter=0.0f;
             actor.velocity={};
@@ -10917,7 +10943,8 @@ void Scene::append_gpu_dy_actor_source(
     input.source_actor=id;
     input.source_inverse_mass=immovable?0.0f:actor.inverse_mass;
     input.active=1u|(resident?gpu_dy_resident_actor_metadata:0u)|
-        (immovable?0x100u:0u);
+        (immovable?0x100u:gpu_dy_actor_metadata_view_.reusable_motion(
+            id,actor.gpu_dy_motion_dirty)&gpu_dy_reuse_actor_pose);
     gpu_dy_actor_stage_epochs_[id]=gpu_dy_actor_stage_epoch_;
     gpu_dy_actor_stage_slot_end_=std::max(
         gpu_dy_actor_stage_slot_end_,std::size_t(id)+1u);
@@ -10932,16 +10959,17 @@ void Scene::submit_gpu_dy_actor_staging() {
     gpu_dy_actor_stage_slot_end_=0u;
 }
 void Scene::pack_gpu_dy_actor_input(
-    BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
-    bool resident_metadata,bool include_motion) const {
+    BodyId id,GpuDyBodyIntegrationInput& input,std::uint32_t source_flags,
+    bool include_motion) const {
+    const bool staged_local=(source_flags&gpu_dy_staged_actor_local)!=0u;
+    const bool resident_metadata=(source_flags&gpu_dy_resident_actor_metadata)!=0u;
     const auto& actor=actors_[id];
     const auto pack=[](float(&out)[3],Vec3 v) {
         out[0]=v.x;out[1]=v.y;out[2]=v.z;
     };
     input.source_actor=id;
     input.source_inverse_mass=actor.inverse_mass;
-    input.active=1u|(staged_local?gpu_dy_staged_actor_local:0u)|
-        (resident_metadata?gpu_dy_resident_actor_metadata:0u);
+    input.active=source_flags;
     if(!staged_local && !resident_metadata) {
         const auto& d=actor.dynamics;
         input.linear_damping=d.linear_damping;
@@ -10956,17 +10984,19 @@ void Scene::pack_gpu_dy_actor_input(
         input.mass_local_orientation[0]=q.x;input.mass_local_orientation[1]=q.y;
         input.mass_local_orientation[2]=q.z;input.mass_local_orientation[3]=q.w;
     }
-    if(!staged_local) {
+    if(!staged_local && !(source_flags&gpu_dy_reuse_actor_pose)) {
         pack(input.actor_position,actor.position);
         input.actor_orientation[0]=actor.orientation.x;
         input.actor_orientation[1]=actor.orientation.y;
         input.actor_orientation[2]=actor.orientation.z;
         input.actor_orientation[3]=actor.orientation.w;
     }
-    if(include_motion) {
+    if(include_motion && !(source_flags&gpu_dy_reuse_actor_sleep)) {
         input.wake_counter=actor.wake_counter;
         pack(input.sleep_linear_acc,actor.sleep_linear_acc);
         pack(input.sleep_angular_acc,actor.sleep_angular_acc);
+    }
+    if(include_motion && !(source_flags&gpu_dy_reuse_actor_velocity)) {
         pack(input.linear_velocity,actor.velocity);
         pack(input.angular_velocity,actor.angular_velocity);
     }
@@ -10977,7 +11007,10 @@ void Scene::prepare_gpu_dy_integration_source(
     const bool staged=gpu_dy_actor_source_staged(id);
     source={1u|(staged?gpu_dy_staged_actor_local:0u)|
               (!staged && metadata.contains(id)?gpu_dy_resident_actor_metadata:0u)|
-              (actor.first_simulation_shape!=invalid_shape?4u:0u),
+              (actor.first_simulation_shape!=invalid_shape?4u:0u)|
+              metadata.reusable_motion(id,actor.gpu_dy_motion_dirty)|
+              gpu_dy_force_mask_present|
+              (std::uint32_t(actor.gpu_dy_force_mask)<<gpu_dy_force_mask_shift),
             id,actor.first_simulation_shape,actor.simulation_shape_count,
             actor.inverse_mass,actor.dynamics.lock_flags};
 }
@@ -11005,15 +11038,16 @@ void Scene::load_gpu_dy_integration_input(
         input.counted_interactions=0u;
     }else {
         const bool resident=(source.active&gpu_dy_resident_actor_metadata)!=0u;
-        const bool staged=(source.active&gpu_dy_staged_actor_local)!=0u;
-        pack_gpu_dy_actor_input(source.source_actor,input,staged,resident,
+        pack_gpu_dy_actor_input(source.source_actor,input,source.active,
             !staging || (source.active&0x100u)!=0u || !resident);
         if(!staging) {
             input.counted_interactions=actor.num_counted_interactions;
-            pack(input.pending_linear_velocity_delta,actor.pending_linear_velocity_delta);
-            pack(input.pending_linear_acceleration,actor.pending_linear_acceleration);
-            pack(input.pending_angular_velocity_delta,actor.pending_angular_velocity_delta);
-            pack(input.pending_angular_acceleration,actor.pending_angular_acceleration);
+            const auto mask=(source.active>>gpu_dy_force_mask_shift)&
+                gpu_dy_force_component_mask;
+            if(mask&7u)pack(input.pending_linear_velocity_delta,actor.pending_linear_velocity_delta);
+            if(mask&56u)pack(input.pending_linear_acceleration,actor.pending_linear_acceleration);
+            if(mask&448u)pack(input.pending_angular_velocity_delta,actor.pending_angular_velocity_delta);
+            if(mask&3584u)pack(input.pending_angular_acceleration,actor.pending_angular_acceleration);
         }
     }
     input.active=source.active;
@@ -12379,6 +12413,7 @@ void Scene::publish_solver_bodies(std::size_t first,std::size_t last) {
         if (!finite(linear) || !finite(angular))
             throw std::overflow_error("Native solver publication is not finite");
         step_checkpoint_.save_motion(*this,id);
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity;
         actor.velocity = linear;
         actor.angular_velocity = angular;
     }
@@ -12398,7 +12433,7 @@ void Scene::StepCheckpoint::save_motion(Scene& scene, BodyId id) noexcept {
         body.pending_angular_acceleration,
         body.wake_counter,body.sleep_linear_acc,body.sleep_angular_acc,
         body.ready_for_sleep,body.sleeping,body.activating,
-        body.kinematic_target_pending,body.kinematic_settling});
+        body.kinematic_target_pending,body.kinematic_settling,body.gpu_dy_force_mask});
     for(ShapeId shape=body.first_shape;shape!=invalid_shape;shape=scene.shapes_[shape].next) {
         const auto& value=scene.shapes_[shape];
         shape_bounds.push_back({shape,value.encoded_bounds,value.cached_bounds_current});
@@ -12875,6 +12910,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
             a.activating=motion.activating;
             a.kinematic_target_pending=motion.kinematic_target_pending;
             a.kinematic_settling=motion.kinematic_settling;
+            a.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+            a.gpu_dy_force_mask=motion.gpu_dy_force_mask;
         }
     }
     // Swap back the exact original arena allocations. This preserves the
@@ -13305,6 +13342,8 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
         if (!finite(velocity) || !finite(angular))
             throw std::overflow_error("Native CPU unconstrained velocity overflow");
         step_checkpoint_.save_motion(*this,accurate_island_nodes_[index]);
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity;
+        actor.gpu_dy_force_mask&=d.retain_accelerations?0xe38u:0u;
         actor.velocity = velocity;
         actor.angular_velocity = angular;
         actor.pending_angular_velocity_delta = {};
@@ -13414,6 +13453,8 @@ void Scene::integrate_solver_task(
                 // One task-owned commit consumes forces and publishes device motion.
                 step_checkpoint_.save_motion(*this,id);
                 remember_pre_integration_pose(id);
+                actor.gpu_dy_motion_dirty=0u;
+                actor.gpu_dy_force_mask&=d.retain_accelerations?0xe38u:0u;
                 actor.pending_angular_velocity_delta={};
                 actor.pending_linear_velocity_delta={};
                 if(!d.retain_accelerations) {
@@ -13483,6 +13524,7 @@ void Scene::integrate_solver_task(
                 throw std::overflow_error("Native CPU actor pose overflow");
             step_checkpoint_.save_motion(*this,id);
             remember_pre_integration_pose(id);
+            actor.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
             actor.position = p;
             actor.orientation = q;
             // DySleep.cpp::updateWakeCounter (default scene, without

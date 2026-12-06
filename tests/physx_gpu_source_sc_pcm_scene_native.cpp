@@ -953,6 +953,26 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_integration_sources_.size()-scene.gpu_dy_bodies_.size())
             throw std::runtime_error("Dy free velocity output retained solver prefix storage");
     }
+    static void verify_motion_reuse(const Scene& scene,BodyId id,
+                                    std::uint32_t expected) {
+        const auto it=std::find_if(scene.gpu_dy_integration_sources_.begin(),
+            scene.gpu_dy_integration_sources_.end(),[id](const auto& source) {
+                return (source.active&1u) && source.source_actor==id;
+            });
+        if(it==scene.gpu_dy_integration_sources_.end() ||
+           (it->active&gpu_dy_actor_motion_mask)!=expected)
+            throw std::runtime_error("Dy actor motion reuse differs from authored changes");
+    }
+    static void verify_force_source(const Scene& scene,BodyId id,std::uint32_t mask) {
+        const auto it=std::find_if(scene.gpu_dy_integration_sources_.begin(),
+            scene.gpu_dy_integration_sources_.end(),[id](const auto& source) {
+                return (source.active&1u) && source.source_actor==id;
+            });
+        if(it==scene.gpu_dy_integration_sources_.end() ||
+           !(it->active&gpu_dy_force_mask_present) ||
+           ((it->active>>gpu_dy_force_mask_shift)&gpu_dy_force_component_mask)!=mask)
+            throw std::runtime_error("Dy force source differs from authored components");
+    }
     static void verify_resident_mass_inputs(const Scene& scene) {
         if(!scene.solver_rows_.empty())
             throw std::runtime_error("GPU world motion retained CPU solver rows");
@@ -9931,6 +9951,28 @@ void verify_gpu_free_integration(
                 producer->dy_gpu_integrated_body_count()==actual.size() &&
                 producer->dy_upload_span_count()==1u,
                 "GPU Dy did not integrate every active body in one upload");
+        if(frame==1u) {
+            for(const auto id:actual) {
+                native::GpuPcmFrictionAnchorFixture::verify_motion_reuse(
+                    gpu,id,native::gpu_dy_actor_motion_mask);
+                native::GpuPcmFrictionAnchorFixture::verify_force_source(gpu,id,0u);
+            }
+        }
+        if(frame==5u) {
+            using F=native::GpuPcmFrictionAnchorFixture;
+            F::verify_force_source(gpu,actual[11],16u);
+            F::verify_force_source(gpu,actual[12],384u);
+            F::verify_force_source(gpu,actual[14],16u);
+        }
+        if(frame==6u) {
+            using F=native::GpuPcmFrictionAnchorFixture;
+            F::verify_force_source(gpu,actual[11],0u);
+            F::verify_force_source(gpu,actual[12],0u);
+            F::verify_force_source(gpu,actual[14],16u);
+        }
+        if(frame==7u)
+            native::GpuPcmFrictionAnchorFixture::verify_motion_reuse(
+                gpu,actual[2],native::gpu_dy_reuse_actor_pose);
         const auto resident=producer->dy_resident_pose_count();
         const auto metadata=producer->dy_launch_stats();
         require(metadata.actor_view_bytes==
