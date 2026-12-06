@@ -8,9 +8,12 @@
 #include <algorithm>
 #include <atomic>
 #include <array>
+#include <bit>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <stdexcept>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -73,6 +76,7 @@ struct GpuBroadphaseBox {
     std::uint32_t convex_vertex_offset=0;
     std::uint32_t convex_vertex_count=0;
     float convex_margin_half_extent=0.f;
+    float capsule_half_height=0.f;
 };
 
 // Source PxgCudaBroadPhaseSap::fetchBroadPhaseResults produces the two
@@ -113,7 +117,7 @@ struct GpuPcmBoxPair {
     ShapeId first=0,second=0;
     std::uint32_t edge=0;
     bool reset_cache=false;
-    // One sphere witness or up to sixteen box clipping/GJK candidates.
+    // One sphere witness, a bounded rounded/support manifold, or box clipping.
     std::uint32_t candidate_capacity=16u;
     // Infinite planes have no finite ElementSim geometry buffer. The
     // device sphere/box pair carries plane height and contact offset.
@@ -216,11 +220,33 @@ inline constexpr std::uint32_t gpu_dy_wake_integration=0x800u;
 // Actor-local metadata and pose already belong to this source epoch.
 inline constexpr std::uint32_t gpu_dy_staged_actor_local=0x1000u;
 inline constexpr std::uint32_t gpu_dy_resident_actor_metadata=0x2000u;
+// Sc motion publication authorizes these fields until an authored edit.
+inline constexpr std::uint32_t gpu_dy_reuse_actor_pose=0x4000u;
+inline constexpr std::uint32_t gpu_dy_reuse_actor_velocity=0x8000u;
+inline constexpr std::uint32_t gpu_dy_reuse_actor_sleep=0x20000000u;
+inline constexpr std::uint32_t gpu_dy_actor_motion_mask=
+    gpu_dy_reuse_actor_pose|gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+inline constexpr std::uint32_t gpu_dy_velocity_components=63u;
+inline constexpr std::uint32_t gpu_dy_all_motion_dirty=
+    gpu_dy_actor_motion_mask|gpu_dy_velocity_components;
+inline constexpr std::uint32_t gpu_dy_force_mask_present=0x10000000u;
+inline constexpr unsigned gpu_dy_force_mask_shift=16u;
+inline constexpr std::uint32_t gpu_dy_force_component_mask=0xfffu;
+inline constexpr std::uint32_t gpu_dy_force_source_mask=
+    gpu_dy_force_mask_present|(gpu_dy_force_component_mask<<gpu_dy_force_mask_shift);
 struct GpuDyActorMetadataView {
     std::span<const std::uint8_t> state{};
-    std::uint8_t valid_mask=0u;
-    bool contains(BodyId id) const noexcept {
-        return id<state.size() && (state[id]&valid_mask)!=0u;
+    std::uint8_t valid_mask=0u,pose_mask=0u,velocity_mask=0u,staged_mask=0u;
+    bool has(BodyId id,std::uint8_t mask) const noexcept {
+        return mask && id<state.size() && (state[id]&mask)==mask;
+    }
+    bool contains(BodyId id) const noexcept {return has(id,valid_mask);}
+    bool staged(BodyId id) const noexcept {return has(id,staged_mask);}
+    std::uint32_t reusable_motion(BodyId id,std::uint32_t dirty) const noexcept {
+        return ((has(id,pose_mask)?gpu_dy_reuse_actor_pose:0u)|
+                (has(id,velocity_mask)?gpu_dy_reuse_actor_velocity:0u)|
+                (has(id,valid_mask) && has(id,velocity_mask)
+                    ?gpu_dy_reuse_actor_sleep:0u))&~dirty;
     }
 };
 inline constexpr std::uint32_t gpu_dy_integration_inactive=2u;
@@ -267,6 +293,181 @@ static_assert(sizeof(GpuDyBodyIntegrationInput)==284u &&
               offsetof(GpuDyBodyIntegrationInput,counted_interactions)==252u &&
               offsetof(GpuDyBodyIntegrationInput,actor_position)==256u &&
               offsetof(GpuDyBodyIntegrationInput,actor_orientation)==268u);
+// Retained ordinal identity contains no stable actor properties.
+inline constexpr std::uint32_t gpu_dy_shape_target=0x40000000u;
+struct GpuDySourceIdentity {
+    std::uint32_t active=0u,source_actor=0xffffffffu;
+};
+static_assert(sizeof(GpuDySourceIdentity)==8u);
+// Shape addressing is consumed during admission.
+struct GpuDyIntegrationSource {
+    std::uint32_t active=0u,source_actor=0xffffffffu;
+    std::uint32_t source_element=0xffffffffu,source_shape_count=0u;
+};
+static_assert(sizeof(GpuDyIntegrationSource)==16u);
+struct GpuDyActorNumericalProperties {
+    std::uint32_t lock_flags=0u,counted_interactions=0u;
+};
+// An empty ownership view denotes a dense source range.
+inline bool gpu_dy_source_owned(std::span<const std::uint64_t> ownership,
+                                std::size_t ordinal) noexcept {
+    return ownership.empty() ||
+        (ownership[ordinal/64u]&(std::uint64_t{1}<<(ordinal%64u)))!=0u;
+}
+struct GpuDyIntegratedVelocity {
+    float linear_velocity[3]{},angular_velocity[3]{};
+};
+static_assert(sizeof(GpuDyIntegratedVelocity)==24u);
+
+// Sc sources supply authored fields on demand; explicit numerical clients
+// supply their own payload. Both feed the same numerical packer.
+class GpuDyIntegrationView {
+public:
+    using Loader=void (*)(const void*,const GpuDyIntegrationSource&,
+                          float,bool,GpuDyBodyIntegrationInput&);
+    using MassLoader=float (*)(const void*,const GpuDyIntegrationSource&);
+    using NumericalLoader=GpuDyActorNumericalProperties (*)(
+        const void*,const GpuDyIntegrationSource&);
+    using VelocityMask=std::uint32_t (*)(const void*,BodyId);
+    using AdmissionLoader=GpuDyIntegrationSource (*)(const void*,std::size_t,
+                                                     GpuDyActorMetadataView);
+    GpuDyIntegrationView()=default;
+    GpuDyIntegrationView(std::span<GpuDyBodyIntegrationInput> inputs)
+        : explicit_(inputs) {}
+    template<class Range>
+        requires std::is_constructible_v<std::span<GpuDyBodyIntegrationInput>,Range&>
+    GpuDyIntegrationView(Range& inputs):explicit_(inputs) {}
+    GpuDyIntegrationView(std::span<GpuDySourceIdentity> sources,
+                         std::span<GpuDyIntegratedVelocity> free_velocities,
+                         const void* owner,float seconds,bool staging,Loader loader,
+                         MassLoader mass_loader,NumericalLoader numerical_loader,
+                         std::span<const std::uint64_t> ownership={},
+                         VelocityMask velocity_mask=nullptr,
+                         AdmissionLoader admission_loader=nullptr,
+                         bool source_indexed=false)
+        : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
+          owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
+          mass_loader_(mass_loader),numerical_loader_(numerical_loader),
+          velocity_mask_(velocity_mask),admission_loader_(admission_loader),
+          source_indexed_(source_indexed) {
+        if(!loader_ || !mass_loader_ || !numerical_loader_ || !owner_ ||
+           free_velocities_.size()>sources_.size() ||
+           (staging_ && (!free_velocities_.empty() || !ownership_.empty() || admission_loader_)) ||
+           (!staging_ && !admission_loader_) ||
+           (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
+            throw std::invalid_argument("Invalid Dy integration source view");
+        const auto tail=sources_.size()%64u;
+        if(!ownership_.empty() && tail && (ownership_.back()>>tail))
+            throw std::logic_error("Dy numerical ownership exceeds source extent");
+    }
+    std::size_t size() const noexcept {
+        return loader_?sources_.size():explicit_.size();
+    }
+    bool empty() const noexcept {return size()==0u;}
+    float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
+    bool mutation_owned() const noexcept {return velocity_mask_!=nullptr;}
+    bool source_indexed(std::size_t body_count) const noexcept {
+        if(loader_)return source_indexed_;
+        return std::any_of(explicit_.begin(),explicit_.begin()+body_count,
+            [](const auto& input) {
+                return (input.active&gpu_dy_source_indexed_integration)!=0u;
+            });
+    }
+    std::uint32_t authored_velocity_components(BodyId id) const {
+        if(!velocity_mask_ || staging_)
+            throw std::logic_error("Dy velocity components lack an authored owner");
+        return velocity_mask_(owner_,id);
+    }
+    std::span<const std::uint64_t> ownership() const noexcept {return ownership_;}
+    float record_seconds(std::size_t i) const noexcept {
+        return loader_?0.0f:explicit_[i].seconds;
+    }
+    GpuDyIntegrationSource source(std::size_t i) const noexcept {
+        if(loader_) {
+            if(!gpu_dy_source_owned(ownership_,i))return {};
+            const auto& identity=sources_[i];
+            return {identity.active,identity.source_actor};
+        }
+        const auto& a=explicit_[i];
+        return {a.active,a.source_actor,a.source_element,a.source_shape_count};
+    }
+    float inverse_mass(std::size_t i,const GpuDyIntegrationSource& a) const {
+        return loader_?mass_loader_(owner_,a):explicit_[i].source_inverse_mass;
+    }
+    GpuDyActorNumericalProperties numerical_properties(
+        std::size_t i,const GpuDyIntegrationSource& a) const {
+        if(loader_)return numerical_loader_(owner_,a);
+        return {explicit_[i].lock_flags,explicit_[i].counted_interactions};
+    }
+    bool materializes_admission() const noexcept {return admission_loader_!=nullptr;}
+    GpuDyIntegrationSource admission_source(std::size_t i,GpuDyActorMetadataView metadata) const {
+        return admission_loader_?admission_loader_(owner_,i,metadata):source(i);
+    }
+    void publish_admission(std::size_t i,const GpuDyIntegrationSource& a,
+                           bool shape_resolved) const noexcept {
+        if(admission_loader_) {
+            sources_[i]={a.active|(a.source_shape_count?gpu_dy_shape_target:0u),
+                         a.source_actor};
+        }else if(shape_resolved && !loader_) {
+            auto& out=explicit_[i];
+            out.active=a.active;
+            out.source_element=a.source_element;
+            out.source_shape_count=a.source_shape_count;
+        }
+    }
+    const GpuDyBodyIntegrationInput& authored(
+        std::size_t i,const GpuDyIntegrationSource& source,
+        GpuDyBodyIntegrationInput& scratch) const {
+        if(!loader_)return explicit_[i];
+        if(!gpu_dy_source_owned(ownership_,i))
+            throw std::logic_error("Dy authored payload has no numerical owner");
+        loader_(owner_,source,seconds_,staging_,scratch);
+        return scratch;
+    }
+    const GpuDyBodyIntegrationInput& authored(
+        std::size_t i,GpuDyBodyIntegrationInput& scratch) const {
+        return authored(i,source(i),scratch);
+    }
+    void publish_free_velocity(std::size_t i,const void* output) const {
+        const auto* data=static_cast<const std::byte*>(output);
+        if(loader_) {
+            auto& v=free_velocity(i);
+            std::memcpy(&v,data,sizeof(v));
+        }else {
+            auto& v=explicit_[i];
+            std::memcpy(v.linear_velocity,data,12u);
+            std::memcpy(v.angular_velocity,data+12u,12u);
+        }
+    }
+    GpuDyIntegratedVelocity read_free_velocity(std::size_t i) const {
+        if(loader_)return free_velocity(i);
+        const auto& v=explicit_[i];
+        GpuDyIntegratedVelocity result{};
+        std::copy_n(v.linear_velocity,3u,result.linear_velocity);
+        std::copy_n(v.angular_velocity,3u,result.angular_velocity);
+        return result;
+    }
+private:
+    GpuDyIntegratedVelocity& free_velocity(std::size_t i) const {
+        const auto begin=sources_.size()-free_velocities_.size();
+        if(i<begin || i>=sources_.size())
+            throw std::logic_error("Dy free velocity has no source slot");
+        return free_velocities_[i-begin];
+    }
+    std::span<GpuDyBodyIntegrationInput> explicit_{};
+    std::span<GpuDySourceIdentity> sources_{};
+    std::span<GpuDyIntegratedVelocity> free_velocities_{};
+    std::span<const std::uint64_t> ownership_{};
+    const void* owner_=nullptr;
+    float seconds_=0.0f;
+    bool staging_=false;
+    Loader loader_=nullptr;
+    MassLoader mass_loader_=nullptr;
+    NumericalLoader numerical_loader_=nullptr;
+    VelocityMask velocity_mask_=nullptr;
+    AdmissionLoader admission_loader_=nullptr;
+    bool source_indexed_=false;
+};
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
     std::uint32_t valid=0u;
@@ -389,6 +590,50 @@ struct GpuDyFrictionAnchorInput {
     float local_a[3]{},local_b[3]{};
 };
 static_assert(sizeof(GpuDyFrictionAnchorInput)==24u);
+struct GpuDyFrictionPatchHistory {
+    Pair pair{};
+    // Source DyFrictionPatch stores both previous-frame normals in
+    // body-local coordinates; the active row normal remains world-space.
+    Vec3 normal{};
+    float static_friction=0.5f;
+    float dynamic_friction=0.5f;
+    float restitution=0.2f;
+    float damping=0.0f;
+    bool acceleration_spring=false;
+    bool disable_friction=false;
+    bool disable_strong_friction=false;
+    Vec3 body0_normal{};
+    Vec3 body1_normal{};
+    std::array<Vec3,2> body0_anchors{};
+    std::array<Vec3,2> body1_anchors{};
+    std::array<std::uint16_t,2> contact_ids{};
+    Vec3 bounds_min{}, bounds_max{};
+    std::size_t row_offset = 0;
+    std::uint16_t contact_count = 0;
+    std::uint8_t anchor_count = 0;
+    bool broken = false;
+};
+
+// PCM reserves output addresses, not host input anchors.
+struct GpuDyPcmAnchorSources {
+    std::size_t prefix_count=0u;
+    std::span<const GpuDyCandidateSource> candidates{};
+    std::span<const GpuDyFrictionPatchHistory> history{};
+
+    void read(std::size_t pcm,std::span<GpuDyFrictionAnchorInput> out) const {
+        if(pcm>=candidates.size())
+            throw std::logic_error("PCM friction anchor source exceeds candidate storage");
+        const auto retained=candidates[pcm].retained_single_patch;
+        if(retained>=history.size() || history[retained].anchor_count!=out.size() ||
+           out.size()>2u)
+            throw std::logic_error("PCM friction anchor source lost retained history");
+        const auto& patch=history[retained];
+        for(std::size_t i=0u;i<out.size();++i) {
+            const auto a=patch.body0_anchors[i],b=patch.body1_anchors[i];
+            out[i]={{a.x,a.y,a.z},{b.x,b.y,b.z}};
+        }
+    }
+};
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
     std::uint32_t source_ordinal=0u;
@@ -426,6 +671,67 @@ struct GpuDyContactPatch {
     std::uint32_t order_offset=0,reserved=0;
 };
 static_assert(sizeof(GpuDyContactPatch)==32u);
+
+inline constexpr std::uint32_t gpu_dy_pcm_extent_valid_bit=1u<<30u;
+inline constexpr std::uint32_t gpu_dy_pcm_extent_shift=16u;
+inline constexpr std::uint32_t gpu_dy_pcm_extent_count_mask=7u;
+
+// PCM patch inputs match the device expansion layout. Results carry only
+// the existing packed extent and anchor report, independent of the input.
+struct GpuDyPcmPatchSeed {
+    std::uint32_t row_offset=0u,counts=0u,flags=0u;
+    float static_friction=0.0f,dynamic_friction=0.0f;
+    std::uint32_t retained=0u;
+
+    GpuDyContactPatch source() const noexcept {
+        return {row_offset,counts&255u,counts>>8u,flags,
+            static_friction,dynamic_friction,0u,retained};
+    }
+    GpuDyContactPatch published(std::uint32_t report) const noexcept {
+        auto patch=source();
+        if((report&gpu_dy_pcm_extent_valid_bit)==0u)return patch;
+        patch.contact_count=(report>>gpu_dy_pcm_extent_shift)&
+            gpu_dy_pcm_extent_count_mask;
+        if(flags&0x80000000u) {
+            patch.anchor_count=(report>>1u)&3u;
+            patch.reserved=report;
+            patch.broken=report&1u;
+        }else if(patch.anchor_count)patch.broken=report&1u;
+        return patch;
+    }
+};
+static_assert(sizeof(GpuDyPcmPatchSeed)==24u &&
+              offsetof(GpuDyPcmPatchSeed,static_friction)==12u &&
+              offsetof(GpuDyPcmPatchSeed,retained)==20u);
+
+struct GpuDyPcmPatchSources {
+    std::span<GpuDyPcmPatchSeed> seeds{};
+    std::span<std::uint32_t> reports{};
+};
+
+struct GpuDyContactPatchView {
+    std::span<GpuDyContactPatch> dense{};
+    GpuDyPcmPatchSources pcm{};
+
+    std::size_t size() const noexcept {return pcm.seeds.size()+dense.size();}
+    std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactPatch);}
+    GpuDyContactPatch operator[](std::size_t i) const noexcept {
+        return i<pcm.seeds.size()?pcm.seeds[i].source():dense[i-pcm.seeds.size()];
+    }
+    void set_flags(std::size_t i,std::uint32_t flags) const noexcept {
+        if(i<pcm.seeds.size())pcm.seeds[i].flags=flags;
+        else dense[i-pcm.seeds.size()].broken=flags;
+    }
+    void set_reserved(std::size_t i,std::uint32_t value) const noexcept {
+        if(i<pcm.seeds.size())pcm.seeds[i].retained=value;
+        else dense[i-pcm.seeds.size()].reserved=value;
+    }
+    void publish(std::size_t i,const GpuDyContactPatch& patch,
+                 std::uint32_t report) const noexcept {
+        if(i<pcm.seeds.size())pcm.reports[i]=report;
+        else dense[i-pcm.seeds.size()]=patch;
+    }
+};
 struct GpuDyContactManifold {
     // With no prepared patches, these fields carry the source body's
     // solver ordinals and endpoint flags until device partitioning.
@@ -437,6 +743,40 @@ struct GpuDyContactManifold {
     std::uint32_t source_order_offset=0u;
 };
 static_assert(sizeof(GpuDyContactManifold)==24u);
+
+// Resident PCM managers carry only device expansion and publication addresses.
+struct GpuDyManagerSeed {
+    std::uint32_t patch=0xffffffffu,prep=0xffffffffu,source_begin=0xffffffffu;
+};
+static_assert(sizeof(GpuDyManagerSeed)==12u);
+inline constexpr std::uint32_t gpu_dy_gu_manager_seed=0xfffffffeu;
+
+struct GpuDyResidentManagerSources {
+    std::span<const GpuDyManagerSeed> seeds{};
+    std::span<const GpuDyContactManifold> gu{};
+};
+
+struct GpuDyContactManagerView {
+    std::span<const GpuDyContactManifold> dense{};
+    GpuDyResidentManagerSources resident{};
+
+    std::size_t size() const noexcept {
+        return resident.seeds.empty()?dense.size():resident.seeds.size();
+    }
+    bool empty() const noexcept {return size()==0u;}
+    std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactManifold);}
+    GpuDyContactManifold operator[](std::size_t index) const {
+        if(resident.seeds.empty())return dense[index];
+        const auto& seed=resident.seeds[index];
+        if(seed.patch==0xffffffffu)return {};
+        if(seed.patch==gpu_dy_gu_manager_seed) {
+            if(seed.prep>=resident.gu.size())
+                throw std::logic_error("Resident Dy Gu manager source index invalid");
+            return resident.gu[seed.prep];
+        }
+        return {seed.patch,1u,0xffffffffu,0u,seed.prep,seed.source_begin};
+    }
+};
 
 // DyContactPrepShared normal-row inputs, packed in the same source-owned
 // GPU arena as the solver. Correlated friction patches retain Sc ownership.
@@ -581,11 +921,12 @@ public:
     }
     virtual GpuDyActorMetadataView gpu_dy_actor_metadata() const noexcept {return {};}
     virtual void invalidate_gpu_dy_actor_metadata(BodyId) noexcept {}
+    virtual void invalidate_gpu_dy_actor_numerical(BodyId) noexcept {}
     virtual void begin_gpu_dy_actor_sources() {
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
     virtual void enqueue_gpu_dy_actor_sources(
-        std::span<const GpuDyBodyIntegrationInput>) {
+        GpuDyIntegrationView,std::size_t) {
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }
     virtual std::uint32_t gpu_dy_direct_task_limit() const noexcept {
@@ -615,7 +956,7 @@ public:
         std::span<const GpuDyContactManifold>,
         std::span<const std::uint32_t>,
         std::span<const GpuDyContactPrepPair>,
-        std::span<GpuDyBodyIntegrationInput>,
+        GpuDyIntegrationView,
         std::span<GpuDyIntegratedPose>,bool /*device_partitions*/=false,
         std::span<GpuDyFrictionAnchorImpulse> /*anchor_impulses*/={},
         bool /*device_initial_bodies*/=false,
@@ -629,7 +970,10 @@ public:
         std::span<const GpuDyRetainedFrictionCandidate> /*retained_candidates*/={},
         GpuDyWideScheduleBounds /*wide_bounds*/={},
         GpuDyResidentScheduleCapacity /*resident_capacity*/={},
-        std::span<const GpuDyJointSource> /*joint_sources*/={}) {
+        std::span<const GpuDyJointSource> /*joint_sources*/={},
+        GpuDyResidentManagerSources /*resident_managers*/={},
+        GpuDyPcmPatchSources /*pcm_patches*/={},
+        GpuDyPcmAnchorSources /*pcm_anchors*/={}) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
     virtual std::size_t finish_gpu_dy_distance() {
@@ -641,8 +985,7 @@ public:
     virtual std::span<const std::uint32_t> gpu_dy_admitted_contact_sources() const {
         throw std::logic_error("Source GPU Dy contact admission is unavailable");
     }
-    // Sc's afterIntegration authorizes the source ElementSim device pose.
-    virtual void authorize_device_integrated_pose(BodyId) {
+    virtual void publish_device_integrated_pose(BodyId,float) {
         throw std::logic_error("Source GPU owner has no device pose cache");
     }
     virtual void mark_shape_bounds_changed(
@@ -793,6 +1136,7 @@ struct PcmFiniteShape {
     std::span<const Vec3> hull_vertices{};
     std::span<const ConvexFace> hull_faces{};
     std::span<const std::uint32_t> hull_face_indices{};
+    float capsule_half_height=0.f;
 };
 std::array<std::uint8_t,4> source_pcm_box_batch_selection(
     std::span<const PcmContactCandidate> contacts,float tolerance_length);
@@ -903,6 +1247,7 @@ public:
     BodyId create_body(Transform pose,bool dynamic);
     ShapeId attach_box(BodyId body,Vec3 half_extents,Transform local_pose);
     ShapeId attach_sphere(BodyId body,float radius,Transform local_pose);
+    ShapeId attach_capsule(BodyId body,float radius,float half_height,Transform local_pose);
     ShapeId attach_convex(BodyId body,
         std::shared_ptr<const ConvexMesh> mesh,Transform local_pose);
     void detach_shape(ShapeId shape);
@@ -961,6 +1306,10 @@ public:
     BodyState body_state(BodyId id) const;
     std::optional<RaycastHit> raycast(
         Vec3 origin,Vec3 direction,float max_distance) const;
+    std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const;
+    std::vector<OverlapHit> overlap_capsule(Vec3 a,Vec3 b,float radius) const;
+    std::optional<SweepHit> sweep_sphere(
+        Vec3 center,float radius,Vec3 direction,float max_distance) const;
     // Live source broadphase proxy ownership, excluding retired actor IDs.
     // Simulation-disabled actors retain their proxy identity but are not
     // admitted into an active SAP endpoint until re-enabled.
@@ -1292,7 +1641,7 @@ private:
     friend struct NativeSapTimingFixture;
     friend struct NativeThirdPassTimingFixture;
     enum class Motion : std::uint8_t { Static, Dynamic, Kinematic };
-    enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex };
+    enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex, Capsule };
     // Node::NodeType is independent of actor kind. Kinematics retain
     // rigid node identity but no island assignment. Other node classes
     // require their own non-rigid simulation owners, not rigid Actor
@@ -1348,6 +1697,8 @@ private:
         Vec3 pending_linear_velocity_delta{};
         Vec3 pending_linear_acceleration{};
         Vec3 pending_angular_acceleration{};
+        std::uint32_t gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
+        std::uint16_t gpu_dy_force_mask=0u;
         // ScBodyCore::BodyCore initializes the PxsBodyCore wake counter
         // to 20 * 0.02 seconds; Dy::sleepCheck accumulates unscaled
         // motion energies until this source counter expires.
@@ -1384,6 +1735,7 @@ private:
         bool query_shape_enabled=true;
         Vec3 half_extents{};
         float radius=0.0f;
+        float capsule_half_height=0.0f;
         std::shared_ptr<const ConvexMesh> convex;
         std::uint32_t convex_vertex_offset=0;
         std::uint32_t convex_vertex_count=0;
@@ -1400,6 +1752,8 @@ private:
         std::array<std::uint32_t,6> encoded_bounds{};
         bool cached_bounds_current=false;
     };
+    struct QuerySphereCast;
+    std::vector<OverlapHit> overlap_cast(const QuerySphereCast& cast) const;
     // DyRigidBodyToSolverBody.cpp::copyToSolverBodyData and
     // PxSolverDefs.h::PxSolverBody/PxSolverBodyData. These are
     // transient source solver state owned by this scene, not a second world.
@@ -1460,29 +1814,7 @@ private:
     // DyFrictionPatch.h, DyCorrelationBuffer.h and DySolverContact.h:
     // persistent shape-local anchors, manager-correlated patches, and the
     // two source tangential constraint axes per anchor.
-    struct FrictionPatch {
-        Pair pair{};
-        // Source DyFrictionPatch stores both previous-frame normals in
-        // body-local coordinates; the active row normal remains world-space.
-        Vec3 normal{};
-        float static_friction=0.5f;
-        float dynamic_friction=0.5f;
-        float restitution=0.2f;
-        float damping=0.0f;
-        bool acceleration_spring=false;
-        bool disable_friction=false;
-        bool disable_strong_friction=false;
-        Vec3 body0_normal{};
-        Vec3 body1_normal{};
-        std::array<Vec3,2> body0_anchors{};
-        std::array<Vec3,2> body1_anchors{};
-        std::array<std::uint16_t,2> contact_ids{};
-        Vec3 bounds_min{}, bounds_max{};
-        std::size_t row_offset = 0;
-        std::uint16_t contact_count = 0;
-        std::uint8_t anchor_count = 0;
-        bool broken = false;
-    };
+    using FrictionPatch=GpuDyFrictionPatchHistory;
     struct FrictionCorrelationFrame {
         Quat q0{},q1{};
         Vec3 p0{},p1{};
@@ -1555,12 +1887,13 @@ private:
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
                                              ShapeId second) const;
     void update_contacts(bool defer_device_points=false,
-                         float step_seconds=0.0f);
+                         float step_seconds=0.0f,bool reuse_submitted_sources=false);
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         float seconds,GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
-                                               bool collect_immovable=false);
+                                               bool collect_immovable=false,
+                                               bool reuse_submitted_sources=false);
     void reserve_gpu_dy_pcm_source_rows();
     void prepare_pcm_friction_source(std::size_t index);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
@@ -1678,13 +2011,26 @@ private:
     void prepare_gpu_dy_joint_order();
     void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                                    bool source_order,bool staged_sources);
-    bool gpu_dy_actor_source_staged(BodyId id) const;
+    bool gpu_dy_actor_source_selected(BodyId id) const;
     void pack_gpu_dy_actor_input(
-        BodyId id,GpuDyBodyIntegrationInput& input,bool staged_local,
-        bool resident_metadata=false,bool include_motion=true) const;
-    void pack_gpu_dy_integration_input(
-        BodyId id,float seconds,GpuDyBodyIntegrationInput& input,
-        GpuDyActorMetadataView metadata) const;
+        BodyId id,GpuDyBodyIntegrationInput& input,std::uint32_t source_flags,
+        bool include_motion) const;
+    GpuDyIntegrationSource prepare_gpu_dy_integration_source(
+        BodyId id,GpuDyActorMetadataView metadata) const;
+    static void own_gpu_dy_source_ordinal(
+        std::vector<std::uint64_t>& ownership,std::size_t ordinal);
+    void own_gpu_dy_solver_source(BodyId id,std::size_t ordinal);
+    void own_gpu_dy_dense_suffix(std::size_t first,std::size_t end);
+    std::size_t gpu_dy_free_result_ordinal(std::size_t index) const;
+    enum class GpuDySourceMode { Claimed,Scheduled,Staging };
+    GpuDyIntegrationView gpu_dy_integration_view(
+        float seconds,GpuDySourceMode mode=GpuDySourceMode::Claimed);
+    GpuDySourceIdentity gpu_dy_integration_source(std::size_t ordinal) const noexcept {
+        return gpu_dy_source_owned(gpu_dy_integration_ownership_,ordinal)
+            ?gpu_dy_integration_sources_[ordinal]:GpuDySourceIdentity{};
+    }
+    void load_gpu_dy_integration_input(const GpuDyIntegrationSource& source,
+        float seconds,bool staging,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
                                     bool include_dormant=false);
@@ -2082,6 +2428,7 @@ private:
             bool activating=false;
             bool kinematic_target_pending=false;
             bool kinematic_settling=false;
+            std::uint16_t gpu_dy_force_mask=0u;
         };
         struct ShapeBounds {
             ShapeId id;
@@ -2354,15 +2701,19 @@ private:
     // Prepared contact bodies for the current frame; avoids re-preparing
     // free-flight actors before the original island owner is integrated.
     std::vector<BodyId> solver_active_ids_;
+    std::vector<BodyId> gpu_dy_solver_kinematic_ids_;
     // Reused transient upload/readback spans, converted directly from
     // the original source Dy task, constraint and body row storage.
     std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
-    // Actor staging borrows a prefix; numerical admission owns the full span.
-    std::vector<GpuDyBodyIntegrationInput> gpu_dy_integration_inputs_;
+    // Staging and dense solver ownership borrow the identity stream before publication.
+    std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_;
+    std::vector<std::uint64_t> gpu_dy_integration_ownership_;
+    std::vector<std::uint64_t> gpu_dy_joined_ownership_;
+    std::vector<BodyId> gpu_dy_joined_free_ids_;
+    std::vector<GpuDyIntegratedVelocity> gpu_dy_free_velocities_;
     std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
     std::vector<GpuDySleepState> gpu_dy_sleep_states_;
     std::vector<BodyId> gpu_dy_free_ids_;
-    std::vector<std::size_t> gpu_dy_free_ordinals_;
     bool gpu_dy_pose_ready_=false;
     bool gpu_dy_source_body_order_=false;
     std::vector<GpuDyJointSource> gpu_dy_joint_sources_;
@@ -2386,20 +2737,23 @@ private:
     } gpu_dy_wide_bounds_cache_;
     struct GpuDyCandidateWidth {
         IslandGraph::IslandId owner=IslandGraph::invalid;
-        std::uint32_t nodes=0u,responses=0u,cover=0u;
+        std::uint32_t nodes=0u,responses=0u,cover=0u,max_degree=0u;
         std::uint32_t position=0u,velocity=0u;
     };
     std::vector<GpuDyCandidateWidth> gpu_dy_candidate_widths_;
     std::vector<std::uint32_t> gpu_dy_candidate_width_slots_;
     std::vector<std::uint8_t> gpu_dy_candidate_covered_;
+    std::vector<std::uint32_t> gpu_dy_candidate_degrees_;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;
     GpuDyActorMetadataView gpu_dy_actor_metadata_view_{};
-    std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
-    std::uint32_t gpu_dy_actor_stage_epoch_=0u;
+    std::vector<std::uint32_t> gpu_dy_actor_selection_epochs_;
+    std::uint32_t gpu_dy_actor_selection_epoch_=0u;
     std::size_t gpu_dy_actor_stage_count_=0u;
-    std::size_t gpu_dy_staged_actor_count_=0u;
+    std::size_t gpu_dy_actor_stage_slot_end_=0u;
+    std::size_t gpu_dy_selected_actor_count_=0u;
+    std::size_t gpu_dy_actor_staging_bypasses_=0u;
     // One canonical joint index serves ascending uploads and descending Dy rows.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;
     std::span<const EdgeIndex> gpu_dy_early_joint_edges_{};
@@ -2412,8 +2766,37 @@ private:
     std::vector<GpuDyGuContactInput> gpu_dy_gu_inputs_;
     std::vector<GpuDyFrictionAnchorImpulse> gpu_dy_friction_impulses_;
     std::vector<GpuDyFrictionAnchorInput> gpu_dy_friction_anchors_;
+    std::size_t gpu_dy_pcm_anchor_prefix_=0u;
+    std::size_t gpu_dy_anchor_count() const noexcept {
+        return gpu_dy_pcm_anchor_prefix_+gpu_dy_friction_anchors_.size();
+    }
+    GpuDyPcmAnchorSources gpu_dy_pcm_anchor_sources(
+            std::span<const FrictionPatch> history) const noexcept {
+        return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,history};
+    }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
+    std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
+    std::vector<std::uint32_t> gpu_dy_pcm_patch_reports_;
+    GpuDyPcmPatchSources gpu_dy_pcm_patch_sources() noexcept {
+        return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_};
+    }
+    std::size_t gpu_dy_patch_count() const noexcept {
+        return gpu_dy_pcm_patch_seeds_.size()+gpu_dy_patches_.size();
+    }
+    GpuDyContactPatch gpu_dy_patch_result(std::size_t i) const noexcept {
+        return i<gpu_dy_pcm_patch_seeds_.size()
+            ?gpu_dy_pcm_patch_seeds_[i].published(gpu_dy_pcm_patch_reports_[i])
+            :gpu_dy_patches_[i-gpu_dy_pcm_patch_seeds_.size()];
+    }
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
+    std::vector<GpuDyManagerSeed> gpu_dy_manager_seeds_;
+    std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
+    GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
+        return {gpu_dy_manager_seeds_,gpu_dy_gu_managers_};
+    }
+    GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
+        return {gpu_dy_manifolds_,gpu_dy_resident_managers()};
+    }
     std::vector<std::uint32_t> gpu_dy_contact_order_;
     std::vector<std::size_t> gpu_dy_public_patch_permutation_;
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
@@ -2421,7 +2804,12 @@ private:
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
     // Original Sc candidate ordinals resolve only authored numerical
     // sources; unused source IDs have no compact preparation slot.
+    static constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;
     std::vector<std::uint32_t> gpu_dy_contact_prep_indices_;
+    std::uint32_t gpu_dy_contact_prep_slot(std::size_t source) const noexcept {
+        const auto slot=gpu_dy_contact_prep_indices_[source];
+        return slot==0xffffffffu?slot:slot&~unadmitted_dy_prep;
+    }
     // retired slots never participate in the SAP workload again. Keep
     // registration in insertion order; retirement erases only its live
     // proxy. This is derived from the authoritative Actor::alive state.
@@ -2545,6 +2933,7 @@ private:
     std::vector<GpuDyCandidateSource> gpu_dy_candidate_sources_;
     bool gpu_dy_materials_valid_=true;
     bool gpu_dy_candidate_sources_compacted_=false;
+    std::size_t gpu_dy_reused_contact_preps_=0u;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame

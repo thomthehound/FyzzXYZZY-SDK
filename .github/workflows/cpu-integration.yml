@@ -146,7 +146,7 @@ jobs:
           test -f FyzzXYZZY-SDK/vendor/PhysX/physx/CMakeLists.txt
           cmake -S FyzzXYZZY-SDK -B offline-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DFYZZXYZZY_BUILD_GODOT=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           grep -F "vendor/PhysX" offline-build/CMakeCache.txt
-          cmake --build offline-build --target fyzzxyzzy_cpp23_contract fyzzxyzzy_native_scene_smoke fyzzxyzzy_compound_rigid_smoke fyzzxyzzy_cooked_convex fyzzxyzzy_scene_queries fyzzxyzzy_headless_smoke fyzzxyzzy_physx_foundation_shared_lifetime fyzzxyzzy_physx_cuda_address_test --parallel 4
+          cmake --build offline-build --target fyzzxyzzy_cpp23_contract fyzzxyzzy_native_scene_smoke fyzzxyzzy_compound_rigid_smoke fyzzxyzzy_cooked_convex fyzzxyzzy_scene_queries fyzzxyzzy_compatible_geometry_consumer fyzzxyzzy_dense_contact_cpu fyzzxyzzy_headless_smoke fyzzxyzzy_physx_foundation_shared_lifetime fyzzxyzzy_physx_cuda_address_test --parallel 4
           ctest --test-dir offline-build --output-on-failure
           # Production/distribution configurations must also reject toolchains
           # lacking C++23 std::expected when BUILD_TESTING=OFF.
@@ -299,7 +299,7 @@ jobs:
           if (-not $measurements) { throw 'Coupled solver conformance measurements missing' }
           $measurements | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
       - name: Stress native scene worker and teardown
-        run: ctest --test-dir build -C Release -R '^fyzzxyzzy_native_scene_smoke$' --repeat until-fail:32 --output-on-failure
+        run: ctest --test-dir build -C Release -R '^fyzzxyzzy_native_scene_smoke_' --repeat until-fail:32 --output-on-failure
       - name: Preserve native scene crash dumps
         if: failure()
         uses: &upload_diagnostics actions/upload-artifact@v4
@@ -422,6 +422,75 @@ jobs:
           GALLIVM_PERF: nopt
           FYZZXYZZY_PIPELINE_METRICS: '1'
         run: ctest --test-dir build-native --parallel 2 --verbose --output-on-failure --no-tests=error --output-junit ctest-results.xml
+      - name: Diagnose failed Vulkan test processes
+        if: failure() && matrix.suite == 'source'
+        shell: bash
+        env:
+          GALLIVM_PERF: nopt
+          FYZZXYZZY_PIPELINE_METRICS: '1'
+        run: |
+          if [ ! -s build-native/Testing/Temporary/LastTestsFailed.log ]; then
+            exit 0
+          fi
+          if ! command -v gdb >/dev/null 2>&1; then
+            sudo apt-get install -y gdb
+          fi
+          validation=0
+          if sudo apt-get install -y --no-install-recommends vulkan-validationlayers; then
+            validation=1
+          fi
+          FYZZ_DIAGNOSTIC_VALIDATION="$validation" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          build = pathlib.Path("build-native").resolve()
+          failed = {line.split(":", 1)[1] for line in
+                    (build / "Testing/Temporary/LastTestsFailed.log").read_text().splitlines()
+                    if ":" in line}
+          tests = json.loads(subprocess.check_output(
+              ["ctest", "--test-dir", str(build), "--show-only=json-v1"], text=True))
+          cases = [test for test in tests["tests"] if test["name"] in failed]
+
+          def run(test, label, command, env=None, timeout=90):
+              properties = {p["name"]: p["value"] for p in test["properties"]}
+              print(label + ": " + test["name"], flush=True)
+              try:
+                  result = subprocess.run(command,
+                      cwd=properties.get("WORKING_DIRECTORY", str(build)),
+                      env=env, timeout=timeout)
+                  print(label + " exit status:", result.returncode, flush=True)
+              except subprocess.TimeoutExpired:
+                  print(label + " timed out", flush=True)
+
+          for test in cases:
+              run(test, "Backtrace",
+                  ["gdb", "--batch", "-ex", "set pagination off",
+                   "-ex", "set print thread-events off",
+                   "-ex", "set debuginfod enabled off", "-ex", "run",
+                   "-ex", "p $_siginfo", "-ex", "x/12i $pc",
+                   "-ex", "info registers", "-ex", "info proc mappings",
+                   "-ex", "bt 30", "-ex", "thread 1", "-ex", "bt 40",
+                   "--args", *test["command"]])
+
+          # Compare execution modes on a single failing case without
+          # changing the authoritative qualification result.
+          if cases:
+              test = next((t for t in cases if t["name"].endswith("_distance_solver")),
+                          cases[0])
+              if os.environ["FYZZ_DIAGNOSTIC_VALIDATION"] == "1":
+                  validation_env = dict(os.environ,
+                      VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation",
+                      VK_LAYER_GPUAV_ENABLE="1",
+                      VK_LAYER_VALIDATE_SYNC="1")
+                  run(test, "GPU validation", test["command"], validation_env,
+                      timeout=120)
+              optimized_env = dict(os.environ)
+              optimized_env.pop("GALLIVM_PERF", None)
+              run(test, "Default JIT optimization", test["command"], optimized_env,
+                  timeout=120)
+          PY
       - name: Validate independent SDK outputs and summarize metrics
         if: matrix.suite == 'source'
         shell: bash

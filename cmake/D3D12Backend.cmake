@@ -1176,10 +1176,10 @@ if(FYZZXYZZY_BUILD_D3D12)
     # Independent scene cases share one executable. Give each WARP
     # workload its own timeout and keep its timing in the CTest log.
     set(_sc_pcm_scene_tests fyzzxyzzy_source_sc_gpu_pcm_scene_d3d12)
-    foreach(_case IN ITEMS compound_shapes compound_solver sphere_solver convex_plane convex_finite
+    foreach(_case IN ITEMS compound_shapes compound_solver sphere_solver capsule_solver convex_plane convex_finite
          sparse_contacts friction_normal coupled_stack coupled_solver single_island device_admission_scene device_admission_mixed_scene device_admission_joint_scene dy_switch plane_only_pcm legacy_gu_solver
         mixed_solver distance_solver free_integration wide_islands zero_response_wide
-        dual_hub star_island star_island_10k indirect_api)
+        dual_hub star_island star_island_10k indirect_api hardware_dense_smoke)
       set(_test "fyzzxyzzy_source_sc_gpu_pcm_scene_${_case}_d3d12")
       add_test(NAME ${_test}
         COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene_d3d12 ${_sc_pcm_scene_args} ${_case})

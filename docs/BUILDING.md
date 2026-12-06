@@ -3,23 +3,17 @@
 
 # CPU SDK build and test
 
-The transitional CPU **reference backend** uses unmodified PhysX CPU through the
-`FyzzXYZZY::ReferencePhysXCpu` library. The public `FyzzXYZZY::Core` implementation compiles without PhysX headers, but still links the reference backend for default CPU execution until the native CPU scene passes its acceptance gate. CUDA is disabled. The independent native scene and portable GPU runtimes are [separate migration milestones](NATIVE_ENGINE_MIGRATION.md).
+The optional CPU reference backend is provided by
+`FyzzXYZZY::ReferencePhysXCpu`. Native CPU and GPU execution share the
+independent `FyzzXYZZY::Core` scene.
 
+## Reference-free native build
 
-## Reference-free native build (intermediate ownership proof)
-
-Set `FYZZXYZZY_ENABLE_PHYSX_SOURCE=OFF` to configure the native core and
-standalone compute backend without `FetchContent`, source headers, linking,
-or source packaging from the PhysX fork. It is **not yet a functional physics
-scene**: without the reference CPU solver, the public `World` factory rejects
-reference requests, and native GPU admission remains fail-closed until N1–N3.
-This mode is useful for proving the SDK can be built without owning a foreign
-PhysX runtime and for testing Vulkan/D3D12 buffer/queue functionality.
-
-The default is ON for transitional CPU/Godot compatibility and existing SAP
-port conformance fixtures. The source-import debt remains until N4; turning
-the flag OFF does not magically complete native CPU or GPU simulation.
+Set `FYZZXYZZY_ENABLE_PHYSX_SOURCE=OFF` to build without the reference
+engine. Select native CPU explicitly or construct a GPU-backed world
+through its backend factory. Reference execution requests are rejected.
+The default ON configuration also builds the independent comparison
+backend and its conformance fixtures.
 
 Linux (Vulkan SDK installed):
 
@@ -40,6 +34,35 @@ cmake -S . -B build-native -A x64 -DBUILD_TESTING=ON `
 cmake --build build-native --config Release --parallel 4
 ctest --test-dir build-native -C Release --output-on-failure
 ```
+
+## Compatible geometry consumer
+
+The reference-free build provides `FyzzXYZZY::PhysXCompatible`.
+Link this target for the compatible C++ headers and functions:
+
+```cmake
+target_link_libraries(application PRIVATE FyzzXYZZY::PhysXCompatible)
+```
+
+```cpp
+#include <PxPhysicsAPI.h>
+
+physx::PxBounds3 bounds;
+const physx::PxCapsuleGeometry capsule(0.5f, 1.0f);
+const physx::PxTransform pose(physx::PxIdentity);
+physx::PxGeometryQuery::computeGeomBounds(bounds, capsule, pose);
+```
+
+The current surface provides foundation math, sphere/box/capsule/plane
+descriptors and validity checks, and standalone point-distance and bounds
+queries for finite primitives. Scene/actor factories, mesh descriptors,
+plane bounds and further queries are not yet provided. Invalid or
+unsupported point-distance/bounds requests return their failure values.
+This target is not a qualified binary replacement.
+
+The `fyzzxyzzy_compatible_geometry_consumer` test builds the same
+application source against the native compatible target in reference-free
+builds and the independent reference library in comparison builds.
 
 ## Native SAP performance and conformance
 

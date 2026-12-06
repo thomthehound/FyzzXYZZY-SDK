@@ -163,19 +163,20 @@ public:
         return source_sc_elements_ &&
             source_sc_elements_->has_authorized_device_cached_pose(actor);
     }
-    std::uint32_t device_shape_cache_handle(BodyId actor) {
-        if(!source_sc_elements_)
+    std::uint32_t device_shape_cache_handle(BodyId actor,bool& resident) {
+        if(!source_sc_elements_) {
+            resident=false;
             return std::numeric_limits<std::uint32_t>::max();
-        return source_sc_elements_->device_shape_cache_handle(actor);
-    }
-    void authorize_device_integrated_pose(BodyId actor) {
-        // Aggregate members retain aggregate-owned bounds, not the
-        // standalone Sc shape cache, even when Dy solved them.
-        auto& elements=require_scene_elements();
-        if(elements.device_cache_eligible(actor)) {
-            elements.authorize_device_integrated_pose(actor);
-            pending_bounds_=true;
         }
+        return source_sc_elements_->device_shape_cache_handle(actor,resident);
+    }
+    std::uint32_t device_shape_cache_handle(BodyId actor) {
+        bool resident=false;
+        return device_shape_cache_handle(actor,resident);
+    }
+    void publish_device_integrated_pose(BodyId actor,float contact_offset) override {
+        require_scene_elements().mark_changed(actor,contact_offset,true);
+        pending_bounds_=true;
     }
     void set_device_shape_pose_cache_enabled(BodyId shape,bool enabled) {
         require_scene_elements().set_device_shape_pose_cache_enabled(

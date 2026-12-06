@@ -71,6 +71,23 @@ struct Parameters {
 ConstantBuffer<Parameters> p : register(b0,space0);
 #endif
 static const uint invalidBody = 0xffffffffu;
+uint sourceDyIntegrationRecord(uint ordinal) {
+    return arena.Load(p.integrationBias+44u)+ordinal*24u;
+}
+uint sourceDyIntegrationFlags(uint ordinal) {
+    return arena.Load(sourceDyIntegrationRecord(ordinal)+4u);
+}
+float sourceDyIntegrationSeconds(uint input) {
+    const uint seconds=arena.Load(p.integrationBias+64u);
+    return asfloat(seconds!=0u?seconds:arena.Load(input));
+}
+uint sourceDyIntegrationLocal(uint input) {
+    const uint slot=arena.Load(input+12u);
+    return slot==invalidBody?invalidBody:arena.Load(p.integrationBias+48u)+slot*144u;
+}
+uint sourceDyActorNumerical(uint input) {
+    return arena.Load(p.integrationBias+68u)+arena.Load(input+12u)*12u;
+}
 static const bool dyPackedLocalContact=FYZZXYZZY_DY_STAGE==10 || FYZZXYZZY_DY_STAGE==12;
 static const bool dyPackedHostContact=FYZZXYZZY_DY_STAGE==11 || FYZZXYZZY_DY_STAGE==13;
 static const bool dyDirectPackedContact=dyPackedLocalContact || dyPackedHostContact;
@@ -156,9 +173,11 @@ bool sourceDyLocalBodyPreparation() {
     return dyPackedLocalContact || (p.bodyBias&3u)==3u;
 }
 uint sourceDyResidentMassBits(uint ordinal) {
-    const uint input=p.integrationBias+44u+ordinal*36u;
-    const uint local=arena.Load(input+20u);
-    return local==invalidBody?0u:scActorLocals.Load(local+28u);
+    const uint input=sourceDyIntegrationRecord(ordinal);
+    const uint local=sourceDyIntegrationLocal(input);
+    [branch]
+    if(local==invalidBody)return 0u;
+    return scActorLocals.Load(local+28u);
 }
 float sourceDyBodyMass(uint ordinal) {
     if(sourceDyLocalBodies())return asfloat(sourceDyResidentMassBits(ordinal));
@@ -527,11 +546,11 @@ bool sourceDyResolvePose(uint input,uint flags,uint local,uint pose,
         return true;
     }else if(pose==invalidBody) {
         const uint4 views=arena.Load4(p.integrationBias);
-        const uint element=arena.Load(input+12u);
+        const uint element=arena.Load(sourceDyActorNumerical(input)+4u);
         if(element>=views.w)return false;
         const uint geo=views.z+element*64u;
         const uint kind=scGeometry.Load(geo+28u);
-        if(kind>2u)return false;
+        if(kind>3u)return false;
         const float3 shapeLocal=asfloat(scGeometry.Load3(geo+16u));
         const float4 shapeLocalAxes=asfloat(scGeometry.Load4(geo+32u));
         const uint shape=views.x+element*32u;
@@ -544,8 +563,9 @@ bool sourceDyResolvePose(uint input,uint flags,uint local,uint pose,
         quaternion=sourceRigidMultiply(actorAxes,massAxes);
         position=actorPosition+sourceRigidRotate(actorAxes,localCenter);
     }else {
-        position=asfloat(arena.Load3(pose));
-        quaternion=asfloat(arena.Load4(pose+12u));
+        const uint address=arena.Load(p.integrationBias+60u)+pose;
+        position=asfloat(arena.Load3(address));
+        quaternion=asfloat(arena.Load4(address+12u));
     }
     if(!all(isfinite(position)) || !all(isfinite(quaternion)))return false;
     if(actorFrame)
@@ -554,7 +574,7 @@ bool sourceDyResolvePose(uint input,uint flags,uint local,uint pose,
 }
 bool sourceDyMassPose(uint input,uint flags,uint local,
                       out float3 position,out float4 quaternion) {
-    const uint pose=arena.Load(input+16u);
+    const uint pose=arena.Load(input+8u);
     float3 center=0.0f;
     float4 axes=0.0f;
     if((flags&128u)!=0u || pose==invalidBody) {
@@ -564,7 +584,7 @@ bool sourceDyMassPose(uint input,uint flags,uint local,
     return sourceDyResolvePose(input,flags,local,pose,center,axes,false,position,quaternion);
 }
 bool sourceDyMassPose(uint input,out float3 position,out float4 quaternion) {
-    return sourceDyMassPose(input,arena.Load(input+8u),arena.Load(input+20u),
+    return sourceDyMassPose(input,arena.Load(input+4u),sourceDyIntegrationLocal(input),
                             position,quaternion);
 }
 
@@ -574,16 +594,23 @@ bool sourceDyMassPose(uint input,out float3 position,out float4 quaternion) {
 void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
                               out float3 linearVelocity,out float3 angular) {
     const uint changed=(flags>>8u)&63u;
+    [branch]
     if(changed==63u) {
-        const uint source=arena.Load(input+24u);
+        const uint source=arena.Load(p.integrationBias+52u)+arena.Load(input+16u);
         linearVelocity=asfloat(arena.Load3(source));
         angular=asfloat(arena.Load3(source+12u));
+        return;
+    }
+    [branch]
+    if(local==invalidBody) {
+        linearVelocity=asfloat(0x7fc00000u);
+        angular=linearVelocity;
         return;
     }
     linearVelocity=asfloat(scActorLocals.Load3(local+64u));
     angular=asfloat(scActorLocals.Load3(local+76u));
     if(changed==0u)return;
-    const uint source=arena.Load(input+24u);
+    const uint source=arena.Load(p.integrationBias+52u)+arena.Load(input+16u);
     [unroll]
     for(uint axis=0u;axis<3u;++axis) {
         const uint linearBit=1u<<axis;
@@ -619,11 +646,17 @@ void sourceDyPreparedVelocity(uint ordinal,uint input,uint flags,uint local,
 }
 void sourceDyPreparedVelocity(uint ordinal,SourceDyLaneBodies owned,
                                out float3 linearVelocity,out float3 angular) {
-    const uint input=p.integrationBias+44u+ordinal*36u;
-    uint flags=0u,local=invalidBody;
+    uint input=0u,flags=0u,local=invalidBody;
+    [branch]
     if(!owned.enabled) {
-        flags=arena.Load(input+8u);
-        local=arena.Load(input+20u);
+        if(ordinal>=p.bodyCount) {
+            linearVelocity=asfloat(0x7fc00000u);
+            angular=linearVelocity;
+            return;
+        }
+        input=sourceDyIntegrationRecord(ordinal);
+        flags=arena.Load(input+4u);
+        local=sourceDyIntegrationLocal(input);
     }
     sourceDyPreparedVelocity(ordinal,input,flags,local,owned,
                              linearVelocity,angular);
@@ -663,7 +696,7 @@ bool sourceDyBuildPreparedVelocity(uint input,uint inputFlags,uint local,
     float3 linearDelta=0.0f,linearAcceleration=0.0f;
     float3 angularDelta=0.0f,angularAcceleration=0.0f;
     if(mask!=0u) {
-        const uint source=arena.Load(input+28u);
+        const uint source=arena.Load(p.integrationBias+56u)+arena.Load(input+20u);
         linearDelta=sourceDyMotionMod(source,mask,0u);
         linearAcceleration=sourceDyMotionMod(source,mask,1u);
         angularDelta=sourceDyMotionMod(source,mask,2u);
@@ -719,7 +752,7 @@ bool sourceDyPreIntegrateBody(uint input,uint flags,uint local,
     if((flags&32u)==0u)return true;
     float3 linearVelocity,angular;
     if(!sourceDyBuildPreparedVelocity(input,flags,local,
-        asfloat(arena.Load(input+4u)),arena.Load(input)&63u,
+        sourceDyIntegrationSeconds(input),arena.Load(sourceDyActorNumerical(input))&63u,
         hasInverseInertia,inverseInertia,linearVelocity,angular))return false;
     scActorLocals.Store3(local+64u,asuint(linearVelocity));
     scActorLocals.Store3(local+76u,asuint(angular));
@@ -775,7 +808,7 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
             linearAcc.y*linearAcc.y+
             linearAcc.z*linearAcc.z;
         const float normalizedEnergy=0.5f*(angularEnergy+accumulatedLinear);
-        const float cluster=1.0f+float(arena.Load(input+32u));
+        const float cluster=1.0f+float(arena.Load(sourceDyActorNumerical(input)+8u));
         const float threshold=cluster*0.005f;
         if(normalizedEnergy>=threshold) {
             linearAcc=0.0f;
@@ -795,7 +828,50 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return p.prepBias+16u+index*48u;
+    return p.prepBias+36u+index*24u;
+}
+uint sourceDyPrepMaterial(uint pair) {
+    return p.prepBias+36u+p.prepCount*24u+arena.Load(pair+8u)*28u;
+}
+uint sourceDyGuBase() {
+    return p.prepBias+arena.Load(p.prepBias+16u);
+}
+uint sourceDyFrictionMapAddress() {
+    const uint offset=sourceDyDeviceAdmission() && p.prepCount!=0u
+        ?arena.Load(p.prepBias+28u):0u;
+    return offset!=0u?p.prepBias+offset:p.patchBias+p.patchCount*32u;
+}
+bool sourceDyAuthorPatches(uint first,uint count,uint errorAddress) {
+    if(first>p.patchCount || count>p.patchCount-first) {
+        sourceDyTaskErrorOr(errorAddress,65536u);
+        return false;
+    }
+    const uint base=p.prepBias+arena.Load(p.prepBias+24u);
+    const uint pcmCount=arena.Load(p.prepBias+32u);
+    const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
+    for(uint i=first;i<first+count;++i) {
+        const uint dst=p.patchBias+i*32u;
+        if(i<pcmCount) {
+            const uint src=base+i*24u;
+            const uint4 head=arena.Load4(src);
+            const uint2 tail=arena.Load2(src+16u);
+            const uint capacity=head.y&255u;
+            const uint anchors=head.y>>8u;
+            if(capacity>4u || anchors>2u) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+            arena.Store4(dst,uint4(head.x,capacity,anchors,head.z|mapped));
+            arena.Store4(dst+16u,uint4(head.w,tail.x,0u,tail.y));
+        }else {
+            const uint src=base+pcmCount*24u+(i-pcmCount)*32u;
+            uint4 head=arena.Load4(src);
+            head.w|=mapped;
+            arena.Store4(dst,head);
+            arena.Store4(dst+16u,arena.Load4(src+16u));
+        }
+    }
+    return true;
 }
 uint sourceDyContactPublicationCount() {
     return (p.resultFrictionOffset-p.resultContactOffset)/4u;
@@ -832,7 +908,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         return false;
     }
     const bool pcm=arena.Load(
-        sourceDyPrepAddress(prepIndex)+32u)!=invalidBody;
+        sourceDyPrepAddress(prepIndex)+12u)!=invalidBody;
     const uint source=arena.Load(manager+20u);
     const uint exact=arena.Load(manager+12u);
     const uint publicationCount=sourceDyContactPublicationCount();
@@ -917,6 +993,29 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             return false;
         }
         const uint manager=p.manifoldBias+index*24u;
+        const uint seedOffset=sourceDyDeviceAdmission() && p.prepCount!=0u
+            ?arena.Load(p.prepBias+20u):0u;
+        if(seedOffset!=0u) {
+            const uint seeds=p.prepBias+seedOffset;
+            const uint3 seed=arena.Load3(seeds+index*12u);
+            if(seed.x==0xfffffffeu) {
+                const uint source=seeds+p.manifoldCount*12u+seed.y*24u;
+                arena.Store4(manager,arena.Load4(source));
+                arena.Store2(manager+16u,arena.Load2(source+16u));
+            }else {
+                if(seed.x>=p.patchCount || seed.y>=p.prepCount ||
+                   seed.z>=sourceDyContactPublicationCount()) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                // The admitted PCM response owns its numerical manager.
+                arena.Store4(manager,uint4(seed.x,1u,invalidBody,0u));
+                arena.Store2(manager+16u,seed.yz);
+            }
+            if(!sourceDyAuthorPatches(arena.Load(manager),
+                                      arena.Load(manager+4u),errorAddress))
+                return false;
+        }
         if(arena.Load(manager+4u)==0u) {
             desc=uint4(index,arena.Load(manager),
                        arena.Load(manager+8u),arena.Load(manager+16u));
@@ -928,6 +1027,10 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             }
             const uint prep=sourceDyPrepAddress(prepIndex);
             uint2 refs=arena.Load2(prep);
+            if(any(refs==invalidBody)) {
+                sourceDyTaskErrorOr(errorAddress,1048576u);
+                return false;
+            }
             const bool pendingA=refs.x==0xfffffffdu;
             const bool pendingB=refs.y==0xfffffffdu;
             if(pendingA || pendingB) {
@@ -948,10 +1051,11 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     return false;
                 }
-                if((pendingA &&
-                    (arena.Load(p.integrationBias+52u+endpoints.x*36u)&1u)==0u) ||
-                   (pendingB &&
-                    (arena.Load(p.integrationBias+52u+endpoints.y*36u)&1u)==0u)) {
+                // Unresolved endpoints are the only operands that name numerical rows.
+                const uint aFlags=sourceDyIntegrationFlags(pendingA?endpoints.x:0u);
+                const uint bFlags=sourceDyIntegrationFlags(pendingB?endpoints.y:0u);
+                if((pendingA && (aFlags&1u)==0u) ||
+                   (pendingB && (bFlags&1u)==0u)) {
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     return false;
                 }
@@ -959,7 +1063,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
                 arena.Store2(prep,refs);
             }
-            const uint pcmIndex=arena.Load(prep+32u);
+            const uint pcmIndex=arena.Load(prep+12u);
             if(pcmIndex!=invalidBody) {
                 const uint source=p.pcmBias+pcmIndex*84u;
                 const uint packed=pcmContacts.Load(source+4u);
@@ -977,7 +1081,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 const uint patch=p.patchBias+patchIndex*32u;
                 const uint capacity=arena.Load(patch+4u);
                 const uint publicationCount=sourceDyContactPublicationCount();
-                if(pcmContacts.Load(source)!=arena.Load(prep+36u) ||
+                if(pcmContacts.Load(source)!=arena.Load(prep+16u) ||
                    ((packed>>3u)&7u)!=0u ||
                    (sourceDyDeviceAdmission() &&
                     (extent&0x80000000u)==0u) ||
@@ -996,9 +1100,6 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(admitted==0u) {
                     arena.Store(manager+12u,emitted);
                     arena.Store(patch+4u,emitted);
-                    for(uint i=emitted;i<capacity;++i)
-                        arena.Store(p.writebackBias+p.resultContactOffset+
-                                    (sourceBegin+i)*4u,0u);
                 }
                 arena.Store(patch+24u,0x80000000u|sourceBegin);
                 arena.Store(p.writebackBias+p.resultPatchOffset+
@@ -1810,10 +1911,16 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
 bool sourceDyJointActorFrame(uint ordinal,uint fallback,uint centerFallback,
                              out float3 actorPosition,out float4 actorAxes,
                              out float3 massCenter) {
+    [branch]
     if(ordinal!=invalidBody) {
-        const uint input=p.integrationBias+44u+ordinal*36u;
-        if((arena.Load(input+8u)&128u)!=0u) {
-            const uint local=arena.Load(input+20u);
+        if(ordinal>=p.bodyCount) {
+            actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;
+            return false;
+        }
+        const uint input=sourceDyIntegrationRecord(ordinal);
+        [branch]
+        if((arena.Load(input+4u)&128u)!=0u) {
+            const uint local=sourceDyIntegrationLocal(input);
             if(local==invalidBody) {
                 actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;
                 return false;
@@ -1882,13 +1989,18 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float3 c=qa.w*vb+qb.w*va;
     const uint2 masses=arena.Load2(record+16u);
     const float mass0=asfloat(masses.x),mass1=asfloat(masses.y);
-    const uint inputA=p.integrationBias+44u+desc.y*36u;
-    const uint inputB=p.integrationBias+44u+desc.z*36u;
+    const uint dtOrdinal=mass0>0.0f?desc.y:desc.z;
+    [branch]
+    if(dtOrdinal>=p.bodyCount) {
+        sourceDyTaskErrorOr(endError,8192u);
+        return false;
+    }
     float3 vA=0.0f,vB=0.0f,omegaA=0.0f,omegaB=0.0f;
+    [branch]
     if(desc.y!=invalidBody)sourceDyPreparedVelocity(desc.y,owned,vA,omegaA);
+    [branch]
     if(desc.z!=invalidBody)sourceDyPreparedVelocity(desc.z,owned,vB,omegaB);
-    const uint dtInput=mass0>0.0f?inputA:inputB;
-    const float dt=asfloat(arena.Load(dtInput+4u));
+    const float dt=sourceDyIntegrationSeconds(sourceDyIntegrationRecord(dtOrdinal));
     if(!(dt>0.0f) || !isfinite(dt)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
@@ -2087,7 +2199,7 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
             sourceDyTaskErrorOr(endError,65536u);
             continue;
         }
-        if(arena.Load(sourceDyPrepAddress(prepIndex)+32u)==invalidBody)
+        if(arena.Load(sourceDyPrepAddress(prepIndex)+12u)==invalidBody)
             continue;
         uint4 resolved;
         sourceDyExpandDescriptor(0xc0000000u|desc.x,0u,0u,0u,
@@ -2342,7 +2454,7 @@ SourceDyBodyDeltas sourceDyLoadBodyDeltas(uint ordinal) {
 
 static const uint sourceDyCompactResultFlag=0x20000000u;
 uint sourceDyResultOrdinal(uint input,uint flags,uint ordinal) {
-    return (flags&sourceDyCompactResultFlag)!=0u?arena.Load(input+16u):ordinal;
+    return (flags&sourceDyCompactResultFlag)!=0u?arena.Load(input+8u):ordinal;
 }
 
 // Both lane-owned and shared solver state use the same integration operation.
@@ -2350,8 +2462,8 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
                         SourceDyLaneBodies owned) {
     float3 linearDelta=deltas.motionLinear;
     float3 angularState=deltas.motionAngular;
-    const uint input=p.integrationBias+44u+ordinal*36u;
-    const uint inputFlags=arena.Load(input+8u);
+    const uint input=sourceDyIntegrationRecord(ordinal);
+    const uint inputFlags=arena.Load(input+4u);
     const bool compactResult=(inputFlags&sourceDyCompactResultFlag)!=0u;
     if(compactResult && (inputFlags&1u)==0u)return;
     const uint resultOrdinal=sourceDyResultOrdinal(input,inputFlags,ordinal);
@@ -2369,9 +2481,9 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     const uint destination=p.writebackBias+p.resultPatchOffset+
         p.patchCount*4u+resultOrdinal*32u;
     arena.Store(destination+28u,0u);
-    const uint local=arena.Load(input+20u);
-    const uint locks=arena.Load(input)&63u;
-    const float dt=asfloat(arena.Load(input+4u));
+    const uint local=sourceDyIntegrationLocal(input);
+    const uint locks=arena.Load(sourceDyActorNumerical(input))&63u;
+    const float dt=sourceDyIntegrationSeconds(input);
     float3 baseLinear,baseAngular;
     if(freeSource && (inputFlags&32u)!=0u) {
         if(!sourceDyBuildPreparedVelocity(input,inputFlags,local,dt,locks,
@@ -2393,7 +2505,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     float3 position;
     float4 quaternion;
     // Integrate actor orientation about the mass-frame origin.
-    if(!sourceDyResolvePose(input,inputFlags,local,arena.Load(input+16u),
+    if(!sourceDyResolvePose(input,inputFlags,local,arena.Load(input+8u),
         localCenter,massLocalAxes,true,position,quaternion))return;
     float3 motionLinear=baseLinear+linearDelta;
     if(locks&1u)motionLinear.x=0.0f;
@@ -2499,8 +2611,9 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     }
     arena.Store3(destination,asuint(nextPosition));
     arena.Store4(destination+12u,asuint(nextQuaternion));
-    uint element=arena.Load(input+12u);
-    const uint shapeCount=arena.Load(input)>>6u;
+    const uint properties=sourceDyActorNumerical(input);
+    uint element=arena.Load(properties+4u);
+    const uint shapeCount=arena.Load(properties)>>6u;
     const uint4 views=arena.Load4(p.integrationBias);
     for(uint shape=0u;shape<shapeCount;++shape) {
         if(element>=views.w)return;
@@ -2531,19 +2644,24 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
                 upper=max(upper,vertexWorld);
             }
         }else {
-            const float3 worldExtents=kind==1u?halfExtents:
+            const float3 worldExtents=kind==1u?halfExtents:kind==3u?
+                sourceCapsuleHalfBounds(shapeQuaternion,halfExtents.y,
+                    asfloat(scGeometry.Load(geometryIndex+60u))):
                 sourceBoxHalfBounds(shapeQuaternion,halfExtents);
             lower=center-worldExtents;
             upper=center+worldExtents;
         }
-        if(kind>2u || !all(isfinite(lower)) || !all(isfinite(upper)) ||
+        if(kind>3u || !all(isfinite(lower)) || !all(isfinite(upper)) ||
            !all(isfinite(shapeQuaternion)))return;
 #else
-        const float3 worldExtents=kind==1u?halfExtents:
+        const float3 worldExtents=kind==1u?halfExtents:kind==3u?
+            sourceCapsuleHalfBounds(shapeQuaternion,halfExtents.y,
+                asfloat(scGeometry.Load(geometryIndex+60u))):
             sourceBoxHalfBounds(shapeQuaternion,halfExtents);
         const float3 lower=center-worldExtents;
         const float3 upper=center+worldExtents;
-        if(kind>1u || !all(isfinite(lower)) || !all(isfinite(upper)) ||
+        if((kind!=0u && kind!=1u && kind!=3u) ||
+           !all(isfinite(lower)) || !all(isfinite(upper)) ||
            !all(isfinite(shapeQuaternion)))return;
 #endif
         const uint cache=views.x+element*32u;
@@ -2655,15 +2773,15 @@ bool sourceDyPrepareWorldInertia(uint ordinal,uint flags,uint local,float3 inver
 
 bool sourceDyPrepareLaneBody(uint ordinal,out SourceDyPreparedBody result) {
     result=(SourceDyPreparedBody)0;
-    const uint input=p.integrationBias+44u+ordinal*36u;
-    const uint flags=arena.Load(input+8u);
+    const uint input=sourceDyIntegrationRecord(ordinal);
+    const uint flags=arena.Load(input+4u);
     if((flags&0x4009u)!=0x4009u)return false;
-    const uint local=arena.Load(input+20u);
+    const uint local=sourceDyIntegrationLocal(input);
     if(local==invalidBody)return false;
     const float3 inverseI=asfloat(scActorLocals.Load3(local+48u));
     if((flags&32u)!=0u) {
         if(!sourceDyBuildPreparedVelocity(input,flags,local,
-            asfloat(arena.Load(input+4u)),arena.Load(input)&63u,true,inverseI,
+            sourceDyIntegrationSeconds(input),arena.Load(sourceDyActorNumerical(input))&63u,true,inverseI,
             result.linearVelocity,result.angular))return false;
     }else {
         sourceDyAuthoredVelocity(input,flags,local,result.linearVelocity,result.angular);
@@ -2672,9 +2790,9 @@ bool sourceDyPrepareLaneBody(uint ordinal,out SourceDyPreparedBody result) {
 }
 
 void sourceDyPrepareSolverBody(uint ordinal,uint source) {
-    const uint input=p.integrationBias+44u+ordinal*36u;
-    const uint flags=arena.Load(input+8u);
-    const uint local=arena.Load(input+20u);
+    const uint input=sourceDyIntegrationRecord(ordinal);
+    const uint flags=arena.Load(input+4u);
+    const uint local=sourceDyIntegrationLocal(input);
     if(!sourceDyLocalBodies()) {
         const uint target=p.bodyBias+ordinal*52u;
         const uint4 zero=uint4(0u,0u,0u,0u);
@@ -2805,7 +2923,9 @@ void sourceDySolveExclusiveContact(uint4 desc,uint2 iters,
                     return;
                 }
             }else {
-                impulses=sourceDyLoadImpulses(p.frictionBias+physical*52u+48u,52u,anchors*2u);
+                impulses=sourceDyLoadImpulses(p.frictionBias+physical+
+                    sourceDyFrictionBasisBytes+sourceDyFrictionImpulseOffset,
+                    sourceDyFrictionPayloadBytes,anchors*2u);
             }
         }
     }
@@ -3400,12 +3520,13 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     if(!residentWide && taskId==0u && schedule.z==1u && p.bodyCount<=128u) {
         const uint source=arena.Load(p.integrationBias+36u);
         if(source!=0u) {
-            const uint flags=lane.x<p.bodyCount
-                ?arena.Load(p.integrationBias+52u+lane.x*36u):0u;
-            if(lane.x<p.bodyCount &&
-               (sourceCounts==0u || (flags&1u)==0u ||
-                sourceDyRespondingSource(lane.x,sourceCounts,sourceHeader)))
-                sourceDyPrepareSolverBody(lane.x,source);
+            [branch]
+            if(lane.x<p.bodyCount) {
+                const uint flags=sourceDyIntegrationFlags(lane.x);
+                if(sourceCounts==0u || (flags&1u)==0u ||
+                   sourceDyRespondingSource(lane.x,sourceCounts,sourceHeader))
+                    sourceDyPrepareSolverBody(lane.x,source);
+            }
             AllMemoryBarrierWithGroupSync();
         }
     }
@@ -3561,7 +3682,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
             const uint ordinal=deviceBodyOrder
                 ?sourceDyBodyOrdinal(item):item;
             if(ordinal<p.bodyCount) {
-                const uint flags=arena.Load(p.integrationBias+52u+ordinal*36u);
+                const uint flags=sourceDyIntegrationFlags(ordinal);
                 if(sourceCounts!=0u && (flags&1u)!=0u &&
                    !sourceDyRespondingSource(ordinal,sourceCounts,sourceHeaderBias))
                     return;
@@ -3910,7 +4031,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                 }
             }
             if(freeBody && ordinal<p.bodyCount) {
-                const uint flags=arena.Load(p.integrationBias+52u+ordinal*36u);
+                const uint flags=sourceDyIntegrationFlags(ordinal);
                 if((flags&1u)==0u)continue;
                 const uint root=scIslandWork.Load(
                     sourceHeaderBias+48u+ordinal*4u);
@@ -3923,7 +4044,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                     if(root>=p.bodyCount ||
                        scIslandWork.Load(sourceHeaderBias+sourceCounts+
                                          root*24u+8u)==0u) {
-                        const uint input=p.integrationBias+44u+ordinal*36u;
+                        const uint input=sourceDyIntegrationRecord(ordinal);
                         const uint destination=p.writebackBias+p.resultPatchOffset+
                             p.patchCount*4u+sourceDyResultOrdinal(input,flags,ordinal)*32u;
                         arena.Store(destination+28u,root<p.bodyCount?2u:0u);

@@ -14956,120 +14956,7 @@ void verify_smoke_material_and_world_behavior() {
 
 }
 
-int run_native_scene_smoke() {
-    verify_smoke_pair_admission_and_retirement();
-    verify_smoke_island_and_broadphase_scenarios();
-    verify_smoke_contact_manifolds_and_partitioning();
-    verify_smoke_contact_writeback_and_rollback();
-    verify_smoke_dynamics_recovery_and_thresholds();
-    verify_smoke_material_and_world_behavior();
-    verify_demand_driven_island_ownership_checkpoint();
-    verify_source_contact_edge_deactivations();
-    verify_source_retired_bridge_deactivation();
-    verify_source_active_island_handoff();
-    verify_source_speculative_reverse_sleep_order();
-    verify_source_mixed_split_and_sleep_order();
-    verify_source_solver_task_batch_partitioning();
-    verify_source_correlated_friction_patch_lifecycle();
-    fyzz::native::ContactCorrelationSourceFixture::verify();
-    fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_contact_manager_source_order();
-    fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_threshold_source_pairs();
-    fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_contact_reporting_source_lifetime();
-    fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_target_source_reference_parity();
-    fyzz::native::ContactCorrelationSourceFixture::verify_settled_kinematic_contact_solver_input();
-    fyzz::native::ContactCorrelationSourceFixture::verify_moving_kinematic_target_through_source_solver();
-    fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_node_is_not_a_solver_island();
-    fyzz::native::ContactCorrelationSourceFixture::verify_wake_before_lost_edge_split();
-    fyzz::native::ContactCorrelationSourceFixture::verify_default_native_pcm_scene();
-    fyzz::native::ContactCorrelationSourceFixture::verify_default_pcm_failure_atomic_cache();
-    fyzz::native::ContactCorrelationSourceFixture::verify_failed_pcm_regeneration_clears_retained_points();
-    fyzz::native::ConstraintIslandSourceFixture::verify_source_distance_1d_execution();
-    fyzz::native::ConstraintIslandSourceFixture::verify_mixed_joint_contact_partitions();
-    fyzz::native::ConstraintIslandSourceFixture::verify_mixed_partition_overflow_waves();
-    fyzz::native::ConstraintIslandSourceFixture::verify_mixed_task_local_writeback();
-#if defined(FYZZXYZZY_ENABLE_PHYSX_SOURCE) && FYZZXYZZY_ENABLE_PHYSX_SOURCE
-    fyzz::native::ConstraintIslandSourceFixture::verify_original_distance_joint_1d();
-#endif
-    fyzz::native::ConstraintIslandSourceFixture::verify_prepublication_constraint_retirement();
-    fyzz::native::ConstraintIslandSourceFixture::verify_typed_constraint_edge_lifetime();
-    fyzz::native::ConstraintIslandSourceFixture::verify_island_node_type_counts();
-    fyzz::native::ConstraintIslandSourceFixture::verify_constraint_sleep_deactivation_generations();
-    fyzz::native::ConstraintIslandSourceFixture::verify_post_third_pass_handle_retirement_rollback();
-    fyzz::native::ConstraintIslandSourceFixture::verify_actor_retirement();
-    fyzz::native::ConstraintIslandSourceFixture::verify_counted_interaction_lifetime();
-    fyzz::native::ConstraintIslandSourceFixture::verify_joint_counted_sleep_energy();
-    fyzz::native::ConstraintIslandSourceFixture::verify_graph_owned_kinematic_active_references();
-    fyzz::native::ConstraintIslandSourceFixture::verify_independent_lost_route_producers();
-    fyzz::native::ConstraintIslandSourceFixture::verify_concurrent_lost_route_repair_rollback();
-    fyzz::native::ConstraintIslandSourceFixture::verify_short_route_repairs_stay_serial();
-    fyzz::native::ConstraintIslandSourceFixture::verify_single_dispatch_for_split_and_sleep();
-    fyzz::native::ConstraintIslandSourceFixture::verify_after_integration_deactivation_reconciliation();
-    fyzz::native::ConstraintIslandSourceFixture::verify_dy_ready_event_reaches_both_islands();
-    fyzz::native::ConstraintIslandSourceFixture::verify_reused_worker_shutdown();
-    fyzz::native::ConstraintIslandSourceFixture::verify_parallel_third_pass_failure_rollback();
-    fyzz::native::ConstraintIslandSourceFixture::verify_speculative_active_island_ownership();
-    fyzz::native::ConstraintIslandSourceFixture::verify_speculative_ready_is_independent();
-    fyzz::native::ConstraintIslandSourceFixture::verify_sc_activity_third_pass_publication();
-    fyzz::native::ConstraintIslandSourceFixture::verify_active_kinematic_guards_rigid_island_sleep();
-    fyzz::native::ConstraintIslandSourceFixture::verify_kinematic_speculative_sleep_veto();
-    fyzz::native::ConstraintIslandSourceFixture::verify_inactive_kinematic_link_sleep_arbitration();
-    fyzz::native::ConstraintIslandSourceFixture::verify_kinematic_endpoint_not_static_world();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_pcm_box_box_lifecycle();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_pcm_plane_box_lifecycle();
-    fyzz::native::ContactCorrelationSourceFixture::verify_mixed_pcm_legacy_cache_ownership();
-    fyzz::native::ContactCorrelationSourceFixture::verify_legacy_gu_contact_cache();
-    fyzz::native::ContactCorrelationSourceFixture::verify_replaced_cached_friction_anchor();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_sleep_velocity_mod_retirement();
-    fyzz::native::ContactCorrelationSourceFixture::verify_after_integration_cached_shape_bounds();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_retained_acceleration_lifecycle();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_post_solver_continuations();
-    fyzz::native::ContactCorrelationSourceFixture::verify_enhanced_determinism_tasks();
-    fyzz::native::ContactCorrelationSourceFixture::verify_reversible_cache_checkpoint();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_gu_manager_lookup_lifecycle();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_friction_task_order();
-    fyzz::native::ContactCorrelationSourceFixture::verify_post_solver_manager_retirement();
-    fyzz::native::ContactCorrelationSourceFixture::verify_post_solver_lost_report_join();
-    fyzz::native::ContactCorrelationSourceFixture::verify_zero_capped_stream_compaction();
-    fyzz::native::ContactCorrelationSourceFixture::verify_zero_capped_dynamic_partition_lifecycle();
-    fyzz::native::ContactCorrelationSourceFixture::verify_compliant_contact_source();
-    fyzz::native::ContactCorrelationSourceFixture::verify_signed_compliant_source_writeback();
-    fyzz::native::ContactCorrelationSourceFixture::verify_signed_compliant_friction_solver();
-    fyzz::native::ContactCorrelationSourceFixture::verify_source_contact_slop();
-    fyzz::native::SolverIterationSourceFixture::verify_sparse_solver_row_admission();
-    fyzz::native::SolverIterationSourceFixture::verify_active_manager_admission();
-    fyzz::native::SolverIterationSourceFixture::verify();
-    fyzz::native::SolverIterationSourceFixture::verify_parallel_pgs_groups();
-    fyzz::native::SolverIterationSourceFixture::verify_parallel_solver_end_rollback();
-    verify_source_body_dynamics_api();
-    verify_source_rigid_lock_flags();
-    verify_source_gyroscopic_motion();
-    verify_source_spatial_velocity_mods();
-    verify_source_compliant_world_parity();
-    verify_source_signed_compliant_contact_writeback();
-    verify_kinematic_anchored_constraint_handoff();
-    verify_anchored_distance_constraint_angular_jacobians();
-    verify_public_center_distance_constraint_lifecycle();
-    verify_source_simulation_shape_flag_lifecycle();
-    verify_source_contact_notification_world();
-    verify_removed_actor_touch_notifications();
-    verify_source_rigid_contact_limits();
-    verify_source_shape_offsets();
-    verify_source_sleep_wake_generator_matrix();
-    verify_source_combined_lifecycle_matrix();
-    verify_source_multiframe_completion();
-    verify_source_pose_authoring();
-    verify_source_zero_velocity_iteration_request();
-    verify_source_reverse_active_island_sleep_retirement();
-    verify_source_reverse_wake_order_and_rollback_capacity();
-    verify_source_active_reference_lifecycle();
-    verify_source_contact_interaction_consumption();
-    verify_source_speculative_only_active_references();
-    verify_source_activity_rollback();
-    verify_sparse_motion_checkpoint();
-    verify_native_rigid_integration_and_island_lifecycle();
-    verify_source_sphere_scene();
-
-    // Exercise the actual World selection, not only the owner fixture.
+void verify_public_world_lifecycle() {
     fyzz::World native_world(fyzz::WorldOptions{fyzz::ExecutionMode::NativeCpu});
     auto owned = native_world.add_dynamic_box({0.5f,0.5f,0.5f}, {0,1,0}, 1);
     expect(native_world.body_state(owned).position.y == 1,
@@ -15087,37 +14974,170 @@ int run_native_scene_smoke() {
     try { (void)native_world.body_state(owned); }
     catch (const std::out_of_range&) { retired = true; }
     expect(retired, "World did not retire the native actor");
-    return 0;
 }
 
-int main() {
-    try {
-    fyzz::native::GpuSapSceneAdmissionFixture::verify();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_quiet_gpu_snapshot_reuse();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_active_gpu_snapshot_motion();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_world_installation();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_nondynamic_report_filter();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_removed_actor_without_lost_report();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_persistent_pair_motion_refilter();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_full_history_reconstruction();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_lost_after_kinematic_transition();
-    fyzz::native::GpuSapSceneAdmissionFixture::verify_bulk_pair_reports();
-    fyzz::native::SourceSapEndpointFixture::verify();
-    fyzz::native::SourceSapEndpointFixture::verify_pair_manager_states();
-    fyzz::native::SourceSapEndpointFixture::verify_kinematic_sap_refilter();
-    fyzz::native::SourceSapEndpointFixture::verify_crossing_stress();
-    fyzz::native::SourceSapEndpointFixture::verify_persistent_overlap_crossings();
-    fyzz::native::SourceSapEndpointFixture::verify_static_only_full_sweep();
-    fyzz::native::SourceSapEndpointFixture::verify_source_activity_pockets();
-    fyzz::native::SourceSapEndpointFixture::verify_bounded_bulk_shift_publication();
-    fyzz::native::SourceSapEndpointFixture::verify_orthogonal_bulk_crossing_filter();
-    fyzz::native::SourceSapEndpointFixture::verify_comoving_transient_crossings();
-        fyzz::native::SourceSapEndpointFixture::verify_bounded_merge_pair_transitions();
-    fyzz::native::SourceSapEndpointFixture::verify_stable_multi_update_pair_lifetime();
-    fyzz::native::SourceSapEndpointFixture::verify_adversarial_activity_pockets();
-        return run_native_scene_smoke();
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "native scene smoke: %s\n", e.what());
+int main(int argc,char** argv) {
+    struct Case {
+        std::string_view group,name;
+        void (*run)();
+    };
+    const Case cases[]{
+        {"sap","GpuSapSceneAdmissionFixture::verify",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_quiet_gpu_snapshot_reuse",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_quiet_gpu_snapshot_reuse();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_active_gpu_snapshot_motion",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_active_gpu_snapshot_motion();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_world_installation",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_world_installation();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_gpu_nondynamic_report_filter",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_nondynamic_report_filter();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_gpu_removed_actor_without_lost_report",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_removed_actor_without_lost_report();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_gpu_persistent_pair_motion_refilter",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_persistent_pair_motion_refilter();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_gpu_full_history_reconstruction",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_full_history_reconstruction();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_gpu_lost_after_kinematic_transition",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_gpu_lost_after_kinematic_transition();}},
+        {"sap","GpuSapSceneAdmissionFixture::verify_bulk_pair_reports",+[]{fyzz::native::GpuSapSceneAdmissionFixture::verify_bulk_pair_reports();}},
+        {"sap","SourceSapEndpointFixture::verify",+[]{fyzz::native::SourceSapEndpointFixture::verify();}},
+        {"sap","SourceSapEndpointFixture::verify_pair_manager_states",+[]{fyzz::native::SourceSapEndpointFixture::verify_pair_manager_states();}},
+        {"sap","SourceSapEndpointFixture::verify_kinematic_sap_refilter",+[]{fyzz::native::SourceSapEndpointFixture::verify_kinematic_sap_refilter();}},
+        {"sap","SourceSapEndpointFixture::verify_crossing_stress",+[]{fyzz::native::SourceSapEndpointFixture::verify_crossing_stress();}},
+        {"sap","SourceSapEndpointFixture::verify_persistent_overlap_crossings",+[]{fyzz::native::SourceSapEndpointFixture::verify_persistent_overlap_crossings();}},
+        {"sap","SourceSapEndpointFixture::verify_static_only_full_sweep",+[]{fyzz::native::SourceSapEndpointFixture::verify_static_only_full_sweep();}},
+        {"sap","SourceSapEndpointFixture::verify_source_activity_pockets",+[]{fyzz::native::SourceSapEndpointFixture::verify_source_activity_pockets();}},
+        {"sap","SourceSapEndpointFixture::verify_bounded_bulk_shift_publication",+[]{fyzz::native::SourceSapEndpointFixture::verify_bounded_bulk_shift_publication();}},
+        {"sap","SourceSapEndpointFixture::verify_orthogonal_bulk_crossing_filter",+[]{fyzz::native::SourceSapEndpointFixture::verify_orthogonal_bulk_crossing_filter();}},
+        {"sap","SourceSapEndpointFixture::verify_comoving_transient_crossings",+[]{fyzz::native::SourceSapEndpointFixture::verify_comoving_transient_crossings();}},
+        {"sap","SourceSapEndpointFixture::verify_bounded_merge_pair_transitions",+[]{fyzz::native::SourceSapEndpointFixture::verify_bounded_merge_pair_transitions();}},
+        {"sap","SourceSapEndpointFixture::verify_stable_multi_update_pair_lifetime",+[]{fyzz::native::SourceSapEndpointFixture::verify_stable_multi_update_pair_lifetime();}},
+        {"sap","SourceSapEndpointFixture::verify_adversarial_activity_pockets",+[]{fyzz::native::SourceSapEndpointFixture::verify_adversarial_activity_pockets();}},
+        {"scene","verify_smoke_pair_admission_and_retirement",+[]{verify_smoke_pair_admission_and_retirement();}},
+        {"islands","verify_smoke_island_and_broadphase_scenarios",+[]{verify_smoke_island_and_broadphase_scenarios();}},
+        {"contacts","verify_smoke_contact_manifolds_and_partitioning",+[]{verify_smoke_contact_manifolds_and_partitioning();}},
+        {"contacts","verify_smoke_contact_writeback_and_rollback",+[]{verify_smoke_contact_writeback_and_rollback();}},
+        {"scene","verify_smoke_dynamics_recovery_and_thresholds",+[]{verify_smoke_dynamics_recovery_and_thresholds();}},
+        {"world","verify_smoke_material_and_world_behavior",+[]{verify_smoke_material_and_world_behavior();}},
+        {"islands","verify_demand_driven_island_ownership_checkpoint",+[]{verify_demand_driven_island_ownership_checkpoint();}},
+        {"islands","verify_source_contact_edge_deactivations",+[]{verify_source_contact_edge_deactivations();}},
+        {"islands","verify_source_retired_bridge_deactivation",+[]{verify_source_retired_bridge_deactivation();}},
+        {"islands","verify_source_active_island_handoff",+[]{verify_source_active_island_handoff();}},
+        {"islands","verify_source_speculative_reverse_sleep_order",+[]{verify_source_speculative_reverse_sleep_order();}},
+        {"islands","verify_source_mixed_split_and_sleep_order",+[]{verify_source_mixed_split_and_sleep_order();}},
+        {"scene","verify_source_solver_task_batch_partitioning",+[]{verify_source_solver_task_batch_partitioning();}},
+        {"contacts","verify_source_correlated_friction_patch_lifecycle",+[]{verify_source_correlated_friction_patch_lifecycle();}},
+        {"contacts","ContactCorrelationSourceFixture::verify",+[]{fyzz::native::ContactCorrelationSourceFixture::verify();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_kinematic_contact_manager_source_order",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_contact_manager_source_order();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_kinematic_threshold_source_pairs",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_threshold_source_pairs();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_kinematic_contact_reporting_source_lifetime",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_contact_reporting_source_lifetime();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_kinematic_target_source_reference_parity",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_target_source_reference_parity();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_settled_kinematic_contact_solver_input",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_settled_kinematic_contact_solver_input();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_moving_kinematic_target_through_source_solver",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_moving_kinematic_target_through_source_solver();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_kinematic_node_is_not_a_solver_island",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_kinematic_node_is_not_a_solver_island();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_wake_before_lost_edge_split",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_wake_before_lost_edge_split();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_default_native_pcm_scene",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_default_native_pcm_scene();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_default_pcm_failure_atomic_cache",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_default_pcm_failure_atomic_cache();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_failed_pcm_regeneration_clears_retained_points",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_failed_pcm_regeneration_clears_retained_points();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_source_distance_1d_execution",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_source_distance_1d_execution();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_mixed_joint_contact_partitions",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_mixed_joint_contact_partitions();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_mixed_partition_overflow_waves",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_mixed_partition_overflow_waves();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_mixed_task_local_writeback",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_mixed_task_local_writeback();}},
+#if defined(FYZZXYZZY_ENABLE_PHYSX_SOURCE) && FYZZXYZZY_ENABLE_PHYSX_SOURCE
+        {"constraints","ConstraintIslandSourceFixture::verify_original_distance_joint_1d",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_original_distance_joint_1d();}},
+#endif
+        {"constraints","ConstraintIslandSourceFixture::verify_prepublication_constraint_retirement",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_prepublication_constraint_retirement();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_typed_constraint_edge_lifetime",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_typed_constraint_edge_lifetime();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_island_node_type_counts",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_island_node_type_counts();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_constraint_sleep_deactivation_generations",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_constraint_sleep_deactivation_generations();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_post_third_pass_handle_retirement_rollback",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_post_third_pass_handle_retirement_rollback();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_actor_retirement",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_actor_retirement();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_counted_interaction_lifetime",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_counted_interaction_lifetime();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_joint_counted_sleep_energy",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_joint_counted_sleep_energy();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_graph_owned_kinematic_active_references",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_graph_owned_kinematic_active_references();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_independent_lost_route_producers",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_independent_lost_route_producers();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_concurrent_lost_route_repair_rollback",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_concurrent_lost_route_repair_rollback();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_short_route_repairs_stay_serial",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_short_route_repairs_stay_serial();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_single_dispatch_for_split_and_sleep",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_single_dispatch_for_split_and_sleep();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_after_integration_deactivation_reconciliation",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_after_integration_deactivation_reconciliation();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_dy_ready_event_reaches_both_islands",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_dy_ready_event_reaches_both_islands();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_reused_worker_shutdown",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_reused_worker_shutdown();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_parallel_third_pass_failure_rollback",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_parallel_third_pass_failure_rollback();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_speculative_active_island_ownership",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_speculative_active_island_ownership();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_speculative_ready_is_independent",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_speculative_ready_is_independent();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_sc_activity_third_pass_publication",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_sc_activity_third_pass_publication();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_active_kinematic_guards_rigid_island_sleep",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_active_kinematic_guards_rigid_island_sleep();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_kinematic_speculative_sleep_veto",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_kinematic_speculative_sleep_veto();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_inactive_kinematic_link_sleep_arbitration",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_inactive_kinematic_link_sleep_arbitration();}},
+        {"constraints","ConstraintIslandSourceFixture::verify_kinematic_endpoint_not_static_world",+[]{fyzz::native::ConstraintIslandSourceFixture::verify_kinematic_endpoint_not_static_world();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_pcm_box_box_lifecycle",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_pcm_box_box_lifecycle();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_pcm_plane_box_lifecycle",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_pcm_plane_box_lifecycle();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_mixed_pcm_legacy_cache_ownership",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_mixed_pcm_legacy_cache_ownership();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_legacy_gu_contact_cache",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_legacy_gu_contact_cache();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_replaced_cached_friction_anchor",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_replaced_cached_friction_anchor();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_sleep_velocity_mod_retirement",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_sleep_velocity_mod_retirement();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_after_integration_cached_shape_bounds",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_after_integration_cached_shape_bounds();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_retained_acceleration_lifecycle",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_retained_acceleration_lifecycle();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_post_solver_continuations",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_post_solver_continuations();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_enhanced_determinism_tasks",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_enhanced_determinism_tasks();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_reversible_cache_checkpoint",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_reversible_cache_checkpoint();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_gu_manager_lookup_lifecycle",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_gu_manager_lookup_lifecycle();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_friction_task_order",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_friction_task_order();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_post_solver_manager_retirement",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_post_solver_manager_retirement();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_post_solver_lost_report_join",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_post_solver_lost_report_join();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_zero_capped_stream_compaction",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_zero_capped_stream_compaction();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_zero_capped_dynamic_partition_lifecycle",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_zero_capped_dynamic_partition_lifecycle();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_compliant_contact_source",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_compliant_contact_source();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_signed_compliant_source_writeback",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_signed_compliant_source_writeback();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_signed_compliant_friction_solver",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_signed_compliant_friction_solver();}},
+        {"contacts","ContactCorrelationSourceFixture::verify_source_contact_slop",+[]{fyzz::native::ContactCorrelationSourceFixture::verify_source_contact_slop();}},
+        {"solver","SolverIterationSourceFixture::verify_sparse_solver_row_admission",+[]{fyzz::native::SolverIterationSourceFixture::verify_sparse_solver_row_admission();}},
+        {"solver","SolverIterationSourceFixture::verify_active_manager_admission",+[]{fyzz::native::SolverIterationSourceFixture::verify_active_manager_admission();}},
+        {"solver","SolverIterationSourceFixture::verify",+[]{fyzz::native::SolverIterationSourceFixture::verify();}},
+        {"solver","SolverIterationSourceFixture::verify_parallel_pgs_groups",+[]{fyzz::native::SolverIterationSourceFixture::verify_parallel_pgs_groups();}},
+        {"solver","SolverIterationSourceFixture::verify_parallel_solver_end_rollback",+[]{fyzz::native::SolverIterationSourceFixture::verify_parallel_solver_end_rollback();}},
+        {"world","verify_source_body_dynamics_api",+[]{verify_source_body_dynamics_api();}},
+        {"world","verify_source_rigid_lock_flags",+[]{verify_source_rigid_lock_flags();}},
+        {"world","verify_source_gyroscopic_motion",+[]{verify_source_gyroscopic_motion();}},
+        {"world","verify_source_spatial_velocity_mods",+[]{verify_source_spatial_velocity_mods();}},
+        {"world","verify_source_compliant_world_parity",+[]{verify_source_compliant_world_parity();}},
+        {"contacts","verify_source_signed_compliant_contact_writeback",+[]{verify_source_signed_compliant_contact_writeback();}},
+        {"scene","verify_kinematic_anchored_constraint_handoff",+[]{verify_kinematic_anchored_constraint_handoff();}},
+        {"scene","verify_anchored_distance_constraint_angular_jacobians",+[]{verify_anchored_distance_constraint_angular_jacobians();}},
+        {"scene","verify_public_center_distance_constraint_lifecycle",+[]{verify_public_center_distance_constraint_lifecycle();}},
+        {"world","verify_source_simulation_shape_flag_lifecycle",+[]{verify_source_simulation_shape_flag_lifecycle();}},
+        {"world","verify_source_contact_notification_world",+[]{verify_source_contact_notification_world();}},
+        {"world","verify_removed_actor_touch_notifications",+[]{verify_removed_actor_touch_notifications();}},
+        {"world","verify_source_rigid_contact_limits",+[]{verify_source_rigid_contact_limits();}},
+        {"world","verify_source_shape_offsets",+[]{verify_source_shape_offsets();}},
+        {"islands","verify_source_sleep_wake_generator_matrix",+[]{verify_source_sleep_wake_generator_matrix();}},
+        {"scene","verify_source_combined_lifecycle_matrix",+[]{verify_source_combined_lifecycle_matrix();}},
+        {"scene","verify_source_multiframe_completion",+[]{verify_source_multiframe_completion();}},
+        {"world","verify_source_pose_authoring",+[]{verify_source_pose_authoring();}},
+        {"scene","verify_source_zero_velocity_iteration_request",+[]{verify_source_zero_velocity_iteration_request();}},
+        {"islands","verify_source_reverse_active_island_sleep_retirement",+[]{verify_source_reverse_active_island_sleep_retirement();}},
+        {"islands","verify_source_reverse_wake_order_and_rollback_capacity",+[]{verify_source_reverse_wake_order_and_rollback_capacity();}},
+        {"islands","verify_source_active_reference_lifecycle",+[]{verify_source_active_reference_lifecycle();}},
+        {"world","verify_source_contact_interaction_consumption",+[]{verify_source_contact_interaction_consumption();}},
+        {"islands","verify_source_speculative_only_active_references",+[]{verify_source_speculative_only_active_references();}},
+        {"islands","verify_source_activity_rollback",+[]{verify_source_activity_rollback();}},
+        {"islands","verify_sparse_motion_checkpoint",+[]{verify_sparse_motion_checkpoint();}},
+        {"islands","verify_native_rigid_integration_and_island_lifecycle",+[]{verify_native_rigid_integration_and_island_lifecycle();}},
+        {"contacts","verify_source_sphere_scene",+[]{verify_source_sphere_scene();}},
+        {"world","public_world_lifecycle",verify_public_world_lifecycle}
+    };
+    if(argc>2) {
+        std::fprintf(stderr,"Expected one native scene case group\n");
         return 1;
     }
+    const std::string_view group=argc==2?argv[1]:"all";
+    unsigned passed=0;
+    for(const auto& item:cases) {
+        if(group!="all" && group!=item.group)continue;
+        try {
+            item.run();
+            ++passed;
+        } catch(const std::exception& e) {
+            std::cerr<<"native scene "<<item.group<<" / "<<item.name<<": "<<e.what()<<'\n';
+            return 1;
+        }
+    }
+    if(!passed) {
+        std::cerr<<"Unknown native scene group: "<<group<<'\n';
+        return 1;
+    }
+    std::cout<<"native scene "<<group<<": "<<passed<<" cases passed\n";
+    return 0;
 }

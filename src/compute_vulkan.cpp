@@ -1042,12 +1042,16 @@ struct Context::Impl {
             validate_range(source.bytes,item.source_offset,item.bytes);
             if((item.data!=nullptr)==item.mapped_view || !item.bytes ||
                (item.source_offset&3u) || (item.bytes&3u) ||
+               (item.source_merge_prefix&3u) ||
+               item.source_merge_prefix>item.source_offset ||
                item.bytes>std::numeric_limits<std::size_t>::max()-bytes)
                 throw std::invalid_argument("Invalid Vulkan GPU readback span");
             bytes+=item.bytes;
             has_views|=item.mapped_view;
         }
         auto plan=plan_readback(downloads);
+        FYZZ_PROFILE_COUNTER("compute.readback_transfer_bytes",plan.bytes);
+        FYZZ_PROFILE_COUNTER("compute.readback_transfer_regions",plan.copies.size());
         const auto staging=acquire_readback(plan.bytes);
         std::vector<BatchCommand> local;
         auto& batch=producer?*producer:local;
@@ -1834,6 +1838,8 @@ struct Context::Impl {
 
 #if defined(FYZZXYZZY_PROFILE_GPU)
             std::uint32_t hardware_query_index=1u;
+            std::vector<ProfileOp> recorded_ops;
+            if(hardware_trace)recorded_ops.reserve(operations.size());
 #endif
             for(std::size_t operation_index=0u;
                 operation_index<operations.size();++operation_index) {
@@ -1849,10 +1855,7 @@ struct Context::Impl {
                     // Disjoint monotonic copies between the same resources
                     // share one dependency and one native transfer command.
                     // Self-copies and overlapping destinations retain order.
-                    bool combine=copy->source!=copy->destination;
-#if defined(FYZZXYZZY_PROFILE_GPU)
-                    combine=combine && !hardware_trace;
-#endif
+                    const bool combine=copy->source!=copy->destination;
                     while(combine && operation_index+1u<operations.size() &&
                           copy_regions.size()<std::numeric_limits<std::uint32_t>::max()) {
                         const auto* next=std::get_if<CopyCommand>(
@@ -1892,9 +1895,13 @@ struct Context::Impl {
                                     static_cast<std::uint32_t>(copy_regions.size()),
                                     copy_regions.data());
 #if defined(FYZZXYZZY_PROFILE_GPU)
-                    if(hardware_trace)
+                    if(hardware_trace) {
+                        std::size_t copied=0u;
+                        for(const auto& region:copy_regions)copied+=region.size;
+                        recorded_ops.push_back({0u,copied,0u,0u,0u,false});
                         vkCmdWriteTimestamp(commands,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                             timestamps,hardware_query_index++);
+                    }
 #endif
                     continue;
                 }
@@ -1931,9 +1938,12 @@ struct Context::Impl {
                     vkCmdDispatch(commands, dispatch.groups.x, dispatch.groups.y,
                                   dispatch.groups.z);
 #if defined(FYZZXYZZY_PROFILE_GPU)
-                if(hardware_trace)
+                if(hardware_trace) {
+                    recorded_ops.push_back({dispatch.pipeline,0u,dispatch.groups.x,
+                        dispatch.groups.y,dispatch.groups.z,dispatch.indirect.has_value()});
                     vkCmdWriteTimestamp(commands,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                                         timestamps,hardware_query_index++);
+                }
 #endif
             }
 
@@ -1966,22 +1976,6 @@ struct Context::Impl {
                 vkCmdWriteTimestamp(commands, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps, 1);
             }
             require(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
-#if defined(FYZZXYZZY_PROFILE_GPU)
-            std::vector<ProfileOp> recorded_ops;
-            if(hardware_trace) {
-                recorded_ops.reserve(operations.size());
-                for(const auto& operation:operations) {
-                    if(const auto* copy=std::get_if<CopyCommand>(&operation))
-                        recorded_ops.push_back({0u,copy->bytes,0u,0u,0u,false});
-                    else {
-                        const auto& dispatch=std::get<DispatchCommand>(operation);
-                        recorded_ops.push_back({
-                            dispatch.pipeline,0u,dispatch.groups.x,dispatch.groups.y,
-                            dispatch.groups.z,dispatch.indirect.has_value()});
-                    }
-                }
-            }
-#endif
             const SubmissionId id = enqueue(commands, pool);
             // Commit recorded queue dependencies without allocation.
             for(auto& pending:referenced) {

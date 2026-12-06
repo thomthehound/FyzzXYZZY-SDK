@@ -10,6 +10,32 @@ are required to validate invariants, but they do not define the production
 architecture. Reuse the narrowest existing owner rather than introducing
 a new controller simply to make another increment independently testable.
 
+## Product and numerical contract
+
+FyzzXYZZY is an independent, extensible physics SDK for real-time and
+scientific simulation. PhysX establishes the minimum compatibility and
+capability baseline, not the limits of the native engine. Improvements
+in capability, physical accuracy and performance require independent
+evidence rather than a claim of superiority.
+
+- Support native applications, source-compatible applications and qualified
+  binary replacement through the same engine. Compatibility constrains
+  observable behavior at the public boundary, not internal algorithms,
+  scheduling or storage.
+- Select physical models, integration methods, convergence criteria and
+  precision according to workload requirements. Real-time and scientific
+  workloads share state ownership, physical models and execution contracts;
+  they do not require separate engine implementations.
+- Qualify numerical fidelity against stated error, stability, convergence
+  and conservation budgets. FP32 is the baseline for consumer GPU execution.
+  Use local coordinates, stable formulations, conditioning, compensated
+  operations and appropriate accumulation where their measured benefit
+  justifies their cost. Higher precision is selective and capability-aware,
+  never an unconditional device requirement. Do not claim scientific
+  accuracy beyond the validated model and numerical domain.
+- Measure performance and accuracy together at comparable physical quality.
+  Report the selected policies and any unsupported regimes explicitly.
+
 ## 1. One authoritative owner and state representation
 
 - FyzzXYZZY's native scene and task graph are the production authorities for
@@ -59,6 +85,36 @@ a new controller simply to make another increment independently testable.
   actually implemented there; source GPU-only features have separate
   numerical/reference validation requirements.
 
+### Public compatibility boundary
+
+- Preserve the public PhysX application contract for supported operations:
+  types, signatures, defaults, object identity, lifetime, callbacks, query
+  results and simulation completion. The native SDK may expose additional
+  functionality and more efficient interfaces without weakening that contract.
+- Compatible entry points share the authoritative native scene, geometry and
+  solver owners. API objects may retain identity, references and authored
+  state required by their lifetime contract; they do not own duplicate
+  simulation state or impose legacy GPU scheduling and storage.
+- Deliver compatible entry points and unchanged application-source conformance
+  tests with each subsystem. A native operation or internal source translation
+  alone is not evidence of public API compatibility.
+- Deliver binary replacement for current PhysX Windows x64 and the final
+  supported Win32 SDK as distinct public ABI contracts. Determine exact
+  release, compiler/runtime configuration, DLL exports, calling
+  conventions, layouts, virtual dispatch, allocation and callback contracts
+  before qualification. Test unchanged dynamically linked executables.
+- Keep ABI-specific code, public object layouts and any cross-bitness
+  transport at the application boundary. The primary engine remains x64;
+  an x86 process cannot load an x64 library. Evaluate an x86 adapter with
+  an x64 service against in-process execution before selecting a transport.
+  Preserve public pointer identity, callback ordering, lifetime and
+  visibility; measure adapter costs. No legacy requirement imposes a
+  32-bit address space, legacy GPU API or duplicated solver on the native
+  engine. Additional historical ABI targets follow the same boundary.
+- Source conformance and binary substitution have separate acceptance
+  tests. Neither implies compatibility with arbitrary versions or
+  statically linked executables.
+
 ## 2. Native runtime cost is part of correctness
 
 Every integration change must account for CPU and GPU work introduced by
@@ -70,7 +126,17 @@ before reducing submissions or barriers. Do not insert blocking per-kernel
 waits, unconditional polling, hot-path shader/pipeline compilation, or
 per-frame re-creation of device-owned pipelines.
 
-**Optimize the real frame path, not isolated microtests.** CI software Vulkan
+**Optimize the real frame path, not isolated microtests.** Qualify
+connected, independent and high-degree workloads separately, against the
+reference CPU and native CPU/GPU configurations. Compare physical quality
+and actual responding workloads as well as elapsed time; fewer iterations,
+missing contacts or changed sleep behavior do not establish a speedup.
+Internal numerical algorithms may change when the selected public
+behavior contract and quality budget hold. Evaluate improved formulations
+rather than preserving an inefficient dependency graph solely for source
+correspondence.
+
+**Physical execution evidence.** CI software Vulkan
 and D3D12 WARP prove functionality, not relative native GPU throughput.
 Use the [active implementation program](ROADMAP.md) for hardware workloads,
 quality budgets and delivery dependencies. Source-matched precision, large
@@ -437,8 +503,8 @@ For every physics algorithm, shader, and orchestration change:
   legitimate CPU/GPU algorithm differences require equivalent configurations.
 - Record capability, fidelity, robustness and performance acceptance
   separately. Source limitations and planned extensions remain explicit.
-  Full source coverage includes public SDK operations and supported mixed
-  interactions, not only the individually named solver subsystems.
+  Full source coverage includes public SDK operations, application API
+  compatibility and supported mixed interactions, not only solver subsystems.
 - For an intentional departure, document why it is equivalent, how it
   reduces cost, what it changes, and which executable conformance checks
   would detect a regression. Anything unproven stays non-production.
@@ -450,8 +516,9 @@ For every physics algorithm, shader, and orchestration change:
   coverage, and delete obsolete production paths once proven redundant.
 - Preserve genuinely necessary CPU fallbacks, GPU specialization and
   backend lowerings. Similar names alone do not prove equivalent purpose.
-- Favor fixing interfaces and ownership at the existing call site over
-  adding compatibility facades that permanently retain the old problem.
+- Fix obsolete internal interfaces at their authoritative owner. Preserve
+  required public compatibility at the application boundary without retaining
+  duplicate execution paths.
 - Every meaningful code PR must identify any duplicate implementations,
   lifetime/ABI impacts, and a retirement plan for transitional abstractions.
   It is acceptable to state **"none; checked"**, with a rationale, but

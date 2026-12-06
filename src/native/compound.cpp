@@ -19,6 +19,8 @@ Transform Scene::validated_pose(Transform pose) {
 
 void Scene::refresh_shape_links(BodyId id) {
     auto& body=actors_[id];
+    const auto prior_first=body.first_simulation_shape;
+    const auto prior_count=body.simulation_shape_count;
     body.first_simulation_shape=invalid_shape;
     body.simulation_shape_count=0;
     ShapeId previous=invalid_shape;
@@ -37,6 +39,9 @@ void Scene::refresh_shape_links(BodyId id) {
         ++body.simulation_shape_count;
     }
     if(previous!=invalid_shape)link(previous,invalid_shape);
+    if(gpu_broadphase_ && (prior_first!=body.first_simulation_shape ||
+                           prior_count!=body.simulation_shape_count))
+        gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
 }
 
 void Scene::wake_shape_partners(ShapeId id) {
@@ -52,6 +57,7 @@ void Scene::wake_shape_partners(ShapeId id) {
             authored_activation_pending_|=partner.sleeping;
             partner.sleeping=false;
             partner.ready_for_sleep=false;
+            partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
             partner.wake_counter=std::max(partner.wake_counter,0.4f);
             partner.sleep_linear_acc={};
             partner.sleep_angular_acc={};
@@ -126,6 +132,9 @@ void Scene::update_mass_properties(BodyId id,float density) {
             return static_cast<float>(shape.convex->mass_properties().volume);
         if(shape.geometry==Geometry::Sphere)
             return (4.0f/3.0f)*PxPi*shape.radius*shape.radius*shape.radius;
+        if(shape.geometry==Geometry::Capsule)
+            return PxPi*shape.radius*shape.radius*
+                (2.0f*shape.capsule_half_height+(4.0f/3.0f)*shape.radius);
         throw std::logic_error("Plane geometry has no finite mass");
     };
     float mass=0.0f;
@@ -175,6 +184,14 @@ void Scene::update_mass_properties(BodyId id,float density) {
                 const auto h=shape.half_extents;
                 diagonal=PxVec3(h.y*h.y+h.z*h.z,h.x*h.x+h.z*h.z,
                                 h.x*h.x+h.y*h.y)*(m/3.0f);
+            } else if(shape.geometry==Geometry::Capsule) {
+                const float r=shape.radius,h=shape.capsule_half_height;
+                const float cylinder=density*PxPi*r*r*(2.f*h);
+                const float sphere=density*(4.f/3.f)*PxPi*r*r*r;
+                const float axial=(0.5f*cylinder+0.4f*sphere)*r*r;
+                const float transverse=cylinder*(0.25f*r*r+h*h/3.f)+
+                    sphere*(0.4f*r*r+h*(h+0.75f*r));
+                diagonal=PxVec3(axial,transverse,transverse);
             } else diagonal=PxVec3((2.0f/5.0f)*m*shape.radius*shape.radius);
             local_tensor=PxMat33::createDiagonal(diagonal);
         }

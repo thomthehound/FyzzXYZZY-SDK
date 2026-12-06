@@ -391,15 +391,15 @@ public:
                 throw std::logic_error(
                     "CPU source Gu cannot own GPU continuation pair");
             const bool expand_faces=!request.plane_pair && !request.host_generated &&
-                request.candidate_capacity==4u && convex_vertex_count_ && convex_surface_bytes_;
+                request.candidate_capacity==4u && !request.candidate_complete;
             if(expand_faces) {
                 first_face_pair=std::min(first_face_pair,i);
                 face_pair_end=i+1u;
             }
             if(request.candidate_complete && !request.plane_pair &&
-               request.candidate_capacity!=1u)
+               request.candidate_capacity!=1u && request.candidate_capacity!=4u)
                 throw std::invalid_argument(
-                    "Candidate-complete finite PCM must use sphere geometry");
+                    "Candidate-complete finite PCM requires bounded rounded geometry");
             if(request.first==request.second)
                 throw std::invalid_argument("Sc PCM pair references one actor twice");
             if(request.plane_pair &&
@@ -654,7 +654,10 @@ public:
                         gpu_downloads_.push_back({
                             mapped.buffer,mapped.offset+i*stride+
                                 offsetof(native::GpuPcmBoxResult,normal),
-                            &output[i].normal,sizeof(output[i].normal)});
+                            &output[i].normal,sizeof(output[i].normal),false,
+                            std::min(witness_merge_prefix_bytes,
+                                (i-first)*stride+
+                                offsetof(native::GpuPcmBoxResult,normal))});
                     ++i;
                 }while(i<pair_count && !requests[i].host_generated);
                 if(defer_points)
@@ -889,9 +892,10 @@ public:
             island_node_singleton_ && response_capacity!=0u;
         bool retain_roots=committed &&
             node_count==island_node_count_ && edge_count==island_edge_count_ &&
-            sources.contact_managers==island_contact_count_;
+            sources.contact_managers==island_contact_count_ &&
+            response_capacity==island_response_capacity_;
         island_layout_=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,sources.contact_managers);
+            node_count,edge_count,sources.contact_managers,response_capacity);
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
@@ -960,7 +964,7 @@ public:
         island_stage_.append(stream_,addresses_,
             source_edges,device_edge_history_address(),source_nodes,
             island_work_.getDevicePtr(),indirect_address_,
-            node_count,edge_count,edge_capacity,sources,retain_roots);
+            node_count,edge_count,edge_capacity,sources,island_layout_,retain_roots);
         last_island_dispatches_=stream_.commands().size()-before_islands;
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,
@@ -1046,7 +1050,7 @@ public:
         deferred_points_in_numerical_=false;
         deferred_points_pending_=false;
     }
-    void finish() {
+    std::span<const native::GpuPcmBoxResult> finish() {
         if(!result_pending_)
             throw std::logic_error("Source PCM join has no queued epoch");
         const auto requests=pending_requests_;
@@ -1070,7 +1074,10 @@ public:
         }
         std::size_t header_span=0u;
         std::span<const std::uint8_t> header_bytes;
-        std::size_t run_begin=journal_pair_count_;
+        std::size_t run_begin=journal_pair_count_,gpu_owned_begin=0u;
+        constexpr auto stride=sizeof(native::GpuPcmBoxResult);
+        const auto mapped=defer?addresses_.resolve(dense_contacts_.getDevicePtr(),
+            std::size_t(journal_pair_count_)*stride):CudaDeviceAddressMap::Resolved{};
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==journal_pair_count_)return;
             const auto touch_bytes=requests[run_begin].early_host_normal
@@ -1078,15 +1085,13 @@ public:
                 :offsetof(native::GpuPcmBoxResult,normal);
             const auto tail=offsetof(native::GpuPcmBoxResult,points)+
                 output[end-1u].count()*sizeof(native::GpuPcmBoxWorldPoint);
-            const auto bytes=(end-run_begin-1u)*sizeof(native::GpuPcmBoxResult)+
-                tail-touch_bytes;
-            const auto mapped=addresses_.resolve(
-                dense_contacts_.getDevicePtr()+
-                    run_begin*sizeof(native::GpuPcmBoxResult)+touch_bytes,bytes);
+            const auto bytes=(end-run_begin-1u)*stride+tail-touch_bytes;
+            const auto offset=run_begin*stride+touch_bytes;
             deferred_point_downloads_.push_back({
-                mapped.buffer,mapped.offset,
+                mapped.buffer,mapped.offset+offset,
                 reinterpret_cast<std::uint8_t*>(output.data()+run_begin)+
-                    touch_bytes,bytes});
+                    touch_bytes,bytes,false,
+                std::min(witness_merge_prefix_bytes,offset-gpu_owned_begin*stride)});
             run_begin=journal_pair_count_;
         };
         for(std::uint32_t i=0u;i<journal_pair_count_;++i) {
@@ -1132,7 +1137,10 @@ public:
                     " transition=" + std::to_string(
                         static_cast<std::uint32_t>(stored.touch_transition())));
             if(defer) {
-                if(request.host_generated || stored.count()==0u)
+                if(request.host_generated) {
+                    finish_run(i);
+                    gpu_owned_begin=i+1u;
+                }else if(stored.count()==0u)
                     finish_run(i);
                 else {
                     if(run_begin!=journal_pair_count_ &&
@@ -1159,6 +1167,7 @@ public:
         pending_requests_={};
         pending_output_={};
         rebuild_required_=false;
+        return output;
     }
     // GPU task admission consumes the queued numerical stream without
     // joining its host witness DMA. Mixed epochs become complete only
@@ -1427,6 +1436,9 @@ private:
         std::uint32_t edge=0u,packed_counts=0u;
     };
     static_assert(sizeof(PcmHeader)==8u);
+    // Bridge short gaps inside GPU-owned PCM storage without publishing padding.
+    static constexpr auto witness_merge_prefix_bytes=
+        8u*sizeof(native::GpuPcmBoxResult);
     std::vector<compute::DownloadSpan> gpu_downloads_,deferred_point_downloads_;
     bool deferred_points_pending_=false,deferred_points_in_numerical_=false;
     bool reset_manifolds_=false;

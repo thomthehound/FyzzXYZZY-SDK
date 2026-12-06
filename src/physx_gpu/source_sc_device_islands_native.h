@@ -130,7 +130,7 @@ struct SourceScDeviceIslandLayout {
     std::size_t body_remap=0u,joint_remap=0u;
     bool device_contact_prefix=false;
     std::size_t radix_histogram=0u,bytes=0u;
-    std::uint32_t node_count=0u;
+    std::uint32_t node_count=0u,response_capacity=0u;
     static std::uint32_t radix_passes(std::uint32_t nodes) noexcept {
         // Body, joint and contact identities share root-ordered
         // keys, with 1D constraints preceding contact managers.
@@ -140,12 +140,15 @@ struct SourceScDeviceIslandLayout {
     }
     static SourceScDeviceIslandLayout for_counts(
         std::uint32_t node_count,std::uint32_t edge_count,
-        std::uint32_t contact_manager_count) {
+        std::uint32_t contact_manager_count,std::uint32_t response_capacity) {
+        if(response_capacity>edge_count)
+            throw std::invalid_argument("Device Sc response capacity exceeds source edges");
         const auto align=[](std::uint64_t value) {
             return (value+15u)&~std::uint64_t{15u};
         };
         SourceScDeviceIslandLayout result{};
         result.node_count=node_count;
+        result.response_capacity=response_capacity;
         result.counts=static_cast<std::size_t>(
             align(std::uint64_t(result.roots)+
                   std::uint64_t(node_count)*4u));
@@ -175,22 +178,24 @@ struct SourceScDeviceIslandLayout {
         }
         const bool parallel=node_count>256u || edge_count>256u;
         const auto passes=radix_passes(node_count);
-        // The primary range also holds speculative wake bits. Only
-        // intermediate radix passes need complete index streams.
+        // The first radix pass compacts runnable identities. Intermediate
+        // index streams need only the structural numerical capacity.
+        const auto numerical_items=std::uint64_t(node_count)+response_capacity;
         auto bytes=align(std::uint64_t(result.response_primary)+
-                         (parallel && passes>2u?combined:node_count)*4u);
+                         (parallel && passes>2u?numerical_items:node_count)*4u);
         if(parallel) {
             if(passes>1u) {
                 result.response_scratch=static_cast<std::size_t>(bytes);
-                bytes=align(bytes+combined*4u);
+                bytes=align(bytes+numerical_items*4u);
             }
             result.radix_histogram=static_cast<std::size_t>(bytes);
             bytes=align(bytes+((combined+127u)/128u)*256u*4u);
         }
+        // Connectivity-only edges retain admission records, not numerical slots.
+        const auto response_bytes=std::uint64_t(response_capacity)*4u;
         result.response_order=static_cast<std::size_t>(align(bytes));
         result.body_order=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_order)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_order)+response_bytes));
         result.contact_endpoints=static_cast<std::size_t>(
             align(std::uint64_t(result.body_order)+
                   std::uint64_t(node_count)*4u));
@@ -198,14 +203,11 @@ struct SourceScDeviceIslandLayout {
             align(std::uint64_t(result.contact_endpoints)+
                   std::uint64_t(contact_manager_count)*8u));
         result.response_extents=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_tokens)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_tokens)+response_bytes));
         result.response_prefixes=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_extents)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_extents)+response_bytes));
         result.contact_admissions=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_prefixes)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_prefixes)+response_bytes));
         result.device_contact_prefix=true;
         bytes=align(std::uint64_t(result.contact_admissions)+
                     ((std::uint64_t(contact_manager_count)+31u)/32u)*4u);
@@ -286,12 +288,13 @@ public:
                 std::uint32_t node_count,std::uint32_t edge_count,
                 std::uint32_t edge_capacity,
                 SourceScDeviceIslandSources sources,
+                const SourceScDeviceIslandLayout& layout,
                 bool retain_roots=false) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
-        const auto layout=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,sources.contact_managers);
+        if(layout.node_count!=node_count || layout.response_capacity>edge_count)
+            throw std::invalid_argument("Device Sc island layout disagrees with its source");
         if(!output || !task_dispatch || (node_count && !node_flags) ||
            (edge_count && !edges) ||
            (edge_capacity && !touch_history))
@@ -359,7 +362,7 @@ public:
         args[21]=SourceScDeviceIslandLayout::radix_passes(node_count);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
-            std::uint64_t(node_count)+edge_count);
+            std::uint64_t(node_count)+layout.response_capacity);
         args[24]=offset(layout.response_order,args[3]);
         args[19]=sources.contact_managers;
         args[25]=sources.joint_rows;
@@ -417,35 +420,38 @@ public:
         // roots. The compact block scan avoids atomic task ordering,
         // and the final scatter preserves the canonical root order.
         launch(3u,std::max(std::max(1u,node_count),
-                          retain_roots?edge_count:0u));
+                          retain_roots?layout.response_capacity:0u));
         const auto blocks=static_cast<std::uint32_t>(
             (std::uint64_t(node_count)+127u)/128u);
         launch(4u,blocks>128u?blocks:1u);
         if(blocks>128u)launch(5u,1u);
         launch(6u,node_count);
-        // A single root/type sort generates both body and response spans.
+        // The first root/type pass reads the graph; later passes consume
+        // only the compact numerical identity stream.
         const auto combined=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+edge_count);
-        for(std::uint32_t pass=0u;
-            pass<SourceScDeviceIslandLayout::radix_passes(node_count);
-            ++pass) {
-            launch(8u+pass*3u,combined);
+        for(std::uint32_t pass=0u;pass<args[21];++pass) {
+            const auto items=pass==0u?combined:args[23];
+            launch(8u+pass*3u,items);
             launch(9u+pass*3u,1u);
-            launch(10u+pass*3u,combined);
+            launch(10u+pass*3u,items);
         }
         // Response extents already belong to the device. Scan their
         // exact counts in bounded workgroups and retain the global
         // source-ordered row prefix for Dy's numerical submission.
-        if(edge_count && sources.contact_managers!=0u) {
-            if(edge_count<=128u) {
-                launch(34u,edge_count);
-            } else if(edge_count<=512u) {
+        const auto responses=layout.response_capacity;
+        if(responses && sources.contact_managers!=0u) {
+            // Prefix phases consume the response stream, not graph edges.
+            args[10]=responses;
+            if(responses<=128u) {
+                launch(34u,responses);
+            } else if(responses<=512u) {
                 // One workgroup scans bounded exact numerical extents
                 // without a block-prefix submission or scratch histogram.
                 launch(38u,1u);
             } else {
                 const auto contact_blocks=
-                    (std::uint64_t(edge_count)+127u)/128u;
+                    (std::uint64_t(responses)+127u)/128u;
                 const auto contact_groups=(contact_blocks+127u)/128u;
                 if(!layout.radix_histogram ||
                    layout.response_order<layout.radix_histogram ||
@@ -453,11 +459,11 @@ public:
                        layout.response_order-layout.radix_histogram)
                     throw std::out_of_range(
                         "Device Sc contact prefix has no scan workspace");
-                launch(34u,edge_count);
+                launch(34u,responses);
                 if(contact_blocks>1u) {
                     launch(35u,static_cast<std::uint32_t>(contact_blocks));
                     if(contact_blocks>128u)launch(36u,1u);
-                    launch(37u,edge_count);
+                    launch(37u,responses);
                 }
             }
         }
@@ -477,12 +483,12 @@ public:
                            std::uint32_t node_count,
                            std::uint32_t edge_count,
                            std::uint32_t solver_row_capacity,
+                           const SourceScDeviceIslandLayout& layout,
                            std::uint32_t joint_row_capacity=0u,
                            std::uint32_t joint_source_count=0u,
                            std::uint32_t contact_manager_count=0u) const {
-        const auto layout=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,contact_manager_count);
-        if(!mapping || !output || !task_dispatch || !node_count || !solver_row_capacity ||
+        if(layout.node_count!=node_count || layout.response_capacity>edge_count ||
+           !mapping || !output || !task_dispatch || !node_count || !solver_row_capacity ||
            (joint_source_count && !joint_row_capacity) ||
            layout.bytes>max_view_)
             throw std::invalid_argument("Missing Sc numerical remap resource");
@@ -527,7 +533,7 @@ public:
         // Contact and full-descriptor tokens are already final. Only
         // device-joint tokens can require a numerical source remap.
         const auto total=joint_source_count
-            ?std::max(node_count,edge_count):node_count;
+            ?std::max(node_count,layout.response_capacity):node_count;
         for(std::uint64_t first=0u;first<total;) {
             const auto groups=std::min<std::uint64_t>(
                 max_groups,(std::uint64_t(total)-first+127u)/128u);
@@ -599,14 +605,15 @@ private:
             header(A::Read);roots(A::Read);counts(A::Read);admissions(A::Read);
             if(nodes)input(2u);
         };
+        const auto response_bytes=std::size_t(layout.response_capacity)*4u;
         const auto scatter=[&]() {
             header(A::ReadWrite);tasks(A::Read);
             if(edge_capacity)input(1u);
             work(layout.body_order,nodes*4u,A::Write);
-            work(layout.response_order,edges*4u,
+            work(layout.response_order,response_bytes,
                  retain_roots?A::ReadWrite:A::Write);
-            work(layout.response_tokens,edges*4u,A::Write);
-            work(layout.response_extents,edges*4u,A::Write);
+            work(layout.response_tokens,response_bytes,A::Write);
+            work(layout.response_extents,response_bytes,A::Write);
             work(layout.contact_endpoints,contacts*8u,A::Write);
             contact_bits(A::ReadWrite);
         };
@@ -644,7 +651,7 @@ private:
             if(phase==3u && retain_roots) {
                 admissions(A::Read);tasks(A::Read);
                 work(layout.body_order,nodes*4u,A::Read);
-                work(layout.response_order,edges*4u,A::Read);
+                work(layout.response_order,response_bytes,A::Read);
             }
             if(phase==6u) {
                 block_tiles(A::Read);tasks(retain_roots?A::ReadWrite:A::Write);
@@ -658,14 +665,14 @@ private:
         }else if(phase==33u) {
             header(A::ReadWrite);input(2u);
             work(layout.body_order,nodes*4u,A::ReadWrite);
-            if(joint_sources)work(layout.response_tokens,edges*4u,A::ReadWrite);
+            if(joint_sources)work(layout.response_tokens,response_bytes,A::ReadWrite);
         }else if(phase>=34u && phase<=38u) {
-            const auto contact_blocks=(edges+127u)/128u;
+            const auto contact_blocks=(std::size_t(layout.response_capacity)+127u)/128u;
             const auto contact_groups=(contact_blocks+127u)/128u;
-            header(phase==38u?A::ReadWrite:A::Read);
+            header(phase==34u || phase==38u?A::ReadWrite:A::Read);
             if(phase==34u || phase==38u) {
-                work(layout.response_extents,edges*4u,A::Read);
-                work(layout.response_prefixes,edges*4u,A::Write);
+                work(layout.response_extents,response_bytes,A::Read);
+                work(layout.response_prefixes,response_bytes,A::Write);
                 if(phase==34u)work(layout.radix_histogram,contact_blocks*4u,A::Write);
             }else if(phase==35u) {
                 work(layout.radix_histogram,contact_blocks*4u,A::ReadWrite);
@@ -674,14 +681,15 @@ private:
                 work(layout.radix_histogram+contact_blocks*4u,contact_groups*4u,A::ReadWrite);
             }else {
                 work(layout.radix_histogram,(contact_blocks+contact_groups)*4u,A::Read);
-                work(layout.response_prefixes,edges*4u,A::ReadWrite);
+                work(layout.response_prefixes,response_bytes,A::ReadWrite);
             }
         }else if(phase>=8u && phase<20u) {
             const auto pass=(phase-8u)/3u;
             const auto operation=(phase-8u)%3u;
             const auto source=pass&1u?layout.response_scratch:layout.response_primary;
             const auto target=pass&1u?layout.response_primary:layout.response_scratch;
-            const auto items=nodes+edges;
+            const auto numerical_items=nodes+layout.response_capacity;
+            const auto items=pass==0u?nodes+edges:numerical_items;
             const auto histogram=((items+127u)/128u)*1024u;
             if(operation==1u) {
                 header(A::ReadWrite);
@@ -694,7 +702,7 @@ private:
                 if(operation==2u) {
                     if(pass+1u==SourceScDeviceIslandLayout::radix_passes(
                             static_cast<std::uint32_t>(nodes)))scatter();
-                    else work(target,items*4u,A::Write);
+                    else work(target,numerical_items*4u,A::Write);
                 }
             }
         }else throw std::logic_error("Unknown Sc admission phase access");

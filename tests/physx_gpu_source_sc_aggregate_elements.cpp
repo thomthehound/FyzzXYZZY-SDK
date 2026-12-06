@@ -315,9 +315,10 @@ void run(Backend backend) {
                     rebuilt.getNumUpdatedHandles()==0u,
                     "Aggregate recovery replayed members as SAP endpoints");
 
-            sc.mark_changed(0u,0.4f);
-            require(owner.source_changed().boundedTest(member0)!=0u,
-                    "Original Sc member edit did not mark the source GPU bitmap");
+            sc.mark_changed(0u,0.4f,true);
+            require(owner.source_changed().boundedTest(member0)!=0u &&
+                    !sc.has_authorized_device_cached_pose(0u),
+                    "Integrated aggregate member lost its aggregate bounds ownership");
 
             // The source release contract returns member actors to
             // the scene. Re-admission acquires a new ElementSim identity
@@ -341,13 +342,14 @@ void run(Backend backend) {
             // until Sc accepts the current source solver-end result.
             require(sc.device_shape_cache_handle(0u)==standalone0,
                     "Source Sc cache lookup lost standalone ElementSim");
-            sc.authorize_device_integrated_pose(0u);
-            require(sc.has_authorized_device_cached_pose(0u),
-                    "Source Sc solver-end did not authorize device pose");
+            sc.mark_changed(0u,0.4f,true);
+            require(sc.has_authorized_device_cached_pose(0u) &&
+                    owner.source_changed().boundedTest(standalone0)!=0u,
+                    "Source Sc solver-end did not publish device pose and changed bounds");
             require(sc.device_shape_cache_handle(0u)==standalone0 &&
                     !sc.has_authorized_device_cached_pose(0u),
                     "New Dy GPU write retained stale prior-frame pose");
-            sc.authorize_device_integrated_pose(0u);
+            sc.mark_changed(0u,0.4f,true);
             sc.mark_changed(0u,0.4f);
             require(!sc.has_authorized_device_cached_pose(0u),
                     "Source Sc shape edit retained GPU-authored pose");

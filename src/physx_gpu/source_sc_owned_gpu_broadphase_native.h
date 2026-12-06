@@ -292,6 +292,9 @@ public:
     void invalidate_gpu_dy_actor_metadata(BodyId id) noexcept override {
         if(dy_distance_)dy_distance_->invalidate_actor_metadata(id);
     }
+    void invalidate_gpu_dy_actor_numerical(BodyId id) noexcept override {
+        if(dy_distance_)dy_distance_->invalidate_actor_numerical(id);
+    }
     void begin_gpu_dy_actor_sources() override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy actor stage is unavailable");
@@ -299,10 +302,11 @@ public:
         dy_distance_->discard_unconsumed_retained_friction_sources();
     }
     void enqueue_gpu_dy_actor_sources(
-        std::span<const native::GpuDyBodyIntegrationInput> inputs) override {
+        native::GpuDyIntegrationView inputs,
+        std::size_t actor_slot_end) override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy actor stage is unavailable");
-        dy_distance_->enqueue_actor_sources(inputs);
+        dy_distance_->enqueue_actor_sources(inputs,actor_slot_end);
     }
     std::uint32_t gpu_dy_direct_task_limit() const noexcept override {
         return dy_distance_
@@ -323,7 +327,7 @@ public:
         std::span<const native::GpuDyContactManifold> manifolds,
         std::span<const std::uint32_t> contact_order,
         std::span<const native::GpuDyContactPrepPair> contact_prep,
-        std::span<native::GpuDyBodyIntegrationInput> integration,
+        native::GpuDyIntegrationView integration,
         std::span<native::GpuDyIntegratedPose> integrated_poses,
         bool device_partitions=false,
         std::span<native::GpuDyFrictionAnchorImpulse> anchor_impulses={},
@@ -338,7 +342,10 @@ public:
         std::span<const native::GpuDyRetainedFrictionCandidate> retained_candidates={},
         native::GpuDyWideScheduleBounds wide_bounds={},
         native::GpuDyResidentScheduleCapacity resident_capacity={},
-        std::span<const native::GpuDyJointSource> joint_sources={}) override {
+        std::span<const native::GpuDyJointSource> joint_sources={},
+        native::GpuDyResidentManagerSources resident_managers={},
+        native::GpuDyPcmPatchSources pcm_patches={},
+        native::GpuDyPcmAnchorSources pcm_anchors={}) override {
         FYZZ_PROFILE_SCOPE("dy.device_enqueue");
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy shader not installed");
@@ -347,31 +354,11 @@ public:
         if(pcm_ && !pcm_->device_contact_ready())
             throw std::logic_error(
                 "Source Dy cannot consume an incomplete PCM contact epoch");
-        // Resolve the first attached shape into the ElementSim cache.
-        // Body integration also covers shapes without a device target.
-        for(auto& input:integration) {
-            if(input.active&16u)continue;
-            const auto dy_flags=input.active&
-                (32u|native::gpu_dy_source_indexed_integration|
-                 native::gpu_dy_conditional_integration|
-                 native::gpu_dy_wake_integration|
-                 native::gpu_dy_staged_actor_local|
-                 native::gpu_dy_resident_actor_metadata);
-            if(!input.active || input.source_element==0xffffffffu) {
-                input.active=(input.active&1u)|dy_flags;
-                continue;
-            }
-            // Authorization is consumed by this device submission. Read
-            // it before obtaining the writable ElementSim handle.
-            const bool resident=(input.active&4u)!=0u &&
-                producer_->has_authorized_device_cached_pose(input.source_element);
-            input.active=1u|(resident?2u:0u)|dy_flags;
-            input.source_element=producer_->device_shape_cache_handle(input.source_element);
-            if(input.source_element==0xffffffffu) {
-                input.source_shape_count=0u;
-                input.active=1u|dy_flags;
-            }
-        }
+        const SourceDyShapeAdmission shape_admission{
+            producer_.get(),[](void* owner,std::uint32_t shape,bool& resident) {
+                auto& producer=*static_cast<SourceScGpuBroadphaseProducerNative*>(owner);
+                return producer.device_shape_cache_handle(shape,resident);
+            }};
         const auto deferred_points=pcm_
             ?pcm_->deferred_point_downloads():
              std::span<const compute::DownloadSpan>{};
@@ -408,7 +395,8 @@ public:
                             compact_contact_admission,compact_contact_prep,
                             retained_candidates,
                             pcm_ && pcm_->needs_witness_before_point_dma(),
-                            wide_bounds,resident_capacity,joint_sources);
+                            wide_bounds,resident_capacity,joint_sources,resident_managers,
+                            pcm_patches,pcm_anchors,shape_admission);
         if(!deferred_points.empty())
             pcm_->mark_deferred_points_in_numerical();
         ++dy_distance_dispatch_count_;
@@ -447,6 +435,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.device_inertia_bytes",schedule.device_inertia_generated_bytes);
         FYZZ_PROFILE_COUNTER("dy.world_inertia_numerical_bytes",schedule.world_inertia_numerical_bytes);
         FYZZ_PROFILE_COUNTER("dy.friction_row_map_bytes",schedule.friction_row_map_bytes);
+        FYZZ_PROFILE_COUNTER("dy.shared_friction_basis_bytes",schedule.shared_friction_basis_bytes);
         FYZZ_PROFILE_COUNTER("dy.actor_local_upload_bytes",schedule.actor_local_upload_bytes);
         FYZZ_PROFILE_COUNTER("dy.resident_joint_source_bytes",schedule.resident_joint_source_bytes);
         FYZZ_PROFILE_COUNTER("dy.prewitness_joint_upload_bytes",schedule.prewitness_joint_source_upload_bytes);
@@ -458,7 +447,27 @@ public:
             schedule.late_retained_friction_direct_bytes);
         FYZZ_PROFILE_COUNTER("dy.upload_batches",schedule.device_upload_batches);
         FYZZ_PROFILE_COUNTER("dy.mapped_input_bytes",schedule.mapped_input_bytes);
+        FYZZ_PROFILE_COUNTER("dy.contact_material_bytes",schedule.contact_material_bytes);
+        FYZZ_PROFILE_COUNTER("dy.immovable_contact_fixups",schedule.immovable_contact_fixups);
+        FYZZ_PROFILE_COUNTER("dy.pcm_history_rechecks",schedule.pcm_history_rechecks);
+        FYZZ_PROFILE_COUNTER("dy.local_friction_source_visits",schedule.local_friction_source_visits);
+        FYZZ_PROFILE_COUNTER("dy.host_anchor_input_patches",schedule.host_anchor_input_patches);
+        FYZZ_PROFILE_COUNTER("dy.cpu_gu_manager_fixups",schedule.cpu_gu_manager_fixups);
+        FYZZ_PROFILE_COUNTER("dy.device_manager_seed_bytes",schedule.device_manager_seed_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_manager_storage_bytes",schedule.device_manager_storage_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_manager_authored_count",schedule.device_manager_authored_count);
+        FYZZ_PROFILE_COUNTER("dy.device_patch_seed_bytes",schedule.device_patch_seed_bytes);
+        FYZZ_PROFILE_COUNTER("dy.device_patch_storage_bytes",schedule.device_patch_storage_bytes);
         FYZZ_PROFILE_COUNTER("dy.integration_record_bytes",schedule.integration_record_bytes);
+        FYZZ_PROFILE_COUNTER("dy.actor_numerical_bytes",schedule.actor_numerical_bytes);
+        FYZZ_PROFILE_COUNTER("dy.actor_numerical_upload_bytes",schedule.actor_numerical_upload_bytes);
+        FYZZ_PROFILE_COUNTER("dy.actor_numerical_reuses",schedule.actor_numerical_reuses);
+        FYZZ_PROFILE_COUNTER("dy.actor_publication_mirror_bytes",schedule.actor_publication_mirror_bytes);
+        FYZZ_PROFILE_COUNTER("dy.integration_admission_visits",schedule.integration_admission_visits);
+        FYZZ_PROFILE_COUNTER("dy.integration_admission_materializations",schedule.integration_admission_materializations);
+        FYZZ_PROFILE_COUNTER("dy.integration_source_bytes",schedule.integration_source_bytes);
+        FYZZ_PROFILE_COUNTER("dy.actor_numerical_property_reads",schedule.actor_numerical_property_reads);
+        FYZZ_PROFILE_COUNTER("dy.integration_packing_visits",schedule.integration_packing_visits);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);
         FYZZ_PROFILE_COUNTER("dy.actor_view_bytes",schedule.actor_view_bytes);
@@ -483,6 +492,10 @@ public:
         if(!dy_distance_ || !dy_distance_->has_queued_solve())
             throw std::logic_error("Source GPU Dy has no queued numerical epoch");
         dy_distance_->finish();
+        FYZZ_PROFILE_COUNTER("dy.omitted_contact_result_bytes",
+            dy_distance_->last_schedule().omitted_contact_result_bytes);
+        FYZZ_PROFILE_COUNTER("dy.contact_result_download_spans",
+            dy_distance_->last_schedule().contact_result_download_spans);
         if(pcm_)pcm_->finish_deferred_points(true);
         return dy_distance_->last_integrated_body_count();
     }
@@ -653,10 +666,10 @@ public:
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
-        pcm_->finish();
+        const auto witnesses=pcm_->finish();
         if(dy_distance_ && dy_distance_->has_deferred_result_dma()) {
             const auto points=pcm_->deferred_point_downloads();
-            dy_distance_->enqueue_deferred_result_dma(points);
+            dy_distance_->enqueue_deferred_result_dma(witnesses,points);
             if(!points.empty())pcm_->mark_deferred_points_in_numerical();
         }
     }
@@ -687,8 +700,8 @@ public:
             throw std::logic_error("Source Sc/Dy primitive PCM is unavailable");
         pcm_->upload_host_contacts(requests,results,edge_capacity);
     }
-    void authorize_device_integrated_pose(BodyId id) override {
-        producer_->authorize_device_integrated_pose(id);
+    void publish_device_integrated_pose(BodyId id,float offset) override {
+        producer_->publish_device_integrated_pose(id,offset);
     }
     void mark_shape_bounds_changed(BodyId id,float offset) override {
         producer_->mark_shape_bounds_changed(id,offset);

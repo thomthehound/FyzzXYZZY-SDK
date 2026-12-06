@@ -32,7 +32,7 @@ struct Parameters {
     uint blockBias,nodeCount,edgeCount,edgeCapacity;
     uint phase,first,maxGroups,blockCount;
     uint responseBiasA,responseBiasB,histBias,primaryCapacity;
-    uint tokenBias,radixPasses,bodyOrderBias,combinedCount;
+    uint tokenBias,radixPasses,bodyOrderBias,sortCapacity;
     uint responseOrderBias,jointRowCount,fullDescriptorCount,blockTilesBias;
     uint extentBias,maxGroupsY,contactAdmissionBias,contactPrefixBias;
 };
@@ -448,7 +448,12 @@ void propagateSpeculativeWake(uint node) {
 // Small graphs complete accurate admission in one ordered dispatch.
 void admitCompact(uint lane,bool speculativeWake) {
     if(lane==0u) {
-        compactRetained=uint(p.first!=0u && work.Load(p.workBias)==0u);
+        compactRetained=0u;
+        if(p.first!=0u) {
+            const uint2 prior=work.Load2(p.workBias+8u);
+            compactRetained=uint(work.Load(p.workBias)==0u &&
+                prior.x<=p.nodeCount && prior.y<=p.sortCapacity-p.nodeCount);
+        }
         compactTopologyChanged=1u-compactRetained;
         compactOrderingChanged=1u-compactRetained;
         compactTaskRangesChanged=1u-compactRetained;
@@ -862,7 +867,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             if(lane.x==0u)reject(128u);
             return;
         }
-        for(uint start=0u;start<p.edgeCount;start+=128u) {
+        for(uint start=0u;start<responses;start+=128u) {
             const uint item=start+lane.x;
             const uint extent=item<responses
                 ?work.Load(p.extentBias+item*4u):0u;
@@ -883,9 +888,15 @@ void main(uint3 thread:SV_DispatchThreadID,
     }
     if(p.phase>=34u && p.phase<=37u) {
         const uint responses=work.Load(p.workBias+12u);
-        const uint blocks=(p.edgeCount+127u)/128u;
+        if(responses>p.edgeCount) {
+            if(p.phase==34u && index==0u)reject(128u);
+            return;
+        }
+        const uint capacityBlocks=(p.edgeCount+127u)/128u;
+        const uint blocks=(responses+127u)/128u;
         const uint groups=(blocks+127u)/128u;
         if(p.phase==34u) {
+            if(index/128u>=blocks)return;
             const uint extent=index<responses
                 ?work.Load(p.extentBias+index*4u):0u;
             const uint amount=materializedNormalCount(extent);
@@ -902,6 +913,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             return;
         }
         if(p.phase==35u) {
+            if(index/128u>=groups)return;
             const uint amount=index<blocks
                 ?work.Load(p.histBias+index*4u):0u;
             compactContactScan[lane.x]=amount;
@@ -912,23 +924,23 @@ void main(uint3 thread:SV_DispatchThreadID,
                            compactContactScan[lane.x]-amount);
             if(lane.x==127u)
                 work.Store(p.histBias+
-                    (blocks+(p.first>>7u)+group.x)*4u,
+                    (capacityBlocks+(p.first>>7u)+group.x)*4u,
                     blocks<=128u?0u:compactContactScan[127u]);
             return;
         }
         if(p.phase==36u) {
-            if(group.x!=0u)return;
+            if(group.x!=0u || blocks<=128u)return;
             if(lane.x==0u)contactGroupCarry=0u;
             GroupMemoryBarrierWithGroupSync();
             for(uint start=0u;start<groups;start+=128u) {
                 const uint i=start+lane.x;
                 const uint amount=i<groups
-                    ?work.Load(p.histBias+(blocks+i)*4u):0u;
+                    ?work.Load(p.histBias+(capacityBlocks+i)*4u):0u;
                 compactContactScan[lane.x]=amount;
                 GroupMemoryBarrierWithGroupSync();
                 scanContactBlock(lane.x);
                 if(i<groups)
-                    work.Store(p.histBias+(blocks+i)*4u,
+                    work.Store(p.histBias+(capacityBlocks+i)*4u,
                                contactGroupCarry+
                                compactContactScan[lane.x]-amount);
                 GroupMemoryBarrierWithGroupSync();
@@ -944,7 +956,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             const uint local=work.Load(p.contactPrefixBias+index*4u);
             const uint blockOffset=work.Load(p.histBias+block*4u);
             const uint groupOffset=work.Load(
-                p.histBias+(blocks+groupIndex)*4u);
+                p.histBias+(capacityBlocks+groupIndex)*4u);
             work.Store(p.contactPrefixBias+index*4u,
                        local+blockOffset+groupOffset);
         }
@@ -957,7 +969,12 @@ void main(uint3 thread:SV_DispatchThreadID,
     if(p.phase==0u || p.phase==42u || p.phase==43u || p.phase==44u) {
         const bool retained=p.phase==43u || p.phase==44u;
         if(index==0u) {
-            const bool previousValid=retained && work.Load(p.workBias)==0u;
+            bool previousValid=false;
+            if(retained) {
+                const uint2 prior=work.Load2(p.workBias+8u);
+                previousValid=work.Load(p.workBias)==0u &&
+                    prior.x<=p.nodeCount && prior.y<=p.sortCapacity-p.nodeCount;
+            }
             work.Store(p.workBias,0u);
             if(!previousValid) {
                 work.Store(p.workBias+4u,0u);
@@ -1090,7 +1107,8 @@ void main(uint3 thread:SV_DispatchThreadID,
             work.Store2(p.workBias+36u,uint2(reused,0u));
         }
         const uint2 priorCounts=work.Load2(p.workBias+8u);
-        if(priorCounts.x<=p.nodeCount && priorCounts.y<=p.edgeCount &&
+        if(priorCounts.x<=p.nodeCount &&
+           priorCounts.y<=p.sortCapacity-p.nodeCount &&
            !retainedOrderValid(index,priorCounts)) {
             uint unused;
             work.InterlockedAnd(p.workBias+44u,~reuseOrdering,unused);
@@ -1103,7 +1121,7 @@ void main(uint3 thread:SV_DispatchThreadID,
         bodyScan[lane.x]=active!=0u
             ?work.Load(p.countBias+index*24u):0u;
         if(index<p.nodeCount && priorCounts.x<=p.nodeCount &&
-           priorCounts.y<=p.edgeCount &&
+           priorCounts.y<=p.sortCapacity-p.nodeCount &&
            !retainedTaskRangeValid(index,active!=0u,
                                    bodyScan[lane.x],responseScan[lane.x])) {
             uint unused;
@@ -1281,26 +1299,40 @@ void main(uint3 thread:SV_DispatchThreadID,
     if(p.phase<8u)return;
     const uint pass=(p.phase-8u)/3u;
     const uint operation=(p.phase-8u)%3u;
+    const uint2 admitted=work.Load2(p.workBias+8u);
+    if(admitted.x>p.nodeCount || admitted.y>p.sortCapacity-p.nodeCount) {
+        if(operation==1u && index==0u) {
+            reject(32u);
+            invalidateDispatch();
+        }
+        return;
+    }
     if((work.Load(p.workBias+44u)&reuseOrdering)!=0u) {
         if(operation==2u && pass+1u==p.radixPasses &&
-           index<work.Load(p.workBias+12u))
+           index<admitted.y && work.Load(p.workBias)==0u)
             publishResponse(index,work.Load(p.responseOrderBias+index*4u));
         return;
     }
+    const uint numericalItems=admitted.x+admitted.y;
+    const uint items=pass==0u?p.nodeCount+p.edgeCount:numericalItems;
     const uint shift=pass*8u;
     const uint source=(pass&1u)!=0u?p.responseBiasB:p.responseBiasA;
     const uint target=(pass&1u)!=0u?p.responseBiasA:p.responseBiasB;
-    const uint blocks=(p.combinedCount+127u)/128u;
+    const uint blocks=(items+127u)/128u;
     const uint block=index/128u;
+    if(operation!=1u && block>=blocks)return;
     if(operation==0u) {
         radixMasks[lane.x]=0u;
         radixMasks[lane.x+128u]=0u;
         GroupMemoryBarrierWithGroupSync();
-        if(index<p.combinedCount) {
+        if(index<items && work.Load(p.workBias)==0u) {
             const uint item=pass==0u?index:work.Load(source+index*4u);
-            const uint digit=(itemKey(item)>>shift)&255u;
-            uint previous;
-            InterlockedAdd(radixMasks[digit],1u,previous);
+            const uint key=itemKey(item);
+            if(key!=invalid) {
+                const uint digit=(key>>shift)&255u;
+                uint previous;
+                InterlockedAdd(radixMasks[digit],1u,previous);
+            }
         }
         GroupMemoryBarrierWithGroupSync();
         const uint base=p.histBias+block*1024u;
@@ -1325,7 +1357,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 radixOffsets[b]=carry;
                 carry+=radixTotals[b];
             }
-            if(carry!=p.combinedCount) {
+            if(carry!=numericalItems) {
                 reject(32u);
                 invalidateDispatch();
             }
@@ -1353,14 +1385,18 @@ void main(uint3 thread:SV_DispatchThreadID,
         const uint word=lane.x>>5u;
         const uint bit=1u<<(lane.x&31u);
         GroupMemoryBarrierWithGroupSync();
-        if(index<p.combinedCount) {
+        if(index<items && work.Load(p.workBias)==0u) {
             item=pass==0u?index:work.Load(source+index*4u);
-            digit=(itemKey(item)>>shift)&255u;
-            uint previous;
-            InterlockedOr(radixMasks[digit*4u+word],bit,previous);
+            const uint key=itemKey(item);
+            if(key==invalid)item=invalid;
+            else {
+                digit=(key>>shift)&255u;
+                uint previous;
+                InterlockedOr(radixMasks[digit*4u+word],bit,previous);
+            }
         }
         GroupMemoryBarrierWithGroupSync();
-        if(index<p.combinedCount) {
+        if(item!=invalid) {
             const uint base=digit*4u;
             uint rank=countbits(radixMasks[base+word]&(bit-1u));
             [unroll]

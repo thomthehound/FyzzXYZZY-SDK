@@ -10,6 +10,7 @@
 #include <limits>
 #include <stdexcept>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace fyzz::physx_gpu {
@@ -241,9 +242,9 @@ public:
         element.in_aabb=enabled;
     }
 
-    void mark_changed(BodyId actor,float contact_distance) {
+    void mark_changed(BodyId actor,float contact_distance,bool device_pose=false) {
         auto& element=live(actor);
-        element.device_cached_pose_valid=false;
+        if(!device_pose)element.device_cached_pose_valid=false;
         // ScShapeCore retains contact distance across eSIMULATION_SHAPE
         // disablement. Only an admitted AABB volume can have a changed
         // bitmap bit; a disabled shape remembers the distance for re-add.
@@ -255,6 +256,7 @@ public:
                 aabb_.mark_changed(handles_[actor],contact_distance);
         }
         element.contact_distance=contact_distance;
+        if(device_pose)element.device_cached_pose_valid=cache_eligible(element);
     }
 
     void set_actor_motion(BodyId actor,native::GpuBroadphaseBox::Motion motion) {
@@ -318,32 +320,27 @@ public:
         if(!enabled)element.device_cached_pose_valid=false;
     }
     bool device_cache_eligible(BodyId actor) const noexcept {
-        return actor<records_.size() && records_[actor].live &&
-            records_[actor].device_pose_supported &&
-            records_[actor].in_aabb &&
-            records_[actor].aggregate_id==PX_INVALID_U32 &&
-            records_[actor].motion==native::GpuBroadphaseBox::Motion::Dynamic;
+        return actor<records_.size() && cache_eligible(records_[actor]);
     }
-    physx::Bp::ShapeHandle device_shape_cache_handle(BodyId actor) {
+    physx::Bp::ShapeHandle device_shape_cache_handle(BodyId actor,bool& resident) {
         if(actor>=handles_.size())
             throw std::out_of_range("Source Sc GPU body has no ElementSim");
-        if(!device_cache_eligible(actor))
+        if(!device_cache_eligible(actor)) {
+            resident=false;
             return std::numeric_limits<physx::Bp::ShapeHandle>::max();
-        // This solver submission will overwrite the original device
-        // shape cache. A later island deactivation can restore the Sc
-        // pose, so prior-frame authorization cannot survive the write.
-        records_[actor].device_cached_pose_valid=false;
+        }
+        // Claiming a writable cache consumes the previous pose authorization.
+        const bool authorized=std::exchange(records_[actor].device_cached_pose_valid,false);
+        resident=resident && authorized;
         return handles_[actor];
+    }
+    physx::Bp::ShapeHandle device_shape_cache_handle(BodyId actor) {
+        bool resident=false;
+        return device_shape_cache_handle(actor,resident);
     }
     bool has_authorized_device_cached_pose(BodyId actor) const noexcept {
         return device_cache_eligible(actor) &&
             records_[actor].device_cached_pose_valid;
-    }
-    void authorize_device_integrated_pose(BodyId actor) {
-        if(!device_cache_eligible(actor))
-            throw std::logic_error(
-                "Source Sc integrated pose has no standalone dynamic ElementSim");
-        records_[actor].device_cached_pose_valid=true;
     }
     void invalidate_device_cached_poses() noexcept {
         for(auto& record:records_)
@@ -380,6 +377,11 @@ private:
         ShapeId previous_actor_shape=PX_INVALID_U32;
         ShapeId next_actor_shape=PX_INVALID_U32;
     };
+    static bool cache_eligible(const Element& element) noexcept {
+        return element.live && element.device_pose_supported && element.in_aabb &&
+            element.aggregate_id==PX_INVALID_U32 &&
+            element.motion==native::GpuBroadphaseBox::Motion::Dynamic;
+    }
     struct AggregateRoot {
         physx::Bp::ShapeHandle root;
         physx::Bp::AggregateHandle id;

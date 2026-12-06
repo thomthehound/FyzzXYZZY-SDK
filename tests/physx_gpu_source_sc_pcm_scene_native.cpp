@@ -6,9 +6,12 @@
 #include "physx_gpu/source_sc_owned_gpu_broadphase_native.h"
 #include "gpu_integration_metrics.h"
 #include "compound_rigid_cases.h"
+#include "capsule_cases.h"
+#include "dense_contact_workload.h"
 #include "convex_gpu_case.h"
 
 #include <algorithm>
+#include <numeric>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -26,6 +29,23 @@
 
 namespace fyzz::physx_gpu {
 struct SourceScDeviceIslandFixture {
+    static void verify_actor_numerical(const SourceScOwnedGpuBroadphaseNative& owner,
+            const native::GpuDySourceIdentity& source,float inverse_mass,
+            std::uint32_t locks,ShapeId first_shape,std::uint32_t shape_count) {
+        const auto& dy=*owner.dy_distance_;
+        const auto id=source.source_actor;
+        if(id>=dy.actor_numerical_.size() || id>=dy.actor_local_host_.size())
+            throw std::runtime_error("Dy actor numerical owner missing");
+        const auto& properties=dy.actor_numerical_[id];
+        const bool shape_target=(source.active&native::gpu_dy_shape_target)!=0u;
+        const auto expected_count=shape_target?shape_count:0u;
+        const auto expected_element=shape_target
+            ?owner.producer_->source_element_handle(first_shape):0xffffffffu;
+        if(dy.actor_local_host_[id].inverse_mass!=inverse_mass ||
+           properties.shape_count_and_locks!=((expected_count<<6u)|(locks&63u)) ||
+           properties.source_element!=expected_element)
+            throw std::runtime_error("Dy resident actor numerical properties differ from Sc ownership");
+    }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
@@ -33,6 +53,10 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.dy_distance_?owner.dy_distance_->transient_storage_capacities():
             std::array<std::size_t,8>{};
+    }
+    static std::size_t dy_actor_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.dy_distance_->actor_local_capacity_;
     }
     static std::uint64_t solver_heap_bytes(
             const SourceScOwnedGpuBroadphaseNative& owner) {
@@ -314,20 +338,27 @@ struct SourceScDeviceIslandFixture {
 
 namespace fyzz::native {
 struct GpuPcmFrictionAnchorFixture {
+    static std::vector<GpuDySourceIdentity> integration_sources(const Scene& scene) {
+        std::vector<GpuDySourceIdentity> result;
+        result.reserve(scene.gpu_dy_integration_sources_.size());
+        for(std::size_t i=0u;i<scene.gpu_dy_integration_sources_.size();++i)
+            result.push_back(scene.gpu_dy_integration_source(i));
+        return result;
+    }
     static bool has_host_schedule(const Scene& scene) {
         return !scene.gpu_dy_tasks_.empty() || !scene.gpu_dy_body_ordinals_.empty();
     }
     static std::size_t compact_host_schedule_result_bytes(const Scene& scene) {
-        const auto integrated=scene.gpu_dy_integration_inputs_.size();
+        const auto integrated=scene.gpu_dy_integration_sources_.size();
         return integrated*(52u+32u)+
             scene.gpu_dy_tasks_.size()*sizeof(std::uint32_t)+
             scene.gpu_dy_contact_forces_.size()*sizeof(float)+
             scene.gpu_dy_friction_impulses_.size()*sizeof(GpuDyFrictionAnchorImpulse)+
-            scene.gpu_dy_patches_.size()*sizeof(std::uint32_t);
+            scene.gpu_dy_patch_count()*sizeof(std::uint32_t);
     }
     static void verify_compact_body_results(const Scene& scene,
                                             const physx_gpu::SourceDyLaunchStats& stats) {
-        const auto& inputs=scene.gpu_dy_integration_inputs_;
+        const auto inputs=integration_sources(scene);
         const auto active=std::count_if(inputs.begin(),inputs.end(),
             [](const auto& input) { return (input.active&1u)!=0u; });
         std::size_t prefix_end=0u,prefix_count=0u;
@@ -344,16 +375,29 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Resident Dy free candidate extent differs from source activity");
         constexpr auto stride=sizeof(GpuDyIntegratedPose)+
             sizeof(physx_gpu::SourceDyPreparedVelocityNative)+sizeof(GpuDySleepState);
-        if(stats.integration_record_bytes!=inputs.size()*36u)
+        if(stats.integration_record_bytes!=inputs.size()*
+                sizeof(physx_gpu::SourceDyPackedIntegrationNative))
             throw std::runtime_error("Resident Dy integration input extent changed");
+        const auto owned=scene.gpu_dy_integration_ownership_.empty()
+            ?inputs.size():static_cast<std::size_t>(std::count_if(inputs.begin(),inputs.end(),
+                [](const auto& source){return source.active!=0u;}));
+        if(stats.integration_admission_visits!=owned ||
+           stats.integration_admission_materializations!=owned ||
+           stats.integration_source_bytes!=inputs.size()*sizeof(GpuDySourceIdentity) ||
+           stats.integration_packing_visits<owned ||
+           stats.integration_packing_visits>inputs.size())
+            throw std::runtime_error("Dy numerical traversal differs from source ownership");
         if(!scene.gpu_dy_source_body_order_ ||
            stats.body_result_bytes!=std::size_t(active)*stride ||
            stats.omitted_inactive_result_bytes!=(inputs.size()-std::size_t(active))*stride)
             throw std::runtime_error("Resident Dy result extent includes inactive source rows");
     }
-    static bool actor_has_staged_source(const Scene& scene,BodyId id) {
-        return id<scene.gpu_dy_actor_stage_epochs_.size() &&
-            scene.gpu_dy_actor_stage_epochs_[id]==scene.gpu_dy_actor_stage_epoch_;
+    static bool actor_has_selected_source(const Scene& scene,BodyId id) {
+        return id<scene.gpu_dy_actor_selection_epochs_.size() &&
+            scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
+    }
+    static std::size_t prewitness_actor_bypasses(const Scene& scene) {
+        return scene.gpu_dy_actor_staging_bypasses_;
     }
     static void verify_pre_witness_immovable_sources(const Scene& scene) {
         for(const auto manager_index:scene.indexed_managers_) {
@@ -362,7 +406,7 @@ struct GpuPcmFrictionAnchorFixture {
             for(const ShapeId shape:{manager.pair.a,manager.pair.b}) {
                 const BodyId body=scene.shapes_[shape].body;
                 if(scene.actors_[body].motion!=Scene::Motion::Dynamic &&
-                   !actor_has_staged_source(scene,body))
+                   !actor_has_selected_source(scene,body))
                     throw std::runtime_error(
                         "Responding contact omitted pre-witness immovable source");
             }
@@ -436,6 +480,12 @@ struct GpuPcmFrictionAnchorFixture {
             }
         }
     }
+    static std::size_t reused_contact_preps(const Scene& scene,float seconds) {
+        for(const auto& prep:scene.gpu_dy_contact_prep_pairs_)
+            if(prep.seconds!=seconds || prep.inv_dt!=1.0f/seconds)
+                throw std::runtime_error("Retained Dy contact prep has obsolete timestep coefficients");
+        return scene.gpu_dy_reused_contact_preps_;
+    }
     static void verify_early_pcm_numerical_materials(const Scene& scene) {
         if(scene.gpu_pcm_pairs_.empty() ||
            scene.gpu_dy_candidate_sources_.size()!=
@@ -453,7 +503,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto reversed=scene.island_edges_[edge].gu_order_reversed;
             const auto first=reversed?pair.b:pair.a;
             const auto second=reversed?pair.a:pair.b;
-            const auto slot=scene.gpu_dy_contact_prep_indices_[i];
+            const auto slot=scene.gpu_dy_contact_prep_slot(i);
             const auto expected_pcm=pcm_source<scene.gpu_pcm_pairs_.size() &&
                 scene.gpu_pcm_pairs_[pcm_source].candidate_ordinal==i
                     ?static_cast<std::uint32_t>(pcm_source++)
@@ -491,7 +541,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto expected_pcm=active_pcm_cursor<scene.gpu_pcm_pairs_.size() &&
                 scene.gpu_pcm_pairs_[active_pcm_cursor].candidate_ordinal==i
                 ?static_cast<std::uint32_t>(active_pcm_cursor++):0xffffffffu;
-            const auto slot=scene.gpu_dy_contact_prep_indices_[i];
+            const auto slot=scene.gpu_dy_contact_prep_slot(i);
             if(slot==0xffffffffu)continue;
             if(slot>=scene.gpu_dy_contact_prep_pairs_.size() ||
                slot>=scene.gpu_dy_contact_prep_sources_.size() ||
@@ -517,8 +567,7 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error(
                 "Dy compact preparation has missing or unused source records");
         for(const auto& request:scene.gpu_pcm_pairs_) {
-            const auto slot=scene.gpu_dy_contact_prep_indices_.at(
-                request.candidate_ordinal);
+            const auto slot=scene.gpu_dy_contact_prep_slot(request.candidate_ordinal);
             if(slot==0xffffffffu)continue;
             const auto& actual=scene.gpu_dy_candidate_sources_.at(
                 slot).material;
@@ -547,8 +596,7 @@ struct GpuPcmFrictionAnchorFixture {
                scene.gpu_pcm_pairs_[index].edge!=manifold.edge_handle)
                 throw std::runtime_error(
                     "Resident PCM numerical material lost its source EdgeIndex");
-            const auto prep_index=scene.gpu_dy_contact_prep_indices_[
-                manifold.candidate_ordinal];
+            const auto prep_index=scene.gpu_dy_contact_prep_slot(manifold.candidate_ordinal);
             const auto& material=scene.gpu_dy_candidate_sources_.at(
                 prep_index).material;
             if(prep_index>=scene.gpu_dy_contact_prep_pairs_.size())
@@ -623,19 +671,44 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_island_edges_.empty())
             throw std::runtime_error(
                 "Early device Sc graph retained host numerical descriptors");
+        verify_resident_manager_sources(scene);
+    }
+    static void verify_resident_manager_sources(const Scene& scene) {
+        if(!scene.gpu_dy_source_body_order_ || scene.gpu_pcm_pairs_.empty())return;
+        if(!scene.gpu_dy_manifolds_.empty() ||
+           scene.gpu_dy_manager_seeds_.size()!=scene.previous_pairs_.size())
+            throw std::runtime_error("Resident PCM retained dense host managers");
+        std::size_t gu=0u;
+        for(const auto& seed:scene.gpu_dy_manager_seeds_)
+            if(seed.patch==gpu_dy_gu_manager_seed)++gu;
+        if(gu!=scene.gpu_dy_gu_managers_.size())
+            throw std::runtime_error("Resident PCM Gu manager source ownership differs");
+        if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.gpu_pcm_pairs_.size() ||
+           scene.gpu_dy_pcm_patch_reports_.size()!=scene.gpu_pcm_pairs_.size())
+            throw std::runtime_error("Resident PCM patch sources lost producer ownership");
+        std::size_t gu_patches=0u;
+        for(const auto& manager:scene.gpu_dy_gu_managers_)
+            gu_patches+=manager.patch_count;
+        if(gu_patches!=scene.gpu_dy_patches_.size())
+            throw std::runtime_error("Resident PCM retained full host patch records");
+        if(scene.gpu_dy_pcm_anchor_prefix_*2u!=scene.gpu_dy_prewitness_friction_rows_ ||
+           scene.gpu_dy_friction_anchors_.size()*2u+
+               scene.gpu_dy_prewitness_friction_rows_!=scene.prepared_friction_rows_)
+            throw std::runtime_error("Resident PCM retained dense host anchor inputs");
     }
     static void verify_gpu_source_candidate_descriptors(
         const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
-        if(scene.gpu_dy_manifolds_.size()!=scene.previous_pairs_.size())
+        verify_resident_manager_sources(scene);
+        if(scene.gpu_dy_contact_managers().size()!=scene.previous_pairs_.size())
             throw std::runtime_error(
                 "GPU Dy contact table does not cover source candidates");
         for(const auto& manager_index:scene.indexed_managers_) {
             const auto& manager=scene.manifolds_[manager_index];
             const auto candidate=manager.candidate_ordinal;
-            if(candidate>=scene.gpu_dy_manifolds_.size() ||
+            if(candidate>=scene.gpu_dy_contact_managers().size() ||
                ((manager.friction_patch_count || !scene.gpu_dy_source_body_order_) &&
-                scene.gpu_dy_manifolds_[candidate].patch_count!=
+                scene.gpu_dy_contact_managers()[candidate].patch_count!=
                    manager.friction_patch_count))
                 throw std::runtime_error(
                     "GPU Dy numerical manager lost its source candidate");
@@ -659,7 +732,7 @@ struct GpuPcmFrictionAnchorFixture {
             if(manager.candidate_ordinal!=candidate ||
                manager.edge_handle!=edge ||
                !(manager.pair==scene.previous_pairs_[candidate]) ||
-               scene.gpu_dy_manifolds_[candidate].patch_count!=
+               scene.gpu_dy_contact_managers()[candidate].patch_count!=
                    manager.friction_patch_count)
                 throw std::runtime_error(
                     "GPU Dy candidate and Sc contact preparation disagree");
@@ -680,11 +753,46 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
         const auto stamped=std::count(
-            scene.gpu_dy_actor_stage_epochs_.begin(),
-            scene.gpu_dy_actor_stage_epochs_.end(),
-            scene.gpu_dy_actor_stage_epoch_);
+            scene.gpu_dy_actor_selection_epochs_.begin(),
+            scene.gpu_dy_actor_selection_epochs_.end(),
+            scene.gpu_dy_actor_selection_epoch_);
         const auto joints=scene.gpu_dy_early_joint_edges_.size();
         const bool source_body_order=scene.gpu_dy_source_body_order_;
+        if(source_body_order && !scene.gpu_dy_prewitness_solve_) {
+            const auto owned=std::accumulate(
+                scene.gpu_dy_integration_ownership_.begin(),
+                scene.gpu_dy_integration_ownership_.end(),std::size_t{0},
+                [](std::size_t count,std::uint64_t bits) {
+                    return count+std::popcount(bits);
+                });
+            if(owned!=scene.solver_active_ids_.size()+
+                       scene.gpu_dy_free_ids_.size()+
+                       scene.gpu_dy_solver_kinematic_ids_.size() ||
+               scene.gpu_dy_joined_free_ids_.size()!=scene.gpu_dy_free_velocities_.size())
+                throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
+            for(std::size_t i=0u;i<scene.gpu_dy_joined_free_ids_.size();++i) {
+                const auto ordinal=scene.gpu_dy_bodies_.size()+i;
+                if(ordinal>=scene.gpu_dy_integration_sources_.size() ||
+                   scene.gpu_dy_integration_source(ordinal).source_actor!=
+                       scene.gpu_dy_joined_free_ids_[i])
+                    throw std::runtime_error("Joined Sc free-flight suffix lost its actor owner");
+            }
+            const auto verify_source=[&](BodyId id,std::size_t ordinal,bool kinematic) {
+                if(ordinal>=scene.gpu_dy_integration_sources_.size())
+                    throw std::runtime_error("Joined Sc source exceeds numerical extent");
+                const auto source=scene.gpu_dy_integration_source(ordinal);
+                if(source.source_actor!=id ||
+                   (kinematic?source.active!=16u:!(source.active&1u)))
+                    throw std::runtime_error("Joined Sc source lost its task identity");
+            };
+            for(const auto id:scene.solver_active_ids_)
+                verify_source(id,scene.gpu_dy_source_body_index(id),false);
+            for(const auto id:scene.gpu_dy_solver_kinematic_ids_)
+                verify_source(id,scene.gpu_dy_source_body_index(id),true);
+            for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i)
+                verify_source(scene.gpu_dy_free_ids_[i],
+                              scene.gpu_dy_free_result_ordinal(i),false);
+        }
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
            scene.gpu_dy_early_actor_ids_.empty() ||
@@ -694,10 +802,10 @@ struct GpuPcmFrictionAnchorFixture {
                 2u*scene.gpu_dy_early_actor_ids_.size()) ||
            !std::is_sorted(scene.gpu_dy_early_actor_ids_.begin(),
                            scene.gpu_dy_early_actor_ids_.end()) ||
-           stamped!=scene.gpu_dy_staged_actor_count_ ||
+           stamped!=scene.gpu_dy_selected_actor_count_ ||
            std::any_of(scene.gpu_dy_early_actor_ids_.begin(),
                        scene.gpu_dy_early_actor_ids_.end(),[&](BodyId id) {
-               return !actor_has_staged_source(scene,id);
+               return !actor_has_selected_source(scene,id);
            }))
             throw std::runtime_error(
                 "Sc did not queue compact actor and contact identities before Gu");
@@ -784,6 +892,7 @@ struct GpuPcmFrictionAnchorFixture {
                     throw std::runtime_error(
                         "Early device Sc contact references an absent compact node");
         }
+        const auto sources=integration_sources(scene);
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
             const BodyId id=scene.gpu_dy_early_actor_ids_[i];
             const auto it=std::find(
@@ -797,16 +906,15 @@ struct GpuPcmFrictionAnchorFixture {
                     scene.gpu_dy_free_ids_.end(),id);
                 const bool active=expected!=0xffffffffu ||
                     free!=scene.gpu_dy_free_ids_.end();
-                if(i>=scene.gpu_dy_integration_inputs_.size() ||
-                   ((scene.gpu_dy_integration_inputs_[i].active&1u)!=0u)!=active ||
-                   (active && scene.gpu_dy_integration_inputs_[i].source_actor!=id) ||
+                if(i>=scene.gpu_dy_integration_sources_.size() ||
+                   ((sources[i].active&1u)!=0u)!=active ||
+                   (active && sources[i].source_actor!=id) ||
                    (free!=scene.gpu_dy_free_ids_.end() &&
-                    scene.gpu_dy_free_ordinals_[free-scene.gpu_dy_free_ids_.begin()]!=i))
+                    scene.gpu_dy_free_result_ordinal(free-scene.gpu_dy_free_ids_.begin())!=i))
                     throw std::runtime_error(
                         "Device Sc source ordinal does not own its numerical body");
                 if(active && (scene.gpu_dy_integrated_poses_[i].valid!=1u ||
-                    std::count_if(scene.gpu_dy_integration_inputs_.begin(),
-                        scene.gpu_dy_integration_inputs_.end(),
+                    std::count_if(sources.begin(),sources.end(),
                         [id](const auto& input) {
                             return (input.active&1u) && input.source_actor==id;
                         })!=1))
@@ -822,7 +930,7 @@ struct GpuPcmFrictionAnchorFixture {
             if(scene.gpu_dy_prewitness_solve_)
                 for(std::size_t i=0u;i<scene.gpu_dy_joint_kinematic_ids_.size();++i) {
                     const auto ordinal=scene.gpu_dy_early_actor_ids_.size()+i;
-                    const auto& input=scene.gpu_dy_integration_inputs_[ordinal];
+                    const auto& input=scene.gpu_dy_integration_source(ordinal);
                     if(input.active!=16u ||
                        input.source_actor!=scene.gpu_dy_joint_kinematic_ids_[i] ||
                        scene.gpu_dy_integrated_poses_[ordinal].valid!=0u)
@@ -897,34 +1005,56 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void poison_integration_scratch(Scene& scene) {
-        for(auto& input:scene.gpu_dy_integration_inputs_) {
+        for(auto& input:scene.gpu_dy_integration_sources_) {
             input.active=0xffffffffu;
             input.source_actor=0xffffffffu;
-            input.source_element=0xfffffffeu;
-            input.source_shape_count=0xffffffffu;
-            input.source_inverse_mass=-1.f;
-            input.lock_flags=0xffffffffu;
-            input.seconds=-1.f;
-            input.position[0]=12345.f;
-            input.linear_damping=-1.f;
-            input.actor_position[0]=12345.f;
-            input.sqrt_inverse_inertia[0]=12345.f;
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
-        for(const auto& input:scene.gpu_dy_integration_inputs_)
-            if(!input.active &&
-               (input.source_inverse_mass!=0.f || input.source_shape_count!=0u ||
-                input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu))
+        const auto sources=integration_sources(scene);
+        for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i) {
+            const auto ordinal=scene.gpu_dy_free_result_ordinal(i);
+            if(ordinal>=sources.size() || !(sources[ordinal].active&1u) ||
+               sources[ordinal].source_actor!=scene.gpu_dy_free_ids_[i])
+                throw std::runtime_error("Sc free-flight result lost its task-owned source");
+        }
+        for(const auto& input:sources)
+            if(!input.active && input.source_actor!=0xffffffffu)
                 throw std::runtime_error("Inactive Dy source retained live ownership");
-        if(!std::any_of(scene.gpu_dy_integration_inputs_.begin(),
-                       scene.gpu_dy_integration_inputs_.end(),
-                       [](const auto& input) {
-                           return (input.active&1u) &&
-                               input.position[0]==12345.f;
-                       }))
-            throw std::runtime_error(
-                "Native Dy integration reset unused source storage");
+        const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+            *scene.gpu_broadphase_);
+        for(const auto& input:sources) {
+            if(!(input.active&1u))continue;
+            if(input.source_actor>=scene.actors_.size())
+                throw std::runtime_error("Native Dy integration retained stale source identity");
+            const auto& actor=scene.actors_[input.source_actor];
+            physx_gpu::SourceScDeviceIslandFixture::verify_actor_numerical(
+                owner,input,actor.inverse_mass,actor.dynamics.lock_flags,
+                actor.first_simulation_shape,actor.simulation_shape_count);
+        }
+        if(scene.gpu_dy_free_velocities_.size()!=
+           scene.gpu_dy_integration_sources_.size()-scene.gpu_dy_bodies_.size())
+            throw std::runtime_error("Dy free velocity output retained solver prefix storage");
+    }
+    static void verify_motion_reuse(const Scene& scene,BodyId id,
+                                    std::uint32_t expected) {
+        const auto sources=integration_sources(scene);
+        const auto it=std::find_if(sources.begin(),sources.end(),[id](const auto& source) {
+                return (source.active&1u) && source.source_actor==id;
+            });
+        if(it==sources.end() ||
+           (it->active&gpu_dy_actor_motion_mask)!=expected)
+            throw std::runtime_error("Dy actor motion reuse differs from authored changes");
+    }
+    static void verify_force_source(const Scene& scene,BodyId id,std::uint32_t mask) {
+        const auto sources=integration_sources(scene);
+        const auto it=std::find_if(sources.begin(),sources.end(),[id](const auto& source) {
+                return (source.active&1u) && source.source_actor==id;
+            });
+        if(it==sources.end() ||
+           !(it->active&gpu_dy_force_mask_present) ||
+           ((it->active>>gpu_dy_force_mask_shift)&gpu_dy_force_component_mask)!=mask)
+            throw std::runtime_error("Dy force source differs from authored components");
     }
     static void verify_resident_mass_inputs(const Scene& scene) {
         if(!scene.solver_rows_.empty())
@@ -942,18 +1072,40 @@ struct GpuPcmFrictionAnchorFixture {
         for(const BodyId id:scene.solver_active_ids_) {
             const auto& actor=scene.actors_[id];
             const auto ordinal=scene.gpu_dy_body_index(id);
-            if(ordinal>=scene.gpu_dy_integration_inputs_.size() ||
-               scene.gpu_dy_integration_inputs_[ordinal].source_inverse_mass!=
-                   actor.inverse_mass)
-                throw std::runtime_error(
-                    "GPU resident actor input lost its authoritative inverse mass");
-            const auto& input=scene.gpu_dy_integration_inputs_[ordinal];
-            if(input.source_actor!=id ||
-               (actor_has_staged_source(scene,id) !=
-                ((input.active&gpu_dy_staged_actor_local)!=0u)))
+            if(ordinal>=scene.gpu_dy_integration_sources_.size())
+                throw std::runtime_error("GPU resident actor input lost its ordinal");
+            const auto input=scene.gpu_dy_integration_source(ordinal);
+            physx_gpu::SourceScDeviceIslandFixture::verify_actor_numerical(
+                static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+                    *scene.gpu_broadphase_),input,actor.inverse_mass,actor.dynamics.lock_flags,
+                actor.first_simulation_shape,actor.simulation_shape_count);
+            const bool selected=actor_has_selected_source(scene,id);
+            const bool staged=(input.active&gpu_dy_staged_actor_local)!=0u;
+            constexpr auto reused=gpu_dy_resident_actor_metadata|gpu_dy_reuse_actor_pose;
+            if(input.source_actor!=id || (staged && !selected) ||
+               (selected && !staged && (input.active&reused)!=reused))
                 throw std::runtime_error(
                     "GPU integration lost its actor-local source ownership");
         }
+    }
+    static void verify_kinematic_joint_source(const Scene& scene,BodyId id) {
+        const auto& ids=scene.gpu_dy_prewitness_solve_
+            ?scene.gpu_dy_joint_kinematic_ids_:scene.gpu_dy_solver_kinematic_ids_;
+        const auto count=std::count(ids.begin(),ids.end(),id);
+        const auto sources=integration_sources(scene);
+        const auto ordinal=scene.gpu_dy_body_index(id);
+        if(count!=1 || ordinal>=scene.gpu_dy_bodies_.size() ||
+           ordinal>=scene.gpu_dy_integration_sources_.size() ||
+           scene.gpu_dy_integration_source(ordinal).active!=16u ||
+           scene.gpu_dy_integration_source(ordinal).source_actor!=id ||
+           std::count_if(sources.begin(),sources.end(),
+                         [id](const auto& input) {
+                             return input.active && input.source_actor==id;
+                         })!=1)
+            throw std::runtime_error("Joint kinematic does not own one velocity source");
+        if(scene.gpu_broadphase_->gpu_dy_actor_metadata().reusable_motion(id,0u)&
+           gpu_dy_reuse_actor_velocity)
+            throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
     static void verify_resident_joint_rows(const Scene& scene) {
         const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
@@ -1177,8 +1329,8 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Early PCM source prefix was compacted");
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
             const auto source=scene.gpu_pcm_pairs_[i].candidate_ordinal;
-            const auto& manager=scene.gpu_dy_manifolds_[source];
-            if(scene.gpu_dy_contact_prep_indices_[source]!=i ||
+            const auto& manager=scene.gpu_dy_contact_managers()[source];
+            if(scene.gpu_dy_contact_prep_slot(source)!=i ||
                scene.gpu_dy_contact_prep_pairs_[i].pcm_pair_index!=i ||
                manager.prep_index!=i || manager.patch_offset!=i ||
                manager.patch_count!=1u)
@@ -1239,8 +1391,7 @@ struct GpuPcmFrictionAnchorFixture {
                         "GPU Dy PCM capacity disagrees with published Gu contacts");
                 pcm_count+=manager.count;
                 if(scene.gpu_dy_source_body_order_) {
-                    const auto slot=scene.gpu_dy_contact_prep_indices_[
-                        manager.candidate_ordinal];
+                    const auto slot=scene.gpu_dy_contact_prep_slot(manager.candidate_ordinal);
                     const auto& source=scene.gpu_dy_candidate_sources_[slot];
                     if(manager.solver_offset!=source.contact_begin ||
                        manager.solver_offset>scene.gpu_dy_prewitness_contact_rows_ ||
@@ -1257,18 +1408,18 @@ struct GpuPcmFrictionAnchorFixture {
                         throw std::runtime_error(
                             "PCM friction lost its pre-witness numerical range");
                 }else numerical_end+=manager.count;
-                const auto patchIndex=scene.gpu_dy_manifolds_[
+                const auto patchIndex=scene.gpu_dy_contact_managers()[
                     manager.candidate_ordinal].patch_offset;
                 if(scene.gpu_dy_source_body_order_ &&
                    patchIndex!=manager.pcm_result_index)
                     throw std::runtime_error(
                         "PCM numerical patch address depends on public cache order");
-                if(patchIndex>=scene.gpu_dy_patches_.size())
+                if(patchIndex>=scene.gpu_dy_patch_count())
                     throw std::runtime_error(
                         "Device PCM numerical patch has no result");
-                const auto& patch=scene.gpu_dy_patches_[patchIndex];
+                const auto patch=scene.gpu_dy_patch_result(patchIndex);
                 const auto extent=patch.reserved;
-                if(scene.gpu_dy_manifolds_[
+                if(scene.gpu_dy_contact_managers()[
                        manager.candidate_ordinal].contact_count!=0u ||
                    patch.contact_count!=manager.count ||
                    (extent&physx_gpu::source_dy_pcm_extent_valid_bit)==0u ||
@@ -1286,7 +1437,7 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_contact_order_.size()!=cpu_count ||
            scene.gpu_dy_gu_inputs_.size()!=cpu_count ||
            scene.gpu_dy_contact_forces_.size()!=scene.prepared_contact_rows_ ||
-           scene.gpu_dy_friction_anchors_.size()*2u!=
+           scene.gpu_dy_anchor_count()*2u!=
                scene.prepared_friction_rows_ ||
            !scene.solver_contact_points_.empty() ||
            !scene.solver_friction_rows_.empty())
@@ -1340,7 +1491,7 @@ struct GpuPcmFrictionAnchorFixture {
         if(scene.gpu_dy_active()) {
             for(std::size_t source=0u;source<scene.previous_pairs_.size();
                 ++source) {
-                const auto index=scene.gpu_dy_contact_prep_indices_[source];
+                const auto index=scene.gpu_dy_contact_prep_slot(source);
                 const bool prepared=index!=0xffffffffu;
                 bool responding=false;
                 for(const auto& manager:scene.manifolds_)
@@ -1402,8 +1553,7 @@ struct GpuPcmFrictionAnchorFixture {
                        scene.gpu_dy_contact_prep_indices_.size() ||
                    request.edge>=scene.next_friction_by_edge_.size())
                     return false;
-                const auto slot=scene.gpu_dy_contact_prep_indices_[
-                    request.candidate_ordinal];
+                const auto slot=scene.gpu_dy_contact_prep_slot(request.candidate_ordinal);
                 if(slot>=scene.gpu_dy_candidate_sources_.size())
                     return false;
                 const auto& selected=scene.gpu_dy_candidate_sources_[slot];
@@ -1500,12 +1650,12 @@ struct GpuPcmFrictionAnchorFixture {
     static bool device_rejected_retained_normal(const Scene& scene) {
         for(const auto& manager:scene.manifolds_) {
             if(manager.pcm_result_index==0xffffffffu)continue;
-            const auto first=scene.gpu_dy_manifolds_[
+            const auto first=scene.gpu_dy_contact_managers()[
                 manager.candidate_ordinal].patch_offset;
             for(std::size_t i=first;
                 i<first+manager.friction_patch_count;++i)
-                if(i<scene.gpu_dy_patches_.size() &&
-                   (scene.gpu_dy_patches_[i].reserved&0x200u)!=0u)
+                if(i<scene.gpu_dy_patch_count() &&
+                   (scene.gpu_dy_patch_result(i).reserved&0x200u)!=0u)
                     return true;
         }
         return false;
@@ -1515,11 +1665,10 @@ struct GpuPcmFrictionAnchorFixture {
             if(manifold.pcm_result_index==0xffffffffu ||
                manifold.friction_patch_count!=1u)
                 continue;
-            const auto patch=scene.gpu_dy_manifolds_[
+            const auto patch=scene.gpu_dy_contact_managers()[
                 manifold.candidate_ordinal].patch_offset;
-            if(patch>=scene.gpu_dy_patches_.size())continue;
-            const auto choice=(scene.gpu_dy_patches_[
-                patch].reserved>>19u)&63u;
+            if(patch>=scene.gpu_dy_patch_count())continue;
+            const auto choice=(scene.gpu_dy_patch_result(patch).reserved>>19u)&63u;
             if(choice==2u)return true;
         }
         return false;
@@ -4228,8 +4377,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         body.max_angular_speed_squared=100.f;
         body.wake_counter=0.4f;
         producer->begin_gpu_dy_actor_sources();
-        producer->enqueue_gpu_dy_actor_sources(inputs);
-        producer->enqueue_gpu_dy_actor_sources(inputs);
+        producer->enqueue_gpu_dy_actor_sources(inputs,1u);
+        producer->enqueue_gpu_dy_actor_sources(inputs,1u);
         producer->enqueue_gpu_pcm_box_contacts(request,witness);
         producer->enqueue_gpu_dy_distance(
             {},{},{},{},{},{},{},{},{},{},{},{},{},{},
@@ -4279,6 +4428,10 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         "Numerical completion did not retire the unpublished PCM fence");
     const auto joined_stats=producer->stream_submission_stats();
     const auto early=producer->dy_launch_stats();
+    require(early.integration_record_upload_bytes==
+                sizeof(physx_gpu::SourceDyPackedIntegrationNative) &&
+            early.integration_record_upload_spans==1u,
+        "First Dy submission did not initialize its resident record");
     require(early.prewitness_actor_local_upload_bytes==
                 sizeof(physx_gpu::SourceDyActorLocalNative) &&
             early.prewitness_actor_local_upload_spans==1u,
@@ -4303,6 +4456,41 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_fence_retired(*producer),
         "Repeated Dy completion retired the PCM witness twice");
+    require(producer->dy_launch_stats().integration_record_upload_bytes==0u &&
+            producer->dy_launch_stats().integration_record_upload_spans==0u,
+        "Identical Dy source record was retransferred");
+
+    // A shared frame timestep changes the numerical header, not the
+    // resident per-ordinal records. The explicit payload is unchanged.
+    std::array<native::GpuDySourceIdentity,1> sources{};
+    const auto& authored=inputs[0];
+    for(const float dt:{seconds,seconds*2.f}) {
+        poses={};
+        native::GpuDyIntegrationView view{
+            sources,{},&authored,dt,false,
+            [](const void* owner,const native::GpuDyIntegrationSource&,
+               float,bool,native::GpuDyBodyIntegrationInput& output) {
+                output=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
+            },[](const void* owner,const native::GpuDyIntegrationSource&) {
+                return static_cast<const native::GpuDyBodyIntegrationInput*>(owner)->source_inverse_mass;
+            },[](const void* owner,const native::GpuDyIntegrationSource&) {
+                const auto& input=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
+                return native::GpuDyActorNumericalProperties{input.lock_flags,input.counted_interactions};
+            },{},nullptr,[](const void* owner,std::size_t,native::GpuDyActorMetadataView) {
+                const auto& input=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
+                return native::GpuDyIntegrationSource{input.active,input.source_actor,
+                    input.source_element,input.source_shape_count};
+            }};
+        producer->enqueue_gpu_dy_distance(
+            {},{},{},{},{},{},{},{},{},{},{},{},{},{},
+            view,poses);
+        producer->finish_gpu_dy_distance();
+        require(poses[0].valid==1u &&
+                std::fabs(poses[0].position[0]-(2.f+0.5f*dt))<0.002f &&
+                (dt==seconds ||
+                 producer->dy_launch_stats().integration_record_upload_bytes==0u),
+            "Dy frame timestep changed or retransferred resident numerical records");
+    }
     const auto commit_storage=physx_gpu::SourceScDeviceIslandFixture::
         dy_transient_storage_capacities(*producer);
     require(commit_storage[0]!=0u,"Missing numerical arena at commit gate");
@@ -4356,7 +4544,17 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     high_actor[0].source_actor=64u;
     staged_joint[0].source_slot=64u;
     producer->begin_gpu_dy_actor_sources();
-    producer->enqueue_gpu_dy_actor_sources(high_actor);
+    const auto before_rejected_extent=
+        physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer);
+    bool rejected_extent=false;
+    try {producer->enqueue_gpu_dy_actor_sources(high_actor,1u);}
+    catch(const std::overflow_error&) {rejected_extent=true;}
+    require(rejected_extent &&
+            physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer)==
+                before_rejected_extent &&
+            !producer->gpu_dy_actor_metadata().contains(64u),
+        "Dy actor source escaped its declared slot extent");
+    producer->enqueue_gpu_dy_actor_sources(high_actor,65u);
     producer->enqueue_gpu_dy_joint_sources(staged_joint);
     require(physx_gpu::SourceScDeviceIslandFixture::recorded_copy_bytes(*producer)==
                 sizeof(physx_gpu::SourceDyActorLocalNative)+
@@ -4373,6 +4571,9 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     std::array<native::GpuPcmBoxResult,1> numerical_retry{};
     launch(numerical_retry,inputs,poses);
     producer->finish_gpu_dy_distance();
+    require(producer->dy_launch_stats().integration_record_upload_bytes==
+                sizeof(physx_gpu::SourceDyPackedIntegrationNative),
+        "Rejected Dy numerical record retained committed ownership");
     require(poses[0].valid==1u && numerical_retry[0].packed_counts==0u,
         "Rolled-back Dy cache contaminated a new numerical epoch");
     producer->finish_gpu_pcm_box_contacts();
@@ -4388,7 +4589,7 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     std::array<native::GpuPcmBoxResult,0> idle_witness{};
     producer->enqueue_gpu_pcm_box_contacts(idle_pairs,idle_witness);
     producer->begin_gpu_dy_actor_sources();
-    producer->enqueue_gpu_dy_actor_sources(high_actor);
+    producer->enqueue_gpu_dy_actor_sources(high_actor,65u);
     producer->enqueue_gpu_dy_joint_sources(staged_joint);
     require(physx_gpu::SourceScDeviceIslandFixture::
                 recorded_copy_bytes(*producer)>0u,
@@ -4441,6 +4642,37 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             poses[0].valid==1u,
         "Rejected joined-PCM GPU Dy epoch corrupted its subsequent retry");
     producer->commit_gpu_step();
+
+    // Grow the actor prefix while retaining the first ordinal record.
+    const auto grown_count=physx_gpu::SourceScDeviceIslandFixture::
+        dy_actor_capacity(*producer)+1u;
+    std::vector<native::GpuDyBodyIntegrationInput> grown_inputs(grown_count,inputs[0]);
+    std::vector<native::GpuDyIntegratedPose> grown_poses(grown_count);
+    for(std::size_t i=0u;i<grown_count;++i) {
+        grown_inputs[i].source_actor=static_cast<BodyId>(i);
+        grown_inputs[i].position[0]+=static_cast<float>(i);
+        grown_inputs[i].actor_position[0]+=static_cast<float>(i);
+    }
+    for(unsigned pass=0u;pass<2u;++pass) {
+        std::array<native::GpuPcmBoxResult,1> growth_witness{};
+        producer->enqueue_gpu_pcm_box_contacts(request,growth_witness);
+        producer->enqueue_gpu_dy_distance(
+            {},{},{},{},{},{},{},{},{},{},{},{},{},{},
+            grown_inputs,grown_poses);
+        producer->finish_gpu_dy_distance();
+        producer->finish_gpu_pcm_box_contacts();
+        const auto stats=producer->dy_launch_stats();
+        require(stats.integration_record_upload_bytes==
+                    (pass==0u?grown_count*sizeof(physx_gpu::SourceDyPackedIntegrationNative):0u) &&
+                stats.integration_record_upload_spans==(pass==0u?1u:0u),
+            "Dy actor prefix growth did not relocate ordinal records exactly once");
+        for(std::size_t i=0u;i<grown_count;++i)
+            require(grown_poses[i].valid==1u &&
+                    std::abs(grown_poses[i].position[0]-
+                        (grown_inputs[i].position[0]+0.5f*seconds))<0.002f,
+                "Dy actor prefix growth lost an integrated ordinal");
+        producer->commit_gpu_step();
+    }
 
     // Without a numerical consumer the same compact Sc header fetch
     // must provide the full public Gu witnesses at the later boundary.
@@ -5753,7 +5985,7 @@ void verify_sleeping_new_touch_device_admission(
                 sizeof(native::GpuDyIslandEdge),
         "New touch on a retained dormant candidate rebuilt its source graph");
     require(native::GpuPcmFrictionAnchorFixture::
-                actor_has_staged_source(gpu,moving_gpu),
+                actor_has_selected_source(gpu,moving_gpu),
         "Dormant candidate actor source waited for physical touch publication");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -5767,9 +5999,9 @@ void verify_sleeping_new_touch_device_admission(
     require(cpu.contacts().empty() && gpu.contacts().empty() &&
             gpu.pairs().empty() &&
             !native::GpuPcmFrictionAnchorFixture::
-                actor_has_staged_source(gpu,fixed_gpu) &&
+                actor_has_selected_source(gpu,fixed_gpu) &&
             native::GpuPcmFrictionAnchorFixture::
-                actor_has_staged_source(gpu,moving_gpu),
+                actor_has_selected_source(gpu,moving_gpu),
         "Retired Gu endpoint consumed an actor-local staging slot");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -6404,6 +6636,14 @@ void verify_sparse_large_device_response_graph(
             schedule.device_colored_tasks==inactive+2u &&
             schedule.device_admitted_tasks==2u &&
             schedule.device_admitted_descriptors==2u &&
+            schedule.pcm_history_rechecks==0u &&
+            schedule.omitted_contact_result_bytes>=inactive*4u &&
+            schedule.contact_result_download_spans<=6u &&
+            schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
+            schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
+            schedule.device_manager_authored_count==2u &&
+            schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
+            schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch) &&
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u &&
             schedule.device_epoch_error_readback_bytes==8u &&
@@ -6432,11 +6672,107 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(
             gpu.body_state(gpu_candidates[i]),cpu.body_state(cpu_candidates[i]),
             0.003f,"Large sparse candidate changed free-flight motion");
+    // Stable non-touching candidates retain their authored numerical records,
+    // but the frame coefficients must follow the new timestep.
+    cpu.step(dt*0.5f);
+    gpu.step(dt*0.5f);
+    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt*0.5f)>=inactive &&
+            device->dy_launch_stats().contact_material_table_reused,
+        "Stable sparse PCM sources rebuilt their numerical preparation");
+    native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
+    Material changed{};
+    changed.restitution=0.5f;
+    cpu.set_material(cpu_candidates[0],changed);
+    gpu.set_material(gpu_candidates[0],changed);
+    cpu.step(dt);
+    gpu.step(dt);
+    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==0u &&
+            !device->dy_launch_stats().contact_material_table_reused,
+        "Authored material edit retained obsolete numerical records");
+    native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
+    for(std::size_t i=0u;i<cpu_responders.size();++i)
+        test::compound_compare_state(
+            gpu.body_state(gpu_responders[i]),
+            cpu.body_state(cpu_responders[i]),0.03f,
+            "Reused numerical preparation changed contact dynamics");
+    for(std::size_t i=0u;i<cpu_candidates.size();++i)
+        test::compound_compare_state(
+            gpu.body_state(gpu_candidates[i]),cpu.body_state(cpu_candidates[i]),
+            0.003f,"Reused numerical preparation changed free-flight motion");
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks
              <<" task_capacity="<<schedule.device_colored_tasks
              <<" host_descriptors="<<schedule.host_descriptor_inputs<<'\n';
+}
+
+void verify_low_degree_resident_schedule(
+    fyzz::compute::Backend backend,const char* sap,
+    const char* pcm,const char* dy_shader) {
+    using namespace fyzz;
+    constexpr auto count=native::gpu_dy_wide_task_threshold;
+    native::Scene cpu,gpu;
+    cpu.set_enhanced_determinism(true);
+    auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
+        backend,load_native_gpu_sap_shaders(backend,sap),
+        2048u,128u,std::nullopt,load_native_gpu_pcm_shaders(backend,pcm),
+        load_native_gpu_dy_shaders(backend,dy_shader));
+    auto* producer=owner.get();
+    gpu.set_gpu_broadphase(std::move(owner));
+    gpu.set_gpu_dy_device_admission_enabled(true);
+    const auto assemble=[](native::Scene& scene) {
+        std::array<BodyId,count> ids{};
+        RigidBodyDynamics dynamics{};
+        dynamics.position_iterations=2u;
+        dynamics.velocity_iterations=1u;
+        for(std::uint32_t i=0u;i<count;++i) {
+            const float x=1.25f*float(i);
+            scene.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+            ids[i]=scene.add_dynamic_box({0.5f,0.5f,0.5f},{x,0.83f,0.f},1.f);
+            if(i)scene.create_center_distance_constraint(ids[i-1u],ids[i],1.25f);
+            scene.set_dynamics(ids[i],dynamics);
+            if(i%2u) {
+                Material material{};
+                material.restitution=0.3f;
+                scene.set_material(ids[i],material);
+            }
+            scene.set_velocity(ids[i],{i%2u?0.02f:-0.02f,0.f,0.01f});
+        }
+        return ids;
+    };
+    const auto a=assemble(cpu),b=assemble(gpu);
+    cpu.step(1.f/120.f);
+    gpu.step(1.f/120.f);
+    const auto schedule=producer->dy_launch_stats();
+    require(schedule.resident_wide_schedule && schedule.wide_tasks==1u &&
+            schedule.device_admitted_descriptors==2u*count-1u &&
+            schedule.wide_initial_dispatches>0u &&
+            schedule.wide_initial_dispatches<=5u &&
+            schedule.device_partition_indirect_dispatches<=15u &&
+            schedule.host_descriptor_inputs==0u &&
+            schedule.device_task_readback_bytes==0u,
+        "Low-degree resident island reserved excess partition launches");
+    require(schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
+            schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
+            schedule.device_manager_authored_count==count &&
+            schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
+            schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch),
+        "Resident PCM numerical managers retained full host upload");
+    require(schedule.omitted_pcm_anchor_reservation_bytes>0u &&
+            schedule.local_friction_source_visits==0u &&
+            schedule.host_anchor_input_patches==0u &&
+            schedule.cpu_gu_manager_fixups==0u,
+        "Connected PCM island retained irrelevant host numerical fixups");
+    require(schedule.contact_material_bytes==2u*sizeof(physx_gpu::SourceDyContactMaterialNative),
+        "Resident contact managers did not share exact numerical materials");
+    require(schedule.shared_friction_basis_bytes==count*24u &&
+            schedule.friction_numerical_bytes==count*184u,
+        "Connected PCM patches duplicated their tangent basis");
+    require(gpu.contacts().size()==count && cpu.contacts().size()==count,
+        "Low-degree resident island changed contact membership");
+    for(std::uint32_t i=0u;i<count;++i)
+        test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
+            0.03f,"Low-degree resident schedule changed body motion");
 }
 
 void verify_resident_wide_device_response(
@@ -6517,7 +6853,8 @@ void verify_resident_wide_device_response(
     const auto [uploaded,downloaded]=producer->dy_distance_transfer_bytes();
     require(!native::GpuPcmFrictionAnchorFixture::has_host_schedule(gpu),
         "Resident Dy allocated host task or ordinal records");
-    require(schedule.mapped_input_bytes==uploaded &&
+    require(schedule.mapped_input_bytes+schedule.integration_record_upload_bytes+
+                schedule.actor_numerical_upload_bytes==uploaded &&
             schedule.mapped_result_bytes!=0u &&
             schedule.mapped_result_bytes+
                 schedule.device_contact_admission_readback_bytes==downloaded &&
@@ -6774,7 +7111,7 @@ void verify_gpu_coupled_solver(
         const auto cpu_done=std::chrono::steady_clock::now();
         gpu.step(dt);
         const bool capped_immovable_staged=
-            native::GpuPcmFrictionAnchorFixture::actor_has_staged_source(
+            native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(
                 gpu,capped_fixed_gpu);
         require(capped_immovable_staged==(frame>=4u && frame<8u),
             "Response-disabled PCM staged an immovable numerical actor");
@@ -6823,7 +7160,8 @@ void verify_gpu_coupled_solver(
         const auto [uploaded,downloaded]=producer->dy_distance_transfer_bytes();
         const auto schedule=producer->dy_launch_stats();
         if(frame>0u)
-            require(schedule.prewitness_actor_metadata_reuses>=2u,
+            require(schedule.prewitness_actor_metadata_reuses+
+                        native::GpuPcmFrictionAnchorFixture::prewitness_actor_bypasses(gpu)>=2u,
                 "Unchanged actor metadata was repacked during staging");
         require(producer->gpu_dy_actor_metadata().contains(capped_gpu),
             "Numerical admission did not restore authored actor metadata");
@@ -7179,7 +7517,10 @@ void verify_cpu_gu_gpu_dy_solver(
         require(producer->dy_contact_prep_upload_saving()==
                     std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative)-
-                    physx_gpu::source_dy_contact_frame_bytes) &&
+                    physx_gpu::source_dy_contact_frame_bytes-
+                    sizeof(physx_gpu::SourceDyContactMaterialNative)) &&
+                producer->dy_launch_stats().contact_material_bytes==
+                    sizeof(physx_gpu::SourceDyContactMaterialNative) &&
                 producer->dy_launch_stats().resident_immovable_contact_bodies==1u &&
                 producer->dy_launch_stats().inline_contact_body_bytes==0u,
             "CPU Gu contact preparation retained an inline static body");
@@ -7881,7 +8222,7 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             require(!gpu.contact_edge_connected(unused_pair),
                 "Unused Gu floor unexpectedly published physical contact");
             require(!native::GpuPcmFrictionAnchorFixture::
-                        actor_has_staged_source(gpu,unused_floor_gpu),
+                        actor_has_selected_source(gpu,unused_floor_gpu),
                 "Non-touching CPU Gu candidate staged an immovable actor");
             if(with_joint) {
                 const auto transferred=(frame==0u || frame==2u)
@@ -7988,6 +8329,7 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                 std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative))-
                 std::int64_t(physx_gpu::source_dy_contact_frame_bytes)-
+                std::int64_t(stats.contact_material_bytes)-
                 std::int64_t(stats.retained_friction_source_bytes);
             if(actual_count!=source_count ||
                stats.host_contact_source_bytes!=expected_bytes ||
@@ -8430,6 +8772,8 @@ void verify_joint_only_device_admission(
         gpu.step(dt);
         native::GpuPcmFrictionAnchorFixture::
             verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::
+            verify_kinematic_joint_source(gpu,kgpu);
         const auto stats=producer->dy_launch_stats();
         require(stats.device_admitted_tasks==2u &&
                 stats.device_admitted_descriptors==2u &&
@@ -8750,6 +9094,8 @@ void verify_gpu_distance_solver(
             verify_resident_joint_rows(gpu);
         native::GpuPcmFrictionAnchorFixture::
             verify_resident_mass_inputs(gpu);
+        native::GpuPcmFrictionAnchorFixture::
+            verify_kinematic_joint_source(gpu,kinematic_gpu);
         require(producer->dy_launch_stats().device_joint_input_rows>=4u &&
                 producer->dy_launch_stats().device_joint_geometry_count>=4u &&
                 producer->dy_launch_stats().device_joint_metadata_upload_bytes<=
@@ -9159,6 +9505,7 @@ void verify_exclusive_resident_normals(
         require(schedule.local_normal_rows==count &&
                 schedule.normal_numerical_bytes==0u &&
                 schedule.local_friction_rows==count*2u &&
+                schedule.local_friction_source_visits==count &&
                 schedule.friction_numerical_bytes==0u &&
                 schedule.friction_row_map_bytes==sizeof(std::uint32_t) &&
                 cpu.contacts().size()==count && gpu.contacts().size()==count,
@@ -9483,10 +9830,11 @@ void verify_host_primitive_pcm_solver(
                     stats.device_admitted_descriptors==2u &&
                     stats.dispatches==2u,
                 "Primitive-only contacts lost packed device numerical admission");
-            constexpr std::int64_t expected_saving=
+            const std::int64_t expected_saving=
                 2*std::int64_t(sizeof(native::GpuDyContactPrepPair)-
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative))-
-                physx_gpu::source_dy_contact_frame_bytes;
+                std::int64_t(physx_gpu::source_dy_contact_frame_bytes)-
+                std::int64_t(stats.contact_material_bytes);
             require(producer->dy_contact_prep_upload_saving()==expected_saving &&
                     stats.resident_immovable_contact_bodies==2u &&
                     stats.inline_contact_body_bytes==0u,
@@ -9518,6 +9866,9 @@ void verify_host_primitive_pcm_solver(
             "Device primitive PCM returned to host-origin numerical preparation");
         require(cpu.contacts().size()==gpu.contacts().size(),
             "Deferred primitive PCM changed the Sc touch graph");
+        require(std::ranges::equal(cpu.found_contacts(),gpu.found_contacts()) &&
+                std::ranges::equal(cpu.lost_contacts(),gpu.lost_contacts()),
+            "Deferred primitive PCM changed touch transitions");
         if(frame==2u)
             require(cpu.contacts().size()==1u,
                 "Lifted source plane-box retained its physical touch");
@@ -9698,7 +10049,7 @@ void verify_gpu_free_integration(
             RigidBodyDynamics clamped{};
             clamped.gravity_enabled=false;
             clamped.angular_damping=0.0f;
-            clamped.lock_flags=LockLinearZ|LockAngularX;
+            clamped.lock_flags=LockLinearZ|LockAngularX|LockLinearY;
             clamped.max_linear_velocity=0.4f;
             clamped.max_angular_velocity=0.5f;
             cpu.set_dynamics(expected[15],clamped);
@@ -9723,15 +10074,22 @@ void verify_gpu_free_integration(
             cpu.set_velocity(expected[2],{1.f,0.7f,1.f});
             gpu.set_velocity(actual[2],{1.f,0.7f,1.f});
         }
+        if(frame==8u) {
+            for(auto* scene:{&cpu,&gpu}) {
+                const auto id=scene==&cpu?expected[2]:actual[2];
+                auto angular=scene->body_state(id).angular_velocity;
+                angular.z=-0.8f;
+                scene->set_angular_velocity(id,angular);
+            }
+        }
         if(frame==4u) {
-            // Recenter the compound and change its principal mass frame.
-            // Sc's authored edit must replace exactly this GPU actor's
-            // resident local transform before contact preparation.
+            // Change the compound's mass and principal frame independently
+            // of the unchanged actors' resident metadata.
             const Transform edited{{-0.35f,0.1f,0.05f},{}};
             cpu.set_shape_local_pose(expected_shape,edited);
             gpu.set_shape_local_pose(actual_shape,edited);
-            cpu.update_mass_properties(expected[expected.size()-2u],1.f);
-            gpu.update_mass_properties(actual[actual.size()-2u],1.f);
+            cpu.update_mass_properties(expected[expected.size()-2u],1.25f);
+            gpu.update_mass_properties(actual[actual.size()-2u],1.25f);
             require(!producer->gpu_dy_actor_metadata().contains(
                         actual[actual.size()-2u]) &&
                     producer->gpu_dy_actor_metadata().contains(actual[15]),
@@ -9764,6 +10122,31 @@ void verify_gpu_free_integration(
                 producer->dy_gpu_integrated_body_count()==actual.size() &&
                 producer->dy_upload_span_count()==1u,
                 "GPU Dy did not integrate every active body in one upload");
+        if(frame==1u) {
+            require(native::GpuPcmFrictionAnchorFixture::
+                        prewitness_actor_bypasses(gpu)>=actual.size()-1u,
+                "Resident responding actors retained pre-witness payload preparation");
+            for(const auto id:actual) {
+                native::GpuPcmFrictionAnchorFixture::verify_motion_reuse(
+                    gpu,id,native::gpu_dy_actor_motion_mask);
+                native::GpuPcmFrictionAnchorFixture::verify_force_source(gpu,id,0u);
+            }
+        }
+        if(frame==5u) {
+            using F=native::GpuPcmFrictionAnchorFixture;
+            F::verify_force_source(gpu,actual[11],16u);
+            F::verify_force_source(gpu,actual[12],384u);
+            F::verify_force_source(gpu,actual[14],16u);
+        }
+        if(frame==6u) {
+            using F=native::GpuPcmFrictionAnchorFixture;
+            F::verify_force_source(gpu,actual[11],0u);
+            F::verify_force_source(gpu,actual[12],0u);
+            F::verify_force_source(gpu,actual[14],16u);
+        }
+        if(frame==7u || frame==8u)
+            native::GpuPcmFrictionAnchorFixture::verify_motion_reuse(
+                gpu,actual[2],native::gpu_dy_reuse_actor_pose);
         const auto resident=producer->dy_resident_pose_count();
         const auto metadata=producer->dy_launch_stats();
         require(metadata.actor_view_bytes==
@@ -9773,8 +10156,29 @@ void verify_gpu_free_integration(
                 metadata.integration_record_bytes==
                     actual.size()*sizeof(physx_gpu::SourceDyPackedIntegrationNative),
             "Free integration view exceeds its current actor sources");
+        require(metadata.integration_admission_materializations==actual.size() &&
+                metadata.integration_admission_visits==actual.size() &&
+                metadata.integration_packing_visits==actual.size() &&
+                metadata.integration_source_bytes==actual.size()*sizeof(native::GpuDySourceIdentity) &&
+                (frame!=0u || metadata.actor_numerical_property_reads==actual.size()) &&
+                (frame!=1u || metadata.actor_numerical_property_reads==0u) &&
+                metadata.integration_record_upload_bytes<=metadata.integration_record_bytes &&
+                (frame!=0u ||
+                 (metadata.integration_record_upload_bytes==metadata.integration_record_bytes &&
+                  metadata.integration_record_upload_spans==1u)) &&
+                (frame!=1u || (metadata.integration_payload_reads==0u &&
+                 metadata.resident_integration_records>=actual.size()-1u)) &&
+                (frame!=2u || metadata.unchanged_integration_records>=actual.size()-2u) &&
+                (frame!=0u || metadata.actor_numerical_upload_bytes==
+                    actual.size()*sizeof(physx_gpu::SourceDyActorNumericalNative)) &&
+                (frame!=1u || (metadata.actor_numerical_upload_bytes==0u &&
+                 metadata.actor_numerical_reuses==actual.size())) &&
+                (frame!=3u || metadata.actor_numerical_upload_bytes>=
+                    sizeof(physx_gpu::SourceDyActorNumericalNative)),
+            "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
+                metadata.actor_publication_mirror_bytes==0u &&
                 metadata.sleep_readback_bytes==
                     actual.size()*sizeof(native::GpuDySleepState) &&
                 metadata.free_velocity_readback_bytes<=
@@ -9800,7 +10204,11 @@ void verify_gpu_free_integration(
                  metadata.prepared_velocity_upload_bytes<
                      metadata.prepared_velocity_updated_bodies*velocity_bytes) &&
                 (frame!=7u ||
-                 metadata.prepared_velocity_updated_bodies>=1u),
+                 (metadata.prepared_velocity_updated_bodies==1u &&
+                  metadata.prepared_velocity_upload_bytes==3u*sizeof(float))) &&
+                (frame!=8u ||
+                 (metadata.prepared_velocity_updated_bodies==1u &&
+                  metadata.prepared_velocity_upload_bytes==sizeof(float))),
             "Native Dy did not retain and compact exact GPU velocities");
         const auto resident_record_bytes=
             sizeof(physx_gpu::SourceDyActorLocalNative);
@@ -11059,10 +11467,16 @@ void verify_host_lane_packed_islands(
                     (device_admission ||
                      schedule.normal_numerical_bytes+schedule.local_normal_rows*44u==contacts*44u) &&
                     schedule.local_friction_rows>=cpu_bodies.size()*4u+2u &&
-                    schedule.friction_numerical_bytes==
+                    schedule.friction_numerical_bytes+schedule.shared_friction_basis_bytes==
                         (producer->dy_friction_prepared_rows()-schedule.local_friction_rows)*
                             sizeof(native::GpuDyFrictionRow),
                 "Packed single-patch contacts retained global numerical storage");
+            const auto anchor_capacity=producer->dy_friction_prepared_rows()/2u;
+            if(schedule.local_friction_rows && schedule.friction_numerical_bytes)
+                require(schedule.friction_row_map_bytes>=2u*sizeof(std::uint32_t) &&
+                        schedule.friction_row_map_bytes<=
+                            (2u+3u*((anchor_capacity+31u)/32u))*sizeof(std::uint32_t),
+                    "Mixed friction ownership retained a dense address map");
         }
         test::compound_compare_state(gpu.body_state(contact_gpu),cpu.body_state(contact_cpu),
             0.03f,"Packed single-point normal changed rigid contact motion");
@@ -11120,11 +11534,14 @@ int main(int argc,char** argv) {
             std::string_view(argv[4]).ends_with(".manifest");
         const std::string_view scenario=argc>=6?argv[5]:
             (argc==5 && !has_convex_shader?argv[4]:"all");
+        const bool dense_scene=scenario=="hardware_dense_smoke" ||
+            scenario=="hardware_dense_1k" || scenario=="hardware_dense_10k" ||
+            scenario=="hardware_dense_100k";
         const bool hardware_scene=scenario=="hardware_scene_1k" ||
             scenario=="hardware_scene_10k" ||
             scenario=="hardware_scene_10k_spheres" ||
             scenario=="hardware_scene_10k_no_friction";
-        if(hardware_scene && argc==7)
+        if((hardware_scene || dense_scene) && argc==7)
             require(std::string_view(argv[6])=="gpu-first",
                     "Unknown hardware scenario execution-order selector");
         require(scenario=="all" || scenario=="scene" ||
@@ -11136,7 +11553,7 @@ int main(int argc,char** argv) {
                 scenario=="plane_only_pcm" ||
                 scenario=="distance_solver" || scenario=="host_packed" ||
                 scenario=="compound_shapes" || scenario=="compound_solver" ||
-                scenario=="sphere_solver" || scenario=="convex_plane" ||
+                scenario=="sphere_solver" || scenario=="capsule_solver" || scenario=="convex_plane" ||
                 scenario=="convex_finite" || scenario=="wide_islands" ||
                 scenario=="wide_islands_10k" ||
                 scenario=="zero_response_wide" ||
@@ -11150,7 +11567,7 @@ int main(int argc,char** argv) {
                 scenario=="device_admission_mixed_scene" ||
                 scenario=="device_admission_joint_scene" ||
                 scenario=="indirect_api" ||
-                hardware_scene ||
+                hardware_scene || dense_scene ||
                 scenario=="wide_islands_diagnose" ||
                 scenario=="wide_islands_diagnose_no_friction" ||
                 scenario=="wide_islands_diagnose_no_strong_friction" ||
@@ -11201,6 +11618,25 @@ int main(int argc,char** argv) {
                     verify_zero_touch_gpu_pcm_transfer(
                         backend,argv[1],argv[2],argv[3]);
                 });
+        if(scenario=="all" || scenario=="capsule_solver")
+            fyzz::tests::measure_gpu_case("sc_pcm","capsule_solver",[&]{
+                using namespace fyzz;
+                require(has_convex_shader,"Capsule convex case requires hull Dy shader");
+                for(const bool device_admission:{false,true}) {
+                    NativeGpuPipelineShaders stages{
+                        .sap=load_native_gpu_sap_shaders(backend,argv[1]),
+                        .pcm=load_native_gpu_pcm_shaders(backend,argv[2]),
+                        .dy=load_native_gpu_dy_shaders(backend,argv[3])};
+                    if(device_admission)
+                        stages.convex_dy=load_native_gpu_dy_shaders(backend,argv[4]);
+                    auto world=create_native_gpu_world(backend,std::move(stages),
+                        {.execution=ExecutionMode::NativePortableGpu,
+                         .contact_notifications=true,
+                         .gpu_device_island_admission=device_admission});
+                    test::capsule_plane(world);
+                    test::capsule_contact_matrix(world,device_admission);
+                }
+            });
         if(scenario=="all" || scenario=="convex_plane")
             fyzz::tests::measure_gpu_case("sc_pcm","convex_plane",
                 [&]{
@@ -11276,6 +11712,8 @@ int main(int argc,char** argv) {
                     verify_sparse_large_device_response_graph(
                         backend,argv[1],argv[2],argv[3]);
                     verify_resident_wide_device_response(
+                        backend,argv[1],argv[2],argv[3]);
+                    verify_low_degree_resident_schedule(
                         backend,argv[1],argv[2],argv[3]);
                     verify_early_pcm_island_pipeline(
                         backend,argv[1],argv[2],argv[3],
@@ -11414,6 +11852,51 @@ int main(int argc,char** argv) {
                     backend,argv[1],argv[2],argv[3],
                     large ? 10240u : 768u,diagnose,
                     no_friction,no_strong_friction);});
+        }
+        if(dense_scene) {
+            using namespace fyzz;
+            const auto width=test::dense::width_for(scenario);
+            // The lattice admits up to 26 neighboring AABBs per sphere,
+            // plus wall pairs; reserve additional capacity for frame churn.
+            const auto report_capacity=32u*width*width*width;
+            if(scenario=="hardware_dense_smoke") {
+                auto bounded=create_native_gpu_world(backend,
+                    load_native_gpu_sap_shaders(backend,argv[1]),
+                    {.execution=ExecutionMode::NativePortableGpu,
+                     .gpu_sap_report_capacity=1u});
+                for(unsigned i=0u;i<3u;++i)
+                    bounded.add_dynamic_sphere(0.5f,{0.9f*float(i),0.f,0.f},1.f);
+                bool rejected=false;
+                try {bounded.step(1.f/120.f);}
+                catch(const std::overflow_error& error) {
+                    const std::string_view message{error.what()};
+                    rejected=message.find("report capacity overflow: required ")!=std::string_view::npos &&
+                        message.ends_with(", capacity 1");
+                }
+                require(rejected,"GPU world did not enforce its SAP report budget");
+            }
+            const bool gpu_first=argc==7 && std::string_view(argv[6])=="gpu-first";
+            const auto run=[&](bool gpu_dy,bool device_admission,std::string_view executor) {
+                auto world=create_native_gpu_world(
+                    backend,NativeGpuPipelineShaders{
+                        .sap=load_native_gpu_sap_shaders(backend,argv[1]),
+                        .pcm=load_native_gpu_pcm_shaders(backend,argv[2]),
+                        .dy=load_native_gpu_dy_shaders(backend,argv[3])},
+                    {.execution=ExecutionMode::NativePortableGpu,
+                     .gpu_device_island_admission=device_admission,
+                     .gpu_sap_report_capacity=report_capacity});
+                world.set_gpu_dy_enabled(gpu_dy);
+                test::dense::run(world,scenario,executor,gpu_dy,device_admission);
+            };
+            if(gpu_first) {
+                run(true,true,"gpu_device");
+                run(true,false,"gpu_host");
+                run(false,false,"hybrid_cpu_dy");
+            } else {
+                run(false,false,"hybrid_cpu_dy");
+                run(true,false,"gpu_host");
+                run(true,true,"gpu_device");
+            }
         }
         if(hardware_scene)
             fyzz::tests::measure_gpu_case("hardware_scene",scenario,
