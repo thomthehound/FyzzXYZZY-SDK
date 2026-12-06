@@ -4339,7 +4339,7 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
     if(source>=previous_pairs_.size() ||
        source>=active_edge_handles_.size() ||
        source>=gpu_dy_contact_prep_indices_.size() ||
-       seconds<=0.0f)
+       seconds<=0.0f || seconds!=gpu_dy_contact_frame_.seconds)
         throw std::logic_error("Source numerical preparation lacks its candidate");
     const auto pair=previous_pairs_[source];
     const auto edge=active_edge_handles_[source];
@@ -4370,12 +4370,12 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
                 "Sparse numerical material slot has no source record");
         gpu_dy_candidate_sources_.emplace_back();
     }
-    prepare_gpu_dy_contact_source(pair,edge,seconds,
+    prepare_gpu_dy_contact_source(pair,edge,
         gpu_dy_contact_prep_pairs_[dense],
         gpu_dy_candidate_sources_[dense]);
 }
 bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
-    float seconds,GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const {
+    GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const {
     const bool reversed=island_edges_[edge].gu_order_reversed;
     const auto first_shape=reversed?pair.b:pair.a;
     const auto second_shape=reversed?pair.a:pair.b;
@@ -4406,21 +4406,6 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         ?first.inverse_mass:0.0f;
     prep.inverse_mass1=second.motion==Motion::Dynamic
         ?second.inverse_mass:0.0f;
-    if(recomputed || prep.seconds==0.f) {
-        prep.rest_distance=material.rest_distance;
-        prep.pair_slop=material.pair_slop;
-        prep.restitution=material.restitution;
-        prep.damping=material.damping;
-        prep.max_penetration_bias=material.max_penetration_bias;
-        prep.rigid_contact_bias=0.8f;
-        prep.bounce_threshold=-2.0f;
-        prep.acceleration_spring=material.acceleration_spring?1u:0u;
-        prep.max_contact_impulse=material.max_contact_impulse;
-    }
-    if(prep.seconds!=seconds) {
-        prep.inv_dt=1.0f/seconds;
-        prep.seconds=seconds;
-    }
     return recomputed;
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
@@ -4428,12 +4413,14 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_reused_contact_preps_=0u;
     gpu_dy_history_candidates_.clear();
+    gpu_dy_contact_frame_={};
     if(!gpu_dy_active() || seconds<=0.0f) {
         gpu_dy_contact_prep_pairs_.clear();
         gpu_dy_contact_prep_sources_.clear();
         gpu_dy_contact_prep_indices_.clear();
         return;
     }
+    gpu_dy_contact_frame_={1.0f/seconds,seconds};
     if(active_edge_handles_.size()!=previous_pairs_.size() ||
        previous_pairs_.size()>=std::numeric_limits<std::uint32_t>::max())
         throw std::logic_error(
@@ -4484,17 +4471,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
            gpu_dy_contact_prep_sources_[dense]==source &&
            candidate.material.prepared &&
            candidate.material_shapes==Pair{request.first,request.second}) {
-            if(prep.seconds!=seconds) {
-                prep.inv_dt=1.0f/seconds;
-                prep.seconds=seconds;
-            }
             ++gpu_dy_reused_contact_preps_;
         }else {
             prep.pcm_pair_index=dense;
             prep.pcm_edge=request.edge;
             prep.cpu_gu_offset=0xffffffffu;
             recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
-                request.edge,seconds,prep,candidate);
+                request.edge,prep,candidate);
         }
         const auto& material=candidate.material;
         gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
@@ -6184,7 +6167,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_joint_inputs_,false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
             resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers(),
-            gpu_dy_pcm_patch_sources(),gpu_dy_pcm_anchor_sources(friction_patches_));
+            gpu_dy_pcm_patch_sources(),gpu_dy_contact_sources(friction_patches_));
         gpu_dy_prewitness_solve_=true;
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
@@ -9634,11 +9617,11 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
 void Scene::prepare_contact_constraints(
         ContactManifold& manifold,float seconds,bool gpu_normal_prep,
         bool source_body_order,bool prewitness,std::uint64_t next_cache_epoch) {
-    constexpr float rigid_contact_bias = 0.8f;
+    constexpr float rigid_contact_bias=gpu_dy_rigid_contact_bias;
     // DyContactPrep uses max(body0.penBiasClamp,body1.penBiasClamp)
     // from authoritative PxsBodyCore. The default -1e32f remains
     // represented through each actor's initial max depenetration value.
-    constexpr float bounce_threshold = -2.0f;
+    constexpr float bounce_threshold=gpu_dy_bounce_threshold;
     const float inv_dt = 1.0f / seconds;
     const auto dot = [](Vec3 u, Vec3 v) {
         return u.x*v.x + u.y*v.y + u.z*v.z;
@@ -10044,18 +10027,7 @@ void Scene::prepare_contact_constraints(
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
         const auto pcm_index=prep.pcm_pair_index;
         if(prep.source_body0!=id0 || prep.source_body1!=id1 ||
-           prep.pcm_pair_index!=pcm_index ||
-           (pcm_index!=0xffffffffu && prep.pcm_edge!=edge) ||
-           prep.rest_distance!=rest_distance ||
-           prep.pair_slop!=pair_slop ||
-           prep.restitution!=restitution ||
-           prep.damping!=damping ||
-           prep.max_penetration_bias!=max_penetration_bias ||
-           prep.inv_dt!=inv_dt || prep.seconds!=seconds ||
-           prep.rigid_contact_bias!=rigid_contact_bias ||
-           prep.bounce_threshold!=bounce_threshold ||
-           prep.acceleration_spring!=(acceleration_spring?1u:0u) ||
-           prep.max_contact_impulse!=pair_max_impulse)
+           (pcm_index!=0xffffffffu && prep.pcm_edge!=edge))
             throw std::logic_error(
                 "Dy numerical source differs from pre-witness material");
         const bool resident0=actor0.motion==Motion::Dynamic &&
@@ -10518,7 +10490,9 @@ void Scene::prepare_constraints(float seconds) {
         gpu_dy_joint_inputs_.resize(write);
     }else gpu_dy_joint_inputs_.clear();
     if(gpu_normal_prep) {
-        if(gpu_dy_contact_prep_indices_.size()!=previous_pairs_.size() ||
+        if(gpu_dy_contact_frame_.seconds!=seconds ||
+           gpu_dy_contact_frame_.inv_dt!=inv_dt ||
+           gpu_dy_contact_prep_indices_.size()!=previous_pairs_.size() ||
            gpu_dy_contact_prep_pairs_.size()!=
                gpu_dy_contact_prep_sources_.size() ||
            gpu_dy_contact_prep_pairs_.size()!=
@@ -11594,7 +11568,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         gpu_dy_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
         gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
-        gpu_dy_pcm_anchor_sources(next_friction_patches_));
+        gpu_dy_contact_sources(next_friction_patches_));
     }else {
         // Consume submitted ordinals without rewriting borrowed storage.
         if(!gpu_dy_source_body_order_ ||

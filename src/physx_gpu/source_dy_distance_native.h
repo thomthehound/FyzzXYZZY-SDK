@@ -734,7 +734,7 @@ public:
          std::span<const native::GpuDyJointSource> joint_records={},
          native::GpuDyResidentManagerSources resident_managers={},
           native::GpuDyPcmPatchSources pcm_patches={},
-          native::GpuDyPcmAnchorSources pcm_anchors={},
+          native::GpuDyContactSources contact_sources={},
           SourceDyShapeAdmission shape_admission={}) {
         if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
            (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
@@ -773,7 +773,7 @@ public:
         std::array<float,4> contact_frame{};
         bool first_contact_source=true,has_pcm_sources=false;
         std::size_t next_history_capacity_=friction_history_capacity_;
-        const auto append_source=[&](const auto& source) {
+        const auto accept_frame=[&](const auto& source) {
             const std::array<float,4> coefficients{
                 source.inv_dt,source.seconds,source.rigid_contact_bias,
                 source.bounce_threshold};
@@ -784,14 +784,16 @@ public:
                                  sizeof(contact_frame))!=0)
                 throw std::invalid_argument(
                     "Dy contact sources disagree on frame timestep coefficients");
+        };
+        const auto append_source=[&](const auto& source,const auto& coefficients) {
             const SourceDyContactMaterialNative material{
-                std::bit_cast<std::uint32_t>(source.rest_distance),
-                std::bit_cast<std::uint32_t>(source.pair_slop),
-                std::bit_cast<std::uint32_t>(source.restitution),
-                std::bit_cast<std::uint32_t>(source.damping),
-                std::bit_cast<std::uint32_t>(source.max_penetration_bias),
-                source.acceleration_spring,
-                std::bit_cast<std::uint32_t>(source.max_contact_impulse)};
+                std::bit_cast<std::uint32_t>(coefficients.rest_distance),
+                std::bit_cast<std::uint32_t>(coefficients.pair_slop),
+                std::bit_cast<std::uint32_t>(coefficients.restitution),
+                std::bit_cast<std::uint32_t>(coefficients.damping),
+                std::bit_cast<std::uint32_t>(coefficients.max_penetration_bias),
+                static_cast<std::uint32_t>(coefficients.acceleration_spring),
+                std::bit_cast<std::uint32_t>(coefficients.max_contact_impulse)};
             if(reuse_material_table) {
                 const auto prior=packed_[prep_index].material;
                 if(prior<contact_materials_.size() &&
@@ -828,8 +830,24 @@ public:
             return source_contact_origin(index,contact_prep,
                                          compact_contact_prep);
         };
-        for(const auto& source:contact_prep)append_source(source);
-        for(const auto& source:compact_contact_prep)append_source(source);
+        for(const auto& source:contact_prep) {
+            accept_frame(source);
+            append_source(source,source);
+        }
+        if(!compact_contact_prep.empty()) {
+            const auto& frame=contact_sources.frame;
+            if(contact_sources.candidates.size()!=compact_contact_prep.size() ||
+               !(frame.seconds>0.0f) || frame.inv_dt!=1.0f/frame.seconds ||
+               frame.seconds!=integration.frame_seconds())
+                throw std::logic_error("Dy compact contact sources lack their frame owner");
+            accept_frame(frame);
+            for(std::size_t i=0u;i<compact_contact_prep.size();++i) {
+                const auto& material=contact_sources.candidates[i].material;
+                if(!material.prepared)
+                    throw std::logic_error("Dy compact contact source lacks its material");
+                append_source(compact_contact_prep[i],material);
+            }
+        }
         if(reuse_material_table)contact_materials_.resize(live_materials);
         if(resident_capacity.tasks || resident_capacity.body_ordinals) {
             if(!device_admission || !resident_capacity.tasks ||
@@ -1510,13 +1528,13 @@ public:
             if(!compact_joint_rows && rows[descriptor.index].reserved==2u)
                 throw std::logic_error("Source Dy native joint requires a compact source");
         }
-        if(pcm_anchors.prefix_count &&
+        if(contact_sources.prefix_count &&
            (pcm_patches.seeds.empty() ||
-            pcm_anchors.candidates.size()<pcm_pair_count))
+            contact_sources.candidates.size()<pcm_pair_count))
             throw std::invalid_argument("Sparse PCM anchors lack their patch sources");
-        if(pcm_anchors.prefix_count>std::numeric_limits<std::size_t>::max()-anchors.size())
+        if(contact_sources.prefix_count>std::numeric_limits<std::size_t>::max()-anchors.size())
             throw std::overflow_error("Source Dy friction anchor count overflow");
-        const auto anchor_count=pcm_anchors.prefix_count+anchors.size();
+        const auto anchor_count=contact_sources.prefix_count+anchors.size();
         const bool compact_friction=!anchor_impulses.empty();
         if(compact_friction && !friction.empty())
             throw std::invalid_argument(
@@ -1533,7 +1551,7 @@ public:
             throw std::logic_error("Source friction rows lack paired anchors");
 
         last_schedule_.omitted_pcm_anchor_reservation_bytes=
-            pcm_anchors.prefix_count*sizeof(native::GpuDyFrictionAnchorInput);
+            contact_sources.prefix_count*sizeof(native::GpuDyFrictionAnchorInput);
         last_friction_writeback_bytes_=compact_friction
             ? anchor_impulses.size()*sizeof(native::GpuDyFrictionAnchorImpulse)
             : friction.size()*sizeof(native::GpuDyFrictionWriteback);
@@ -2719,19 +2737,19 @@ public:
             const auto distance=narrow(
                 (compact_anchor_count-anchor_cursor)*anchor_stride);
             const auto first=patch.row_offset/2u;
-            if(first<pcm_anchors.prefix_count) {
+            if(first<contact_sources.prefix_count) {
                 if(input.prep==invalid ||
                    input.patch>=pcm_patches.seeds.size() ||
-                   patch.anchor_count>pcm_anchors.prefix_count-first)
+                   patch.anchor_count>contact_sources.prefix_count-first)
                     throw std::logic_error("PCM host anchor input exceeds its source window");
                 std::array<native::GpuDyFrictionAnchorInput,2> retained{};
-                pcm_anchors.read(input.patch,
+                contact_sources.read(input.patch,
                     std::span{retained}.first(patch.anchor_count));
                 write_input(offsets[13]+anchor_cursor*anchor_stride,
                             retained.data(),patch.anchor_count*anchor_stride);
             }else {
                 write_input(offsets[13]+anchor_cursor*anchor_stride,
-                            anchors.data()+(first-pcm_anchors.prefix_count),
+                            anchors.data()+(first-contact_sources.prefix_count),
                             patch.anchor_count*anchor_stride);
             }
             anchor_cursor+=patch.anchor_count;
@@ -4080,8 +4098,8 @@ public:
             .manifolds=manifolds,.contact_order=contact_order,
             .contact_prep=contact_prep,
             .compact_contact_prep=compact_contact_prep,
-            .pcm_candidates=pcm_anchors.candidates,
-            .pcm_anchor_prefix=pcm_anchors.prefix_count,
+            .pcm_candidates=contact_sources.candidates,
+            .pcm_anchor_prefix=contact_sources.prefix_count,
             .pcm_pair_count=pcm_pair_count,
             .result_offsets=result_offsets,
             .output_bytes=output_bytes,

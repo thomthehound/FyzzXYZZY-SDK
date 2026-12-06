@@ -345,7 +345,7 @@ public:
         std::span<const native::GpuDyJointSource> joint_sources={},
         native::GpuDyResidentManagerSources resident_managers={},
         native::GpuDyPcmPatchSources pcm_patches={},
-        native::GpuDyPcmAnchorSources pcm_anchors={}) override {
+        native::GpuDyContactSources contact_sources={}) override {
         FYZZ_PROFILE_SCOPE("dy.device_enqueue");
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy shader not installed");
@@ -396,7 +396,7 @@ public:
                             retained_candidates,
                             pcm_ && pcm_->needs_witness_before_point_dma(),
                             wide_bounds,resident_capacity,joint_sources,resident_managers,
-                            pcm_patches,pcm_anchors,shape_admission);
+                            pcm_patches,contact_sources,shape_admission);
         if(!deferred_points.empty())
             pcm_->mark_deferred_points_in_numerical();
         ++dy_distance_dispatch_count_;

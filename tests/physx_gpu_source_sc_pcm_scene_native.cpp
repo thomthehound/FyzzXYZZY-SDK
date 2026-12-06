@@ -46,6 +46,22 @@ struct SourceScDeviceIslandFixture {
            properties.source_element!=expected_element)
             throw std::runtime_error("Dy resident actor numerical properties differ from Sc ownership");
     }
+    static void verify_contact_material(const SourceScOwnedGpuBroadphaseNative& owner,
+            std::size_t prep,const native::GpuDyPairMaterial& source) {
+        const auto& dy=*owner.dy_distance_;
+        const SourceDyContactMaterialNative expected{
+            std::bit_cast<std::uint32_t>(source.rest_distance),
+            std::bit_cast<std::uint32_t>(source.pair_slop),
+            std::bit_cast<std::uint32_t>(source.restitution),
+            std::bit_cast<std::uint32_t>(source.damping),
+            std::bit_cast<std::uint32_t>(source.max_penetration_bias),
+            static_cast<std::uint32_t>(source.acceleration_spring),
+            std::bit_cast<std::uint32_t>(source.max_contact_impulse)};
+        if(prep>=dy.packed_.size() ||
+           dy.packed_[prep].material>=dy.contact_materials_.size() ||
+           dy.contact_materials_[dy.packed_[prep].material]!=expected)
+            throw std::runtime_error("Dy contact material differs from Sc ownership");
+    }
     static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
         if(dy.motion_result_lease_ || dy.motion_result_body_data_ ||
@@ -488,9 +504,10 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static std::size_t reused_contact_preps(const Scene& scene,float seconds) {
-        for(const auto& prep:scene.gpu_dy_contact_prep_pairs_)
-            if(prep.seconds!=seconds || prep.inv_dt!=1.0f/seconds)
-                throw std::runtime_error("Retained Dy contact prep has obsolete timestep coefficients");
+        if(!scene.gpu_dy_contact_prep_pairs_.empty() &&
+           (scene.gpu_dy_contact_frame_.seconds!=seconds ||
+            scene.gpu_dy_contact_frame_.inv_dt!=1.0f/seconds))
+            throw std::runtime_error("Retained Dy contact frame has obsolete timestep coefficients");
         return scene.gpu_dy_reused_contact_preps_;
     }
     static void verify_early_pcm_numerical_materials(const Scene& scene) {
@@ -611,17 +628,11 @@ struct GpuPcmFrictionAnchorFixture {
                     "Resident PCM material did not enter numerical contact prep");
             const auto& prep=scene.gpu_dy_contact_prep_pairs_[prep_index];
             if(prep.pcm_pair_index!=index ||
-               prep.pcm_edge!=manifold.edge_handle ||
-               prep.rest_distance!=material.rest_distance ||
-               prep.pair_slop!=material.pair_slop ||
-               prep.max_contact_impulse!=material.max_contact_impulse ||
-               prep.max_penetration_bias!=material.max_penetration_bias ||
-               prep.restitution!=material.restitution ||
-               prep.damping!=material.damping ||
-               prep.acceleration_spring!=
-                   static_cast<std::uint32_t>(material.acceleration_spring))
-                throw std::runtime_error(
-                    "Resident PCM numerical preparation recombined contact inputs");
+               prep.pcm_edge!=manifold.edge_handle)
+                throw std::runtime_error("Resident PCM numerical preparation lost its source");
+            physx_gpu::SourceScDeviceIslandFixture::verify_contact_material(
+                static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+                    *scene.gpu_broadphase_),prep_index,material);
         }
     }
     static void verify_cpu_dy_omits_device_materials(const Scene& scene) {

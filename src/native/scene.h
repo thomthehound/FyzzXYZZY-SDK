@@ -693,11 +693,19 @@ struct GpuDyFrictionPatchHistory {
     bool broken = false;
 };
 
-// PCM reserves output addresses, not host input anchors.
-struct GpuDyPcmAnchorSources {
+inline constexpr float gpu_dy_rigid_contact_bias=0.8f;
+inline constexpr float gpu_dy_bounce_threshold=-2.0f;
+struct GpuDyContactFrame {
+    float inv_dt=0.0f,seconds=0.0f;
+    float rigid_contact_bias=gpu_dy_rigid_contact_bias;
+    float bounce_threshold=gpu_dy_bounce_threshold;
+};
+// Sc supplies the candidate material arena and retained PCM anchor sources.
+struct GpuDyContactSources {
     std::size_t prefix_count=0u;
     std::span<const GpuDyCandidateSource> candidates{};
     std::span<const GpuDyFrictionPatchHistory> history{};
+    GpuDyContactFrame frame{};
 
     void read(std::size_t pcm,std::span<GpuDyFrictionAnchorInput> out) const {
         if(pcm>=candidates.size())
@@ -895,28 +903,19 @@ static_assert(sizeof(GpuDyContactPrepPair)==256u &&
               offsetof(GpuDyContactPrepPair,cpu_gu_offset)==244u &&
               offsetof(GpuDyContactPrepPair,source_body0)==248u);
 // The Scene numerical path borrows every actor frame from Dy's resident
-// pool. Only source identities, inverse masses and material coefficients
-// enter the CPU-to-GPU preparation boundary.
+// pool. Source identities and inverse masses address the candidate material arena.
 // Device admission resolves this responding-body reference after upload.
 inline constexpr std::uint32_t gpu_dy_unresolved_solver_ordinal=0xfffffffeu;
 struct GpuDyCompactContactPrep {
     std::uint32_t solver_ordinal0=0xffffffffu,solver_ordinal1=0xffffffffu;
     BodyId source_body0=0xffffffffu,source_body1=0xffffffffu;
     float inverse_mass0=0.0f,inverse_mass1=0.0f;
-    float rest_distance=0.0f,pair_slop=0.0f;
-    float restitution=0.0f,damping=0.0f;
-    float max_penetration_bias=0.0f,inv_dt=0.0f;
-    float seconds=0.0f,rigid_contact_bias=0.0f;
-    float bounce_threshold=0.0f;
-    std::uint32_t acceleration_spring=0u;
     std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u;
-    float max_contact_impulse=0.0f;
     std::uint32_t cpu_gu_offset=0xffffffffu;
 };
-static_assert(sizeof(GpuDyCompactContactPrep)==80u &&
-              offsetof(GpuDyCompactContactPrep,rest_distance)==24u &&
-              offsetof(GpuDyCompactContactPrep,pcm_pair_index)==64u &&
-              offsetof(GpuDyCompactContactPrep,cpu_gu_offset)==76u);
+static_assert(sizeof(GpuDyCompactContactPrep)==36u &&
+              offsetof(GpuDyCompactContactPrep,pcm_pair_index)==24u &&
+              offsetof(GpuDyCompactContactPrep,cpu_gu_offset)==32u);
 
 struct GpuConvexFaceSpan {
     std::uint32_t first_face=0;
@@ -1052,7 +1051,7 @@ public:
         std::span<const GpuDyJointSource> /*joint_sources*/={},
         GpuDyResidentManagerSources /*resident_managers*/={},
         GpuDyPcmPatchSources /*pcm_patches*/={},
-        GpuDyPcmAnchorSources /*pcm_anchors*/={}) {
+        GpuDyContactSources /*contact_sources*/={}) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
     virtual std::size_t finish_gpu_dy_distance() {
@@ -1979,7 +1978,7 @@ private:
                          float step_seconds=0.0f,bool reuse_submitted_sources=false);
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
-        float seconds,GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
+        GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false);
@@ -2856,9 +2855,11 @@ private:
     std::size_t gpu_dy_anchor_count() const noexcept {
         return gpu_dy_pcm_anchor_prefix_+gpu_dy_friction_anchors_.size();
     }
-    GpuDyPcmAnchorSources gpu_dy_pcm_anchor_sources(
+    GpuDyContactFrame gpu_dy_contact_frame_{};
+    GpuDyContactSources gpu_dy_contact_sources(
             std::span<const FrictionPatch> history) const noexcept {
-        return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,history};
+        return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,history,
+                gpu_dy_contact_frame_};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
