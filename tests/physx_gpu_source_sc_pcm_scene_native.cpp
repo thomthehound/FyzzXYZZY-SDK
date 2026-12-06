@@ -767,8 +767,16 @@ struct GpuPcmFrictionAnchorFixture {
                 });
             if(owned!=scene.solver_active_ids_.size()+
                        scene.gpu_dy_free_ids_.size()+
-                       scene.gpu_dy_solver_kinematic_ids_.size())
+                       scene.gpu_dy_solver_kinematic_ids_.size() ||
+               scene.gpu_dy_joined_free_ids_.size()!=scene.gpu_dy_free_velocities_.size())
                 throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
+            for(std::size_t i=0u;i<scene.gpu_dy_joined_free_ids_.size();++i) {
+                const auto ordinal=scene.gpu_dy_bodies_.size()+i;
+                if(ordinal>=scene.gpu_dy_integration_sources_.size() ||
+                   scene.gpu_dy_integration_source(ordinal).source_actor!=
+                       scene.gpu_dy_joined_free_ids_[i])
+                    throw std::runtime_error("Joined Sc free-flight suffix lost its actor owner");
+            }
             const auto verify_source=[&](BodyId id,std::size_t ordinal,bool kinematic) {
                 if(ordinal>=scene.gpu_dy_integration_sources_.size())
                     throw std::runtime_error("Joined Sc source exceeds numerical extent");
@@ -1057,9 +1065,6 @@ struct GpuPcmFrictionAnchorFixture {
                :scene.solver_ordinal_count_))
             throw std::runtime_error(
                 "GPU world-motion results lack the admitted body count");
-        if(!scene.gpu_dy_prewitness_solve_ &&
-           scene.gpu_dy_solver_row_actors_.size()!=scene.solver_ordinal_count_)
-            throw std::runtime_error("GPU solver row identity extent differs from task admission");
         for(const auto& body:scene.gpu_dy_bodies_)
             if(body.inverse_mass!=0.0f)
                 throw std::runtime_error(
@@ -1067,10 +1072,6 @@ struct GpuPcmFrictionAnchorFixture {
         for(const BodyId id:scene.solver_active_ids_) {
             const auto& actor=scene.actors_[id];
             const auto ordinal=scene.gpu_dy_body_index(id);
-            if(!scene.gpu_dy_prewitness_solve_ &&
-               (actor.solver_row_index>=scene.gpu_dy_solver_row_actors_.size() ||
-                scene.gpu_dy_solver_row_actors_[actor.solver_row_index]!=id))
-                throw std::runtime_error("GPU task row lost its actor owner");
             if(ordinal>=scene.gpu_dy_integration_sources_.size())
                 throw std::runtime_error("GPU resident actor input lost its ordinal");
             const auto input=scene.gpu_dy_integration_source(ordinal);

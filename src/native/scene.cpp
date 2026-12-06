@@ -8639,10 +8639,7 @@ void Scene::prepare_active_accurate_island_batches() {
 void Scene::admit_solver_ordinal(BodyId id,bool gpu_integration) {
     auto& actor=actors_[id];
     if(actor.solver_row_generation==solver_preparation_generation_)return;
-    if(gpu_integration)
-        gpu_dy_solver_row_actors_.push_back(id);
-    else
-        solver_rows_.emplace_back();
+    if(!gpu_integration)solver_rows_.emplace_back();
     actor.solver_row_index=solver_ordinal_count_++;
     actor.solver_row_generation=solver_preparation_generation_;
     actor.solver_row_prepared=false;
@@ -8669,8 +8666,7 @@ bool Scene::prepare_solver_body(BodyId id,bool gpu_integration) {
     solver_active_ids_.push_back(id);
     if(gpu_integration) {
         if(!gpu_dy_prewitness_solve_)
-            own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,
-                                      actor.solver_row_index);
+            own_gpu_dy_solver_source(id,actor.solver_row_index);
         return true;
     }
     auto& row=prepared_solver_row(id);
@@ -8729,7 +8725,6 @@ void Scene::prepare_solver_tasks() {
     }
     solver_active_ids_.clear();
     gpu_dy_solver_kinematic_ids_.clear();
-    gpu_dy_solver_row_actors_.clear();
     gpu_dy_joined_ownership_.clear();
     gpu_dy_joined_free_ids_.clear();
     if(gpu_integration && !gpu_dy_prewitness_solve_)
@@ -8786,8 +8781,7 @@ void Scene::prepare_solver_tasks() {
             if(joint_endpoint && !body.solver_row_prepared) {
                 body.solver_row_prepared=true;
                 gpu_dy_solver_kinematic_ids_.push_back(id);
-                own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,
-                                          body.solver_row_index);
+                own_gpu_dy_solver_source(id,body.solver_row_index);
                 if(joined_sources)own_joined_prefix(id,true);
             }
             return;
@@ -11090,6 +11084,12 @@ void Scene::own_gpu_dy_source_ordinal(
         throw std::logic_error("Sc actor duplicates a numerical body source");
     word|=bit;
 }
+void Scene::own_gpu_dy_solver_source(BodyId id,std::size_t ordinal) {
+    own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
+    if(ordinal>=gpu_dy_integration_sources_.size())
+        gpu_dy_integration_sources_.resize(ordinal+1u);
+    gpu_dy_integration_sources_[ordinal].source_actor=id;
+}
 void Scene::own_gpu_dy_dense_suffix(std::size_t first,std::size_t end) {
     gpu_dy_integration_ownership_.resize((end+63u)/64u,0u);
     if(first==end)return;
@@ -11169,9 +11169,9 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                     throw std::logic_error("Sc free-flight source exceeds task ownership");
                 return scene.prepare_gpu_dy_integration_source(scene.gpu_dy_free_ids_[free],metadata);
             }
-            if(ordinal>=scene.gpu_dy_solver_row_actors_.size())
-                throw std::logic_error("Sc numerical source exceeds solver row ownership");
-            const auto id=scene.gpu_dy_solver_row_actors_[ordinal];
+            const auto id=scene.gpu_dy_integration_sources_[ordinal].source_actor;
+            if(id>=scene.actors_.size())
+                throw std::logic_error("Sc numerical source has no actor owner");
             const auto& actor=scene.actors_[id];
             if(actor.solver_row_generation!=scene.solver_preparation_generation_ ||
                actor.solver_row_index!=ordinal || !actor.solver_row_prepared)
