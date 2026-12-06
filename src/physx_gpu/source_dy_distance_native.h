@@ -2764,13 +2764,13 @@ public:
                             &bodies[i].inverse_mass,sizeof(float));
         // Only committed numerical records survive arena replacement.
         const auto allocation_bytes=arena_bytes+127u;
-        const auto retained_bytes=retained_integration_count*integration_stride;
+        const auto retained_record_bytes=retained_integration_count*integration_stride;
         if(arena_working_set_.should_contract(allocation_bytes,arena_.getSize())) {
-            arena_.resizeCopyPrefixAsync(allocation_bytes,retained_bytes,stream_,PX_FL);
+            arena_.resizeCopyPrefixAsync(allocation_bytes,retained_record_bytes,stream_,PX_FL);
             arena_working_set_.reset();
         }else {
             const auto previous_capacity=arena_.getSize();
-            arena_.allocateCopyPrefixAsync(allocation_bytes,retained_bytes,stream_,PX_FL);
+            arena_.allocateCopyPrefixAsync(allocation_bytes,retained_record_bytes,stream_,PX_FL);
             if(arena_.getSize()!=previous_capacity)arena_working_set_.reset();
         }
         integration_prefix_capacity_=integration_prefix;
