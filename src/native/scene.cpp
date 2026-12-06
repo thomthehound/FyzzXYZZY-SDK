@@ -12254,9 +12254,10 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
             }
             return;
         }
-        if(manifold.prepared_friction_epoch!=friction_cache_epoch_ ||
-           manifold.contact_offset>contact_points_.size() ||
-           manifold.count>contact_points_.size()-manifold.contact_offset)
+        if(!deferred &&
+           (manifold.prepared_friction_epoch!=friction_cache_epoch_ ||
+            manifold.contact_offset>contact_points_.size() ||
+            manifold.count>contact_points_.size()-manifold.contact_offset))
             throw std::logic_error(
                 "Active Dy writeback references invalid Gu contact owner");
         if(manifold.friction_patch_count==0)return;

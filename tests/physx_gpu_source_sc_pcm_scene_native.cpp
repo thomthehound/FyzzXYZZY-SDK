@@ -7198,6 +7198,7 @@ void verify_gpu_coupled_solver(
         cpu.step(dt);
         const auto cpu_done=std::chrono::steady_clock::now();
         native::GpuPcmFrictionAnchorFixture::poison_normal_impulse_scratch(gpu);
+        const auto gpu_start=std::chrono::steady_clock::now();
         gpu.step(dt);
         const bool capped_immovable_staged=
             native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(
@@ -7211,7 +7212,7 @@ void verify_gpu_coupled_solver(
                     cpu_done-start_step).count();
             gpu_step_ms[frame-1u]=
                 std::chrono::duration<double,std::milli>(
-                    gpu_done-cpu_done).count();
+                    gpu_done-gpu_start).count();
         }
         native::GpuPcmFrictionAnchorFixture::
             verify_compact_gpu_contact_admission(gpu);
