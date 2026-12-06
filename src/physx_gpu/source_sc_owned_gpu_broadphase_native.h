@@ -313,7 +313,7 @@ public:
             ?source_sc_indirect_task_limit(context_.device_info()):0u;
     }
     void enqueue_gpu_dy_distance(
-        std::span<native::GpuDyDistanceBody> bodies,
+        native::GpuDyBodyView bodies,
         std::span<native::GpuDyJointRow> rows,
         std::span<const native::GpuDyDistanceDescriptor> descriptors,
         std::span<const std::uint32_t> partitions,

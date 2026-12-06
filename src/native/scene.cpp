@@ -6165,7 +6165,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_contact_forces_.resize(prepared_contact_rows_);
         const auto nodes=gpu_dy_early_actor_ids_.size();
         const auto body_count=nodes+gpu_dy_joint_kinematic_ids_.size();
-        gpu_dy_bodies_.resize(body_count);
+        gpu_dy_body_count_=body_count;
         gpu_dy_body_ordinals_.clear();
         gpu_dy_tasks_.clear();
         const GpuDyResidentScheduleCapacity resident_capacity{
@@ -6176,7 +6176,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_integration_ownership_.clear();
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         gpu_broadphase_->enqueue_gpu_dy_distance(
-            gpu_dy_bodies_,{},{},{},gpu_dy_body_ordinals_,gpu_dy_tasks_,
+            GpuDyBodyView{gpu_dy_body_count_},{},{},{},gpu_dy_body_ordinals_,gpu_dy_tasks_,
             gpu_dy_contact_forces_,gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
             gpu_dy_patches_,gpu_dy_manifolds_,gpu_dy_contact_order_,{},
             gpu_dy_integration_view(step_seconds,GpuDySourceMode::Scheduled),
@@ -8990,7 +8990,7 @@ void Scene::prepare_solver_tasks() {
                     const auto ordinal=gpu_dy_source_ordinals_[id];
                     if(ordinal>=gpu_dy_integration_sources_.size() ||
                        (ordinal>=gpu_dy_early_actor_ids_.size() &&
-                        ordinal<gpu_dy_bodies_.size()))
+                        ordinal<gpu_dy_body_count_))
                         throw std::logic_error("Submitted free-flight source is missing");
                     const auto source=gpu_dy_integration_source(ordinal);
                     if(source.source_actor!=id || !(source.active&1u))
@@ -11086,7 +11086,7 @@ void Scene::own_gpu_dy_dense_suffix(std::size_t first,std::size_t end) {
 std::size_t Scene::gpu_dy_free_result_ordinal(std::size_t index) const {
     if(index>=gpu_dy_free_ids_.size())
         throw std::logic_error("Sc free-flight result exceeds task ownership");
-    if(!gpu_dy_source_body_order_)return gpu_dy_bodies_.size()+index;
+    if(!gpu_dy_source_body_order_)return gpu_dy_body_count_+index;
     const auto id=gpu_dy_free_ids_[index];
     if(id>=gpu_dy_source_ordinals_.size())
         throw std::logic_error("Sc free-flight result lacks a source ordinal");
@@ -11141,8 +11141,8 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                     throw std::logic_error("Joined Sc free-flight source exceeds task ownership");
                 return scene.prepare_gpu_dy_integration_source(
                     scene.gpu_dy_joined_free_ids_[free],metadata);
-            }else if(ordinal>=scene.gpu_dy_bodies_.size()) {
-                const auto free=ordinal-scene.gpu_dy_bodies_.size();
+            }else if(ordinal>=scene.gpu_dy_body_count_) {
+                const auto free=ordinal-scene.gpu_dy_body_count_;
                 if(free>=scene.gpu_dy_free_ids_.size())
                     throw std::logic_error("Sc free-flight source exceeds task ownership");
                 return scene.prepare_gpu_dy_integration_source(scene.gpu_dy_free_ids_[free],metadata);
@@ -11444,13 +11444,10 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
        (device_admission?0u:solver_active_ids_.size()))
         throw std::logic_error("Sc task ordinals differ from numerical ownership");
     FYZZ_PROFILE_COUNTER("dy.device_island_selected",device_admission?1u:0u);
-    // The world-motion stage reads inverse mass from the actor-local
-    // input. This body span carries only result capacity, not a second
-    // host-authored mass stream.
-    gpu_dy_bodies_.resize(gpu_dy_source_body_order_
+    gpu_dy_body_count_=gpu_dy_source_body_order_
         ?gpu_dy_early_actor_ids_.size()+gpu_dy_joint_kinematic_ids_.size()
-        :solver_ordinal_count_);
-    const auto body_count=gpu_dy_bodies_.size();
+        :solver_ordinal_count_;
+    const auto body_count=gpu_dy_body_count_;
     std::size_t integration_count=body_count;
     if(early_device_admission) {
         integration_count=gpu_dy_integration_sources_.size();
@@ -11584,7 +11581,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                         :std::span<const GpuDyDistanceDescriptor>{
                             ordered_constraints_};
     gpu_broadphase_->enqueue_gpu_dy_distance(
-        gpu_dy_bodies_,{},dy_descriptors,
+        GpuDyBodyView{gpu_dy_body_count_},{},dy_descriptors,
         {},gpu_dy_body_ordinals_,gpu_dy_tasks_,
         gpu_dy_contact_forces_,gpu_dy_gu_inputs_,
         {},gpu_dy_friction_anchors_,

@@ -691,7 +691,7 @@ public:
                  std::nullopt,{},true,false,{},{},false,{},{},joint_records);
         finish();
     }
-    void enqueue(std::span<native::GpuDyDistanceBody> bodies,
+    void enqueue(native::GpuDyBodyView bodies,
                std::span<native::GpuDyJointRow> rows,
                std::span<const native::GpuDyDistanceDescriptor> descriptors,
                std::span<const std::uint32_t> partition_ends,
@@ -851,6 +851,9 @@ public:
         const bool mapped_motion=integrated_poses.empty() &&
             device_world_motion && device_unconstrained_preparation &&
             integration.mutation_owned();
+        if(!bodies.has_host_rows() &&
+           !(mapped_motion && device_initial_bodies))
+            throw std::invalid_argument("Dy device body extent requires mapped motion ownership");
         if(integration.size()<bodies.size() ||
            (!mapped_motion && integrated_poses.size()!=integration.size()) ||
            (task_capacity==0u && integration.size()==bodies.size()))
@@ -4965,7 +4968,7 @@ private:
         }
     }
     struct PendingSolve {
-        std::span<native::GpuDyDistanceBody> bodies{};
+        native::GpuDyBodyView bodies{};
         std::span<native::GpuDyDistanceTask> tasks{};
         std::span<float> contact_forces{};
         std::span<native::GpuDyFrictionWriteback> friction{};

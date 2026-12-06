@@ -210,6 +210,29 @@ struct GpuDyDistanceBody {
     }
 };
 static_assert(sizeof(GpuDyDistanceBody)==52u);
+// Sc supplies a device-owned extent; explicit numerical clients supply rows.
+class GpuDyBodyView {
+public:
+    GpuDyBodyView()=default;
+    explicit GpuDyBodyView(std::size_t count):count_(count) {}
+    GpuDyBodyView(std::span<GpuDyDistanceBody> rows)
+        :rows_(rows),count_(rows.size()) {}
+    template<class Range>
+        requires std::is_constructible_v<std::span<GpuDyDistanceBody>,Range&>
+    GpuDyBodyView(Range& rows):GpuDyBodyView(std::span<GpuDyDistanceBody>{rows}) {}
+    std::size_t size() const noexcept {return count_;}
+    std::size_t size_bytes() const noexcept {return count_*sizeof(GpuDyDistanceBody);}
+    bool empty() const noexcept {return count_==0u;}
+    bool has_host_rows() const noexcept {return rows_.size()==count_;}
+    GpuDyDistanceBody* data() const noexcept {return rows_.data();}
+    GpuDyDistanceBody& operator[](std::size_t i) const {
+        if(i>=rows_.size())throw std::logic_error("Dy body has no host row");
+        return rows_[i];
+    }
+private:
+    std::span<GpuDyDistanceBody> rows_{};
+    std::size_t count_=0u;
+};
 // Source-indexed dynamic bodies share one integration slot, regardless
 // of whether their accurate component admits a numerical solver task.
 inline constexpr std::uint32_t gpu_dy_source_indexed_integration=0x200u;
@@ -947,7 +970,7 @@ public:
         throw std::logic_error("Device Sc admission discard is unavailable");
     }
     virtual void enqueue_gpu_dy_distance(
-        std::span<GpuDyDistanceBody>,
+        GpuDyBodyView,
         std::span<GpuDyJointRow>,
         std::span<const GpuDyDistanceDescriptor>,
         std::span<const std::uint32_t>,
@@ -2713,7 +2736,7 @@ private:
     std::vector<BodyId> gpu_dy_solver_kinematic_ids_;
     // Reused transient upload/readback spans, converted directly from
     // the original source Dy task, constraint and body row storage.
-    std::vector<GpuDyDistanceBody> gpu_dy_bodies_;
+    std::size_t gpu_dy_body_count_=0u;
     // Staging and dense solver ownership borrow the identity stream before publication.
     std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_;
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;

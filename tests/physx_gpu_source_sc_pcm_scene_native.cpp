@@ -368,12 +368,12 @@ struct GpuPcmFrictionAnchorFixture {
         const auto active=std::count_if(inputs.begin(),inputs.end(),
             [](const auto& input) { return (input.active&1u)!=0u; });
         std::size_t prefix_end=0u,prefix_count=0u;
-        for(std::size_t i=0u;i<scene.gpu_dy_bodies_.size();++i)
+        for(std::size_t i=0u;i<scene.gpu_dy_body_count_;++i)
             if(inputs[i].active&1u) {
                 prefix_end=i+1u;
                 ++prefix_count;
             }
-        const auto suffix=inputs.size()-scene.gpu_dy_bodies_.size();
+        const auto suffix=inputs.size()-scene.gpu_dy_body_count_;
         const bool sparse=prefix_count<=prefix_end/2u &&
             (prefix_count+suffix+127u)/128u<(prefix_end+suffix+127u)/128u;
         if(stats.free_candidate_scan_rows!=(sparse?prefix_count:prefix_end) ||
@@ -775,10 +775,10 @@ struct GpuPcmFrictionAnchorFixture {
                        scene.gpu_dy_free_ids_.size()+
                        scene.gpu_dy_solver_kinematic_ids_.size() ||
                scene.gpu_dy_integration_sources_.size()!=
-                   scene.gpu_dy_bodies_.size()+scene.gpu_dy_joined_free_ids_.size())
+                   scene.gpu_dy_body_count_+scene.gpu_dy_joined_free_ids_.size())
                 throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
             for(std::size_t i=0u;i<scene.gpu_dy_joined_free_ids_.size();++i) {
-                const auto ordinal=scene.gpu_dy_bodies_.size()+i;
+                const auto ordinal=scene.gpu_dy_body_count_+i;
                 if(ordinal>=scene.gpu_dy_integration_sources_.size() ||
                    scene.gpu_dy_integration_source(ordinal).source_actor!=
                        scene.gpu_dy_joined_free_ids_[i])
@@ -932,7 +932,7 @@ struct GpuPcmFrictionAnchorFixture {
             }
         }
         if(source_body_order) {
-            if(scene.gpu_dy_bodies_.size()!=scene.gpu_dy_early_actor_ids_.size()+
+            if(scene.gpu_dy_body_count_!=scene.gpu_dy_early_actor_ids_.size()+
                 scene.gpu_dy_joint_kinematic_ids_.size())
                 throw std::runtime_error(
                     "Device numerical storage lost its pre-witness body capacity");
@@ -1067,7 +1067,7 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_resident_mass_inputs(const Scene& scene) {
         if(!scene.solver_rows_.empty())
             throw std::runtime_error("GPU world motion retained CPU solver rows");
-        if(scene.gpu_dy_bodies_.size()!=(scene.gpu_dy_source_body_order_
+        if(scene.gpu_dy_body_count_!=(scene.gpu_dy_source_body_order_
                ?scene.gpu_dy_early_actor_ids_.size()+
                     scene.gpu_dy_joint_kinematic_ids_.size()
                :scene.solver_ordinal_count_))
@@ -1078,16 +1078,16 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Host task ordinals differ from responding bodies");
             for(std::size_t i=0u;i<scene.gpu_dy_body_ordinals_.size();++i) {
                 const auto ordinal=scene.gpu_dy_body_ordinals_[i];
-                if(ordinal>=scene.gpu_dy_bodies_.size() ||
+                if(ordinal>=scene.gpu_dy_body_count_ ||
                    scene.gpu_dy_integration_source(ordinal).source_actor!=
                        scene.solver_active_ids_[i])
                     throw std::runtime_error("Host task ordinal lost its actor owner");
             }
         }
-        for(const auto& body:scene.gpu_dy_bodies_)
-            if(body.inverse_mass!=0.0f)
-                throw std::runtime_error(
-                    "GPU world-motion admission copied host inverse masses");
+        const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+            *scene.gpu_broadphase_);
+        if(owner.dy_launch_stats().device_body_upload_bytes!=0u)
+            throw std::runtime_error("GPU world-motion admission uploaded host inverse masses");
         for(const BodyId id:scene.solver_active_ids_) {
             const auto& actor=scene.actors_[id];
             const auto ordinal=scene.gpu_dy_body_index(id);
@@ -1113,7 +1113,7 @@ struct GpuPcmFrictionAnchorFixture {
         const auto count=std::count(ids.begin(),ids.end(),id);
         const auto sources=integration_sources(scene);
         const auto ordinal=scene.gpu_dy_body_index(id);
-        if(count!=1 || ordinal>=scene.gpu_dy_bodies_.size() ||
+        if(count!=1 || ordinal>=scene.gpu_dy_body_count_ ||
            ordinal>=scene.gpu_dy_integration_sources_.size() ||
            scene.gpu_dy_integration_source(ordinal).active!=16u ||
            scene.gpu_dy_integration_source(ordinal).source_actor!=id ||
@@ -1477,7 +1477,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(inverse_mass!=actor.inverse_mass ||
                    ordinal!=expected ||
                    (!scene.gpu_dy_source_body_order_ &&
-                    ordinal>=scene.gpu_dy_bodies_.size()))
+                    ordinal>=scene.gpu_dy_body_count_))
                     throw std::runtime_error(
                         "Compact GPU contact source lost its numerical body ownership");
             };
