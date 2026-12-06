@@ -8868,13 +8868,15 @@ void Scene::prepare_solver_tasks() {
     std::uint8_t task_pos_iters=0, task_vel_iters=0;
     const auto emit_task=[&](std::size_t batch_end) {
         const auto bodies=prepared_solver_bodies-prior_task_bodies;
-        responding_task_count+=bodies!=0u;
-        wide_source_task|=bodies>=gpu_dy_wide_task_threshold &&
-            task_constraint_count>=gpu_dy_wide_task_threshold;
-        wide_responding_task|=bodies>=gpu_dy_wide_task_threshold &&
-            task_responding_constraints>=gpu_dy_wide_task_threshold;
-        prior_task_bodies=prepared_solver_bodies;
-        sort_constraints();
+        if(!gpu_dy_prewitness_solve_) {
+            responding_task_count+=bodies!=0u;
+            wide_source_task|=bodies>=gpu_dy_wide_task_threshold &&
+                task_constraint_count>=gpu_dy_wide_task_threshold;
+            wide_responding_task|=bodies>=gpu_dy_wide_task_threshold &&
+                task_responding_constraints>=gpu_dy_wide_task_threshold;
+            prior_task_bodies=prepared_solver_bodies;
+        }
+        if(!gpu_dy_prewitness_solve_)sort_constraints();
         solver_tasks_.push_back({task_first_batch,batch_end,
             indexed_managers_.size(),0,0,prepared_solver_bodies,
             task_pos_iters,task_vel_iters,
@@ -8891,6 +8893,8 @@ void Scene::prepare_solver_tasks() {
     // source minimumConstraintCount is 1. The grouped stream directly
     // determines partition/solve descriptor ordering below.
     constexpr std::size_t source_solver_batch_size=128;
+    {
+    FYZZ_PROFILE_SCOPE("sc.active_island_publication_prepare");
     for(std::size_t batch_index=0;
         batch_index<active_accurate_island_batches_.size();++batch_index) {
         const auto batch=active_accurate_island_batches_[batch_index];
@@ -8990,9 +8994,11 @@ void Scene::prepare_solver_tasks() {
         for(std::size_t node=accurate_island_offsets_[batch];
             node<accurate_island_offsets_[batch+1];++node) {
             const BodyId id=accurate_island_nodes_[node];
-            const auto& d=actors_[id].dynamics;
-            task_pos_iters=std::max(task_pos_iters,d.position_iterations);
-            task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
+            if(!gpu_dy_prewitness_solve_) {
+                const auto& d=actors_[id].dynamics;
+                task_pos_iters=std::max(task_pos_iters,d.position_iterations);
+                task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
+            }
             if(prepare_solver_body(id,gpu_integration,
                                    gpu_integration && !gpu_dy_prewitness_solve_ && !joined_sources)) {
                 ++prepared_solver_bodies;
@@ -9038,6 +9044,7 @@ void Scene::prepare_solver_tasks() {
     }
     if(task_body_count)
         emit_task(active_accurate_island_batches_.size());
+    }
     // Wide responding tasks own device coloring without compact island admission.
     const bool prepare_device_graph=late_graph_candidate &&
         !wide_responding_task &&
@@ -10736,6 +10743,7 @@ void Scene::prepare_constraints(float seconds) {
         throw std::overflow_error("Native friction cache epoch exhausted");
     const auto next_cache_epoch=friction_cache_epoch_+1;
     if(!gpu_dy_prewitness_solve_) {
+        FYZZ_PROFILE_SCOPE("dy.contact_constraint_prepare");
         next_friction_by_edge_.resize(island_edges_.size());
         for(std::size_t manager_index:indexed_managers_) {
             auto& manifold=manifolds_[manager_index];
@@ -10747,6 +10755,7 @@ void Scene::prepare_constraints(float seconds) {
     // Preserve public island-task patch order independently of numerical
     // source ordinals. Move correlated patches in place, without rebuilding them.
     if(gpu_dy_prewitness_solve_ && !gpu_dy_gu_inputs_.empty()) {
+        FYZZ_PROFILE_SCOPE("sc.public_patch_order");
         auto& permutation=gpu_dy_public_patch_permutation_;
         permutation.assign(next_friction_patches_.size(),invalid_instance);
         std::size_t destination=0u;
@@ -11609,7 +11618,11 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
     // the ordered GPU Dy task graph executes, before its result join.
     begin_contact_writeback();
     dirty_|=!solver_active_ids_.empty() || !gpu_dy_free_ids_.empty();
-    const auto integrated=gpu_broadphase_->finish_gpu_dy_distance();
+    std::size_t integrated;
+    {
+        FYZZ_PROFILE_SCOPE("dy.result_join");
+        integrated=gpu_broadphase_->finish_gpu_dy_distance();
+    }
     if(gpu_dy_prewitness_solve_) {
         const auto reject_integration=[&]() {
             std::string message="Submitted Dy integration disagrees with Sc activity: frame="+
@@ -11648,6 +11661,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
             reject_integration();
     }
     if(device_admission) {
+        FYZZ_PROFILE_SCOPE("sc.contact_admission_validate");
         const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
         if(admitted.size()!=(gpu_dy_contact_managers().size()+31u)/32u)
             throw std::logic_error(
@@ -12201,6 +12215,7 @@ void Scene::publish_contact_events() {
     contact_events_.swap(next_contact_events_);
 }
 void Scene::begin_contact_writeback() {
+    FYZZ_PROFILE_SCOPE("sc.contact_writeback_prepare");
     // DySolverConstraints.cpp::writeBackContact copies final forceBuffer
     // impulses after the last velocity/writeback solve. Gu contact order,
     // not the reordered Dy partition list, owns output offsets. Here the
@@ -12242,6 +12257,7 @@ bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {
     return (admitted[source/32u]&(1u<<(source&31u)))!=0u;
 }
 void Scene::write_back_contacts(std::size_t first,std::size_t last) {
+    FYZZ_PROFILE_SCOPE_IF("sc.contact_writeback",first!=last);
     // PxsSolverEndTask writes the Gu-indexed force/patch windows owned
     // by this source island task before the task completion edge. The
     // zeroed Gu arena is prepared once, not once per task.
@@ -13475,6 +13491,7 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
 }
 void Scene::integrate_solver_task(
     std::size_t task_index,float seconds,std::vector<BodyId>& ready_nodes) {
+    FYZZ_PROFILE_SCOPE("sc.body_publication");
     // One PxsSolverEndTask owns both integrateCore and sleepCheck for
     // its accurate-island batch range. Caller and worker only mutate
     // actors inside mutually exclusive task groups. The frame journal
