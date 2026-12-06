@@ -318,7 +318,8 @@ public:
         retained_sources_.deallocate();
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
-        return {actor_state_,actor_metadata_valid,actor_pose_valid,actor_velocity_valid};
+        return {actor_state_,actor_metadata_valid,actor_pose_valid,
+                actor_velocity_valid,actor_prewitness_staged};
     }
     void invalidate_actor_metadata(BodyId id) noexcept {
         if(id<actor_state_.size())actor_state_[id]&=~actor_metadata_valid;

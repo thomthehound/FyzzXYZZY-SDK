@@ -232,11 +232,12 @@ inline constexpr std::uint32_t gpu_dy_force_source_mask=
     gpu_dy_force_mask_present|(gpu_dy_force_component_mask<<gpu_dy_force_mask_shift);
 struct GpuDyActorMetadataView {
     std::span<const std::uint8_t> state{};
-    std::uint8_t valid_mask=0u,pose_mask=0u,velocity_mask=0u;
+    std::uint8_t valid_mask=0u,pose_mask=0u,velocity_mask=0u,staged_mask=0u;
     bool has(BodyId id,std::uint8_t mask) const noexcept {
         return mask && id<state.size() && (state[id]&mask)==mask;
     }
     bool contains(BodyId id) const noexcept {return has(id,valid_mask);}
+    bool staged(BodyId id) const noexcept {return has(id,staged_mask);}
     std::uint32_t reusable_motion(BodyId id,std::uint32_t dirty) const noexcept {
         return ((has(id,pose_mask)?gpu_dy_reuse_actor_pose:0u)|
                 (has(id,velocity_mask)?gpu_dy_reuse_actor_velocity:0u)|
@@ -1932,7 +1933,7 @@ private:
     void prepare_gpu_dy_joint_order();
     void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                                    bool source_order,bool staged_sources);
-    bool gpu_dy_actor_source_staged(BodyId id) const;
+    bool gpu_dy_actor_source_selected(BodyId id) const;
     void pack_gpu_dy_actor_input(
         BodyId id,GpuDyBodyIntegrationInput& input,std::uint32_t source_flags,
         bool include_motion) const;
@@ -2656,11 +2657,12 @@ private:
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;
     GpuDyActorMetadataView gpu_dy_actor_metadata_view_{};
-    std::vector<std::uint32_t> gpu_dy_actor_stage_epochs_;
-    std::uint32_t gpu_dy_actor_stage_epoch_=0u;
+    std::vector<std::uint32_t> gpu_dy_actor_selection_epochs_;
+    std::uint32_t gpu_dy_actor_selection_epoch_=0u;
     std::size_t gpu_dy_actor_stage_count_=0u;
     std::size_t gpu_dy_actor_stage_slot_end_=0u;
-    std::size_t gpu_dy_staged_actor_count_=0u;
+    std::size_t gpu_dy_selected_actor_count_=0u;
+    std::size_t gpu_dy_actor_staging_bypasses_=0u;
     // One canonical joint index serves ascending uploads and descending Dy rows.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;
     std::span<const EdgeIndex> gpu_dy_early_joint_edges_{};

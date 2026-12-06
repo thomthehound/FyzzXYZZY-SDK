@@ -4752,11 +4752,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     const bool project_wakes=defer_device_points && source_gpu_pcm &&
         gpu_dy_device_admission_enabled_ && !enhanced_determinism_;
-    // The SAP overlap stages each awake dynamic at most once, before
-    // PCM stages any immovable endpoints.
-    const bool all_dynamic_staged=defer_device_points &&
-        gpu_dy_staged_actor_count_==live_dynamic_count_;
-    const bool may_have_dormant=project_wakes && !all_dynamic_staged;
+    // Awake dynamics are selected during SAP overlap; PCM selects
+    // immovable endpoints after the responding sources are known.
+    const bool all_dynamic_available=defer_device_points &&
+        gpu_dy_selected_actor_count_==live_dynamic_count_;
+    const bool may_have_dormant=project_wakes && !all_dynamic_available;
     if(project_wakes &&
        (may_have_dormant || authored_activation_pending_ ||
         std::any_of(found_.begin(),found_.end(),sap_wake_seed))) {
@@ -5041,7 +5041,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         bool reuse_graph=gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
-        if(reuse_graph && !all_dynamic_staged)
+        if(reuse_graph && !all_dynamic_available)
             reuse_graph=std::all_of(
                 gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
                 [&](BodyId id) {
@@ -5051,7 +5051,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         actor.dynamics.position_iterations!=0u;
                 });
         FYZZ_PROFILE_COUNTER("sc.early_graph_awake_reuse",
-            (reuse_graph && all_dynamic_staged)?1u:0u);
+            (reuse_graph && all_dynamic_available)?1u:0u);
         // Projected groups may need additional integration-only nodes.
         if(reuse_graph)for(const auto owner:projected_wake_groups) {
             const auto& group=speculative.islands[owner];
@@ -5425,7 +5425,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         submit_gpu_dy_actor_staging();
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_actor_sources",
-        gpu_dy_staged_actor_count_);
+        gpu_dy_selected_actor_count_-gpu_dy_actor_staging_bypasses_);
+    FYZZ_PROFILE_COUNTER("pcm.prewitness_resident_actor_sources",
+        gpu_dy_actor_staging_bypasses_);
     FYZZ_PROFILE_COUNTER("sc.device_island_early",
         (gpu_dy_early_islands_ || early_device_graph_awaits_gu)?1u:0u);
     // Every device PCM manager reserves a bounded Gu run. Sc reconciles
@@ -10912,15 +10914,15 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
         gpu_dy_island_edges_,gpu_dy_island_node_flags_,
         {narrow(gpu_dy_contact_managers().size()),narrow(gpu_dy_joint_row_count_),0u});
 }
-bool Scene::gpu_dy_actor_source_staged(BodyId id) const {
-    return gpu_dy_actor_stage_epoch_!=0u &&
-        id<gpu_dy_actor_stage_epochs_.size() &&
-        gpu_dy_actor_stage_epochs_[id]==gpu_dy_actor_stage_epoch_;
+bool Scene::gpu_dy_actor_source_selected(BodyId id) const {
+    return gpu_dy_actor_selection_epoch_!=0u &&
+        id<gpu_dy_actor_selection_epochs_.size() &&
+        gpu_dy_actor_selection_epochs_[id]==gpu_dy_actor_selection_epoch_;
 }
 void Scene::begin_gpu_dy_actor_staging() {
     gpu_dy_actor_metadata_view_=gpu_broadphase_->gpu_dy_actor_metadata();
-    if(gpu_dy_actor_stage_epochs_.size()<actors_.size())
-        gpu_dy_actor_stage_epochs_.resize(actors_.size(),0u);
+    if(gpu_dy_actor_selection_epochs_.size()<actors_.size())
+        gpu_dy_actor_selection_epochs_.resize(actors_.size(),0u);
     gpu_dy_actor_stage_count_=0u;
     gpu_dy_actor_stage_slot_end_=0u;
 }
@@ -10928,27 +10930,34 @@ void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant) {
     if(id>=actors_.size())
         throw std::logic_error("Sc GPU actor source references an absent actor");
-    if(gpu_dy_actor_source_staged(id))return;
+    if(gpu_dy_actor_source_selected(id))return;
     const auto& actor=actors_[id];
     if(!actor.alive ||
        (immovable ? actor.motion==Motion::Dynamic :
                     actor.motion!=Motion::Dynamic ||
                      (actor.sleeping && !include_dormant)))
         return;
+    const bool resident=gpu_dy_actor_metadata_view_.contains(id);
+    const auto pose=immovable?0u:gpu_dy_actor_metadata_view_.reusable_motion(
+        id,actor.gpu_dy_motion_dirty)&gpu_dy_reuse_actor_pose;
+    gpu_dy_actor_selection_epochs_[id]=gpu_dy_actor_selection_epoch_;
+    ++gpu_dy_selected_actor_count_;
+    // Resident responding actors need no pre-witness metadata or pose upload.
+    // Velocity, sleep and force edits belong to numerical integration.
+    if(!immovable && resident && pose) {
+        ++gpu_dy_actor_staging_bypasses_;
+        return;
+    }
     if(gpu_dy_actor_stage_count_==gpu_dy_integration_sources_.size())
         gpu_dy_integration_sources_.emplace_back();
     auto& input=gpu_dy_integration_sources_[gpu_dy_actor_stage_count_++];
-    const bool resident=gpu_dy_actor_metadata_view_.contains(id);
     input={};
     input.source_actor=id;
     input.source_inverse_mass=immovable?0.0f:actor.inverse_mass;
     input.active=1u|(resident?gpu_dy_resident_actor_metadata:0u)|
-        (immovable?0x100u:gpu_dy_actor_metadata_view_.reusable_motion(
-            id,actor.gpu_dy_motion_dirty)&gpu_dy_reuse_actor_pose);
-    gpu_dy_actor_stage_epochs_[id]=gpu_dy_actor_stage_epoch_;
+        (immovable?0x100u:pose);
     gpu_dy_actor_stage_slot_end_=std::max(
         gpu_dy_actor_stage_slot_end_,std::size_t(id)+1u);
-    ++gpu_dy_staged_actor_count_;
 }
 void Scene::submit_gpu_dy_actor_staging() {
     gpu_dy_actor_metadata_view_={};
@@ -11004,7 +11013,7 @@ void Scene::pack_gpu_dy_actor_input(
 void Scene::prepare_gpu_dy_integration_source(
     BodyId id,GpuDyIntegrationSource& source,GpuDyActorMetadataView metadata) const {
     const auto& actor=actors_[id];
-    const bool staged=gpu_dy_actor_source_staged(id);
+    const bool staged=metadata.staged(id);
     source={1u|(staged?gpu_dy_staged_actor_local:0u)|
               (!staged && metadata.contains(id)?gpu_dy_resident_actor_metadata:0u)|
               (actor.first_simulation_shape!=invalid_shape?4u:0u)|
@@ -14004,11 +14013,12 @@ void Scene::advance_collision_internal(
         gpu_dy_pcm_anchor_prefix_=0u;
         gpu_dy_early_islands_=false;
         gpu_dy_prewitness_solve_=false;
-        gpu_dy_staged_actor_count_=0u;
-        if(++gpu_dy_actor_stage_epoch_==0u) {
-            std::fill(gpu_dy_actor_stage_epochs_.begin(),
-                      gpu_dy_actor_stage_epochs_.end(),0u);
-            gpu_dy_actor_stage_epoch_=1u;
+        gpu_dy_selected_actor_count_=0u;
+        gpu_dy_actor_staging_bypasses_=0u;
+        if(++gpu_dy_actor_selection_epoch_==0u) {
+            std::fill(gpu_dy_actor_selection_epochs_.begin(),
+                      gpu_dy_actor_selection_epochs_.end(),0u);
+            gpu_dy_actor_selection_epoch_=1u;
         }
         gpu_dy_early_joint_edges_={};
         speculative_connectivity_prepared_=false;

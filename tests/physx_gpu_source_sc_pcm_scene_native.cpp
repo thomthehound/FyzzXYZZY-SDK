@@ -353,9 +353,12 @@ struct GpuPcmFrictionAnchorFixture {
            stats.omitted_inactive_result_bytes!=(inputs.size()-std::size_t(active))*stride)
             throw std::runtime_error("Resident Dy result extent includes inactive source rows");
     }
-    static bool actor_has_staged_source(const Scene& scene,BodyId id) {
-        return id<scene.gpu_dy_actor_stage_epochs_.size() &&
-            scene.gpu_dy_actor_stage_epochs_[id]==scene.gpu_dy_actor_stage_epoch_;
+    static bool actor_has_selected_source(const Scene& scene,BodyId id) {
+        return id<scene.gpu_dy_actor_selection_epochs_.size() &&
+            scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
+    }
+    static std::size_t prewitness_actor_bypasses(const Scene& scene) {
+        return scene.gpu_dy_actor_staging_bypasses_;
     }
     static void verify_pre_witness_immovable_sources(const Scene& scene) {
         for(const auto manager_index:scene.indexed_managers_) {
@@ -364,7 +367,7 @@ struct GpuPcmFrictionAnchorFixture {
             for(const ShapeId shape:{manager.pair.a,manager.pair.b}) {
                 const BodyId body=scene.shapes_[shape].body;
                 if(scene.actors_[body].motion!=Scene::Motion::Dynamic &&
-                   !actor_has_staged_source(scene,body))
+                   !actor_has_selected_source(scene,body))
                     throw std::runtime_error(
                         "Responding contact omitted pre-witness immovable source");
             }
@@ -711,9 +714,9 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
         const auto stamped=std::count(
-            scene.gpu_dy_actor_stage_epochs_.begin(),
-            scene.gpu_dy_actor_stage_epochs_.end(),
-            scene.gpu_dy_actor_stage_epoch_);
+            scene.gpu_dy_actor_selection_epochs_.begin(),
+            scene.gpu_dy_actor_selection_epochs_.end(),
+            scene.gpu_dy_actor_selection_epoch_);
         const auto joints=scene.gpu_dy_early_joint_edges_.size();
         const bool source_body_order=scene.gpu_dy_source_body_order_;
         if(!scene.gpu_dy_early_islands_ ||
@@ -725,10 +728,10 @@ struct GpuPcmFrictionAnchorFixture {
                 2u*scene.gpu_dy_early_actor_ids_.size()) ||
            !std::is_sorted(scene.gpu_dy_early_actor_ids_.begin(),
                            scene.gpu_dy_early_actor_ids_.end()) ||
-           stamped!=scene.gpu_dy_staged_actor_count_ ||
+           stamped!=scene.gpu_dy_selected_actor_count_ ||
            std::any_of(scene.gpu_dy_early_actor_ids_.begin(),
                        scene.gpu_dy_early_actor_ids_.end(),[&](BodyId id) {
-               return !actor_has_staged_source(scene,id);
+               return !actor_has_selected_source(scene,id);
            }))
             throw std::runtime_error(
                 "Sc did not queue compact actor and contact identities before Gu");
@@ -997,9 +1000,11 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error(
                     "GPU resident actor input lost its authoritative inverse mass");
             const auto& input=scene.gpu_dy_integration_sources_[ordinal];
-            if(input.source_actor!=id ||
-               (actor_has_staged_source(scene,id) !=
-                ((input.active&gpu_dy_staged_actor_local)!=0u)))
+            const bool selected=actor_has_selected_source(scene,id);
+            const bool staged=(input.active&gpu_dy_staged_actor_local)!=0u;
+            constexpr auto reused=gpu_dy_resident_actor_metadata|gpu_dy_reuse_actor_pose;
+            if(input.source_actor!=id || (staged && !selected) ||
+               (selected && !staged && (input.active&reused)!=reused))
                 throw std::runtime_error(
                     "GPU integration lost its actor-local source ownership");
         }
@@ -5861,7 +5866,7 @@ void verify_sleeping_new_touch_device_admission(
                 sizeof(native::GpuDyIslandEdge),
         "New touch on a retained dormant candidate rebuilt its source graph");
     require(native::GpuPcmFrictionAnchorFixture::
-                actor_has_staged_source(gpu,moving_gpu),
+                actor_has_selected_source(gpu,moving_gpu),
         "Dormant candidate actor source waited for physical touch publication");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -5875,9 +5880,9 @@ void verify_sleeping_new_touch_device_admission(
     require(cpu.contacts().empty() && gpu.contacts().empty() &&
             gpu.pairs().empty() &&
             !native::GpuPcmFrictionAnchorFixture::
-                actor_has_staged_source(gpu,fixed_gpu) &&
+                actor_has_selected_source(gpu,fixed_gpu) &&
             native::GpuPcmFrictionAnchorFixture::
-                actor_has_staged_source(gpu,moving_gpu),
+                actor_has_selected_source(gpu,moving_gpu),
         "Retired Gu endpoint consumed an actor-local staging slot");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -6986,7 +6991,7 @@ void verify_gpu_coupled_solver(
         const auto cpu_done=std::chrono::steady_clock::now();
         gpu.step(dt);
         const bool capped_immovable_staged=
-            native::GpuPcmFrictionAnchorFixture::actor_has_staged_source(
+            native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(
                 gpu,capped_fixed_gpu);
         require(capped_immovable_staged==(frame>=4u && frame<8u),
             "Response-disabled PCM staged an immovable numerical actor");
@@ -7035,7 +7040,8 @@ void verify_gpu_coupled_solver(
         const auto [uploaded,downloaded]=producer->dy_distance_transfer_bytes();
         const auto schedule=producer->dy_launch_stats();
         if(frame>0u)
-            require(schedule.prewitness_actor_metadata_reuses>=2u,
+            require(schedule.prewitness_actor_metadata_reuses+
+                        native::GpuPcmFrictionAnchorFixture::prewitness_actor_bypasses(gpu)>=2u,
                 "Unchanged actor metadata was repacked during staging");
         require(producer->gpu_dy_actor_metadata().contains(capped_gpu),
             "Numerical admission did not restore authored actor metadata");
@@ -8096,7 +8102,7 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             require(!gpu.contact_edge_connected(unused_pair),
                 "Unused Gu floor unexpectedly published physical contact");
             require(!native::GpuPcmFrictionAnchorFixture::
-                        actor_has_staged_source(gpu,unused_floor_gpu),
+                        actor_has_selected_source(gpu,unused_floor_gpu),
                 "Non-touching CPU Gu candidate staged an immovable actor");
             if(with_joint) {
                 const auto transferred=(frame==0u || frame==2u)
@@ -9990,6 +9996,9 @@ void verify_gpu_free_integration(
                 producer->dy_upload_span_count()==1u,
                 "GPU Dy did not integrate every active body in one upload");
         if(frame==1u) {
+            require(native::GpuPcmFrictionAnchorFixture::
+                        prewitness_actor_bypasses(gpu)>=actual.size()-1u,
+                "Resident responding actors retained pre-witness payload preparation");
             for(const auto id:actual) {
                 native::GpuPcmFrictionAnchorFixture::verify_motion_reuse(
                     gpu,id,native::gpu_dy_actor_motion_mask);
