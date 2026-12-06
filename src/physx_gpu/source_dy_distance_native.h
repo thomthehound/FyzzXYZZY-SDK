@@ -66,9 +66,8 @@ static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=native::GpuDyManagerSeed;
 static_assert(sizeof(SourceDyManagerSeedNative)==12u);
 
-// Dy integrateCore reads compact transient inputs. Box-shaped bodies with
-// authorized Sc device poses omit the host pose entirely; authored edits
-// and bodies without eligible device shapes retain an explicit 28-byte pose.
+// Resident ordinal records refer to actor state and compact per-step
+// payloads by relative offsets, independent of numerical arena placement.
 struct SourceDyPackedIntegrationNative {
     // Six rigid lock bits and a shape count bounded by the 64-byte geometry view.
     std::uint32_t shape_count_and_locks=0u;
@@ -169,6 +168,8 @@ struct SourceDyLaunchStats {
     std::size_t mapped_result_bytes=0u;
     std::size_t body_result_bytes=0u,omitted_inactive_result_bytes=0u;
     std::size_t integration_record_bytes=0u;
+    std::size_t integration_record_upload_bytes=0u;
+    std::size_t integration_record_upload_spans=0u;
     std::size_t actor_view_bytes=0u,joint_view_bytes=0u;
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
@@ -269,6 +270,7 @@ public:
           arena_(allocator,physx::PxsHeapStats::eSOLVER),
           friction_history_(allocator,physx::PxsHeapStats::eSOLVER),
           actor_locals_(allocator,physx::PxsHeapStats::eSOLVER),
+          integration_records_(allocator,physx::PxsHeapStats::eSOLVER),
           joint_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_frame_input_(context,addresses,stream) {
@@ -310,6 +312,7 @@ public:
         arena_.deallocate();
         friction_history_.deallocate();
         actor_locals_.deallocate();
+        integration_records_.deallocate();
         joint_sources_.deallocate();
         retained_sources_.deallocate();
     }
@@ -325,6 +328,7 @@ public:
     void invalidate_after_rollback() noexcept {
         resident_schedule_committed_=false;
         solved_since_commit_=false;
+        committed_integration_count_=0u;
         packed_.clear();
         contact_materials_.clear();
         pending_solve_.reset();
@@ -462,7 +466,13 @@ public:
         observe(manager_seeds_,manager_seed_working_set_);
         observe(gu_manager_sources_,gu_manager_source_working_set_);
         observe(friction_row_map_,friction_map_working_set_);
-        observe(packed_integration_,integration_working_set_);
+        if(integration_working_set_.should_contract(
+               solved?packed_integration_.size():0u,packed_integration_.capacity())) {
+            std::vector<SourceDyPackedIntegrationNative>{}.swap(packed_integration_);
+            integration_records_.deallocateDeferred();
+            committed_integration_count_=0u;
+            integration_working_set_.reset();
+        }
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
         observe(force_mod_components_,force_working_set_);
@@ -499,6 +509,7 @@ public:
                     gu_manager_sources_.capacity()*sizeof(native::GpuDyContactManifold)+
                     friction_row_map_.capacity()*sizeof(std::uint32_t),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
+                     integration_records_.getSize()+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
                 force_mod_components_.capacity()*sizeof(float),
@@ -709,6 +720,7 @@ public:
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
         if(pending_solve_)
             throw std::logic_error("Source Dy numerical epoch already queued");
+        const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
         const bool prior_schedule=std::exchange(resident_schedule_committed_,false);
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
         if(!contact_prep.empty() && !compact_contact_prep.empty())
@@ -1596,7 +1608,46 @@ public:
             ?manifolds.size_bytes():0u;
         // Contact/friction prep and integrateCore share one actor world pose.
         // Sc retains the completed-frame mirror for publication and rollback.
-        packed_integration_.clear();
+        constexpr auto integration_stride=sizeof(SourceDyPackedIntegrationNative);
+        if(integration.size()>(std::numeric_limits<std::uint32_t>::max()-127u)/
+                                   integration_stride ||
+           integration.size()>max_view_/integration_stride)
+            throw std::overflow_error("Source Dy packed body inputs exceed address space");
+        const auto integration_record_bytes=integration.size()*integration_stride;
+        const auto retained_integration_count=std::min(prior_integration_count,
+                                                      integration.size());
+        if(retained_integration_count>packed_integration_.size())
+            throw std::logic_error("Dy retained numerical records exceed host mirror");
+        packed_integration_.resize(integration.size());
+        if(integration_record_bytes+127u>integration_records_.getSize()) {
+            integration_records_.allocateCopyPrefixAsync(
+                integration_record_bytes+127u,
+                retained_integration_count*integration_stride,stream_,PX_FL);
+        }
+        integration_record_uploads_.clear();
+        last_schedule_.integration_record_upload_bytes=0u;
+        last_schedule_.integration_record_upload_spans=0u;
+        // Coalesce changed records and short gaps in the resident source stream.
+        const auto publish_integration_record=[&](std::size_t ordinal,
+                                            const SourceDyPackedIntegrationNative& record) {
+            auto& prior=packed_integration_[ordinal];
+            if(ordinal<retained_integration_count &&
+               std::memcmp(&prior,&record,integration_stride)==0)return;
+            prior=record;
+            const auto address=integration_records_.getDevicePtr()+ordinal*integration_stride;
+            if(!integration_record_uploads_.empty()) {
+                auto& span=integration_record_uploads_.back();
+                const auto end=span.destination+span.bytes;
+                if(address>=end && address-end<=2u*integration_stride) {
+                    const auto extension=std::size_t(address-end)+integration_stride;
+                    span.bytes+=extension;
+                    last_schedule_.integration_record_upload_bytes+=extension;
+                    return;
+                }
+            }
+            integration_record_uploads_.push_back({address,&prior,integration_stride});
+            last_schedule_.integration_record_upload_bytes+=integration_stride;
+        };
         host_poses_.clear();
         last_resident_pose_count_=0u;
         last_schedule_.device_world_inertia_bodies=0u;
@@ -1611,7 +1662,6 @@ public:
         pending_actor_locals_.clear();
         prepared_velocity_components_.clear();
         force_mod_components_.clear();
-        packed_integration_.reserve(integration.size());
         reserve_actor_local_slots(needed_actor_slots);
         std::size_t compact_result_rows=0u;
         native::GpuDyBodyIntegrationInput authored{};
@@ -1624,7 +1674,7 @@ public:
                         throw std::logic_error("Free Dy source is not active");
                     record.active=source_dy_compact_result_flag;
                 }
-                packed_integration_.push_back(record);
+                publish_integration_record(ordinal,record);
                 continue;
             }
             const auto& input=integration.authored(ordinal,authored);
@@ -1656,7 +1706,7 @@ public:
             if(input.active&1u) {
                 const auto id=device_world_motion
                     ?input.source_actor:narrow(ordinal);
-                record.actor_local_offset=id;
+                record.actor_local_offset=narrow(std::size_t(id)*sizeof(SourceDyActorLocalNative));
                 auto& state=actor_state_[id];
                 const bool resident_valid=(state&actor_metadata_valid)!=0u;
                 const bool resident_velocity_valid=(state&actor_velocity_valid)!=0u;
@@ -1720,7 +1770,7 @@ public:
                     ++last_schedule_.resident_velocity_reuses;
                 }else {
                     record.active|=changed<<8u;
-                    record.velocity_offset=narrow(velocity_begin);
+                    record.velocity_offset=narrow(velocity_begin*sizeof(float));
                     ++last_schedule_.prepared_velocity_updated_bodies;
                 }
                 // Dy retains sleep accumulators; Sc may also edit wake
@@ -1774,14 +1824,14 @@ public:
                         }
                     }
                     record.active|=mask<<16u;
-                    if(mask)record.force_offset=narrow(force_begin);
+                    if(mask)record.force_offset=narrow(force_begin*sizeof(float));
                 }
             }else if(input.active&16u) {
                 // Infinite-mass kinematic joints contribute current
                 // velocity without creating a GPU-integrated actor.
                 record.active=16u|(63u<<8u);
                 record.velocity_offset=narrow(
-                    prepared_velocity_components_.size());
+                    prepared_velocity_components_.size()*sizeof(float));
                 prepared_velocity_components_.insert(
                     prepared_velocity_components_.end(),
                     input.linear_velocity,input.linear_velocity+3u);
@@ -1808,25 +1858,21 @@ public:
                 record.pose_index=invalid;
                 ++last_resident_pose_count_;
             } else if(input.active&1u) {
-                record.pose_index=narrow(host_poses_.size());
+                record.pose_index=narrow(host_poses_.size()*sizeof(SourceDyHostPoseNative));
                 SourceDyHostPoseNative pose{};
                 std::memcpy(pose.position,input.position,sizeof(pose.position));
                 std::memcpy(pose.orientation,input.orientation,sizeof(pose.orientation));
                 host_poses_.push_back(pose);
             }
-            packed_integration_.push_back(record);
+            publish_integration_record(ordinal,record);
         }
+        last_schedule_.integration_record_upload_spans=integration_record_uploads_.size();
         if(source_indexed_integration && compact_result_rows!=active_bodies)
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=44u;
-        if(integration.size()>
-           (std::numeric_limits<std::uint32_t>::max()-integration_header_bytes)/
-               sizeof(SourceDyPackedIntegrationNative))
-            throw std::overflow_error("Source Dy packed body inputs exceed address space");
-        const std::size_t packed_input_bytes=integration_header_bytes+
-            packed_integration_.size()*sizeof(SourceDyPackedIntegrationNative);
+        constexpr std::size_t integration_header_bytes=64u;
+        const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
                sizeof(float))
@@ -2796,7 +2842,7 @@ public:
                 ? source_allocation_bytes(pcm_pair_count,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,11> integration_header{
+        std::array<std::uint32_t,16> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -2808,7 +2854,8 @@ public:
                 :0u,
             local_world_inertia?invalid:
                 (narrow(std::size_t(params[28])+offsets[16])|
-                    (device_generated_inertia?1u:0u))};
+                    (device_generated_inertia?1u:0u)),
+            0u,0u,0u,0u,0u};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -2947,28 +2994,14 @@ public:
         const auto velocity_base=integration_base+packed_input_bytes;
         const auto force_base=integration_base+force_begin;
         const auto pose_base=integration_base+host_pose_begin;
-        for(auto& record:packed_integration_) {
-            if(record.actor_local_offset!=invalid) {
-                const auto offset=std::size_t(actor_local_bias)+
-                    std::size_t(record.actor_local_offset)*
-                        sizeof(SourceDyActorLocalNative);
-                record.actor_local_offset=narrow(offset);
-            }
-            if(record.velocity_offset!=invalid)
-                record.velocity_offset=narrow(
-                    velocity_base+std::size_t(record.velocity_offset)*sizeof(float));
-            if(record.force_offset!=invalid)
-                record.force_offset=narrow(
-                    force_base+std::size_t(record.force_offset)*sizeof(float));
-            if(record.pose_index!=invalid &&
-               (record.active&source_dy_compact_result_flag)==0u)
-                record.pose_index=narrow(
-                    pose_base+std::size_t(record.pose_index)*
-                        sizeof(SourceDyHostPoseNative));
-        }
-        write_input(offsets[12]+integration_header_bytes,
-                    packed_integration_.data(),
-                    packed_integration_.size()*sizeof(SourceDyPackedIntegrationNative));
+        dispatch.buffers.push_back(source_native_view(
+            addresses_,integration_record_bytes?integration_records_.getDevicePtr():address,
+            integration_record_bytes?integration_record_bytes:total,alignment_,11u,
+            compute::BufferAccess::Read,integration_header[11],max_view_));
+        integration_header[12]=actor_local_bias;
+        integration_header[13]=narrow(velocity_base);
+        integration_header[14]=narrow(force_base);
+        integration_header[15]=narrow(pose_base);
         if(!device_generated_inertia) {
             constexpr std::array<float,9> zero_inertia{};
             for(std::size_t i=0u;i<bodies.size();++i) {
@@ -3037,11 +3070,14 @@ public:
         const auto previous_spans=stream_.submission_stats().upload_spans;
         const auto previous_batches=stream_.submission_stats().upload_batches;
         auto& uploads=stream_.upload_scratch();
-        uploads.reserve(joint_source_uploads_.size()+actor_local_uploads_.size());
+        uploads.reserve(joint_source_uploads_.size()+actor_local_uploads_.size()+
+                        integration_record_uploads_.size());
         uploads.insert(uploads.end(),joint_source_uploads_.begin(),
                        joint_source_uploads_.end());
         uploads.insert(uploads.end(),actor_local_uploads_.begin(),
                        actor_local_uploads_.end());
+        uploads.insert(uploads.end(),integration_record_uploads_.begin(),
+                       integration_record_uploads_.end());
         input_map.close();
         const auto target=addresses_.resolve(address+upload_begin,uploaded_bytes);
         const compute::CopyCommand staged{input_upload_buffer_,0u,
@@ -3064,7 +3100,8 @@ public:
             stream_.submission_stats().upload_batches-previous_batches;
         last_upload_spans_=stream_.submission_stats().upload_spans-
                            previous_spans-joint_source_uploads_.size()-
-                           actor_local_uploads_.size();
+                           actor_local_uploads_.size()-
+                           integration_record_uploads_.size();
         for(std::size_t i=0;i<11u;++i)
             params[i<6u?i:i+6u]=narrow(
                 static_cast<std::size_t>(params[28])+offsets[i]);
@@ -3150,6 +3187,8 @@ public:
             arena_region(offsets[12]-3u*sizeof(std::uint32_t),
                 3u*sizeof(std::uint32_t)+(initializes || prepares || solves || integrates
                     ?bytes[12]:integration_header_bytes),A::Read);
+            if(integration_record_bytes)
+                binding(11u,A::Read);
             if(colors && compact_joint_rows && !prepares)
                 arena_region(offsets[12]+joint_table_begin,
                              static_cast<std::size_t>(joint_table_bytes),A::Read);
@@ -4429,6 +4468,7 @@ public:
             static_cast<std::int64_t>(
                 prep_bytes+inline_body_bytes+
                 last_schedule_.retained_friction_source_bytes);
+        committed_integration_count_=packed_integration_.size();
         resident_schedule_committed_=last_schedule_.resident_wide_schedule;
         solved_since_commit_=true;
     }
@@ -5177,7 +5217,7 @@ private:
     CudaDeviceAddressMap& addresses_;
     SourceSapDmaNative& stream_;
     physx::PxgCudaBuffer arena_,friction_history_;
-    physx::PxgCudaBuffer actor_locals_;
+    physx::PxgCudaBuffer actor_locals_,integration_records_;
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
     SourceFrameInputArenaNative retained_frame_input_;
@@ -5218,7 +5258,7 @@ private:
             "dy.convex.independent.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
-        desc.storage_buffer_binding_count=11u;
+        desc.storage_buffer_binding_count=12u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=128u;
@@ -5302,6 +5342,8 @@ private:
     std::size_t prewitness_retained_source_count_=0u;
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
+    std::vector<SourceSapUpload> integration_record_uploads_;
+    std::size_t committed_integration_count_=0u;
     std::vector<std::uint32_t> sparse_candidate_ordinals_;
     std::vector<SourceDyHostPoseNative> host_poses_;
     std::vector<SourceDyActorLocalNative> actor_local_host_;

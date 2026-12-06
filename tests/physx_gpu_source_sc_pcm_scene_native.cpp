@@ -4339,6 +4339,10 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         "Numerical completion did not retire the unpublished PCM fence");
     const auto joined_stats=producer->stream_submission_stats();
     const auto early=producer->dy_launch_stats();
+    require(early.integration_record_upload_bytes==
+                sizeof(physx_gpu::SourceDyPackedIntegrationNative) &&
+            early.integration_record_upload_spans==1u,
+        "First Dy submission did not initialize its resident record");
     require(early.prewitness_actor_local_upload_bytes==
                 sizeof(physx_gpu::SourceDyActorLocalNative) &&
             early.prewitness_actor_local_upload_spans==1u,
@@ -4363,6 +4367,9 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_fence_retired(*producer),
         "Repeated Dy completion retired the PCM witness twice");
+    require(producer->dy_launch_stats().integration_record_upload_bytes==0u &&
+            producer->dy_launch_stats().integration_record_upload_spans==0u,
+        "Identical Dy source record was retransferred");
     const auto commit_storage=physx_gpu::SourceScDeviceIslandFixture::
         dy_transient_storage_capacities(*producer);
     require(commit_storage[0]!=0u,"Missing numerical arena at commit gate");
@@ -4443,6 +4450,9 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     std::array<native::GpuPcmBoxResult,1> numerical_retry{};
     launch(numerical_retry,inputs,poses);
     producer->finish_gpu_dy_distance();
+    require(producer->dy_launch_stats().integration_record_upload_bytes==
+                sizeof(physx_gpu::SourceDyPackedIntegrationNative),
+        "Rejected Dy numerical record retained committed ownership");
     require(poses[0].valid==1u && numerical_retry[0].packed_counts==0u,
         "Rolled-back Dy cache contaminated a new numerical epoch");
     producer->finish_gpu_pcm_box_contacts();
@@ -9982,6 +9992,13 @@ void verify_gpu_free_integration(
                 metadata.integration_record_bytes==
                     actual.size()*sizeof(physx_gpu::SourceDyPackedIntegrationNative),
             "Free integration view exceeds its current actor sources");
+        require(metadata.integration_record_upload_bytes<=metadata.integration_record_bytes &&
+                (frame!=0u ||
+                 (metadata.integration_record_upload_bytes==metadata.integration_record_bytes &&
+                  metadata.integration_record_upload_spans==1u)) &&
+                (frame!=2u || metadata.integration_record_upload_bytes<=
+                    12u*sizeof(physx_gpu::SourceDyPackedIntegrationNative)),
+            "Resident Dy numerical record transfer exceeds changed source ranges");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
                 metadata.sleep_readback_bytes==
