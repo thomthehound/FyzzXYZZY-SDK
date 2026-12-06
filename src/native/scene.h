@@ -685,6 +685,7 @@ struct GpuDyContactSources {
     std::span<const GpuDyFrictionPatchHistory> history{};
     GpuDyContactFrame frame{};
     bool retained_pcm_materials=false;
+    std::span<const std::uint32_t> source_ordinals{};
 
     void read(std::size_t pcm,std::span<GpuDyFrictionAnchorInput> out) const {
         if(pcm>=candidates.size())
@@ -2859,7 +2860,7 @@ private:
             gpu_dy_reused_contact_preps_==gpu_pcm_pairs_.size() &&
             gpu_dy_contact_prep_pairs_.size()==gpu_pcm_pairs_.size();
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,history,
-                gpu_dy_contact_frame_,retained};
+                gpu_dy_contact_frame_,retained,gpu_dy_contact_prep_sources_};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;

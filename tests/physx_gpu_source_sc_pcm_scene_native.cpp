@@ -5489,11 +5489,12 @@ void verify_gpu_single_island_hybrid_solver(
         cpu.set_velocity(free_cpu[i],{0.25f,0.f,0.f});
         gpu.set_velocity(free_gpu[i],{0.25f,0.f,0.f});
     }
-    bool saw_pcm_contact=false;
+    bool saw_pcm_contact=false,saw_retained_dynamic_refs=false;
     for(unsigned frame=0u;frame<6u;++frame) {
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto schedule=producer->dy_launch_stats();
+        saw_retained_dynamic_refs|=schedule.retained_dynamic_contact_refs!=0u;
         if(resident_admission) {
             if(native::GpuPcmFrictionAnchorFixture::
                     has_early_device_admission(gpu))
@@ -5550,6 +5551,8 @@ void verify_gpu_single_island_hybrid_solver(
     }
     require(saw_pcm_contact,
         "Single-island hybrid solver never processed GPU PCM contacts");
+    require(!resident_admission || saw_retained_dynamic_refs,
+        "Stable dynamic contact sources rebuilt their deferred endpoint tags");
 }
 // One connected island reuses its pre-witness source graph even when
 // Sc's host task grouping would produce the same number of tasks.

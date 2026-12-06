@@ -184,6 +184,7 @@ struct SourceDyLaunchStats {
     std::size_t mapped_input_bytes=0u;
     std::size_t contact_material_bytes=0u;
     bool contact_material_table_reused=false;
+    std::size_t retained_dynamic_contact_refs=0u;
     std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t omitted_pcm_anchor_reservation_bytes=0u;
@@ -771,6 +772,12 @@ public:
             throw std::logic_error("Retained Dy material table lacks its PCM source");
         const bool reuse_retained_pcm=retained_pcm_materials &&
             prior_actor_numerical && reuse_material_table;
+        const bool retain_endpoint_tags=reuse_retained_pcm &&
+            device_admission && device_partitions && device_initial_bodies &&
+            device_world_motion && !device_admission->deferred_body_remap &&
+            !resident_managers.seeds.empty() && !pcm_patches.seeds.empty();
+        if(retain_endpoint_tags && contact_sources.source_ordinals.size()!=prep_count)
+            throw std::logic_error("Retained PCM endpoints lack their source order");
         packed_.resize(prep_count);
         if(!reuse_material_table)contact_materials_.clear();
         std::unordered_map<SourceDyContactMaterialNative,std::uint32_t,
@@ -848,12 +855,13 @@ public:
                 throw std::logic_error("Dy compact contact sources lack their frame owner");
             accept_frame(frame);
             if(reuse_retained_pcm) {
-                // Sc retained every PCM identity and authored coefficient.
-                // Only the numerical endpoint references are frame-local.
-                for(auto& packed:packed_) {
-                    packed.body0_source=0xffffffffu;
-                    packed.body1_source=0xffffffffu;
-                }
+                // Unresolved dynamic tags belong to the retained source.
+                // Other numerical references are resolved for this frame.
+                if(!retain_endpoint_tags)
+                    for(auto& packed:packed_) {
+                        packed.body0_source=0xffffffffu;
+                        packed.body1_source=0xffffffffu;
+                    }
                 has_pcm_sources=true;
                 live_materials=contact_materials_.size();
             }else for(std::size_t i=0u;i<compact_contact_prep.size();++i) {
@@ -1738,11 +1746,22 @@ public:
             return narrow(offset); // An aligned offset; low bit clear.
         };
         const auto pack_manager=[&](const native::GpuDyContactManifold& manager,
+                                std::size_t manager_index,
                                 std::uint32_t row0,std::uint32_t row1) {
             if(manager.prep_index>=prep_count)
                 throw std::logic_error("Source Dy contact prep index invalid");
             auto& target=packed_[manager.prep_index];
-            if(target.body0_source!=0xffffffffu || target.body1_source!=0xffffffffu)
+            if(retain_endpoint_tags) {
+                if(target.pcm_pair_index!=manager.patch_offset ||
+                   contact_sources.source_ordinals[manager.prep_index]!=manager_index)
+                    throw std::logic_error("Retained PCM contact prep lost its unique manager");
+                // Device expansion resolves both dynamic endpoints from Sc.
+                if(target.body0_source==0xfffffffdu && target.body1_source==0xfffffffdu) {
+                    pending_device_contact_references=true;
+                    ++last_schedule_.retained_dynamic_contact_refs;
+                    return;
+                }
+            }else if(target.body0_source!=0xffffffffu || target.body1_source!=0xffffffffu)
                 throw std::logic_error("Source Dy contact prep is not unique");
             if(!compact_contact_prep.empty()) {
                 const auto& source=compact_contact_prep[manager.prep_index];
@@ -1854,7 +1873,7 @@ public:
                 throw std::logic_error(
                     "Source Dy contact preparation has invalid source bounds");
             if(device_admission)
-                pack_manager(manager,invalid,invalid);
+                pack_manager(manager,manager_index,invalid,invalid);
             const auto& pair=packed_.at(manager.prep_index);
             const bool pcm=pair.pcm_pair_index!=0xffffffffu;
             if(pcm && (manager.patch_count!=1u ||
@@ -2000,6 +2019,8 @@ public:
         }
         // Device-admitted PCM source windows may contain non-touching
         // candidates. Only admitted responses use working rows.
+        FYZZ_PROFILE_COUNTER("dy.retained_dynamic_contact_refs",
+                             last_schedule_.retained_dynamic_contact_refs);
         const auto source_rows=reused_pcm_rows+cpu_gu_rows;
         if(cpu_gu_rows!=cpu_gu.size() ||
            source_rows>contact_forces.size() ||
@@ -2020,7 +2041,7 @@ public:
                     throw std::logic_error("Source contact descriptor has no manager");
                 const auto& manager=manifolds[desc.index];
                 if(manager.patch_count)
-                    pack_manager(manager,desc.row0,desc.row1);
+                    pack_manager(manager,desc.index,desc.row0,desc.row1);
             }
         }
         const auto compact_anchor_bytes=compact_anchor_count*anchor_stride;
