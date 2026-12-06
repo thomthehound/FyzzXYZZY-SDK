@@ -422,6 +422,46 @@ jobs:
           GALLIVM_PERF: nopt
           FYZZXYZZY_PIPELINE_METRICS: '1'
         run: ctest --test-dir build-native --parallel 2 --verbose --output-on-failure --no-tests=error --output-junit ctest-results.xml
+      - name: Diagnose failed Vulkan test processes
+        if: failure() && matrix.suite == 'source'
+        shell: bash
+        env:
+          GALLIVM_PERF: nopt
+          FYZZXYZZY_PIPELINE_METRICS: '1'
+        run: |
+          if [ ! -s build-native/Testing/Temporary/LastTestsFailed.log ]; then
+            exit 0
+          fi
+          if ! command -v gdb >/dev/null 2>&1; then
+            sudo apt-get install -y gdb
+          fi
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+
+          build = pathlib.Path("build-native").resolve()
+          failed = {line.split(":", 1)[1] for line in
+                    (build / "Testing/Temporary/LastTestsFailed.log").read_text().splitlines()
+                    if ":" in line}
+          tests = json.loads(subprocess.check_output(
+              ["ctest", "--test-dir", str(build), "--show-only=json-v1"], text=True))
+          for test in tests["tests"]:
+              if test["name"] not in failed:
+                  continue
+              properties = {p["name"]: p["value"] for p in test["properties"]}
+              print("Backtrace:", test["name"], flush=True)
+              try:
+                  subprocess.run(
+                      ["gdb", "--batch", "-ex", "set pagination off",
+                       "-ex", "set print thread-events off",
+                       "-ex", "set debuginfod enabled off", "-ex", "run",
+                       "-ex", "bt 30", "-ex", "info registers",
+                       "-ex", "thread apply all bt 8", "--args", *test["command"]],
+                      cwd=properties.get("WORKING_DIRECTORY", str(build)), timeout=90)
+              except subprocess.TimeoutExpired:
+                  print("Backtrace capture timed out", flush=True)
+          PY
       - name: Validate independent SDK outputs and summarize metrics
         if: matrix.suite == 'source'
         shell: bash

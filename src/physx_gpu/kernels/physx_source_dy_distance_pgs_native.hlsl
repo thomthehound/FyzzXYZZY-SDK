@@ -176,7 +176,9 @@ bool sourceDyLocalBodyPreparation() {
 uint sourceDyResidentMassBits(uint ordinal) {
     const uint input=sourceDyIntegrationRecord(ordinal);
     const uint local=sourceDyIntegrationLocal(input);
-    return local==invalidBody?0u:scActorLocals.Load(local+28u);
+    [branch]
+    if(local==invalidBody)return 0u;
+    return scActorLocals.Load(local+28u);
 }
 float sourceDyBodyMass(uint ordinal) {
     if(sourceDyLocalBodies())return asfloat(sourceDyResidentMassBits(ordinal));
@@ -593,10 +595,17 @@ bool sourceDyMassPose(uint input,out float3 position,out float4 quaternion) {
 void sourceDyAuthoredVelocity(uint input,uint flags,uint local,
                               out float3 linearVelocity,out float3 angular) {
     const uint changed=(flags>>8u)&63u;
+    [branch]
     if(changed==63u) {
         const uint source=arena.Load(p.integrationBias+52u)+integrationRecords.Load(input+24u);
         linearVelocity=asfloat(arena.Load3(source));
         angular=asfloat(arena.Load3(source+12u));
+        return;
+    }
+    [branch]
+    if(local==invalidBody) {
+        linearVelocity=asfloat(0x7fc00000u);
+        angular=linearVelocity;
         return;
     }
     linearVelocity=asfloat(scActorLocals.Load3(local+64u));
@@ -638,9 +647,15 @@ void sourceDyPreparedVelocity(uint ordinal,uint input,uint flags,uint local,
 }
 void sourceDyPreparedVelocity(uint ordinal,SourceDyLaneBodies owned,
                                out float3 linearVelocity,out float3 angular) {
-    const uint input=sourceDyIntegrationRecord(ordinal);
-    uint flags=0u,local=invalidBody;
+    uint input=0u,flags=0u,local=invalidBody;
+    [branch]
     if(!owned.enabled) {
+        if(ordinal>=p.bodyCount) {
+            linearVelocity=asfloat(0x7fc00000u);
+            angular=linearVelocity;
+            return;
+        }
+        input=sourceDyIntegrationRecord(ordinal);
         flags=integrationRecords.Load(input+8u);
         local=sourceDyIntegrationLocal(input);
     }

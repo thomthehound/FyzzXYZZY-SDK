@@ -565,7 +565,12 @@ float3 prepSlop(float3 value,float slop) {
 // Packed body references distinguish inline standalone data (00),
 // integrated solver rows (01), and resident immovable actors (11).
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
-    if((source&3u)==3u) {
+    position=0.0f;orientation=0.0f;
+    const uint tag=source&3u;
+    [branch]
+    if(source==invalidBody || tag==2u)return false;
+    [branch]
+    if(tag==3u) {
         const uint local=source&~3u;
         const float3 actorPosition=asfloat(
             scActorLocals.Load3(local+116u));
@@ -575,13 +580,19 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
         const float4 massAxes=asfloat(scActorLocals.Load4(local+12u));
         position=actorPosition+sourceRigidRotate(actorAxes,massLocal);
         orientation=sourceRigidMultiply(actorAxes,massAxes);
-    } else if((source&3u)==0u) {
+    } else if(tag==0u) {
         const uint base=p.prepBias+source;
         position=asfloat(arena.Load3(base));
         orientation=asfloat(arena.Load4(base+80u));
     } else {
-        const uint input=sourceDyIntegrationRecord(source>>2u);
-        return sourceDyMassPose(input,position,orientation);
+        const uint ordinal=source>>2u;
+        [branch]
+        if(ordinal>=p.bodyCount)return false;
+        const uint input=sourceDyIntegrationRecord(ordinal);
+        const uint flags=integrationRecords.Load(input+8u);
+        const uint local=sourceDyIntegrationLocal(input);
+        if((flags&1u)==0u || local==invalidBody)return false;
+        return sourceDyMassPose(input,flags,local,position,orientation);
     }
     return all(isfinite(position)) && all(isfinite(orientation));
 }
@@ -594,18 +605,27 @@ struct SourceDyContactBody {
 };
 bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady,
                              inout SourceDyContactBody body) {
-    body.immovable=(source&3u)==3u;
-    if((source&3u)==1u) {
+    const uint tag=source&3u;
+    [branch]
+    if(source==invalidBody || tag==2u)return false;
+    body.immovable=tag==3u;
+    [branch]
+    if(tag==1u) {
         const uint ordinal=source>>2u;
+        [branch]
+        if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
         const uint flags=integrationRecords.Load(input+8u);
         const uint local=sourceDyIntegrationLocal(input);
+        if((flags&1u)==0u || local==invalidBody)return false;
         if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
             return false;
         sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);
-        body.mass=sourceDyLocalBodies()
-            ?(local==invalidBody?0.0f:asfloat(scActorLocals.Load(local+28u)))
-            :asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
+        [branch]
+        if(sourceDyLocalBodies())
+            body.mass=asfloat(scActorLocals.Load(local+28u));
+        else
+            body.mass=asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
         const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
         body.inertia0=inertia.c0;
         body.inertia1=inertia.c1;
