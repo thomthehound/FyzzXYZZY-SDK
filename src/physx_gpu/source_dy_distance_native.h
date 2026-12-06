@@ -456,6 +456,7 @@ public:
         observe(cpu_gu_managers_,cpu_gu_manager_working_set_);
         observe(manager_seeds_,manager_seed_working_set_);
         observe(gu_manager_sources_,gu_manager_source_working_set_);
+        observe(friction_row_map_,friction_map_working_set_);
         observe(packed_integration_,integration_working_set_);
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
@@ -490,7 +491,8 @@ public:
                     host_anchor_inputs_.capacity()*sizeof(HostAnchorInput)+
                     cpu_gu_managers_.capacity()*sizeof(std::uint32_t)+
                     manager_seeds_.capacity()*sizeof(SourceDyManagerSeedNative)+
-                    gu_manager_sources_.capacity()*sizeof(native::GpuDyContactManifold),
+                    gu_manager_sources_.capacity()*sizeof(native::GpuDyContactManifold)+
+                    friction_row_map_.capacity()*sizeof(std::uint32_t),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     sparse_candidate_ordinals_.capacity()*sizeof(std::uint32_t),
                 prepared_velocity_components_.capacity()*sizeof(float),
@@ -1254,16 +1256,17 @@ public:
         }
         // The anchor source window owns publication, not transient tangent rows.
         friction_row_map_.clear();
-        friction_basis_map_.clear();
-        std::size_t local_friction_rows=0u;
-        // Each block owns 32 local-anchor bits and their exclusive rank.
+        std::size_t local_friction_rows=0u,shared_friction_anchors=0u;
+        bool scattered_local_friction=false;
+        const auto friction_blocks=(anchor_count+31u)/32u;
+        // One block owns both anchor masks and the final exclusive prefix.
         const auto materialize_friction_map=[&]() {
-            friction_row_map_.assign(1u+2u*((anchor_count+31u)/32u),0u);
+            friction_row_map_.assign(2u+3u*friction_blocks,0u);
             const auto prefix=local_friction_rows/2u;
             for(std::size_t i=0u;i<prefix/32u;++i)
-                friction_row_map_[1u+i*2u]=0xffffffffu;
+                friction_row_map_[2u+i*3u]=0xffffffffu;
             if(prefix%32u)
-                friction_row_map_[1u+(prefix/32u)*2u]=
+                friction_row_map_[2u+(prefix/32u)*3u]=
                     (1u<<static_cast<unsigned>(prefix%32u))-1u;
         };
         const auto reserve_local_friction=[&](const native::GpuDyContactPatch& patch) {
@@ -1275,15 +1278,22 @@ public:
             if(patch.row_offset%2u || patch.row_offset>=friction_count ||
                capacity>friction_count-patch.row_offset)
                 throw std::logic_error("Exclusive Dy friction source range invalid");
-            if(!friction_row_map_.empty() || patch.row_offset!=local_friction_rows) {
+            scattered_local_friction|=patch.row_offset!=local_friction_rows;
+            if(!friction_row_map_.empty() || scattered_local_friction) {
                 if(friction_row_map_.empty())materialize_friction_map();
                 for(std::uint32_t row=0u;row<capacity;row+=2u) {
                     const auto index=(patch.row_offset+row)/2u;
-                    auto& mask=friction_row_map_[1u+(index/32u)*2u];
+                    const auto block=2u+(index/32u)*3u;
+                    auto& mask=friction_row_map_[block];
+                    auto& continuation=friction_row_map_[block+1u];
                     const auto bit=1u<<(index%32u);
                     if(mask&bit)
                         throw std::logic_error("Exclusive Dy friction source aliases another owner");
                     mask|=bit;
+                    if(continuation&bit) {
+                        continuation&=~bit;
+                        --shared_friction_anchors;
+                    }
                 }
             }
             local_friction_rows+=capacity;
@@ -1413,13 +1423,16 @@ public:
                     const auto second=std::size_t(patch.row_offset)/2u+1u;
                     if(second>=anchor_count)
                         throw std::logic_error("Dy two-anchor patch exceeds source capacity");
-                    if(friction_basis_map_.empty())
-                        friction_basis_map_.assign(2u+3u*((anchor_count+31u)/32u),0u);
-                    auto& mask=friction_basis_map_[3u+(second/32u)*3u];
+                    if(friction_row_map_.empty())materialize_friction_map();
+                    const auto block=2u+(second/32u)*3u;
+                    auto& continuation=friction_row_map_[block+1u];
                     const auto bit=1u<<(second%32u);
-                    if(mask&bit)
+                    if(continuation&bit)
                         throw std::logic_error("Dy friction continuation aliases another patch");
-                    mask|=bit;
+                    if((friction_row_map_[block]&bit)==0u) {
+                        continuation|=bit;
+                        ++shared_friction_anchors;
+                    }
                 }
                 if(!retained_candidates.empty() && (patch.broken&0x10000000u)!=0u) {
                     const auto count=(patch.broken>>8u)&63u;
@@ -1893,60 +1906,51 @@ public:
         if(materialized_friction_rows>
            std::numeric_limits<std::uint32_t>::max()/sizeof(native::GpuDyFrictionRow))
             throw std::overflow_error("Dy friction numerical allocation exceeds address space");
-        if(local_friction_rows) {
-            if(!friction_row_map_.empty()) {
-                std::size_t local_anchors=0u;
-                for(std::size_t i=1u;i<friction_row_map_.size();i+=2u) {
-                    friction_row_map_[i+1u]=narrow(local_anchors);
-                    local_anchors+=std::popcount(friction_row_map_[i]);
-                }
-                if(local_anchors*2u!=local_friction_rows)
-                    throw std::logic_error("Dy friction map disagrees with numerical allocation");
-            }
-            if(materialized_friction_rows==0u)
-                friction_row_map_.assign(1u,0u);
-            else if(friction_row_map_.empty()) {
-                // One contiguous prefix needs only its extent and global capacity.
-                friction_row_map_={narrow(materialized_friction_rows)|0x80000000u,
-                                   narrow(local_friction_rows)};
-            }else friction_row_map_[0]=narrow(materialized_friction_rows);
-        }
-        // Each compact block records local anchors, continuation anchors
-        // and its exclusive byte prefix. No tangent vector is quantized.
         constexpr std::size_t friction_anchor_bytes=104u,friction_basis_bytes=24u;
         std::size_t friction_bytes=materialized_friction_rows/2u*friction_anchor_bytes;
-        if(materialized_friction_rows && !friction_basis_map_.empty()) {
-            std::size_t physical=0u,shared=0u;
-            const auto prefix=local_friction_rows/2u;
-            for(std::size_t block=0u;block<(anchor_count+31u)/32u;++block) {
-                const auto first=block*32u;
-                const auto count=std::min<std::size_t>(32u,anchor_count-first);
-                std::uint32_t local=0u;
-                if(local_friction_rows) {
-                    if(friction_row_map_[0]&0x80000000u) {
-                        const auto bits=prefix>first
-                            ?std::min<std::size_t>(32u,prefix-first):0u;
-                        local=bits==32u?0xffffffffu:(1u<<bits)-1u;
-                    }else local=friction_row_map_[1u+block*2u];
-                }
+        if(shared_friction_anchors) {
+            std::size_t physical=0u,local_anchors=0u,shared=0u;
+            for(std::size_t block=0u;block<friction_blocks;++block) {
+                const auto count=std::min<std::size_t>(32u,anchor_count-block*32u);
                 const auto offset=2u+block*3u;
-                auto& continuation=friction_basis_map_[offset+1u];
-                continuation&=~local;
-                friction_basis_map_[offset]=local;
-                friction_basis_map_[offset+2u]=narrow(physical);
-                const auto saved=std::popcount(continuation)*friction_basis_bytes;
-                shared+=saved;
-                physical+=(count-std::popcount(local))*friction_anchor_bytes-saved;
+                const auto local=std::popcount(friction_row_map_[offset]);
+                const auto continuation=std::popcount(friction_row_map_[offset+1u]);
+                if(std::size_t(local)+continuation>count)
+                    throw std::logic_error("Dy friction rank exceeds source capacity");
+                friction_row_map_[offset+2u]=narrow(physical);
+                local_anchors+=local;
+                shared+=continuation;
+                physical+=(count-local)*friction_anchor_bytes-
+                    continuation*friction_basis_bytes;
             }
-            if(shared) {
-                if(physical+shared!=friction_bytes)
-                    throw std::logic_error("Dy compact friction storage disagrees with row capacity");
-                friction_basis_map_[0]=0xfffffffdu;
-                friction_basis_map_[1]=narrow(physical);
-                friction_row_map_.swap(friction_basis_map_);
-                friction_bytes=physical;
-                last_schedule_.shared_friction_basis_bytes=shared;
+            if(local_anchors*2u!=local_friction_rows ||
+               shared!=shared_friction_anchors ||
+               physical+shared*friction_basis_bytes!=friction_bytes)
+                throw std::logic_error("Dy compact friction storage disagrees with row capacity");
+            friction_row_map_[0]=0xfffffffdu;
+            friction_row_map_[1]=narrow(physical);
+            friction_bytes=physical;
+            last_schedule_.shared_friction_basis_bytes=shared*friction_basis_bytes;
+        }else if(!local_friction_rows) {
+            friction_row_map_.clear();
+        }else if(!materialized_friction_rows) {
+            friction_row_map_.assign(1u,0u);
+        }else if(!scattered_local_friction) {
+            friction_row_map_={narrow(materialized_friction_rows)|0x80000000u,
+                               narrow(local_friction_rows)};
+        }else {
+            // Without shared bases, compact the masks in place to two words.
+            std::size_t local_anchors=0u;
+            for(std::size_t block=0u;block<friction_blocks;++block) {
+                const auto mask=friction_row_map_[2u+block*3u];
+                friction_row_map_[1u+block*2u]=mask;
+                friction_row_map_[2u+block*2u]=narrow(local_anchors);
+                local_anchors+=std::popcount(mask);
             }
+            if(local_anchors*2u!=local_friction_rows)
+                throw std::logic_error("Dy friction map disagrees with numerical allocation");
+            friction_row_map_.resize(1u+2u*friction_blocks);
+            friction_row_map_[0]=narrow(materialized_friction_rows);
         }
         last_schedule_.friction_row_map_bytes=friction_row_map_.size()*sizeof(std::uint32_t);
         const auto device_friction_map_bytes=device_manager_sources
@@ -5189,7 +5193,7 @@ private:
                     immovable_contact_working_set_,prior_pcm_history_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
                     manager_seed_working_set_,gu_manager_source_working_set_,
-                    integration_working_set_,
+                    friction_map_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
     std::vector<std::uint32_t> admitted_contact_sources_;
@@ -5253,7 +5257,7 @@ private:
     std::vector<native::GpuDyJointInput> joint_source_host_;
     std::vector<std::uint8_t> joint_source_valid_,joint_row_source_seen_;
     std::vector<std::uint32_t> joint_source_dirty_,local_joint_rows_,local_normal_managers_,
-                               friction_row_map_,friction_basis_map_;
+                               friction_row_map_;
     std::vector<std::uint32_t> joint_source_late_upload_slots_;
     std::vector<std::uint32_t> prewitness_joint_source_slots_;
     std::vector<std::uint32_t> prewitness_actor_slots_;
