@@ -11134,7 +11134,8 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
         [](const void* owner,BodyId id) {
             return static_cast<const Scene*>(owner)->actors_[id].gpu_dy_motion_dirty&
                 gpu_dy_velocity_components;
-        },admission};
+        },admission,!staging &&
+            (mode==GpuDySourceMode::Scheduled || gpu_dy_source_body_order_)};
 }
 void Scene::load_gpu_dy_integration_input(
     const GpuDyIntegrationSource& source,float seconds,bool staging,

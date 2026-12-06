@@ -343,11 +343,13 @@ public:
                          MassLoader mass_loader,NumericalLoader numerical_loader,
                          std::span<const std::uint64_t> ownership={},
                          VelocityMask velocity_mask=nullptr,
-                         AdmissionLoader admission_loader=nullptr)
+                         AdmissionLoader admission_loader=nullptr,
+                         bool source_indexed=false)
         : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
           owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
           mass_loader_(mass_loader),numerical_loader_(numerical_loader),
-          velocity_mask_(velocity_mask),admission_loader_(admission_loader) {
+          velocity_mask_(velocity_mask),admission_loader_(admission_loader),
+          source_indexed_(source_indexed) {
         if(!loader_ || !mass_loader_ || !numerical_loader_ || !owner_ ||
            free_velocities_.size()>sources_.size() ||
            (staging_ && (!free_velocities_.empty() || !ownership_.empty() || admission_loader_)) ||
@@ -361,6 +363,13 @@ public:
     bool empty() const noexcept {return size()==0u;}
     float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
     bool mutation_owned() const noexcept {return velocity_mask_!=nullptr;}
+    bool source_indexed(std::size_t body_count) const noexcept {
+        if(loader_)return source_indexed_;
+        return std::any_of(explicit_.begin(),explicit_.begin()+body_count,
+            [](const auto& input) {
+                return (input.active&gpu_dy_source_indexed_integration)!=0u;
+            });
+    }
     std::uint32_t authored_velocity_components(BodyId id) const {
         if(!velocity_mask_ || staging_)
             throw std::logic_error("Dy velocity components lack an authored owner");
@@ -418,12 +427,17 @@ public:
         }
     }
     const GpuDyBodyIntegrationInput& authored(
-        std::size_t i,GpuDyBodyIntegrationInput& scratch) const {
+        std::size_t i,const GpuDyIntegrationSource& source,
+        GpuDyBodyIntegrationInput& scratch) const {
         if(!loader_)return explicit_[i];
         if(!gpu_dy_source_owned(ownership_,i))
             throw std::logic_error("Dy authored payload has no numerical owner");
-        loader_(owner_,source(i),seconds_,staging_,scratch);
+        loader_(owner_,source,seconds_,staging_,scratch);
         return scratch;
+    }
+    const GpuDyBodyIntegrationInput& authored(
+        std::size_t i,GpuDyBodyIntegrationInput& scratch) const {
+        return authored(i,source(i),scratch);
     }
     void publish_free_velocity(std::size_t i,const void* output) const {
         const auto* data=static_cast<const std::byte*>(output);
@@ -463,6 +477,7 @@ private:
     NumericalLoader numerical_loader_=nullptr;
     VelocityMask velocity_mask_=nullptr;
     AdmissionLoader admission_loader_=nullptr;
+    bool source_indexed_=false;
 };
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
