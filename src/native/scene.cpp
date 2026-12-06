@@ -4447,6 +4447,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         // Patch slots follow the PCM producer; manager slots follow Sc candidates.
         gpu_dy_patches_.clear();
         gpu_dy_friction_anchors_.clear();
+        gpu_dy_pcm_patch_dirty_end_=
+            gpu_dy_pcm_patch_seeds_.size()==gpu_pcm_pairs_.size()
+                ?0u:gpu_pcm_pairs_.size();
+        ++gpu_dy_pcm_patch_sequence_;
         gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
         gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
         gpu_dy_gu_managers_.clear();
@@ -4458,6 +4462,12 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             gpu_dy_manager_seeds_.resize(previous_pairs_.size());
         }
     }
+    const auto author_patch=[&](std::size_t pcm,const GpuDyPcmPatchSeed& seed) {
+        auto& prior=gpu_dy_pcm_patch_seeds_[pcm];
+        if(std::memcmp(&prior,&seed,sizeof(seed))==0)return;
+        prior=seed;
+        gpu_dy_pcm_patch_dirty_end_=std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
+    };
     std::uint32_t next_source=0u;
     [[maybe_unused]] std::size_t recomputed=0u,history_candidates=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
@@ -4519,7 +4529,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(reserve_pcm_rows) {
             gpu_dy_pcm_patch_reports_[pcm]=0u;
             if(material.max_contact_impulse==0.f) {
-                gpu_dy_pcm_patch_seeds_[pcm]={};
+                author_patch(pcm,{});
                 gpu_dy_manager_seeds_[source]={};
             }else {
                 const auto capacity=request.candidate_capacity==1u?1u:4u;
@@ -4543,7 +4553,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 if(anchors>2u || anchors>friction_capacity/2u ||
                    candidate.retained_count>32u)
                     throw std::logic_error("PCM retained patch exceeds source capacity");
-                gpu_dy_pcm_patch_seeds_[pcm]={
+                author_patch(pcm,{
                     friction_begin,capacity|(anchors<<8u),
                     (grow?0x80000000u:0u)|
                         (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
@@ -4552,7 +4562,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                             (candidate.retained_full?0x04000000u:0u):0u),
                     material.static_friction,material.dynamic_friction,
                     select?candidate.retained_first:
-                        anchors?encode_dy_cached_normal(previous->body0_normal):0u};
+                        anchors?encode_dy_cached_normal(previous->body0_normal):0u});
                 gpu_dy_manager_seeds_[source]={dense,contact_begin};
             }
         }

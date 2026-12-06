@@ -774,6 +774,9 @@ static_assert(sizeof(GpuDyPcmPatchSeed)==24u &&
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
     std::span<std::uint32_t> reports{};
+    // Dirty prefix relative to the immediately preceding source reservation.
+    std::uint64_t sequence=0u;
+    std::size_t dirty_end=std::numeric_limits<std::size_t>::max();
 };
 
 struct GpuDyContactPatchView {
@@ -2871,8 +2874,11 @@ private:
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
     std::vector<std::uint32_t> gpu_dy_pcm_patch_reports_;
+    std::uint64_t gpu_dy_pcm_patch_sequence_=0u;
+    std::size_t gpu_dy_pcm_patch_dirty_end_=0u;
     GpuDyPcmPatchSources gpu_dy_pcm_patch_sources() noexcept {
-        return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_};
+        return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_,
+                gpu_dy_pcm_patch_sequence_,gpu_dy_pcm_patch_dirty_end_};
     }
     std::size_t gpu_dy_patch_count() const noexcept {
         return gpu_dy_pcm_patch_seeds_.size()+gpu_dy_patches_.size();

@@ -6780,19 +6780,24 @@ void verify_sparse_large_device_response_graph(
     native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
     // Once the transient packet settles, its immutable manager suffix is retained.
     bool reused_manager_seeds=device->dy_launch_stats().retained_manager_seed_bytes!=0u;
+    std::size_t retained_patch_bytes=device->dy_launch_stats().retained_patch_seed_bytes;
     for(unsigned frame=0u;frame<2u;++frame) {
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
         const auto stable=device->dy_launch_stats();
         reused_manager_seeds|=stable.retained_manager_seed_bytes==stable.device_manager_seed_bytes &&
             stable.retained_manager_seed_bytes!=0u;
-        require(device->dy_upload_span_count()==1u &&
+        retained_patch_bytes=std::max(retained_patch_bytes,stable.retained_patch_seed_bytes);
+        require(stable.retained_patch_seed_bytes<=stable.device_patch_seed_bytes &&
+                device->dy_upload_span_count()==1u &&
                 stable.mapped_input_bytes+stable.integration_record_upload_bytes+
                     stable.actor_numerical_upload_bytes==device->dy_distance_transfer_bytes().first,
             "Retained PCM manager suffix fragmented numerical transfer accounting");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
     require(reused_manager_seeds,"Stable PCM graph reuploaded its immutable manager table");
+    require(retained_patch_bytes>=inactive*sizeof(physx_gpu::SourceDyPcmPatchSeedNative),
+        "Stable sparse PCM graph reuploaded its unchanged patch suffix");
     Material changed{};
     changed.restitution=0.5f;
     cpu.set_material(cpu_candidates[0],changed);
@@ -6801,7 +6806,8 @@ void verify_sparse_large_device_response_graph(
     gpu.step(dt);
     require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==0u &&
             !device->dy_launch_stats().contact_material_table_reused &&
-            device->dy_launch_stats().retained_manager_seed_bytes==0u,
+            device->dy_launch_stats().retained_manager_seed_bytes==0u &&
+            device->dy_launch_stats().retained_patch_seed_bytes==0u,
         "Authored material edit retained obsolete numerical records");
     native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
     for(std::size_t i=0u;i<cpu_responders.size();++i)

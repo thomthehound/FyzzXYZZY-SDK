@@ -193,6 +193,7 @@ struct SourceDyLaunchStats {
     std::size_t retained_manager_seed_bytes=0u;
     std::size_t device_manager_authored_count=0u;
     std::size_t device_patch_seed_bytes=0u,device_patch_storage_bytes=0u;
+    std::size_t retained_patch_seed_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -343,6 +344,7 @@ public:
         release_motion_results();
         resident_schedule_committed_=false;
         resident_manager_seed_layout_={};
+        resident_patch_seed_layout_={};
         solved_since_commit_=false;
         committed_integration_count_=0u;
         actor_numerical_committed_=false;
@@ -498,6 +500,7 @@ public:
         if(solved)return;
         resident_schedule_committed_=false;
         resident_manager_seed_layout_={};
+        resident_patch_seed_layout_={};
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
             arena_.deallocateDeferred();
@@ -758,6 +761,9 @@ public:
         const bool prior_schedule=std::exchange(resident_schedule_committed_,false);
         const auto prior_manager_seeds=std::exchange(
             resident_manager_seed_layout_,std::array<std::uint64_t,2>{});
+        const auto prior_patch_seeds=std::exchange(
+            resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
+        std::size_t pcm_patch_fixup_end=0u;
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
         last_schedule_={};
         if(!contact_prep.empty() && !compact_contact_prep.empty())
@@ -1961,6 +1967,7 @@ public:
                    patch.anchor_count!=0u && !retained_history) {
                     patch.broken|=0x40000000u;
                     patches.set_flags(i,patch.broken);
+                    pcm_patch_fixup_end=std::max(pcm_patch_fixup_end,i+1u);
                 }
                 if((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u) {
                     if(!pcm || (patch.broken&0x80000000u)==0u ||
@@ -2037,6 +2044,7 @@ public:
                     }
                     selected_retained+=count;
                     retained_patch_inputs_.push_back({i,narrow(packed_first)});
+                    if(pcm)pcm_patch_fixup_end=std::max(pcm_patch_fixup_end,i+1u);
                 }
             }
         }
@@ -2078,9 +2086,9 @@ public:
         // GPU reader; only scheduled descriptors require body references.
         const std::size_t inline_body_bytes=
             inline_bodies_.size()*sizeof(native::GpuDyContactPrepBody);
-        const std::size_t patch_seed_begin=static_begin+inline_body_bytes;
-        if(patch_seed_begin>std::numeric_limits<std::uint32_t>::max())
-            throw std::overflow_error("Dy patch source offset exceeds address space");
+        const std::size_t friction_map_begin=static_begin+inline_body_bytes;
+        if(friction_map_begin>std::numeric_limits<std::uint32_t>::max())
+            throw std::overflow_error("Dy friction source offset exceeds address space");
         const auto stride=sizeof(native::GpuDyRetainedFrictionCandidate);
         const std::size_t retained_bytes=selected_retained*stride;
         const std::size_t retained_source_count=early_retained
@@ -2112,9 +2120,6 @@ public:
         const auto gu_patch_seed_bytes=device_manager_sources
             ?(patches.size()-pcm_pair_count)*sizeof(native::GpuDyContactPatch):0u;
         const auto patch_seed_bytes=pcm_patch_seed_bytes+gu_patch_seed_bytes;
-        if(patch_seed_bytes>std::numeric_limits<std::uint32_t>::max()-patch_seed_begin)
-            throw std::overflow_error("Dy patch source table exceeds address space");
-        const auto friction_map_begin=patch_seed_begin+patch_seed_bytes;
         last_schedule_.device_patch_seed_bytes=patch_seed_bytes;
         last_schedule_.device_patch_storage_bytes=device_manager_sources
             ?patches.size_bytes():0u;
@@ -2384,7 +2389,10 @@ public:
             ?last_schedule_.friction_row_map_bytes:0u;
         if(device_friction_map_bytes>std::numeric_limits<std::uint32_t>::max()-friction_map_begin)
             throw std::overflow_error("Dy friction source map exceeds address space");
-        const auto manager_seed_begin=friction_map_begin+device_friction_map_bytes;
+        const auto patch_seed_begin=friction_map_begin+device_friction_map_bytes;
+        if(patch_seed_bytes>std::numeric_limits<std::uint32_t>::max()-patch_seed_begin)
+            throw std::overflow_error("Dy patch source table exceeds address space");
+        const auto manager_seed_begin=patch_seed_begin+patch_seed_bytes;
         if(manager_seed_bytes>std::numeric_limits<std::uint32_t>::max()-manager_seed_begin ||
            gu_manager_bytes>std::numeric_limits<std::uint32_t>::max()-
                manager_seed_begin-manager_seed_bytes)
@@ -2846,9 +2854,7 @@ public:
         }
         if(device_manager_sources) {
             const auto seed_base=offsets[11]+patch_seed_begin;
-            if(direct_pcm_patches) {
-                write_input(seed_base,pcm_patches.seeds.data(),pcm_patch_seed_bytes);
-            }else for(std::size_t i=0u;i<pcm_pair_count;++i) {
+            if(!direct_pcm_patches)for(std::size_t i=0u;i<pcm_pair_count;++i) {
                 const auto patch=patches[i];
                 if(patch.contact_count>4u || patch.anchor_count>2u ||
                    patch.order_offset!=0u)
@@ -3136,6 +3142,31 @@ public:
                         gu_manager_view.data(),gu_manager_bytes);
         }
         if(immutable_pcm_managers)resident_manager_seed_layout_=manager_layout;
+        if(direct_pcm_patches) {
+            const auto patch_offset=offsets[11]+patch_seed_begin;
+            const std::array<std::uint64_t,4> patch_layout{
+                address+patch_offset,pcm_patch_seed_bytes,
+                pcm_patches.sequence,pcm_patch_fixup_end};
+            std::size_t patch_upload_bytes=pcm_patch_seed_bytes;
+            if(retain_managers && gu_patch_seed_bytes==0u &&
+               pcm_patches.sequence!=0u &&
+               prior_patch_seeds[2]==pcm_patches.sequence-1u &&
+               prior_patch_seeds[0]==patch_layout[0] &&
+               prior_patch_seeds[1]==patch_layout[1] &&
+               patch_offset+pcm_patch_seed_bytes==manager_offset) {
+                // A prior device-relative fixup must be restored even if Sc's seed is unchanged.
+                const auto dirty_end=std::min(pcm_pair_count,std::max({
+                    pcm_patches.dirty_end,pcm_patch_fixup_end,
+                    static_cast<std::size_t>(prior_patch_seeds[3])}));
+                patch_upload_bytes=dirty_end*sizeof(SourceDyPcmPatchSeedNative);
+                transfer_bytes=patch_offset+patch_upload_bytes-upload_begin;
+                last_schedule_.retained_patch_seed_bytes=
+                    pcm_patch_seed_bytes-patch_upload_bytes;
+            }
+            write_input(patch_offset,pcm_patches.seeds.data(),patch_upload_bytes);
+            if(immutable_pcm_managers && gu_patch_seed_bytes==0u)
+                resident_patch_seed_layout_=patch_layout;
+        }
         last_schedule_.mapped_input_bytes=transfer_bytes;
         if(partition_dispatch_count_ &&
            ((device_admission && !resident_wide) ||
@@ -5886,6 +5917,8 @@ private:
     FrameWorkingSet partition_dispatch_working_set_;
     std::array<std::uint64_t,16> resident_schedule_layout_{};
     std::array<std::uint64_t,2> resident_manager_seed_layout_{};
+    // Address, extent, producer sequence and device-relative fixup prefix.
+    std::array<std::uint64_t,4> resident_patch_seed_layout_{};
     bool resident_schedule_committed_=false,solved_since_commit_=false;
     std::array<bool,255> position_ends_{};
     std::uint32_t wide_iterations_=0u;
