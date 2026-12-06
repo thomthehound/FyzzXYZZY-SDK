@@ -826,10 +826,6 @@ public:
             next_history_capacity_=std::max(next_history_capacity_,
                 std::size_t(source.pcm_edge)+1u);
         };
-        const auto contact_origin=[&](std::size_t index) {
-            return source_contact_origin(index,contact_prep,
-                                         compact_contact_prep);
-        };
         for(const auto& source:contact_prep) {
             accept_frame(source);
             append_source(source,source);
@@ -1842,7 +1838,7 @@ public:
                     :compact_contact_prep[manager.prep_index].solver_ordinal1;
                 pack_manager(manager,first,second);
             }
-            const auto pair=contact_origin(manager.prep_index);
+            const auto& pair=packed_.at(manager.prep_index);
             const bool pcm=pair.pcm_pair_index!=0xffffffffu;
             if(pcm && (manager.patch_count!=1u ||
                        manager.patch_offset>=patches.size() ||
@@ -2227,7 +2223,7 @@ public:
                 const auto& manager=manifolds[desc.index];
                 if(manager.patch_count!=1u)continue;
                 const auto& patch=patches[manager.patch_offset];
-                const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
+                const bool pcm=packed_.at(manager.prep_index).pcm_pair_index!=invalid;
                 const auto count=pcm?patch.contact_count:manager.contact_count;
                 if(count!=0u && count<=4u &&
                    (pcm || (count==1u && patch.contact_count==1u))) {
@@ -2825,7 +2821,7 @@ public:
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(!manager.patch_count)continue;
-            const bool pcm=contact_origin(manager.prep_index).pcm_pair_index!=invalid;
+            const bool pcm=packed_.at(manager.prep_index).pcm_pair_index!=invalid;
             const auto address=offsets[9]+i*sizeof(native::GpuDyContactManifold);
             const bool local=local_normal_cursor<local_normal_managers_.size() &&
                 local_normal_managers_[local_normal_cursor]==i;
@@ -4096,8 +4092,7 @@ public:
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
-            .contact_prep=contact_prep,
-            .compact_contact_prep=compact_contact_prep,
+            .compact_contact_sources=!compact_contact_prep.empty(),
             .pcm_candidates=contact_sources.candidates,
             .pcm_anchor_prefix=contact_sources.prefix_count,
             .pcm_pair_count=pcm_pair_count,
@@ -4161,7 +4156,8 @@ public:
            pending.patches.pcm.seeds.size()==pending.pcm_pair_count &&
            pending.pcm_pair_count!=0u &&
            (pending.compact_friction || pending.friction_count==0u) &&
-           pending.compact_contact_prep.size()>=pending.pcm_pair_count &&
+           pending.compact_contact_sources &&
+           packed_.size()>=pending.pcm_pair_count &&
            pending.pcm_candidates.size()>=pending.pcm_pair_count) {
             if(witnesses.size()!=pending.pcm_pair_count)
                 throw std::logic_error("Dy result DMA lost its PCM witness table");
@@ -4202,7 +4198,7 @@ public:
                 const auto& source=candidates[i];
                 const auto count=witnesses[i].count();
                 if(count>capacity ||
-                   witnesses[i].edge!=pending.compact_contact_prep[i].pcm_edge)
+                   witnesses[i].edge!=packed_[i].pcm_edge)
                     throw std::logic_error("Dy witness result exceeds PCM source");
                 pcm_contact_end=std::max(pcm_contact_end,
                     std::size_t(source.contact_begin)+capacity);
@@ -4278,13 +4274,7 @@ public:
         const auto body_ordinals=pending.body_ordinals;
         const auto manifolds=pending.manifolds;
         const auto contact_order=pending.contact_order;
-        // Numerical sources share the pending solve's borrowed lifetime.
-        const auto prep_count=pending.contact_prep.size()+
-                              pending.compact_contact_prep.size();
-        const auto contact_origin=[&](std::size_t index) {
-            return source_contact_origin(index,pending.contact_prep,
-                                         pending.compact_contact_prep);
-        };
+        const auto prep_count=packed_.size();
         const auto result_offsets=pending.result_offsets;
         const auto output_bytes=pending.output_bytes;
         const auto friction_count=pending.friction_count;
@@ -4301,27 +4291,12 @@ public:
         auto result=stream_.finish_numerical_fetch();
         const auto dense_result=result_download_ranges_.empty()
             ?result.view(0u):std::span<const std::uint8_t>{};
+        for(std::size_t i=0u;i<result_download_ranges_.size();++i)
+            result_download_ranges_[i].mapped=result.view(i);
         std::array<std::size_t,6> range_cache{};
         const auto result_at=[&](std::size_t section,std::size_t offset,
                                  std::size_t bytes) -> const std::uint8_t* {
-            if(!bytes)return nullptr;
-            if(result_download_ranges_.empty())
-                return dense_result.subspan(offset,bytes).data();
-            const auto contains=[&](const auto& range) {
-                return offset>=range.begin && offset<=range.end &&
-                    bytes<=range.end-offset;
-            };
-            auto& cached=range_cache[section];
-            if(!contains(result_download_ranges_[cached])) {
-                const auto it=std::upper_bound(result_download_ranges_.begin(),
-                    result_download_ranges_.end(),offset,
-                    [](auto value,const auto& range){return value<range.begin;});
-                if(it==result_download_ranges_.begin() || !contains(*(it-1)))
-                    throw std::logic_error("Dy admitted result was excluded by its witness");
-                cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
-            }
-            return result.view(cached)
-                .subspan(offset-result_download_ranges_[cached].begin,bytes).data();
+            return result_window(dense_result,range_cache[section],offset,bytes).data();
         };
         const auto* body_data=result_at(0u,0u,result_offsets[2]);
         const auto* pose_data=result_at(5u,result_offsets[5],
@@ -4426,7 +4401,7 @@ public:
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
             const auto origin=manager.prep_index<prep_count
-                ?contact_origin(manager.prep_index):ContactOrigin{};
+                ?packed_[manager.prep_index]:SourceDyPackedContactPrepNative{};
             const bool resident=origin.pcm_pair_index!=0xffffffffu;
             const bool resident_extent=pending.source_descriptors &&
                 manager.patch_count==1u && resident;
@@ -4759,7 +4734,7 @@ public:
             for(std::size_t i=0u;i<manifolds.size();++i) {
                 const auto manager=manifolds[i];
                 if(!manager.patch_count || manager.prep_index>=prep_count)continue;
-                const auto pair=contact_origin(manager.prep_index);
+                const auto& pair=packed_.at(manager.prep_index);
                 if(pair.pcm_pair_index!=0xffffffffu)
                     accept_pcm_history(pair.pcm_edge);
             }
@@ -4784,13 +4759,9 @@ public:
             motion_result_rows_=(result_offsets[1]-result_offsets[0])/52u;
             motion_result_source_indexed_=pending.source_indexed_integration;
             mapped_result_offsets_=result_offsets;
-            mapped_result_ranges_.clear();
-            mapped_result_ranges_.reserve(result_download_ranges_.size());
-            for(std::size_t i=0u;i<result_download_ranges_.size();++i)
-                mapped_result_ranges_.push_back(result.view(i));
-            mapped_result_cache_={};
+            mapped_result_dense_=dense_result;
             motion_result_lease_.emplace(std::move(result));
-        }
+        }else result_download_ranges_.clear();
     }
     native::GpuDyMotionResult motion_result(std::size_t index) const {
         if(!motion_result_lease_ || index>=packed_integration_.size())
@@ -4817,28 +4788,12 @@ public:
         const auto extent=(mapped_result_offsets_[section+1u]-begin)/stride;
         if(first>extent || count>extent-first)
             throw std::logic_error("Source Dy mapped contact result exceeds extent");
-        if(!count)return {};
-        const auto offset=begin+first*stride;
-        const auto bytes=count*stride;
-        if(result_download_ranges_.empty())
-            return {motion_result_body_data_+offset,bytes};
-        const auto contains=[&](const auto& range) {
-            return offset>=range.begin && offset<=range.end && bytes<=range.end-offset;
-        };
-        auto& cached=mapped_result_cache_[section-2u];
-        if(!contains(result_download_ranges_[cached])) {
-            const auto it=std::upper_bound(result_download_ranges_.begin(),
-                result_download_ranges_.end(),offset,
-                [](auto value,const auto& range){return value<range.begin;});
-            if(it==result_download_ranges_.begin() || !contains(*(it-1)))
-                throw std::logic_error("Dy admitted contact result was excluded by its witness");
-            cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
-        }
-        return mapped_result_ranges_[cached].subspan(
-            offset-result_download_ranges_[cached].begin,bytes);
+        std::size_t cached=0u;
+        return result_window(mapped_result_dense_,cached,begin+first*stride,count*stride);
     }
     void release_motion_results() noexcept {
-        mapped_result_ranges_.clear();
+        result_download_ranges_.clear();
+        mapped_result_dense_={};
         motion_result_lease_.reset();
         motion_result_body_data_=nullptr;
         motion_result_pose_data_=nullptr;
@@ -5056,8 +5011,7 @@ private:
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
-        std::span<const native::GpuDyContactPrepPair> contact_prep{};
-        std::span<const native::GpuDyCompactContactPrep> compact_contact_prep{};
+        bool compact_contact_sources=false;
         std::span<const native::GpuDyCandidateSource> pcm_candidates{};
         std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
 
@@ -5085,11 +5039,37 @@ private:
     std::size_t motion_result_rows_=0u;
     bool motion_result_source_indexed_=false;
     std::array<std::size_t,6> mapped_result_offsets_{};
-    std::vector<std::span<const std::uint8_t>> mapped_result_ranges_;
-    mutable std::array<std::size_t,2> mapped_result_cache_{};
+    std::span<const std::uint8_t> mapped_result_dense_{};
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
-    struct ResultDownloadRange {std::size_t begin,end;};
+    struct ResultDownloadRange {
+        std::size_t begin,end;
+        std::span<const std::uint8_t> mapped{};
+    };
     std::vector<ResultDownloadRange> result_download_ranges_;
+    std::span<const std::uint8_t> result_window(
+            std::span<const std::uint8_t> dense,std::size_t& cached,
+            std::size_t offset,std::size_t bytes) const {
+        if(!bytes)return {};
+        if(result_download_ranges_.empty()) {
+            if(offset>dense.size() || bytes>dense.size()-offset)
+                throw std::logic_error("Dy result exceeds mapped extent");
+            return dense.subspan(offset,bytes);
+        }
+        const auto contains=[&](const auto& range) {
+            return offset>=range.begin && offset<=range.end &&
+                   bytes<=range.end-offset;
+        };
+        if(!contains(result_download_ranges_[cached])) {
+            const auto it=std::upper_bound(result_download_ranges_.begin(),
+                result_download_ranges_.end(),offset,
+                [](auto value,const auto& range){return value<range.begin;});
+            if(it==result_download_ranges_.begin() || !contains(*(it-1)))
+                throw std::logic_error("Dy admitted result was excluded by its witness");
+            cached=static_cast<std::size_t>(it-result_download_ranges_.begin()-1u);
+        }
+        const auto& range=result_download_ranges_[cached];
+        return range.mapped.subspan(offset-range.begin,bytes);
+    }
     enum class Launch : std::uint32_t {
         Fused, Prepare, Partition=3u, Motion, Integrate, PublishErrors,
         FreeBodies, Color, InitializeBodies, BuildPartitionTiles,
@@ -5710,26 +5690,6 @@ private:
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
     std::vector<std::uint32_t> admitted_contact_sources_;
-    struct ContactOrigin {
-        std::uint32_t pcm_pair_index=0xffffffffu;
-        std::uint32_t pcm_edge=0xffffffffu;
-        std::uint32_t cpu_gu_offset=0xffffffffu;
-    };
-    static ContactOrigin source_contact_origin(
-            std::size_t index,
-            std::span<const native::GpuDyContactPrepPair> pairs,
-            std::span<const native::GpuDyCompactContactPrep> compact) {
-        if(!compact.empty()) {
-            if(index>=compact.size())
-                throw std::logic_error("Compact Dy contact source index invalid");
-            const auto& source=compact[index];
-            return {source.pcm_pair_index,source.pcm_edge,source.cpu_gu_offset};
-        }
-        if(index>=pairs.size())
-            throw std::logic_error("Dy contact source index invalid");
-        const auto& source=pairs[index];
-        return {source.pcm_pair_index,source.pcm_edge,source.cpu_gu_offset};
-    }
     std::vector<SourceDyPackedContactPrepNative> packed_;
     std::vector<SourceDyContactMaterialNative> contact_materials_;
     struct RetainedPatchInput {

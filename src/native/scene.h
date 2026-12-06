@@ -210,30 +210,7 @@ struct GpuDyDistanceBody {
     }
 };
 static_assert(sizeof(GpuDyDistanceBody)==52u);
-// Sc supplies a device-owned extent; explicit numerical clients supply rows.
-class GpuDyBodyView {
-public:
-    GpuDyBodyView()=default;
-    explicit GpuDyBodyView(std::size_t count):count_(count) {}
-    GpuDyBodyView(std::span<GpuDyDistanceBody> rows)
-        :rows_(rows),count_(rows.size()) {}
-    template<class Range>
-        requires std::is_constructible_v<std::span<GpuDyDistanceBody>,Range&>
-    GpuDyBodyView(Range& rows):GpuDyBodyView(std::span<GpuDyDistanceBody>{rows}) {}
-    std::size_t size() const noexcept {return count_;}
-    std::size_t size_bytes() const noexcept {return count_*sizeof(GpuDyDistanceBody);}
-    bool empty() const noexcept {return count_==0u;}
-    bool has_host_rows() const noexcept {return rows_.size()==count_;}
-    GpuDyDistanceBody* data() const noexcept {return rows_.data();}
-    GpuDyDistanceBody& operator[](std::size_t i) const {
-        if(i>=rows_.size())throw std::logic_error("Dy body has no host row");
-        return rows_[i];
-    }
-private:
-    std::span<GpuDyDistanceBody> rows_{};
-    std::size_t count_=0u;
-};
-// Device-owned outputs carry an extent without allocating a host mirror.
+// Numerical extents need host storage only when the client owns rows.
 template<class T>
 class GpuDyOutputView {
 public:
@@ -244,6 +221,7 @@ public:
         requires std::is_constructible_v<std::span<T>,Range&>
     GpuDyOutputView(Range& rows):GpuDyOutputView(std::span<T>{rows}) {}
     std::size_t size() const noexcept {return count_;}
+    std::size_t size_bytes() const noexcept {return count_*sizeof(T);}
     bool empty() const noexcept {return count_==0u;}
     bool has_host_rows() const noexcept {return rows_.size()==count_;}
     T* data() const noexcept {return rows_.data();}
@@ -255,6 +233,7 @@ private:
     std::span<T> rows_{};
     std::size_t count_=0u;
 };
+using GpuDyBodyView=GpuDyOutputView<GpuDyDistanceBody>;
 // Host task order borrows actor ownership; explicit numerical clients supply ordinals.
 class GpuDyBodyOrdinalView {
 public:

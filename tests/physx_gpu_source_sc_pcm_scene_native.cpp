@@ -66,7 +66,7 @@ struct SourceScDeviceIslandFixture {
         const auto& dy=*owner.dy_distance_;
         if(dy.motion_result_lease_ || dy.motion_result_body_data_ ||
            dy.motion_result_pose_data_ || dy.motion_result_rows_ ||
-           !dy.mapped_result_ranges_.empty())
+           !dy.result_download_ranges_.empty() || !dy.mapped_result_dense_.empty())
             throw std::runtime_error("Sc retained mapped Dy motion after task completion");
     }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
@@ -1383,6 +1383,9 @@ struct GpuPcmFrictionAnchorFixture {
         }
         for(const auto& m:scene.manifolds_) {
             if(scene.gpu_dy_admits_contact(m) && m.friction_patch_count)continue;
+            if(m.contact_offset>scene.normal_impulse_writeback_.size() ||
+               m.count>scene.normal_impulse_writeback_.size()-m.contact_offset)
+                throw std::runtime_error("Excluded manager lost its Gu result window");
             for(std::size_t i=0u;i<m.count;++i)
                 if(scene.normal_impulse_writeback_[m.contact_offset+i]!=0.0)
                     throw std::runtime_error("Unadmitted PCM source published a normal force");
