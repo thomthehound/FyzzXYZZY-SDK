@@ -29,16 +29,20 @@
 namespace fyzz::physx_gpu {
 struct SourceScDeviceIslandFixture {
     static void verify_actor_numerical(const SourceScOwnedGpuBroadphaseNative& owner,
-            const native::GpuDyIntegrationSource& source,float inverse_mass,
-            std::uint32_t locks) {
+            const native::GpuDySourceIdentity& source,float inverse_mass,
+            std::uint32_t locks,ShapeId first_shape,std::uint32_t shape_count) {
         const auto& dy=*owner.dy_distance_;
         const auto id=source.source_actor;
         if(id>=dy.actor_numerical_.size() || id>=dy.actor_local_host_.size())
             throw std::runtime_error("Dy actor numerical owner missing");
         const auto& properties=dy.actor_numerical_[id];
+        const bool shape_target=(source.active&native::gpu_dy_shape_target)!=0u;
+        const auto expected_count=shape_target?shape_count:0u;
+        const auto expected_element=shape_target
+            ?owner.producer_->source_element_handle(first_shape):0xffffffffu;
         if(dy.actor_local_host_[id].inverse_mass!=inverse_mass ||
-           properties.shape_count_and_locks!=((source.source_shape_count<<6u)|(locks&63u)) ||
-           properties.source_element!=source.source_element)
+           properties.shape_count_and_locks!=((expected_count<<6u)|(locks&63u)) ||
+           properties.source_element!=expected_element)
             throw std::runtime_error("Dy resident actor numerical properties differ from Sc ownership");
     }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
@@ -329,8 +333,8 @@ struct SourceScDeviceIslandFixture {
 
 namespace fyzz::native {
 struct GpuPcmFrictionAnchorFixture {
-    static std::vector<GpuDyIntegrationSource> integration_sources(const Scene& scene) {
-        std::vector<GpuDyIntegrationSource> result;
+    static std::vector<GpuDySourceIdentity> integration_sources(const Scene& scene) {
+        std::vector<GpuDySourceIdentity> result;
         result.reserve(scene.gpu_dy_integration_sources_.size());
         for(std::size_t i=0u;i<scene.gpu_dy_integration_sources_.size();++i)
             result.push_back(scene.gpu_dy_integration_source(i));
@@ -374,7 +378,7 @@ struct GpuPcmFrictionAnchorFixture {
                 [](const auto& source){return source.active!=0u;}));
         if(stats.integration_admission_visits!=owned ||
            stats.integration_admission_materializations!=owned ||
-           stats.integration_source_bytes!=inputs.size()*16u ||
+           stats.integration_source_bytes!=inputs.size()*sizeof(GpuDySourceIdentity) ||
            stats.integration_packing_visits<owned ||
            stats.integration_packing_visits>inputs.size())
             throw std::runtime_error("Dy numerical traversal differs from source ownership");
@@ -964,8 +968,6 @@ struct GpuPcmFrictionAnchorFixture {
         for(auto& input:scene.gpu_dy_integration_sources_) {
             input.active=0xffffffffu;
             input.source_actor=0xffffffffu;
-            input.source_element=0xfffffffeu;
-            input.source_shape_count=0xffffffffu;
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
@@ -977,9 +979,7 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Sc free-flight result lost its task-owned source");
         }
         for(const auto& input:sources)
-            if(!input.active &&
-               (input.source_shape_count!=0u ||
-                input.source_actor!=0xffffffffu || input.source_element!=0xffffffffu))
+            if(!input.active && input.source_actor!=0xffffffffu)
                 throw std::runtime_error("Inactive Dy source retained live ownership");
         const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
             *scene.gpu_broadphase_);
@@ -989,7 +989,8 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Native Dy integration retained stale source identity");
             const auto& actor=scene.actors_[input.source_actor];
             physx_gpu::SourceScDeviceIslandFixture::verify_actor_numerical(
-                owner,input,actor.inverse_mass,actor.dynamics.lock_flags);
+                owner,input,actor.inverse_mass,actor.dynamics.lock_flags,
+                actor.first_simulation_shape,actor.simulation_shape_count);
         }
         if(scene.gpu_dy_free_velocities_.size()!=
            scene.gpu_dy_integration_sources_.size()-scene.gpu_dy_bodies_.size())
@@ -1036,7 +1037,8 @@ struct GpuPcmFrictionAnchorFixture {
             const auto input=scene.gpu_dy_integration_source(ordinal);
             physx_gpu::SourceScDeviceIslandFixture::verify_actor_numerical(
                 static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
-                    *scene.gpu_broadphase_),input,actor.inverse_mass,actor.dynamics.lock_flags);
+                    *scene.gpu_broadphase_),input,actor.inverse_mass,actor.dynamics.lock_flags,
+                actor.first_simulation_shape,actor.simulation_shape_count);
             const bool selected=actor_has_selected_source(scene,id);
             const bool staged=(input.active&gpu_dy_staged_actor_local)!=0u;
             constexpr auto reused=gpu_dy_resident_actor_metadata|gpu_dy_reuse_actor_pose;
@@ -4420,10 +4422,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
 
     // A shared frame timestep changes the numerical header, not the
     // resident per-ordinal records. The explicit payload is unchanged.
-    std::array<native::GpuDyIntegrationSource,1> sources{};
+    std::array<native::GpuDySourceIdentity,1> sources{};
     const auto& authored=inputs[0];
-    sources[0]={authored.active,authored.source_actor,authored.source_element,
-                authored.source_shape_count};
     for(const float dt:{seconds,seconds*2.f}) {
         poses={};
         native::GpuDyIntegrationView view{
@@ -4436,6 +4436,10 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             },[](const void* owner,const native::GpuDyIntegrationSource&) {
                 const auto& input=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
                 return native::GpuDyActorNumericalProperties{input.lock_flags,input.counted_interactions};
+            },{},nullptr,[](const void* owner,std::size_t,native::GpuDyActorMetadataView) {
+                const auto& input=*static_cast<const native::GpuDyBodyIntegrationInput*>(owner);
+                return native::GpuDyIntegrationSource{input.active,input.source_actor,
+                    input.source_element,input.source_shape_count};
             }};
         producer->enqueue_gpu_dy_distance(
             {},{},{},{},{},{},{},{},{},{},{},{},{},{},
@@ -10083,7 +10087,7 @@ void verify_gpu_free_integration(
                     actual.size()*sizeof(physx_gpu::SourceDyPackedIntegrationNative),
             "Free integration view exceeds its current actor sources");
         require(metadata.integration_admission_materializations==actual.size() &&
-                metadata.integration_source_bytes==actual.size()*16u &&
+                metadata.integration_source_bytes==actual.size()*sizeof(GpuDySourceIdentity) &&
                 (frame!=0u || metadata.actor_numerical_property_reads==actual.size()) &&
                 (frame!=1u || metadata.actor_numerical_property_reads==0u) &&
                 metadata.integration_record_upload_bytes<=metadata.integration_record_bytes &&

@@ -13581,7 +13581,7 @@ void Scene::integrate_solver_task(
                 // The GPU task runs on the caller after accurate admission.
                 // Its accepted pose owns the shape cache and the SAP update.
                 publish_integrated_shape_bounds(id,actor,
-                    source.source_shape_count!=0u);
+                    (source.active&gpu_dy_shape_target)!=0u);
                 continue;
             }
             lock_linear_axes(actor.velocity,actor.dynamics.lock_flags);

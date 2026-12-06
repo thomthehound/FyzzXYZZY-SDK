@@ -1047,7 +1047,7 @@ public:
         last_schedule_.integration_admission_materializations=
             integration.materializes_admission()?integration_admission_visits:0u;
         last_schedule_.integration_source_bytes=integration.materializes_admission()
-            ?integration.size()*sizeof(native::GpuDyIntegrationSource):0u;
+            ?integration.size()*sizeof(native::GpuDySourceIdentity):0u;
         last_schedule_.integration_record_bytes=integration.size()*sizeof(SourceDyPackedIntegrationNative);
         last_schedule_.free_candidate_scan_rows=free_prefix;
         last_schedule_.free_candidate_ordinal_bytes=sparse_candidates
