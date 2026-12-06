@@ -661,6 +661,10 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error(
                 "Collision-only PCM modified numerical preparation records");
     }
+    static void poison_normal_impulse_scratch(Scene& scene) {
+        scene.step_checkpoint_.normal_impulses.assign(
+            scene.contact_points_.size(),std::numeric_limits<double>::quiet_NaN());
+    }
     static bool has_early_device_admission(const Scene& scene) {
         return scene.gpu_dy_early_islands_;
     }
@@ -7193,6 +7197,7 @@ void verify_gpu_coupled_solver(
         const auto start_step=std::chrono::steady_clock::now();
         cpu.step(dt);
         const auto cpu_done=std::chrono::steady_clock::now();
+        native::GpuPcmFrictionAnchorFixture::poison_normal_impulse_scratch(gpu);
         gpu.step(dt);
         const bool capped_immovable_staged=
             native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(

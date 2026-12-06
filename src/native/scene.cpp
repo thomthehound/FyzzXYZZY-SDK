@@ -12089,11 +12089,11 @@ void Scene::publish_contact_events() {
     }
     const auto active_count=dense?manifolds_.size():active.size();
     const auto active_index=[&](std::size_t i) {return dense?i:active[i];};
-    next_contact_events_.reserve(active_count+found_contacts_.size()+lost_contacts_.size());
+    next_contact_events_.reserve(active_count+
+        (dense?0u:found_contacts_.size())+lost_contacts_.size());
     if(dense)next_contact_event_points_.reserve(contact_points_.size());
-    const auto append_event=[&](Pair pair,ContactEventKind kind,std::uint8_t count,
-                                std::size_t offset,double impulse) {
-        const Pair bodies=body_pair(pair);
+    const auto append_event=[&](Pair pair,Pair bodies,ContactEventKind kind,
+                                std::uint8_t count,std::size_t offset,double impulse) {
         const bool reverse=bodies.a>bodies.b;
         next_contact_events_.push_back({reverse?bodies.b:bodies.a,reverse?bodies.a:bodies.b,
             kind,count,offset,impulse,reverse?pair.b:pair.a,reverse?pair.a:pair.b});
@@ -12120,11 +12120,14 @@ void Scene::publish_contact_events() {
         while(lost<lost_contacts_.size() &&
               lost_contacts_[lost]<manifold.pair) {
             const Pair pair=lost_contacts_[lost++];
-            append_event(pair,ContactEventKind::Lost,0,next_contact_event_points_.size(),0.0);
+            append_event(pair,body_pair(pair),ContactEventKind::Lost,0,
+                         next_contact_event_points_.size(),0.0);
         }
         const bool is_new=found<found_contacts_.size() &&
             found_contacts_[found]==manifold.pair;
-        if(is_new)++found;
+        if(is_new)
+            do {++found;} while(found<found_contacts_.size() &&
+                                found_contacts_[found]==manifold.pair);
         // ScNPhaseCore::processPersistentContactEvents tests each
         // ShapeInteraction actor's Sc::ActorSim::isActive state. Kinematic
         // BodySims are active during target motion and their subsequent
@@ -12164,12 +12167,14 @@ void Scene::publish_contact_events() {
         if(!std::isfinite(impulse))
             throw std::overflow_error(
                 "Contact notification impulse is not finite");
-        append_event(manifold.pair,is_new?ContactEventKind::Found:ContactEventKind::Persists,
+        append_event(manifold.pair,bodies,
+                     is_new?ContactEventKind::Found:ContactEventKind::Persists,
                      manifold.count,offset,impulse);
     }
     for(;lost<lost_contacts_.size();++lost) {
         const Pair pair=lost_contacts_[lost];
-        append_event(pair,ContactEventKind::Lost,0,next_contact_event_points_.size(),0.0);
+        append_event(pair,body_pair(pair),ContactEventKind::Lost,0,
+                         next_contact_event_points_.size(),0.0);
     }
     // Publish only after every Sc/Dy stage and this event preparation
     // succeeds. A rejected step leaves the previous returned span and
@@ -12186,10 +12191,12 @@ void Scene::begin_contact_writeback() {
     // and the output retains the signed source impulses.
     // PhysX's Gu force buffer remains indexed by the original contact
     // arena even though Dy executes island-ordered contact managers.
-    // A single contiguous clear establishes the zero-impulse result for
-    // every dormant or zero-response Gu contact. Do not scan the dormant
-    // contact-manager inventory merely to clear each contact window.
-    normal_impulse_writeback_.assign(contact_points_.size(),0.0);
+    // Deferred Gu publication covers every point window, including
+    // dormant and excluded managers. Sparse task writeback needs a zero baseline.
+    if(gpu_pcm_points_deferred_)
+        normal_impulse_writeback_.resize(contact_points_.size());
+    else
+        normal_impulse_writeback_.assign(contact_points_.size(),0.0);
     friction_impulse_writeback_.resize(friction_patches_.size());
     // Only an unchanged Gu arena can retain the prior frame's Dy offsets.
     if(contact_epoch_!=step_checkpoint_.contact_epoch)return;
@@ -12359,7 +12366,7 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
     if(deferred) {
         // Gu point and force windows share manager identity. Publish
         // both in source order while the current contact geometry is hot.
-        std::size_t patch_count=0u,validated=0u;
+        std::size_t patch_count=0u,validated=0u,published_points=0u;
         std::size_t prior_candidate=0u;
         bool first_candidate=true;
         for(const auto& manifold:manifolds_) {
@@ -12385,12 +12392,21 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                     ++validated;
                 }
             }
+            if(manifold.contact_offset!=published_points ||
+               manifold.count>normal_impulse_writeback_.size()-published_points)
+                throw std::logic_error("Sc Gu force publication lost its point window");
+            published_points+=manifold.count;
             materialize_gpu_pcm_manifold(manifold);
-            if(manifold.prepared_friction_epoch!=friction_cache_epoch_)
-                continue;
+            const bool current=manifold.prepared_friction_epoch==friction_cache_epoch_;
+            if(!current || !admitted_here || !manifold.friction_patch_count)
+                std::fill_n(normal_impulse_writeback_.begin()+manifold.contact_offset,
+                            manifold.count,0.0);
+            if(!current)continue;
             publish(manifold,admitted_here);
             patch_count+=manifold.friction_patch_count;
         }
+        if(published_points!=normal_impulse_writeback_.size())
+            throw std::logic_error("Sc Gu force publication omitted point results");
         std::size_t admitted_count=0u;
         for(const auto bits:admitted)admitted_count+=std::popcount(bits);
         if(validated!=admitted_count)
@@ -12900,7 +12916,7 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     // solves write directly into the reusable alternate allocations.
     // Rollback reverses these swaps without copying or invalidating
     // previously published report spans.
-    normal_impulses.clear();
+    if(!capture_solver_state)normal_impulses.clear();
     friction_impulses.clear();
     threshold_changes.clear();
     scene.normal_impulse_writeback_.swap(normal_impulses);
@@ -14193,7 +14209,7 @@ void Scene::advance_collision_internal(
         clear_activated_edges(checkpointed);
         if(step_seconds>0.f)
             calculate_kinematic_velocities(1.0f/step_seconds);
-        normal_impulse_writeback_.clear();
+        if(step_seconds<=0.f)normal_impulse_writeback_.clear();
         friction_impulse_writeback_.clear();
         solved_result_frame_=0;
         threshold_changes_.clear();
