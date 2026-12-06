@@ -65,7 +65,7 @@ inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
 static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=native::GpuDyManagerSeed;
-static_assert(sizeof(SourceDyManagerSeedNative)==12u);
+static_assert(sizeof(SourceDyManagerSeedNative)==8u);
 
 // Numerical properties follow the actor slot, not solver ordering.
 struct SourceDyActorNumericalNative {
@@ -1929,16 +1929,18 @@ public:
                        manager.patch_offset>=pcm_pair_count)
                         throw std::logic_error("Resident PCM patch lost its producer slot");
                     if(!direct_manager_sources)
-                        manager_seeds_.push_back({manager.patch_offset,
-                            manager.prep_index,manager.source_order_offset});
+                        manager_seeds_.push_back({manager.prep_index,
+                            manager.source_order_offset});
                 }else {
                     if(manager.patch_offset<pcm_pair_count)
                         throw std::logic_error("CPU Gu patch aliases resident PCM source");
                     if(!direct_manager_sources) {
                         auto source=manager;
                         source.source_order_offset=source.order_offset;
-                        manager_seeds_.push_back({native::gpu_dy_gu_manager_seed,
-                            narrow(gu_manager_sources_.size()),0u});
+                        if(gu_manager_sources_.size()>=SourceDyManagerSeedNative::gu_bit-1u)
+                            throw std::overflow_error("Resident Gu manager source index overflow");
+                        manager_seeds_.push_back({
+                            SourceDyManagerSeedNative::gu_bit|narrow(gu_manager_sources_.size()),0u});
                         gu_manager_sources_.push_back(source);
                     }
                 }

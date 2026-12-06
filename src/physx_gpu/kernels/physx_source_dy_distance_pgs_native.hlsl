@@ -997,20 +997,27 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             ?arena.Load(p.prepBias+20u):0u;
         if(seedOffset!=0u) {
             const uint seeds=p.prepBias+seedOffset;
-            const uint3 seed=arena.Load3(seeds+index*12u);
-            if(seed.x==0xfffffffeu) {
-                const uint source=seeds+p.manifoldCount*12u+seed.y*24u;
+            const uint2 seed=arena.Load2(seeds+index*8u);
+            if(seed.x==invalidBody) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+            if((seed.x&0x80000000u)!=0u) {
+                const uint source=seeds+p.manifoldCount*8u+(seed.x&0x7fffffffu)*24u;
                 arena.Store4(manager,arena.Load4(source));
                 arena.Store2(manager+16u,arena.Load2(source+16u));
             }else {
-                if(seed.x>=p.patchCount || seed.y>=p.prepCount ||
-                   seed.z>=sourceDyContactPublicationCount()) {
+                if(seed.x>=p.prepCount || seed.y>=sourceDyContactPublicationCount()) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                // The admitted PCM response owns its numerical manager.
-                arena.Store4(manager,uint4(seed.x,1u,invalidBody,0u));
-                arena.Store2(manager+16u,seed.yz);
+                const uint patch=arena.Load(sourceDyPrepAddress(seed.x)+12u);
+                if(patch>=p.patchCount || patch>=arena.Load(p.prepBias+32u)) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                arena.Store4(manager,uint4(patch,1u,invalidBody,0u));
+                arena.Store2(manager+16u,seed);
             }
             if(!sourceDyAuthorPatches(arena.Load(manager),
                                       arena.Load(manager+4u),errorAddress))

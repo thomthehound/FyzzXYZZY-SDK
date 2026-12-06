@@ -4553,7 +4553,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     material.static_friction,material.dynamic_friction,
                     select?candidate.retained_first:
                         anchors?encode_dy_cached_normal(previous->body0_normal):0u};
-                gpu_dy_manager_seeds_[source]={dense,dense,contact_begin};
+                gpu_dy_manager_seeds_[source]={dense,contact_begin};
             }
         }
         if(collect_immovable && material.max_contact_impulse!=0.f) {
@@ -9643,7 +9643,7 @@ bool Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     const auto capacity=seed.counts&255u;
     const auto friction_capacity=(seed.flags&0x80000000u)==0u?0u:
         (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u;
-    if(manager.patch!=pcm || manager.prep!=pcm ||
+    if(manager.source!=pcm ||
        manifold.count==0u || manifold.count>capacity ||
        manager.source_begin>gpu_dy_prewitness_contact_rows_ ||
        capacity>gpu_dy_prewitness_contact_rows_-manager.source_begin ||
@@ -9819,8 +9819,8 @@ void Scene::prepare_contact_constraints(
            manifold.pcm_result_index>=gpu_dy_pcm_patch_seeds_.size())
             throw std::logic_error("PCM manager lacks pre-witness source");
         const auto& manager=gpu_dy_manager_seeds_[source];
-        if(manager.patch!=manifold.pcm_result_index ||
-           manager.prep!=prep_slot ||
+        if(manager.source!=manifold.pcm_result_index ||
+           manager.source!=prep_slot ||
            manager.source_begin>=gpu_dy_prewitness_contact_rows_)
             throw std::logic_error("PCM manager lacks pre-witness row capacity");
         manifold.solver_offset=manager.source_begin;
@@ -11326,10 +11326,12 @@ void Scene::pack_gpu_dy_contact_descriptor(
         prep_index,narrow(m.solver_offset)};
     if(!gpu_dy_manager_seeds_.empty()) {
         if(!early_device_admission || resident_pcm ||
-           gpu_dy_manager_seeds_[source].patch!=0xffffffffu)
+           !gpu_dy_manager_seeds_[source].empty())
             throw std::logic_error("CPU Gu manager aliases a resident source");
+        if(gpu_dy_gu_managers_.size()>=GpuDyManagerSeed::gu_bit-1u)
+            throw std::overflow_error("Resident Gu manager source index overflow");
         gpu_dy_manager_seeds_[source]={
-            gpu_dy_gu_manager_seed,narrow(gpu_dy_gu_managers_.size()),0u};
+            GpuDyManagerSeed::gu_bit|narrow(gpu_dy_gu_managers_.size()),0u};
         gpu_dy_gu_managers_.push_back(manager);
     }else gpu_dy_manifolds_[source]=manager;
     std::size_t cursor=m.solver_offset;

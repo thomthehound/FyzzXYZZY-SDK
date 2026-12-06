@@ -813,10 +813,14 @@ static_assert(sizeof(GpuDyContactManifold)==24u);
 
 // Resident PCM managers carry only device expansion and publication addresses.
 struct GpuDyManagerSeed {
-    std::uint32_t patch=0xffffffffu,prep=0xffffffffu,source_begin=0xffffffffu;
+    // PCM preparation ordinal, or the tagged index of a CPU Gu manager.
+    std::uint32_t source=0xffffffffu,source_begin=0xffffffffu;
+    static constexpr std::uint32_t gu_bit=0x80000000u;
+    bool empty() const noexcept {return source==0xffffffffu;}
+    bool gu() const noexcept {return !empty() && (source&gu_bit)!=0u;}
+    std::uint32_t index() const noexcept {return source&~gu_bit;}
 };
-static_assert(sizeof(GpuDyManagerSeed)==12u);
-inline constexpr std::uint32_t gpu_dy_gu_manager_seed=0xfffffffeu;
+static_assert(sizeof(GpuDyManagerSeed)==8u);
 
 struct GpuDyResidentManagerSources {
     std::span<const GpuDyManagerSeed> seeds{};
@@ -835,13 +839,14 @@ struct GpuDyContactManagerView {
     GpuDyContactManifold operator[](std::size_t index) const {
         if(resident.seeds.empty())return dense[index];
         const auto& seed=resident.seeds[index];
-        if(seed.patch==0xffffffffu)return {};
-        if(seed.patch==gpu_dy_gu_manager_seed) {
-            if(seed.prep>=resident.gu.size())
+        if(seed.empty())return {};
+        if(seed.gu()) {
+            if(seed.index()>=resident.gu.size())
                 throw std::logic_error("Resident Dy Gu manager source index invalid");
-            return resident.gu[seed.prep];
+            return resident.gu[seed.index()];
         }
-        return {seed.patch,1u,0xffffffffu,0u,seed.prep,seed.source_begin};
+        // Direct Sc PCM preparation slots follow the producer's patch order.
+        return {seed.source,1u,0xffffffffu,0u,seed.source,seed.source_begin};
     }
 };
 

@@ -702,7 +702,7 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Resident PCM retained dense host managers");
         std::size_t gu=0u;
         for(const auto& seed:scene.gpu_dy_manager_seeds_)
-            if(seed.patch==gpu_dy_gu_manager_seed)++gu;
+            if(seed.gu())++gu;
         if(gu!=scene.gpu_dy_gu_managers_.size())
             throw std::runtime_error("Resident PCM Gu manager source ownership differs");
         if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.gpu_pcm_pairs_.size() ||
@@ -1383,12 +1383,12 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(i);
             const auto& manager=scene.gpu_dy_manager_seeds_.at(request.candidate_ordinal);
             if(material.max_contact_impulse==0.f) {
-                if(seed.counts!=0u || manager.patch!=0xffffffffu)
+                if(seed.counts!=0u || !manager.empty())
                     throw std::runtime_error("Zero-response PCM acquired numerical rows");
                 continue;
             }
             const auto capacity=request.candidate_capacity==1u?1u:4u;
-            if(manager.patch!=i || manager.prep!=i ||
+            if(manager.source!=i ||
                manager.source_begin!=expected_normal || (seed.counts&255u)!=capacity ||
                seed.row_offset!=expected_friction)
                 throw std::runtime_error("PCM source windows are not contiguous");
@@ -1485,7 +1485,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(scene.gpu_dy_source_body_order_) {
                     const auto& numerical=scene.gpu_dy_manager_seeds_.at(manager.candidate_ordinal);
                     const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(manager.pcm_result_index);
-                    if(numerical.patch!=manager.pcm_result_index ||
+                    if(numerical.source!=manager.pcm_result_index ||
                        manager.solver_offset!=numerical.source_begin ||
                        manager.solver_offset>scene.gpu_dy_prewitness_contact_rows_ ||
                        capacity>scene.gpu_dy_prewitness_contact_rows_-manager.solver_offset)
