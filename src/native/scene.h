@@ -478,6 +478,11 @@ struct GpuDySleepState {
 };
 static_assert(sizeof(GpuDySleepState)==28u &&
               offsetof(GpuDySleepState,wake_counter)==24u);
+struct GpuDyMotionResult {
+    GpuDyIntegratedVelocity velocity;
+    GpuDyIntegratedPose pose;
+    GpuDySleepState sleep;
+};
 struct GpuDyJointRow {
     float axis[3]{},angular_a[3]{},angular_b[3]{};
     float inverse_mass_a=0.0f,inverse_mass_b=0.0f;
@@ -979,6 +984,10 @@ public:
     virtual std::size_t finish_gpu_dy_distance() {
         throw std::logic_error("Source GPU Dy result is not available");
     }
+    virtual GpuDyMotionResult gpu_dy_motion_result(std::size_t) const {
+        throw std::logic_error("Source GPU Dy motion result is unavailable");
+    }
+    virtual void release_gpu_dy_motion_results() noexcept {}
     virtual std::span<const std::uint32_t> gpu_dy_admitted_response_tokens() const {
         throw std::logic_error("Source GPU Dy response admission is unavailable");
     }
@@ -2710,9 +2719,6 @@ private:
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;
     std::vector<std::uint64_t> gpu_dy_joined_ownership_;
     std::vector<BodyId> gpu_dy_joined_free_ids_;
-    std::vector<GpuDyIntegratedVelocity> gpu_dy_free_velocities_;
-    std::vector<GpuDyIntegratedPose> gpu_dy_integrated_poses_;
-    std::vector<GpuDySleepState> gpu_dy_sleep_states_;
     std::vector<BodyId> gpu_dy_free_ids_;
     bool gpu_dy_pose_ready_=false;
     bool gpu_dy_source_body_order_=false;

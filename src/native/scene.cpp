@@ -6171,23 +6171,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const GpuDyResidentScheduleCapacity resident_capacity{
             std::min(nodes,gpu_dy_island_edges_.size()),nodes};
         const auto integration_count=body_count+gpu_dy_free_ids_.size();
-        gpu_dy_integrated_poses_.resize(integration_count);
-        gpu_dy_sleep_states_.resize(integration_count);
         gpu_dy_friction_impulses_.resize(gpu_dy_anchor_count());
         gpu_dy_integration_sources_.resize(integration_count);
         gpu_dy_integration_ownership_.clear();
-        gpu_dy_free_velocities_.resize(integration_count-body_count);
-        // Kinematic joint rows have no integrated result.
-        std::fill_n(gpu_dy_integrated_poses_.begin()+nodes,
-                    gpu_dy_joint_kinematic_ids_.size(),GpuDyIntegratedPose{});
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         gpu_broadphase_->enqueue_gpu_dy_distance(
             gpu_dy_bodies_,{},{},{},gpu_dy_body_ordinals_,gpu_dy_tasks_,
             gpu_dy_contact_forces_,gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
             gpu_dy_patches_,gpu_dy_manifolds_,gpu_dy_contact_order_,{},
             gpu_dy_integration_view(step_seconds,GpuDySourceMode::Scheduled),
-            gpu_dy_integrated_poses_,true,
-            gpu_dy_friction_impulses_,true,true,true,gpu_dy_sleep_states_,
+            {},true,
+            gpu_dy_friction_impulses_,true,true,true,{},
             gpu_dy_joint_inputs_,false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
             resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers(),
@@ -11190,8 +11184,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
             return source;
         };
     }
-    return {sources,staging?std::span<GpuDyIntegratedVelocity>{}:
-                std::span{gpu_dy_free_velocities_},this,seconds,staging,
+    return {sources,{},this,seconds,staging,
         [](const void* owner,const GpuDyIntegrationSource& source,
            float dt,bool stage,GpuDyBodyIntegrationInput& input) {
             static_cast<const Scene*>(owner)->load_gpu_dy_integration_input(
@@ -11495,9 +11488,6 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         own_gpu_dy_dense_suffix(body_count,integration_count);
     }
     gpu_dy_integration_sources_.resize(integration_count);
-    gpu_dy_free_velocities_.resize(integration_count-body_count);
-    gpu_dy_integrated_poses_.resize(integration_count);
-    gpu_dy_sleep_states_.resize(integration_count);
     if(!joint_rows_.empty() ||
        gpu_dy_joint_sources_.size()!=gpu_dy_joint_inputs_.size())
         throw std::logic_error(
@@ -11623,8 +11613,8 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
         {},gpu_dy_friction_anchors_,
         gpu_dy_patches_,gpu_dy_manifolds_,gpu_dy_contact_order_,
         {},
-        gpu_dy_integration_view(seconds),gpu_dy_integrated_poses_,true,
-        gpu_dy_friction_impulses_,true,true,true,gpu_dy_sleep_states_,
+        gpu_dy_integration_view(seconds),{},true,
+        gpu_dy_friction_impulses_,true,true,true,{},
         gpu_dy_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
         gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
@@ -11664,7 +11654,7 @@ void Scene::solve_gpu_distance_constraints(float seconds) {
                     solver_active_ids_.end(),id)!=solver_active_ids_.end();
                 const bool free=std::find(gpu_dy_free_ids_.begin(),
                     gpu_dy_free_ids_.end(),id)!=gpu_dy_free_ids_.end();
-                const auto valid=gpu_dy_integrated_poses_[ordinal].valid;
+                const auto valid=gpu_broadphase_->gpu_dy_motion_result(ordinal).pose.valid;
                 if((valid==1u)==(solved || free))continue;
                 message+=" [actor="+std::to_string(id)+
                     " ordinal="+std::to_string(ordinal)+
@@ -13547,10 +13537,7 @@ void Scene::integrate_solver_task(
                             "Source GPU free-body publication order invalid");
                     pose_index=gpu_dy_free_result_ordinal(free_index++);
                 }
-                if(pose_index>=gpu_dy_integrated_poses_.size() ||
-                   gpu_dy_integrated_poses_[pose_index].valid!=1u ||
-                   pose_index>=gpu_dy_sleep_states_.size() ||
-                   pose_index>=gpu_dy_integration_sources_.size())
+                if(pose_index>=gpu_dy_integration_sources_.size())
                     throw std::logic_error(
                         "Source GPU Dy integrateCore result missing");
                 const auto source=gpu_dy_integration_source(pose_index);
@@ -13563,29 +13550,22 @@ void Scene::integrate_solver_task(
                 if(d.gyroscopic_forces_enabled && !actor.angular_inertia_available)
                     throw std::logic_error(
                         "Native gyroscopic motion requires representable inertia");
-                Vec3 velocity,angular_velocity;
-                if(pose_index<gpu_dy_bodies_.size()) {
-                    const auto& result=gpu_dy_bodies_[pose_index];
-                    velocity={result.linear_delta[0],
-                        result.linear_delta[1],result.linear_delta[2]};
-                    angular_velocity={result.angular_state[0],
-                        result.angular_state[1],result.angular_state[2]};
-                }else {
-                    const auto& result=gpu_dy_free_velocities_[pose_index-gpu_dy_bodies_.size()];
-                    velocity={result.linear_velocity[0],
-                        result.linear_velocity[1],result.linear_velocity[2]};
-                    angular_velocity={result.angular_velocity[0],
-                        result.angular_velocity[1],result.angular_velocity[2]};
-                }
+                const auto result=gpu_broadphase_->gpu_dy_motion_result(pose_index);
+                if(result.pose.valid!=1u)
+                    throw std::logic_error("Source GPU Dy integrateCore result missing");
+                const auto& v=result.velocity;
+                Vec3 velocity{v.linear_velocity[0],v.linear_velocity[1],v.linear_velocity[2]};
+                Vec3 angular_velocity{v.angular_velocity[0],v.angular_velocity[1],
+                    v.angular_velocity[2]};
                 if(!finite(velocity) || !finite(angular_velocity))
                     throw std::overflow_error("Native solver publication is not finite");
-                const auto& pose=gpu_dy_integrated_poses_[pose_index];
+                const auto& pose=result.pose;
                 const Vec3 p{pose.position[0],pose.position[1],pose.position[2]};
                 const Quat q{pose.orientation[0],pose.orientation[1],
                     pose.orientation[2],pose.orientation[3]};
                 if(!finite(p) || !finite(q))
                     throw std::overflow_error("Source GPU Dy integrateCore pose overflow");
-                const auto& sleep=gpu_dy_sleep_states_[pose_index];
+                const auto& sleep=result.sleep;
                 const Vec3 linear{sleep.linear_acc[0],
                     sleep.linear_acc[1],sleep.linear_acc[2]};
                 const Vec3 angular{sleep.angular_acc[0],
@@ -13993,6 +13973,7 @@ void Scene::step(float seconds) {
     // This check gates resource reclamation and completed publication;
     // failed frames roll back the existing single-scene checkpoint.
     join.finish_post_solver();
+    if(gpu_dy_pose_ready_)gpu_broadphase_->release_gpu_dy_motion_results();
     publish_kinematic_targets();
     // Concurrent IslandSim/Dy schedules can integrate bodies that the
     // accurate third pass deactivated; restore their original rigid

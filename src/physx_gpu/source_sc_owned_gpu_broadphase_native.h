@@ -499,6 +499,14 @@ public:
         if(pcm_)pcm_->finish_deferred_points(true);
         return dy_distance_->last_integrated_body_count();
     }
+    native::GpuDyMotionResult gpu_dy_motion_result(std::size_t index) const override {
+        if(!dy_distance_)
+            throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->motion_result(index);
+    }
+    void release_gpu_dy_motion_results() noexcept override {
+        if(dy_distance_)dy_distance_->release_motion_results();
+    }
     std::span<const std::uint32_t>
     gpu_dy_admitted_response_tokens() const override {
         if(!dy_distance_)

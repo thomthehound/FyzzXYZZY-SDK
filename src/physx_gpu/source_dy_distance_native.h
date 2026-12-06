@@ -337,6 +337,7 @@ public:
         invalidate_actor_numerical(id);
     }
     void invalidate_after_rollback() noexcept {
+        release_motion_results();
         resident_schedule_committed_=false;
         solved_since_commit_=false;
         committed_integration_count_=0u;
@@ -743,8 +744,8 @@ public:
            (resident_managers.seeds.empty() && !resident_managers.gu.empty()))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
-        if(pending_solve_)
-            throw std::logic_error("Source Dy numerical epoch already queued");
+        if(pending_solve_ || motion_result_lease_)
+            throw std::logic_error("Source Dy numerical epoch already owned");
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
@@ -847,8 +848,11 @@ public:
             throw std::out_of_range(
                 "Device Sc compact tasks exceed indirect GPU Dy launch capacity");
 
+        const bool mapped_motion=integrated_poses.empty() &&
+            device_world_motion && device_unconstrained_preparation &&
+            integration.mutation_owned();
         if(integration.size()<bodies.size() ||
-           integrated_poses.size()!=integration.size() ||
+           (!mapped_motion && integrated_poses.size()!=integration.size()) ||
            (task_capacity==0u && integration.size()==bodies.size()))
             throw std::invalid_argument(
                 "Source Dy GPU integrateCore inputs do not match solver bodies");
@@ -1379,7 +1383,7 @@ public:
             throw std::invalid_argument(
                 "Source Dy compact admission requires the complete Sc candidate table");
         if(device_unconstrained_preparation &&
-           sleep_states.size()!=integration.size())
+           (mapped_motion?!sleep_states.empty():sleep_states.size()!=integration.size()))
             throw std::invalid_argument(
                 "Source GPU Dy sleep-state outputs do not match body ordinals");
         const auto partition_count=device_admission
@@ -4259,7 +4263,7 @@ public:
         const auto device_unconstrained_preparation=
             pending.device_unconstrained_preparation;
         const auto device_world_motion=pending.device_world_motion;
-        const auto result=stream_.finish_numerical_fetch();
+        auto result=stream_.finish_numerical_fetch();
         const auto dense_result=result_download_ranges_.empty()
             ?result.view(0u):std::span<const std::uint8_t>{};
         std::array<std::size_t,6> range_cache{};
@@ -4560,6 +4564,8 @@ public:
                 publish_descriptor(descriptors[i]);
         // Sc owns host motion; Dy retains device authorization only.
         const bool sc_motion_publication=device_world_motion && integration.mutation_owned();
+        const bool mapped_motion=sc_motion_publication &&
+            device_unconstrained_preparation && integrated_poses.empty();
         const auto mirror_actor=[&](std::size_t index,bool free_body,
                                     const SourceDyPackedIntegrationNative& record) {
             if(!(record.active&1u) ||
@@ -4627,14 +4633,22 @@ public:
             }
         };
         const auto fetch_pose=[&](std::size_t index,std::size_t row,std::uint32_t active) {
-            auto& pose=integrated_poses[index];
-            std::memcpy(&pose,pose_data+row*sizeof(pose),sizeof(pose));
-            if(pose.valid==native::gpu_dy_integration_inactive &&
+            const auto* input=pose_data+row*sizeof(native::GpuDyIntegratedPose);
+            std::uint32_t valid=0u;
+            if(mapped_motion)
+                std::memcpy(&valid,input+offsetof(native::GpuDyIntegratedPose,valid),sizeof(valid));
+            else {
+                auto& pose=integrated_poses[index];
+                std::memcpy(&pose,input,sizeof(pose));
+                valid=pose.valid;
+            }
+            if(valid==native::gpu_dy_integration_inactive &&
                (active&source_dy_conditional_integration_flag))
-                return;
-            if(pose.valid!=1u)
+                return false;
+            if(valid!=1u)
                 throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
             ++last_integrated_body_count_;
+            return true;
         };
         const auto each_body_source=[&](auto&& visit) {
             if(pending.source_indexed_integration) {
@@ -4662,11 +4676,15 @@ public:
             const auto& record=packed_integration_[index];
             if(device_world_motion && !(record.active&1u))return;
             const auto row=pending.source_indexed_integration?record.pose_index:index;
-            if(free_body || (record.active&1u))
+            const bool has_pose=(free_body || (record.active&1u)) &&
                 fetch_pose(index,row,record.active);
             if(!free_body &&
                (record.active&source_dy_conditional_integration_flag) &&
-               integrated_poses[index].valid!=1u)return;
+               !has_pose)return;
+            if(mapped_motion) {
+                mirror_actor(index,free_body,record);
+                return;
+            }
             if(device_unconstrained_preparation) {
                 const auto* output=body_data+result_offsets[0]+row*52u;
                 if(free_body)integration.publish_free_velocity(index,output);
@@ -4723,6 +4741,36 @@ public:
         actor_numerical_committed_=true;
         resident_schedule_committed_=last_schedule_.resident_wide_schedule;
         solved_since_commit_=true;
+        if(mapped_motion) {
+            motion_result_body_data_=body_data;
+            motion_result_pose_data_=pose_data;
+            motion_result_rows_=(result_offsets[1]-result_offsets[0])/52u;
+            motion_result_source_indexed_=pending.source_indexed_integration;
+            motion_result_lease_.emplace(std::move(result));
+        }
+    }
+    native::GpuDyMotionResult motion_result(std::size_t index) const {
+        if(!motion_result_lease_ || index>=packed_integration_.size())
+            throw std::logic_error("Source Dy mapped motion result has no owner");
+        native::GpuDyMotionResult out{};
+        const auto& record=packed_integration_[index];
+        if(!(record.active&1u))return out;
+        const auto row=motion_result_source_indexed_?record.pose_index:index;
+        if(row>=motion_result_rows_)
+            throw std::logic_error("Source Dy mapped motion row exceeds readback");
+        std::memcpy(&out.pose,motion_result_pose_data_+row*sizeof(out.pose),sizeof(out.pose));
+        if(out.pose.valid==1u) {
+            const auto* body=motion_result_body_data_+row*52u;
+            std::memcpy(&out.velocity,body,sizeof(out.velocity));
+            std::memcpy(&out.sleep,body+sizeof(out.velocity),sizeof(out.sleep));
+        }
+        return out;
+    }
+    void release_motion_results() noexcept {
+        motion_result_lease_.reset();
+        motion_result_body_data_=nullptr;
+        motion_result_pose_data_=nullptr;
+        motion_result_rows_=0u;
     }
     std::size_t last_resident_pose_count() const noexcept {
         return last_resident_pose_count_;
@@ -4958,6 +5006,12 @@ private:
         bool device_world_motion=false;
     };
     std::optional<PendingSolve> pending_solve_{};
+    // Sc borrows the completed numerical rows through postSolver.
+    std::optional<compute::Context::ReadbackLease> motion_result_lease_;
+    const std::uint8_t* motion_result_body_data_=nullptr;
+    const std::uint8_t* motion_result_pose_data_=nullptr;
+    std::size_t motion_result_rows_=0u;
+    bool motion_result_source_indexed_=false;
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
     struct ResultDownloadRange {std::size_t begin,end;};
     std::vector<ResultDownloadRange> result_download_ranges_;
