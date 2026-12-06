@@ -448,9 +448,12 @@ void propagateSpeculativeWake(uint node) {
 // Small graphs complete accurate admission in one ordered dispatch.
 void admitCompact(uint lane,bool speculativeWake) {
     if(lane==0u) {
-        const uint2 prior=work.Load2(p.workBias+8u);
-        compactRetained=uint(p.first!=0u && work.Load(p.workBias)==0u &&
-            prior.x<=p.nodeCount && prior.y<=p.sortCapacity-p.nodeCount);
+        compactRetained=0u;
+        if(p.first!=0u) {
+            const uint2 prior=work.Load2(p.workBias+8u);
+            compactRetained=uint(work.Load(p.workBias)==0u &&
+                prior.x<=p.nodeCount && prior.y<=p.sortCapacity-p.nodeCount);
+        }
         compactTopologyChanged=1u-compactRetained;
         compactOrderingChanged=1u-compactRetained;
         compactTaskRangesChanged=1u-compactRetained;
@@ -966,9 +969,12 @@ void main(uint3 thread:SV_DispatchThreadID,
     if(p.phase==0u || p.phase==42u || p.phase==43u || p.phase==44u) {
         const bool retained=p.phase==43u || p.phase==44u;
         if(index==0u) {
-            const uint2 prior=work.Load2(p.workBias+8u);
-            const bool previousValid=retained && work.Load(p.workBias)==0u &&
-                prior.x<=p.nodeCount && prior.y<=p.sortCapacity-p.nodeCount;
+            bool previousValid=false;
+            if(retained) {
+                const uint2 prior=work.Load2(p.workBias+8u);
+                previousValid=work.Load(p.workBias)==0u &&
+                    prior.x<=p.nodeCount && prior.y<=p.sortCapacity-p.nodeCount;
+            }
             work.Store(p.workBias,0u);
             if(!previousValid) {
                 work.Store(p.workBias+4u,0u);
