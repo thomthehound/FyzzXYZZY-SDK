@@ -10036,7 +10036,9 @@ void verify_gpu_free_integration(
                 (frame!=0u ||
                  (metadata.integration_record_upload_bytes==metadata.integration_record_bytes &&
                   metadata.integration_record_upload_spans==1u)) &&
-                (frame!=1u || metadata.integration_payload_reads==0u),
+                (frame!=1u || (metadata.integration_payload_reads==0u &&
+                 metadata.resident_integration_records>=actual.size()-1u)) &&
+                (frame!=2u || metadata.unchanged_integration_records>=actual.size()-2u),
             "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&

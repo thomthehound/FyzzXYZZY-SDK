@@ -171,6 +171,7 @@ struct SourceDyLaunchStats {
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
     std::size_t integration_payload_reads=0u;
+    std::size_t resident_integration_records=0u,unchanged_integration_records=0u;
     std::size_t actor_view_bytes=0u,joint_view_bytes=0u;
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
@@ -1627,13 +1628,11 @@ public:
         last_schedule_.integration_record_upload_bytes=0u;
         last_schedule_.integration_record_upload_spans=0u;
         last_schedule_.integration_payload_reads=0u;
+        last_schedule_.resident_integration_records=0u;
+        last_schedule_.unchanged_integration_records=0u;
         // Coalesce changed records and short gaps in the resident source stream.
-        const auto publish_integration_record=[&](std::size_t ordinal,
-                                            const SourceDyPackedIntegrationNative& record) {
-            auto& prior=packed_integration_[ordinal];
-            if(ordinal<retained_integration_count &&
-               std::memcmp(&prior,&record,integration_stride)==0)return;
-            prior=record;
+        const auto queue_integration_record=[&](std::size_t ordinal) {
+            const auto& prior=packed_integration_[ordinal];
             const auto address=ordinal*integration_stride;
             if(!integration_record_uploads_.empty()) {
                 auto& span=integration_record_uploads_.back();
@@ -1647,6 +1646,14 @@ public:
             }
             integration_record_uploads_.push_back({address,&prior,integration_stride});
             last_schedule_.integration_record_upload_bytes+=integration_stride;
+        };
+        const auto publish_integration_record=[&](std::size_t ordinal,
+                                            const SourceDyPackedIntegrationNative& record) {
+            auto& prior=packed_integration_[ordinal];
+            if(ordinal<retained_integration_count &&
+               std::memcmp(&prior,&record,integration_stride)==0)return;
+            prior=record;
+            queue_integration_record(ordinal);
         };
         host_poses_.clear();
         last_resident_pose_count_=0u;
@@ -1667,8 +1674,8 @@ public:
         native::GpuDyBodyIntegrationInput authored{};
         for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal) {
             const auto source=integration.source(ordinal);
-            SourceDyPackedIntegrationNative record{};
             if(device_world_motion && !source.active) {
+                SourceDyPackedIntegrationNative record{};
                 if(source_indexed_integration && ordinal>=bodies.size())
                     throw std::logic_error("Free Dy source is not active");
                 // World-motion holes own neither a standalone delta nor an actor.
@@ -1679,6 +1686,82 @@ public:
                     publish_integration_record(ordinal,record);
                 continue;
             }
+            const auto shape_and_locks=(source.lock_flags&63u)|
+                ((source.active&1u)?source.source_shape_count<<6u:0u);
+            const auto record_seconds=integration.record_seconds(ordinal);
+            auto active=(source.active&1u)|
+                (device_world_motion && (source.active&1u) ?(8u|128u):0u)|
+                (device_world_motion && (source.active&32u) ?source_dy_device_inertia_flag:0u)|
+                ((source.active&native::gpu_dy_conditional_integration)
+                    ?source_dy_conditional_integration_flag:0u)|
+                ((source.active&native::gpu_dy_wake_integration)
+                    ?source_dy_wake_integration_flag:0u);
+            if((active&source_dy_wake_integration_flag) &&
+               !(active&source_dy_conditional_integration_flag))
+                throw std::logic_error("Dormant Dy source lacks conditional integration");
+            if((active&source_dy_conditional_integration_flag) &&
+               (!source_indexed_integration || ordinal>=bodies.size() ||
+                !(source.active&1u)))
+                throw std::logic_error("Conditional Dy integration lacks a Sc source");
+            // Bits [8:13] are exact authored velocity-change components;
+            // Bits 14 and 15 select device inertia and conditional integration.
+            if((active&source_dy_device_inertia_flag)!=0u)
+                ++last_schedule_.device_world_inertia_bodies;
+            if(device_unconstrained_preparation && (source.active&1u))
+                active|=64u;
+            const auto id=device_world_motion?source.source_actor:narrow(ordinal);
+            const auto actor_offset=(source.active&1u)
+                ?narrow(std::size_t(id)*sizeof(SourceDyActorLocalNative)):invalid;
+            std::uint32_t result_pose=invalid;
+            if(source_indexed_integration && (source.active&1u)) {
+                result_pose=narrow(compact_result_rows++);
+                if(sparse_candidates && ordinal<bodies.size())
+                    sparse_candidate_ordinals_.push_back(narrow(ordinal));
+            }
+
+            // Sc authorizes the complete resident actor state. Only the
+            // numerical row address and admission fields can change.
+            constexpr auto resident_source=native::gpu_dy_resident_actor_metadata|
+                native::gpu_dy_actor_motion_mask|native::gpu_dy_force_mask_present|1u;
+            if(device_world_motion && device_unconstrained_preparation &&
+               (source.active&resident_source)==resident_source &&
+               !(source.active&native::gpu_dy_staged_actor_local) &&
+               (source.active&(native::gpu_dy_force_component_mask<<
+                               native::gpu_dy_force_mask_shift))==0u) {
+                auto& state=actor_state_[id];
+                if(!(state&actor_prewitness_metadata))
+                    ++last_schedule_.reused_actor_local_poses;
+                if(!(state&actor_prewitness_pose))++last_resident_pose_count_;
+                ++last_schedule_.resident_velocity_reuses;
+                ++last_schedule_.resident_integration_records;
+                state&=~actor_velocity_valid;
+                active|=32u|(source_indexed_integration
+                    ?source_dy_compact_result_flag:0u);
+                auto& prior=packed_integration_[ordinal];
+                if(ordinal<retained_integration_count &&
+                   prior.active==active && prior.actor_local_offset==actor_offset &&
+                   prior.shape_count_and_locks==shape_and_locks &&
+                   prior.source_element==source.source_element &&
+                   prior.counted_interactions==source.counted_interactions &&
+                   prior.pose_index==result_pose &&
+                   std::bit_cast<std::uint32_t>(prior.seconds)==
+                       std::bit_cast<std::uint32_t>(record_seconds)) {
+                    ++last_schedule_.unchanged_integration_records;
+                }else {
+                    prior={shape_and_locks,record_seconds,active,source.source_element,
+                           result_pose,actor_offset,invalid,invalid,
+                           source.counted_interactions};
+                    queue_integration_record(ordinal);
+                }
+                continue;
+            }
+            SourceDyPackedIntegrationNative record{};
+            record.shape_count_and_locks=shape_and_locks;
+            record.seconds=record_seconds;
+            record.active=active;
+            record.source_element=source.source_element;
+            record.counted_interactions=source.counted_interactions;
+            record.actor_local_offset=actor_offset;
             const native::GpuDyBodyIntegrationInput* payload=nullptr;
             const auto load_input=[&]() -> const native::GpuDyBodyIntegrationInput& {
                 if(!payload) {
@@ -1687,35 +1770,7 @@ public:
                 }
                 return *payload;
             };
-            record.shape_count_and_locks=(source.lock_flags&63u)|
-                ((source.active&1u)?source.source_shape_count<<6u:0u);
-            record.seconds=integration.record_seconds(ordinal);
-            record.active=(source.active&1u)|
-                (device_world_motion && (source.active&1u) ?(8u|128u):0u)|
-                (device_world_motion && (source.active&32u) ?source_dy_device_inertia_flag:0u)|
-                ((source.active&native::gpu_dy_conditional_integration)
-                    ?source_dy_conditional_integration_flag:0u)|
-                ((source.active&native::gpu_dy_wake_integration)
-                    ?source_dy_wake_integration_flag:0u);
-            if((record.active&source_dy_wake_integration_flag) &&
-               !(record.active&source_dy_conditional_integration_flag))
-                throw std::logic_error("Dormant Dy source lacks conditional integration");
-            if((record.active&source_dy_conditional_integration_flag) &&
-               (!source_indexed_integration || ordinal>=bodies.size() ||
-                !(source.active&1u)))
-                throw std::logic_error("Conditional Dy integration lacks a Sc source");
-            // Bits [8:13] are exact authored velocity-change components;
-            // Bits 14 and 15 select device inertia and conditional integration.
-            if((record.active&source_dy_device_inertia_flag)!=0u)
-                ++last_schedule_.device_world_inertia_bodies;
-            record.source_element=source.source_element;
-            record.counted_interactions=source.counted_interactions;
-            if(device_unconstrained_preparation && (source.active&1u))
-                record.active|=64u;
             if(source.active&1u) {
-                const auto id=device_world_motion
-                    ?source.source_actor:narrow(ordinal);
-                record.actor_local_offset=narrow(std::size_t(id)*sizeof(SourceDyActorLocalNative));
                 auto& state=actor_state_[id];
                 const bool resident_valid=(state&actor_metadata_valid)!=0u;
                 const bool resident_velocity_valid=(state&actor_velocity_valid)!=0u;
@@ -1859,11 +1914,7 @@ public:
             }
             if(source_indexed_integration) {
                 record.active|=source_dy_compact_result_flag;
-                if(source.active&1u) {
-                    record.pose_index=narrow(compact_result_rows++);
-                    if(sparse_candidates && ordinal<bodies.size())
-                        sparse_candidate_ordinals_.push_back(narrow(ordinal));
-                }
+                if(source.active&1u)record.pose_index=result_pose;
                 else if(ordinal>=bodies.size())
                     throw std::logic_error("Free Dy source is not active");
             }else if((source.active&1u) && device_world_motion) {
