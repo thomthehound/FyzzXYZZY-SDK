@@ -1037,10 +1037,11 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     return false;
                 }
-                if((pendingA &&
-                    (sourceDyIntegrationFlags(endpoints.x)&1u)==0u) ||
-                   (pendingB &&
-                    (sourceDyIntegrationFlags(endpoints.y)&1u)==0u)) {
+                // Unresolved endpoints are the only operands that name numerical rows.
+                const uint aFlags=sourceDyIntegrationFlags(pendingA?endpoints.x:0u);
+                const uint bFlags=sourceDyIntegrationFlags(pendingB?endpoints.y:0u);
+                if((pendingA && (aFlags&1u)==0u) ||
+                   (pendingB && (bFlags&1u)==0u)) {
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     return false;
                 }
@@ -1896,8 +1897,14 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
 bool sourceDyJointActorFrame(uint ordinal,uint fallback,uint centerFallback,
                              out float3 actorPosition,out float4 actorAxes,
                              out float3 massCenter) {
+    [branch]
     if(ordinal!=invalidBody) {
+        if(ordinal>=p.bodyCount) {
+            actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;
+            return false;
+        }
         const uint input=sourceDyIntegrationRecord(ordinal);
+        [branch]
         if((integrationRecords.Load(input+8u)&128u)!=0u) {
             const uint local=sourceDyIntegrationLocal(input);
             if(local==invalidBody) {
@@ -1968,13 +1975,18 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float3 c=qa.w*vb+qb.w*va;
     const uint2 masses=arena.Load2(record+16u);
     const float mass0=asfloat(masses.x),mass1=asfloat(masses.y);
-    const uint inputA=sourceDyIntegrationRecord(desc.y);
-    const uint inputB=sourceDyIntegrationRecord(desc.z);
+    const uint dtOrdinal=mass0>0.0f?desc.y:desc.z;
+    [branch]
+    if(dtOrdinal>=p.bodyCount) {
+        sourceDyTaskErrorOr(endError,8192u);
+        return false;
+    }
     float3 vA=0.0f,vB=0.0f,omegaA=0.0f,omegaB=0.0f;
+    [branch]
     if(desc.y!=invalidBody)sourceDyPreparedVelocity(desc.y,owned,vA,omegaA);
+    [branch]
     if(desc.z!=invalidBody)sourceDyPreparedVelocity(desc.z,owned,vB,omegaB);
-    const uint dtInput=mass0>0.0f?inputA:inputB;
-    const float dt=sourceDyIntegrationSeconds(dtInput);
+    const float dt=sourceDyIntegrationSeconds(sourceDyIntegrationRecord(dtOrdinal));
     if(!(dt>0.0f) || !isfinite(dt)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
@@ -3493,12 +3505,13 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     if(!residentWide && taskId==0u && schedule.z==1u && p.bodyCount<=128u) {
         const uint source=arena.Load(p.integrationBias+36u);
         if(source!=0u) {
-            const uint flags=lane.x<p.bodyCount
-                ?sourceDyIntegrationFlags(lane.x):0u;
-            if(lane.x<p.bodyCount &&
-               (sourceCounts==0u || (flags&1u)==0u ||
-                sourceDyRespondingSource(lane.x,sourceCounts,sourceHeader)))
-                sourceDyPrepareSolverBody(lane.x,source);
+            [branch]
+            if(lane.x<p.bodyCount) {
+                const uint flags=sourceDyIntegrationFlags(lane.x);
+                if(sourceCounts==0u || (flags&1u)==0u ||
+                   sourceDyRespondingSource(lane.x,sourceCounts,sourceHeader))
+                    sourceDyPrepareSolverBody(lane.x,source);
+            }
             AllMemoryBarrierWithGroupSync();
         }
     }
