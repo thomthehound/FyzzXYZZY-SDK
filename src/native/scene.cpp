@@ -4399,8 +4399,16 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         ?second.inverse_mass:0.0f;
     return recomputed;
 }
+static std::uint32_t pcm_friction_row_capacity(
+    const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
+    if(source.material.disable_friction)return 0u;
+    return pair.candidate_capacity==1u &&
+           source.retained_count==0u &&
+           source.retained_single_patch==0xffffffffu?2u:4u;
+}
 void Scene::prepare_gpu_dy_candidate_contact_preps(
-    float seconds,bool collect_immovable,bool reuse_submitted_sources) {
+    float seconds,bool collect_immovable,bool reuse_submitted_sources,
+    bool reserve_pcm_rows) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_reused_contact_preps_=0u;
     gpu_dy_history_candidates_.clear();
@@ -4434,6 +4442,22 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_contact_prep_sources_.resize(gpu_pcm_pairs_.size());
     if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
+    std::size_t contacts=0u,friction=0u;
+    if(reserve_pcm_rows) {
+        // Patch slots follow the PCM producer; manager slots follow Sc candidates.
+        gpu_dy_patches_.clear();
+        gpu_dy_friction_anchors_.clear();
+        gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
+        gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
+        gpu_dy_gu_managers_.clear();
+        if(gpu_pcm_pairs_.empty()) {
+            gpu_dy_manager_seeds_.clear();
+            gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
+        }else {
+            gpu_dy_manifolds_.clear();
+            gpu_dy_manager_seeds_.resize(previous_pairs_.size());
+        }
+    }
     std::uint32_t next_source=0u;
     [[maybe_unused]] std::size_t recomputed=0u,history_candidates=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
@@ -4442,9 +4466,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(source>=previous_pairs_.size() || source<next_source)
             throw std::logic_error(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
-        if(next_source<source)
+        if(next_source<source) {
             std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                       gpu_dy_contact_prep_indices_.begin()+source,0xffffffffu);
+            if(reserve_pcm_rows)
+                std::fill(gpu_dy_manager_seeds_.begin()+next_source,
+                          gpu_dy_manager_seeds_.begin()+source,GpuDyManagerSeed{});
+        }
         next_source=source+1u;
         const auto dense=static_cast<std::uint32_t>(pcm);
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
@@ -4488,6 +4516,46 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             prepare_pcm_friction_source(pcm,retained);
             ++history_candidates;
         }
+        if(reserve_pcm_rows) {
+            gpu_dy_pcm_patch_reports_[pcm]=0u;
+            if(material.max_contact_impulse==0.f) {
+                gpu_dy_pcm_patch_seeds_[pcm]={};
+                gpu_dy_manager_seeds_[source]={};
+            }else {
+                const auto capacity=request.candidate_capacity==1u?1u:4u;
+                const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
+                if(contacts>=0x80000000u-capacity || friction>=0x80000000u-4u)
+                    throw std::overflow_error("Source PCM numerical capacity exceeds row range");
+                const auto contact_begin=static_cast<std::uint32_t>(contacts);
+                const auto friction_begin=static_cast<std::uint32_t>(friction);
+                contacts+=capacity;
+                friction+=friction_capacity;
+                const bool grow=!material.disable_friction;
+                const FrictionPatch* previous=nullptr;
+                if(grow && candidate.retained_single_patch!=0xffffffffu) {
+                    if(candidate.retained_count ||
+                       candidate.retained_single_patch>=friction_patches_.size())
+                        throw std::logic_error("PCM patch lacks its retained source");
+                    previous=&friction_patches_[candidate.retained_single_patch];
+                }
+                const auto anchors=previous?previous->anchor_count:0u;
+                const bool select=grow && candidate.retained_count!=0u;
+                if(anchors>2u || anchors>friction_capacity/2u ||
+                   candidate.retained_count>32u)
+                    throw std::logic_error("PCM retained patch exceeds source capacity");
+                gpu_dy_pcm_patch_seeds_[pcm]={
+                    friction_begin,capacity|(anchors<<8u),
+                    (grow?0x80000000u:0u)|
+                        (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
+                        (anchors?0x20000000u:0u)|
+                        (select?0x10000000u|(candidate.retained_count<<8u)|
+                            (candidate.retained_full?0x04000000u:0u):0u),
+                    material.static_friction,material.dynamic_friction,
+                    select?candidate.retained_first:
+                        anchors?encode_dy_cached_normal(previous->body0_normal):0u};
+                gpu_dy_manager_seeds_[source]={dense,dense,contact_begin};
+            }
+        }
         if(collect_immovable && material.max_contact_impulse!=0.f) {
             if(prep.solver_ordinal0==invalid_solver_row)
                 append_gpu_dy_actor_source(prep.source_body0,true);
@@ -4495,97 +4563,22 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 append_gpu_dy_actor_source(prep.source_body1,true);
         }
     }
-    if(next_source<gpu_dy_contact_prep_indices_.size())
+    if(next_source<gpu_dy_contact_prep_indices_.size()) {
         std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                   gpu_dy_contact_prep_indices_.end(),0xffffffffu);
+        if(reserve_pcm_rows && !gpu_dy_manager_seeds_.empty())
+            std::fill(gpu_dy_manager_seeds_.begin()+next_source,
+                      gpu_dy_manager_seeds_.end(),GpuDyManagerSeed{});
+    }
+    if(reserve_pcm_rows) {
+        gpu_dy_pcm_anchor_prefix_=friction/2u;
+        gpu_dy_prewitness_contact_rows_=contacts;
+        gpu_dy_prewitness_friction_rows_=friction;
+    }
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
     FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
     FYZZ_PROFILE_COUNTER("pcm.friction_history_candidates",history_candidates);
-}
-static std::uint32_t pcm_friction_row_capacity(
-    const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
-    if(source.material.disable_friction)return 0u;
-    return pair.candidate_capacity==1u &&
-           source.retained_count==0u &&
-           source.retained_single_patch==0xffffffffu?2u:4u;
-}
-void Scene::reserve_gpu_dy_pcm_source_rows() {
-    FYZZ_PROFILE_SCOPE("dy.prewitness_pcm_row_capacity");
-    std::size_t contacts=0u,friction=0u,manager_end=0u;
-    // Patch slots follow the PCM producer; manager slots follow Sc candidates.
-    gpu_dy_patches_.clear();
-    gpu_dy_friction_anchors_.clear();
-    gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
-    gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
-    gpu_dy_gu_managers_.clear();
-    if(gpu_pcm_pairs_.empty()) {
-        gpu_dy_manager_seeds_.clear();
-        gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
-    }else {
-        gpu_dy_manifolds_.clear();
-        gpu_dy_manager_seeds_.resize(previous_pairs_.size());
-    }
-    for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i) {
-        auto& source=gpu_dy_candidate_sources_[i];
-        const auto& request=gpu_pcm_pairs_[i];
-        const auto ordinal=request.candidate_ordinal;
-        if(ordinal<manager_end || ordinal>=gpu_dy_manager_seeds_.size())
-            throw std::logic_error("PCM patch lost its candidate order");
-        std::fill(gpu_dy_manager_seeds_.begin()+manager_end,
-                  gpu_dy_manager_seeds_.begin()+ordinal,GpuDyManagerSeed{});
-        manager_end=std::size_t(ordinal)+1u;
-        gpu_dy_pcm_patch_reports_[i]=0u;
-        if(source.material.max_contact_impulse==0.f) {
-            gpu_dy_pcm_patch_seeds_[i]={};
-            gpu_dy_manager_seeds_[ordinal]={};
-            continue;
-        }
-        const auto capacity=request.candidate_capacity==1u?1u:4u;
-        const auto friction_capacity=pcm_friction_row_capacity(request,source);
-        if(contacts>=0x80000000u-capacity || friction>=0x80000000u-4u)
-            throw std::overflow_error("Source PCM numerical capacity exceeds row range");
-        const auto contact_begin=static_cast<std::uint32_t>(contacts);
-        const auto friction_begin=static_cast<std::uint32_t>(friction);
-        contacts+=capacity;
-        friction+=friction_capacity;
-        const auto prep=gpu_dy_contact_prep_indices_[ordinal]&~unadmitted_dy_prep;
-        if(prep!=i || prep>=gpu_dy_contact_prep_pairs_.size())
-            throw std::logic_error("PCM patch lacks its numerical source");
-        const auto& material=source.material;
-        const bool grow=!material.disable_friction;
-        const FrictionPatch* retained=nullptr;
-        if(grow && source.retained_single_patch!=0xffffffffu) {
-            if(source.retained_count ||
-               source.retained_single_patch>=friction_patches_.size())
-                throw std::logic_error("PCM patch lacks its retained source");
-            retained=&friction_patches_[source.retained_single_patch];
-        }
-        const auto anchors=retained?retained->anchor_count:0u;
-        const bool select=grow && source.retained_count!=0u;
-        if(anchors>2u || anchors>friction_capacity/2u ||
-           source.retained_count>32u)
-            throw std::logic_error("PCM retained patch exceeds source capacity");
-        // Retained anchors remain in Sc history until Dy needs a host input.
-        gpu_dy_pcm_patch_seeds_[i]={
-            friction_begin,capacity|(anchors<<8u),
-            (grow?0x80000000u:0u)|
-                (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
-                (anchors?0x20000000u:0u)|
-                (select?0x10000000u|(source.retained_count<<8u)|
-                    (source.retained_full?0x04000000u:0u):0u),
-            material.static_friction,material.dynamic_friction,
-            select?source.retained_first:
-                anchors?encode_dy_cached_normal(retained->body0_normal):0u};
-        gpu_dy_manager_seeds_[ordinal]={
-            static_cast<std::uint32_t>(i),prep,contact_begin};
-    }
-    std::fill(gpu_dy_manager_seeds_.begin()+manager_end,
-              gpu_dy_manager_seeds_.end(),GpuDyManagerSeed{});
-    gpu_dy_pcm_anchor_prefix_=friction/2u;
-    gpu_dy_prewitness_contact_rows_=contacts;
-    gpu_dy_prewitness_friction_rows_=friction;
-    gpu_dy_contact_force_count_=contacts;
 }
 void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     auto& request=gpu_pcm_pairs_[i];
@@ -4986,11 +4979,20 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
             defer_device_points);
+    // A lone CPU-authored source needs no device island graph. GPU PCM
+    // still admits its resident touch response before the host witness join.
+    const bool early_device_graph=defer_device_points &&
+        (gpu_results_pending ||
+         previous_pairs_.size()+active_constraint_handles_.size()>1u) &&
+        gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
+        (gpu_results_pending || gu_only_device_epoch ||
+         joint_only_device_admission) &&
+        gpu_broadphase_->gpu_dy_direct_task_limit()!=0u;
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {
         prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points,
-                                               reuse_submitted_sources);
+                                               reuse_submitted_sources,early_device_graph);
         if(gpu_results_pending && !gpu_dy_history_candidates_.empty())
             gpu_broadphase_->enqueue_gpu_dy_retained_friction_sources(
                 gpu_dy_history_candidates_);
@@ -5008,15 +5010,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     bool early_host_pcm=false;
     bool early_actor_inputs_valid=true;
     std::uint32_t early_joint_rows=0u;
-    // A lone CPU-authored source needs no device island graph. GPU PCM
-    // still admits its resident touch response before the host witness join.
-    const bool early_device_graph=defer_device_points &&
-        (gpu_results_pending ||
-         previous_pairs_.size()+active_constraint_handles_.size()>1u) &&
-        gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
-        (gpu_results_pending || gu_only_device_epoch ||
-         joint_only_device_admission) &&
-        gpu_broadphase_->gpu_dy_direct_task_limit()!=0u;
     if(early_device_graph) {
         constexpr std::uint32_t invalid=0xffffffffu;
         constexpr std::uint32_t require_contact=1u<<18u;
@@ -5378,8 +5371,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             prepare_gpu_dy_joint_sources(gpu_dy_early_joint_edges_,true,true);
             if(gpu_dy_joint_row_count_!=early_joint_rows)
                 throw std::logic_error("Early Sc joint row capacity changed");
-            reserve_gpu_dy_pcm_source_rows();
+            gpu_dy_contact_force_count_=gpu_dy_prewitness_contact_rows_;
         }else {
+            gpu_dy_pcm_anchor_prefix_=0u;
+            gpu_dy_prewitness_contact_rows_=0u;
+            gpu_dy_prewitness_friction_rows_=0u;
             gpu_dy_early_actor_ids_.clear();
             gpu_dy_early_joint_edges_={};
             gpu_dy_island_edges_.clear();
@@ -6224,8 +6220,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             else if(lost)next_lost_contacts_.push_back(manifold.pair);
         };
         if(direct_pcm_publication) {
-            // The complete PCM stream publishes only touching managers.
-            // No provisional CPU manifold or Gu geometry is needed.
+            // Direct PCM owns exact point windows; only arena growth requires rebasing.
+            bool rebase_points=false;
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
                 const auto& request=gpu_pcm_pairs_[index];
                 if(request.candidate_ordinal!=index ||
@@ -6262,8 +6258,27 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 manifold.pcm_result_index=static_cast<std::uint32_t>(index);
                 manifold.count=request.candidate_capacity==1u?1u:4u;
                 publish_witness(manifold,index);
-                if(manifold.count)next_manifolds_.push_back(manifold);
+                if(!manifold.count)continue;
+                rebase_points|=!next_manifolds_.empty() &&
+                    resident_points>next_contact_points_.capacity();
+                next_contact_points_.resize(resident_points);
+                auto points=std::span<ContactPoint>{
+                    next_contact_points_.data()+manifold.contact_offset,manifold.count};
+                if(request.host_generated) {
+                    auto& cache=island_edges_[manifold.edge_handle].pcm_cache;
+                    if(publish_gpu_pcm_box_box(result,cache,points,false,false)!=manifold.count)
+                        throw std::logic_error("Sc host PCM point count changed at publication");
+                }else if(request.early_host_normal)
+                    points.front().normal=result.normal;
+                manifold.points=points;
+                next_manifold_by_edge_[manifold.edge_handle]={
+                    next_manifolds_.size(),new_lookup_generation};
+                next_manifolds_.push_back(manifold);
             }
+            if(rebase_points)
+                for(auto& manifold:next_manifolds_)
+                    manifold.points={next_contact_points_.data()+manifold.contact_offset,
+                                     manifold.count};
         }else {
             std::size_t manager_end=0u;
             for(std::size_t i=0u;i<next_manifolds_.size();++i) {
@@ -6281,7 +6296,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Sc holds only CPU Gu geometry until these contact managers are
         // published. Expand their exact point ranges backwards so Gu
         // geometry moves once without a provisional PCM point arena.
-        if(defer_device_points) {
+        if(direct_pcm_publication) {
+            if(next_contact_points_.size()!=resident_points)
+                throw std::logic_error("Sc direct PCM point ranges are incomplete");
+        }else if(defer_device_points) {
             const auto cpu_points=next_contact_points_.size();
             if(resident_points>std::numeric_limits<std::size_t>::max()-
                                cpu_points)

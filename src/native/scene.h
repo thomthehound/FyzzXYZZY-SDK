@@ -1978,8 +1978,8 @@ private:
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false,
-                                               bool reuse_submitted_sources=false);
-    void reserve_gpu_dy_pcm_source_rows();
+                                               bool reuse_submitted_sources=false,
+                                               bool reserve_pcm_rows=false);
     void prepare_pcm_friction_source(std::size_t index,bool retained_material=false);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
