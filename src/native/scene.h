@@ -226,6 +226,9 @@ inline constexpr std::uint32_t gpu_dy_reuse_actor_velocity=0x8000u;
 inline constexpr std::uint32_t gpu_dy_reuse_actor_sleep=0x20000000u;
 inline constexpr std::uint32_t gpu_dy_actor_motion_mask=
     gpu_dy_reuse_actor_pose|gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+inline constexpr std::uint32_t gpu_dy_velocity_components=63u;
+inline constexpr std::uint32_t gpu_dy_all_motion_dirty=
+    gpu_dy_actor_motion_mask|gpu_dy_velocity_components;
 inline constexpr std::uint32_t gpu_dy_force_mask_present=0x10000000u;
 inline constexpr unsigned gpu_dy_force_mask_shift=16u;
 inline constexpr std::uint32_t gpu_dy_force_component_mask=0xfffu;
@@ -315,6 +318,7 @@ class GpuDyIntegrationView {
 public:
     using Loader=void (*)(const void*,const GpuDyIntegrationSource&,
                           float,bool,GpuDyBodyIntegrationInput&);
+    using VelocityMask=std::uint32_t (*)(const void*,BodyId);
     GpuDyIntegrationView()=default;
     GpuDyIntegrationView(std::span<GpuDyBodyIntegrationInput> inputs)
         : explicit_(inputs) {}
@@ -325,10 +329,10 @@ public:
                          std::span<GpuDyIntegratedVelocity> free_velocities,
                          const void* owner,float seconds,bool staging,Loader loader,
                          std::span<const std::uint64_t> ownership={},
-                         bool mutation_owned=false)
+                         VelocityMask velocity_mask=nullptr)
         : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
           owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
-          mutation_owned_(mutation_owned) {
+          velocity_mask_(velocity_mask) {
         if(!loader_ || !owner_ || free_velocities_.size()>sources_.size() ||
            (staging_ && (!free_velocities_.empty() || !ownership_.empty())) ||
            (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
@@ -339,7 +343,12 @@ public:
     }
     bool empty() const noexcept {return size()==0u;}
     float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
-    bool mutation_owned() const noexcept {return mutation_owned_;}
+    bool mutation_owned() const noexcept {return velocity_mask_!=nullptr;}
+    std::uint32_t authored_velocity_components(BodyId id) const {
+        if(!velocity_mask_ || staging_)
+            throw std::logic_error("Dy velocity components lack an authored owner");
+        return velocity_mask_(owner_,id);
+    }
     std::span<const std::uint64_t> ownership() const noexcept {return ownership_;}
     template<class Visitor>
     void each_owned_source(Visitor&& visit) const {
@@ -365,19 +374,15 @@ public:
         return {a.active,a.source_actor,a.source_element,a.source_shape_count,
                 a.source_inverse_mass,a.lock_flags,a.counted_interactions};
     }
-    void set_source(std::size_t i,const GpuDyIntegrationSource& a) const noexcept {
-        if(loader_) {
-            if(gpu_dy_source_owned(ownership_,i))sources_[i]=a;
-        }else {
-            auto& out=explicit_[i];
+    void set_shape_admission(std::size_t i,const GpuDyIntegrationSource& a) const noexcept {
+        const auto publish=[&](auto& out) {
             out.active=a.active;
-            out.source_actor=a.source_actor;
             out.source_element=a.source_element;
             out.source_shape_count=a.source_shape_count;
-            out.source_inverse_mass=a.source_inverse_mass;
-            out.lock_flags=a.lock_flags;
-            out.counted_interactions=a.counted_interactions;
-        }
+        };
+        if(loader_) {
+            if(gpu_dy_source_owned(ownership_,i))publish(sources_[i]);
+        }else publish(explicit_[i]);
     }
     const GpuDyBodyIntegrationInput& authored(
         std::size_t i,GpuDyBodyIntegrationInput& scratch) const {
@@ -421,7 +426,7 @@ private:
     float seconds_=0.0f;
     bool staging_=false;
     Loader loader_=nullptr;
-    bool mutation_owned_=false;
+    VelocityMask velocity_mask_=nullptr;
 };
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
@@ -1653,7 +1658,7 @@ private:
         Vec3 pending_linear_velocity_delta{};
         Vec3 pending_linear_acceleration{};
         Vec3 pending_angular_acceleration{};
-        std::uint32_t gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+        std::uint32_t gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
         std::uint16_t gpu_dy_force_mask=0u;
         // ScBodyCore::BodyCore initializes the PxsBodyCore wake counter
         // to 20 * 0.02 seconds; Dy::sleepCheck accumulates unscaled

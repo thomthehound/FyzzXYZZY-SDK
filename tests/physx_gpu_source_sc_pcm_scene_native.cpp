@@ -9974,6 +9974,14 @@ void verify_gpu_free_integration(
             cpu.set_velocity(expected[2],{1.f,0.7f,1.f});
             gpu.set_velocity(actual[2],{1.f,0.7f,1.f});
         }
+        if(frame==8u) {
+            for(auto* scene:{&cpu,&gpu}) {
+                const auto id=scene==&cpu?expected[2]:actual[2];
+                auto angular=scene->body_state(id).angular_velocity;
+                angular.z=-0.8f;
+                scene->set_angular_velocity(id,angular);
+            }
+        }
         if(frame==4u) {
             // Recenter the compound and change its principal mass frame.
             // Sc's authored edit must replace exactly this GPU actor's
@@ -10037,7 +10045,7 @@ void verify_gpu_free_integration(
             F::verify_force_source(gpu,actual[12],0u);
             F::verify_force_source(gpu,actual[14],16u);
         }
-        if(frame==7u)
+        if(frame==7u || frame==8u)
             native::GpuPcmFrictionAnchorFixture::verify_motion_reuse(
                 gpu,actual[2],native::gpu_dy_reuse_actor_pose);
         const auto resident=producer->dy_resident_pose_count();
@@ -10065,8 +10073,7 @@ void verify_gpu_free_integration(
             "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
-                metadata.actor_publication_mirror_bytes==
-                    actual.size()*sizeof(physx_gpu::SourceDyPreparedVelocityNative) &&
+                metadata.actor_publication_mirror_bytes==0u &&
                 metadata.sleep_readback_bytes==
                     actual.size()*sizeof(native::GpuDySleepState) &&
                 metadata.free_velocity_readback_bytes<=
@@ -10092,7 +10099,11 @@ void verify_gpu_free_integration(
                  metadata.prepared_velocity_upload_bytes<
                      metadata.prepared_velocity_updated_bodies*velocity_bytes) &&
                 (frame!=7u ||
-                 metadata.prepared_velocity_updated_bodies>=1u),
+                 (metadata.prepared_velocity_updated_bodies==1u &&
+                  metadata.prepared_velocity_upload_bytes==3u*sizeof(float))) &&
+                (frame!=8u ||
+                 (metadata.prepared_velocity_updated_bodies==1u &&
+                  metadata.prepared_velocity_upload_bytes==sizeof(float))),
             "Native Dy did not retain and compact exact GPU velocities");
         const auto resident_record_bytes=
             sizeof(physx_gpu::SourceDyActorLocalNative);

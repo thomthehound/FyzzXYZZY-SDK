@@ -47,6 +47,11 @@ void lock_angular_axes(Vec3& v,std::uint32_t flags) noexcept {
     if(flags & LockAngularY)v.y=0.0f;
     if(flags & LockAngularZ)v.z=0.0f;
 }
+std::uint32_t velocity_component_changes(Vec3 before,Vec3 after) noexcept {
+    return (std::bit_cast<std::uint32_t>(before.x)!=std::bit_cast<std::uint32_t>(after.x)?1u:0u)|
+           (std::bit_cast<std::uint32_t>(before.y)!=std::bit_cast<std::uint32_t>(after.y)?2u:0u)|
+           (std::bit_cast<std::uint32_t>(before.z)!=std::bit_cast<std::uint32_t>(after.z)?4u:0u);
+}
 std::uint16_t force_component_mask(Vec3 v) noexcept {
     return std::uint16_t((std::bit_cast<std::uint32_t>(v.x)!=0u?1u:0u)|
                          (std::bit_cast<std::uint32_t>(v.y)!=0u?2u:0u)|
@@ -778,7 +783,8 @@ void Scene::set_velocity(BodyId id, Vec3 velocity) {
     // Publish the source wake before changing velocity; an allocator
     // failure must not commit half of an authored state change.
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
-    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
+        velocity_component_changes(actor.velocity,velocity);
     actor.velocity = velocity;
     // NpRigidDynamic::setLinearVelocity wakes a dynamic body and resets
     // its solver sleep preparation, not the authoritative island graph.
@@ -808,7 +814,8 @@ void Scene::set_angular_velocity(BodyId id, Vec3 velocity) {
         throw std::logic_error(
             "Angular inertia is not representable in PhysX float body state");
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
-    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
+        (velocity_component_changes(actor.angular_velocity,velocity)<<3u);
     actor.angular_velocity = velocity;
     // NpRigidDynamic::wakeUpInternalNoKinematicTest preserves the
     // accumulated Dy sleep filter of an already active actor. Only
@@ -1032,7 +1039,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     }
-    actor.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+    actor.gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
     if(enabled) {
         actor.gpu_dy_force_mask=0u;
         actor.motion=Motion::Kinematic;
@@ -2174,7 +2181,7 @@ void Scene::reconcile_integrated_deactivations() {
             continue;
         // IslandSim is authoritative over Dy's later sleepCheck and
         // final integrated velocities on this same frame.
-        body.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+        body.gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
         body.position=body.last_ccd_position;
         body.orientation=body.last_ccd_orientation;
         body.velocity={};
@@ -8221,7 +8228,8 @@ void Scene::deactivate_ready_accurate_islands() noexcept {
             accurate_islands_.nodes_to_deactivate.push_back(node);
             // ScBodySim::deactivate clears velocities and pending motion.
             // The surviving Gu contact managers are not retired here.
-            actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep;
+            actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
+                gpu_dy_velocity_components;
             actor.gpu_dy_force_mask=0u;
             actor.sleeping=true;
             actor.wake_counter=0.0f;
@@ -11040,7 +11048,11 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,bool staging) 
             static_cast<const Scene*>(owner)->load_gpu_dy_integration_input(
                 source,dt,stage,input);
         },staging?std::span<const std::uint64_t>{}:
-                    std::span<const std::uint64_t>{gpu_dy_integration_ownership_},true};
+                    std::span<const std::uint64_t>{gpu_dy_integration_ownership_},
+        [](const void* owner,BodyId id) {
+            return static_cast<const Scene*>(owner)->actors_[id].gpu_dy_motion_dirty&
+                gpu_dy_velocity_components;
+        }};
 }
 void Scene::load_gpu_dy_integration_input(
     const GpuDyIntegrationSource& source,float seconds,bool staging,
@@ -12435,7 +12447,7 @@ void Scene::publish_solver_bodies(std::size_t first,std::size_t last) {
         if (!finite(linear) || !finite(angular))
             throw std::overflow_error("Native solver publication is not finite");
         step_checkpoint_.save_motion(*this,id);
-        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity;
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_velocity_components;
         actor.velocity = linear;
         actor.angular_velocity = angular;
     }
@@ -12932,7 +12944,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
             a.activating=motion.activating;
             a.kinematic_target_pending=motion.kinematic_target_pending;
             a.kinematic_settling=motion.kinematic_settling;
-            a.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+            a.gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
             a.gpu_dy_force_mask=motion.gpu_dy_force_mask;
         }
     }
@@ -13364,7 +13376,7 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
         if (!finite(velocity) || !finite(angular))
             throw std::overflow_error("Native CPU unconstrained velocity overflow");
         step_checkpoint_.save_motion(*this,accurate_island_nodes_[index]);
-        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity;
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_velocity_components;
         actor.gpu_dy_force_mask&=d.retain_accelerations?0xe38u:0u;
         actor.velocity = velocity;
         actor.angular_velocity = angular;
@@ -13429,10 +13441,12 @@ void Scene::integrate_solver_task(
                 if(pose_index>=gpu_dy_integrated_poses_.size() ||
                    gpu_dy_integrated_poses_[pose_index].valid!=1u ||
                    pose_index>=gpu_dy_sleep_states_.size() ||
-                   pose_index>=gpu_dy_integration_sources_.size() ||
-                   gpu_dy_integration_source(pose_index).source_actor!=id)
+                   pose_index>=gpu_dy_integration_sources_.size())
                     throw std::logic_error(
                         "Source GPU Dy integrateCore result missing");
+                const auto source=gpu_dy_integration_source(pose_index);
+                if(source.source_actor!=id)
+                    throw std::logic_error("Source GPU Dy result lost actor ownership");
                 const auto& d=actor.dynamics;
                 if(d.gravity_enabled && gravity_overflow)
                     throw std::overflow_error(
@@ -13498,7 +13512,7 @@ void Scene::integrate_solver_task(
                 // The GPU task runs on the caller after accurate admission.
                 // Its accepted pose owns the shape cache and the SAP update.
                 publish_integrated_shape_bounds(id,actor,
-                    gpu_dy_integration_source(pose_index).source_shape_count!=0u);
+                    source.source_shape_count!=0u);
                 continue;
             }
             lock_linear_axes(actor.velocity,actor.dynamics.lock_flags);
@@ -13546,7 +13560,7 @@ void Scene::integrate_solver_task(
                 throw std::overflow_error("Native CPU actor pose overflow");
             step_checkpoint_.save_motion(*this,id);
             remember_pre_integration_pose(id);
-            actor.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
+            actor.gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
             actor.position = p;
             actor.orientation = q;
             // DySleep.cpp::updateWakeCounter (default scene, without

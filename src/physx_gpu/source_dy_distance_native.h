@@ -891,7 +891,7 @@ public:
                         input.source_shape_count=0u;
                     else if(resident)input.active|=2u;
                 }
-                integration.set_source(ordinal,input);
+                integration.set_shape_admission(ordinal,input);
             }
             const bool active=(input.active&1u)!=0u;
             if(ordinal<bodies.size()) {
@@ -1868,28 +1868,26 @@ public:
                 std::uint32_t changed=0u;
                 const bool prior=device_world_motion &&
                     (state&actor_velocity_valid);
-                const auto& resident=actor_local_host_[id];
                 const auto velocity_begin=prepared_velocity_components_.size();
-                using Input=native::GpuDyBodyIntegrationInput;
-                using Local=SourceDyActorLocalNative;
-                constexpr auto motion_begin=offsetof(Input,linear_velocity);
-                constexpr auto resident_begin=offsetof(Local,linear_velocity);
-                constexpr auto motion_bytes=6u*sizeof(float);
-                static_assert(offsetof(Input,angular_velocity)-motion_begin==12u &&
-                              offsetof(Local,angular_velocity)-resident_begin==12u &&
-                              offsetof(Input,sqrt_inverse_inertia)-motion_begin==motion_bytes &&
-                              offsetof(Local,wake_counter)-resident_begin==motion_bytes);
                 if(!(source.active&native::gpu_dy_reuse_actor_velocity)) {
                     const auto& input=load_input();
-                    if(!prior || std::memcmp(
-                        reinterpret_cast<const std::byte*>(&input)+motion_begin,
-                        reinterpret_cast<const std::byte*>(&resident)+resident_begin,
-                        motion_bytes)!=0) {
-                        const float* prepared[2]{input.linear_velocity,input.angular_velocity};
+                    const float* prepared[2]{input.linear_velocity,input.angular_velocity};
+                    if(mutation_owned_numerical) {
+                        changed=prior
+                            ?integration.authored_velocity_components(id)
+                            :native::gpu_dy_velocity_components;
+                        for(auto bits=changed;bits;bits&=bits-1u) {
+                            const auto component=std::countr_zero(bits);
+                            prepared_velocity_components_.push_back(
+                                prepared[component/3u][component%3u]);
+                        }
+                    }else {
+                        const auto& resident=actor_local_host_[id];
                         const float* previous[2]{resident.linear_velocity,resident.angular_velocity};
+                        const bool mirror_valid=prior && (state&actor_pose_mirror_valid);
                         for(unsigned stream=0u;stream<2u;++stream)
                             for(unsigned axis=0u;axis<3u;++axis)
-                                if(!prior ||
+                                if(!mirror_valid ||
                                    std::bit_cast<std::uint32_t>(prepared[stream][axis])!=
                                    std::bit_cast<std::uint32_t>(previous[stream][axis])) {
                                     changed|=1u<<(stream*3u+axis);
@@ -4515,8 +4513,7 @@ public:
             for(std::size_t i=task.descriptor_begin;
                 i<task.descriptor_end;++i)
                 publish_descriptor(descriptors[i]);
-        // Sc publishes the accepted pose and sleep state. The device
-        // owner retains only the velocity comparison needed by authored edits.
+        // Sc owns host motion; Dy retains device authorization only.
         const bool sc_motion_publication=device_world_motion && integration.mutation_owned();
         const auto mirror_actor=[&](std::size_t index,bool free_body,
                                     const SourceDyPackedIntegrationNative& record) {
@@ -4525,8 +4522,13 @@ public:
             const auto id=record.actor_slot;
             if(id>=actor_state_.size())
                 throw std::logic_error("Dy result has no resident actor owner");
-            auto& resident=actor_local_host_[id];
             auto& state=actor_state_[id];
+            if(sc_motion_publication) {
+                state|=actor_velocity_valid|actor_pose_valid;
+                state&=~(actor_pose_mirror_valid|actor_sleep_mirror_valid);
+                return;
+            }
+            auto& resident=actor_local_host_[id];
             if(device_world_motion) {
                 if(free_body) {
                     const auto velocity=integration.read_free_velocity(index);
@@ -4548,9 +4550,7 @@ public:
                 state|=actor_velocity_valid;
                 last_schedule_.actor_publication_mirror_bytes+=24u;
             }
-            if(device_unconstrained_preparation && sc_motion_publication)
-                state&=~actor_sleep_mirror_valid;
-            else if(device_unconstrained_preparation) {
+            if(device_unconstrained_preparation) {
                 const auto& sleep=sleep_states[index];
                 for(const auto component:sleep.linear_acc)
                     if(!std::isfinite(component))
@@ -4571,10 +4571,7 @@ public:
                 state|=actor_sleep_mirror_valid;
                 last_schedule_.actor_publication_mirror_bytes+=28u;
             }
-            if(sc_motion_publication) {
-                state|=actor_pose_valid;
-                state&=~actor_pose_mirror_valid;
-            }else if(device_world_motion) {
+            if(device_world_motion) {
                 const auto& pose=integrated_poses[index];
                 std::memcpy(resident.world_position,pose.position,
                             sizeof(resident.world_position));
@@ -4618,8 +4615,7 @@ public:
                     for(const auto index:body_ordinals)checked_visit(index);
             }
         };
-        // One source and result ordinal governs motion publication and
-        // resident comparison state for solver and free-flight bodies.
+        // One result ordinal governs motion publication and device authorization.
         const auto publish_body=[&](std::size_t index,bool free_body) {
             const auto& record=packed_integration_[index];
             if(device_world_motion && !(record.active&1u))return;
