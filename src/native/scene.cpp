@@ -1028,7 +1028,10 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         actor.kinematic_target_pending=false;
         actor.kinematic_settling=false;
     }
-    if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
+    if(gpu_broadphase_) {
+        gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
+        gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
+    }
     actor.gpu_dy_motion_dirty=gpu_dy_actor_motion_mask;
     if(enabled) {
         actor.gpu_dy_force_mask=0u;
@@ -1215,6 +1218,8 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     if((actor.dynamics.max_contact_impulse==0.f)!=(d.max_contact_impulse==0.f))
         gpu_dy_early_graph_valid_=false;
+    if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
+        gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     actor.dynamics=d;
 }
 
@@ -2898,6 +2903,7 @@ void Scene::change_counted_interactions(Pair pair, bool attach) {
         step_checkpoint_.save_reference(*this,id);
         if(attach)++actor.num_counted_interactions;
         else --actor.num_counted_interactions;
+        if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     }
 }
 std::uint32_t Scene::allocate_contact_edge(Pair pair,Pair shapes) {
@@ -11034,7 +11040,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,bool staging) 
             static_cast<const Scene*>(owner)->load_gpu_dy_integration_input(
                 source,dt,stage,input);
         },staging?std::span<const std::uint64_t>{}:
-                    std::span<const std::uint64_t>{gpu_dy_integration_ownership_}};
+                    std::span<const std::uint64_t>{gpu_dy_integration_ownership_},true};
 }
 void Scene::load_gpu_dy_integration_input(
     const GpuDyIntegrationSource& source,float seconds,bool staging,

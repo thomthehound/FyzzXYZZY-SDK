@@ -169,6 +169,7 @@ struct SourceDyLaunchStats {
     std::size_t integration_record_bytes=0u;
     std::size_t actor_numerical_bytes=0u,actor_numerical_upload_bytes=0u;
     std::size_t actor_numerical_upload_spans=0u;
+    std::size_t actor_numerical_reuses=0u;
     std::size_t integration_record_upload_bytes=0u;
     std::size_t integration_record_upload_spans=0u;
     std::size_t integration_payload_reads=0u;
@@ -324,9 +325,12 @@ public:
     void invalidate_actor_metadata(BodyId id) noexcept {
         if(id<actor_state_.size())actor_state_[id]&=~actor_metadata_valid;
     }
+    void invalidate_actor_numerical(BodyId id) noexcept {
+        if(id<actor_numerical_valid_.size())actor_numerical_valid_[id]=0u;
+    }
     void retire_rigid_actor(BodyId id) noexcept {
         if(id<actor_state_.size())actor_state_[id]=0u;
-        if(id<actor_numerical_valid_.size())actor_numerical_valid_[id]=0u;
+        invalidate_actor_numerical(id);
     }
     void invalidate_after_rollback() noexcept {
         resident_schedule_committed_=false;
@@ -1651,6 +1655,8 @@ public:
         last_schedule_.actor_numerical_bytes=actor_numerical_bytes;
         last_schedule_.actor_numerical_upload_bytes=0u;
         last_schedule_.actor_numerical_upload_spans=0u;
+        last_schedule_.actor_numerical_reuses=0u;
+        const bool mutation_owned_numerical=device_world_motion && integration.mutation_owned();
         const auto record_prefix=std::max(integration_prefix_capacity_,
             (integration_record_bytes+127u)&~std::size_t{127u});
         if(actor_numerical_prefix>std::numeric_limits<std::uint32_t>::max()-record_prefix)
@@ -1717,8 +1723,6 @@ public:
                     publish_integration_record(ordinal,record);
                 continue;
             }
-            const auto shape_and_locks=(source.lock_flags&63u)|
-                ((source.active&1u)?source.source_shape_count<<6u:0u);
             const auto record_seconds=integration.record_seconds(ordinal);
             auto active=(source.active&1u)|
                 (device_world_motion && (source.active&1u) ?(8u|128u):0u)|
@@ -1743,13 +1747,21 @@ public:
             const auto id=device_world_motion?source.source_actor:narrow(ordinal);
             const auto actor_slot=(source.active&1u)?id:invalid;
             if(source.active&1u) {
-                const SourceDyActorNumericalNative properties{
-                    shape_and_locks,source.source_element,source.counted_interactions};
                 auto& prior=actor_numerical_[id];
-                if(!actor_numerical_valid_[id] || prior!=properties) {
-                    prior=properties;
-                    actor_numerical_valid_[id]=1u;
-                    actor_numerical_dirty_.push_back(id);
+                // ElementSim admission remains authoritative for resolved
+                // shape handles. Sc invalidates all other authored changes.
+                if(actor_numerical_valid_[id] && mutation_owned_numerical &&
+                   prior.source_element==source.source_element) {
+                    ++last_schedule_.actor_numerical_reuses;
+                }else {
+                    const SourceDyActorNumericalNative properties{
+                        (source.lock_flags&63u)|(source.source_shape_count<<6u),
+                        source.source_element,source.counted_interactions};
+                    if(!actor_numerical_valid_[id] || prior!=properties) {
+                        prior=properties;
+                        actor_numerical_valid_[id]=1u;
+                        actor_numerical_dirty_.push_back(id);
+                    }else ++last_schedule_.actor_numerical_reuses;
                 }
             }
             std::uint32_t result_pose=invalid;

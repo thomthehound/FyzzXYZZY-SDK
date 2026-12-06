@@ -19,6 +19,8 @@ Transform Scene::validated_pose(Transform pose) {
 
 void Scene::refresh_shape_links(BodyId id) {
     auto& body=actors_[id];
+    const auto prior_first=body.first_simulation_shape;
+    const auto prior_count=body.simulation_shape_count;
     body.first_simulation_shape=invalid_shape;
     body.simulation_shape_count=0;
     ShapeId previous=invalid_shape;
@@ -37,6 +39,9 @@ void Scene::refresh_shape_links(BodyId id) {
         ++body.simulation_shape_count;
     }
     if(previous!=invalid_shape)link(previous,invalid_shape);
+    if(gpu_broadphase_ && (prior_first!=body.first_simulation_shape ||
+                           prior_count!=body.simulation_shape_count))
+        gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
 }
 
 void Scene::wake_shape_partners(ShapeId id) {

@@ -292,6 +292,9 @@ public:
     void invalidate_gpu_dy_actor_metadata(BodyId id) noexcept override {
         if(dy_distance_)dy_distance_->invalidate_actor_metadata(id);
     }
+    void invalidate_gpu_dy_actor_numerical(BodyId id) noexcept override {
+        if(dy_distance_)dy_distance_->invalidate_actor_numerical(id);
+    }
     void begin_gpu_dy_actor_sources() override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy actor stage is unavailable");
@@ -460,6 +463,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.integration_record_bytes",schedule.integration_record_bytes);
         FYZZ_PROFILE_COUNTER("dy.actor_numerical_bytes",schedule.actor_numerical_bytes);
         FYZZ_PROFILE_COUNTER("dy.actor_numerical_upload_bytes",schedule.actor_numerical_upload_bytes);
+        FYZZ_PROFILE_COUNTER("dy.actor_numerical_reuses",schedule.actor_numerical_reuses);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_scan_rows",schedule.free_candidate_scan_rows);
         FYZZ_PROFILE_COUNTER("dy.free_candidate_ordinal_bytes",schedule.free_candidate_ordinal_bytes);
         FYZZ_PROFILE_COUNTER("dy.actor_view_bytes",schedule.actor_view_bytes);

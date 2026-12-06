@@ -323,9 +323,11 @@ public:
     GpuDyIntegrationView(std::span<GpuDyIntegrationSource> sources,
                          std::span<GpuDyIntegratedVelocity> free_velocities,
                          const void* owner,float seconds,bool staging,Loader loader,
-                         std::span<const std::uint64_t> ownership={})
+                         std::span<const std::uint64_t> ownership={},
+                         bool mutation_owned=false)
         : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
-          owner_(owner),seconds_(seconds),staging_(staging),loader_(loader) {
+          owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
+          mutation_owned_(mutation_owned) {
         if(!loader_ || !owner_ || free_velocities_.size()>sources_.size() ||
            (staging_ && (!free_velocities_.empty() || !ownership_.empty())) ||
            (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
@@ -336,6 +338,7 @@ public:
     }
     bool empty() const noexcept {return size()==0u;}
     float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
+    bool mutation_owned() const noexcept {return mutation_owned_;}
     float record_seconds(std::size_t i) const noexcept {
         return loader_?0.0f:explicit_[i].seconds;
     }
@@ -402,6 +405,7 @@ private:
     float seconds_=0.0f;
     bool staging_=false;
     Loader loader_=nullptr;
+    bool mutation_owned_=false;
 };
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
@@ -856,6 +860,7 @@ public:
     }
     virtual GpuDyActorMetadataView gpu_dy_actor_metadata() const noexcept {return {};}
     virtual void invalidate_gpu_dy_actor_metadata(BodyId) noexcept {}
+    virtual void invalidate_gpu_dy_actor_numerical(BodyId) noexcept {}
     virtual void begin_gpu_dy_actor_sources() {
         throw std::logic_error("Source GPU Dy actor source is unavailable");
     }

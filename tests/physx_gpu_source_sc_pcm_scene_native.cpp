@@ -10051,7 +10051,8 @@ void verify_gpu_free_integration(
                 (frame!=2u || metadata.unchanged_integration_records>=actual.size()-2u) &&
                 (frame!=0u || metadata.actor_numerical_upload_bytes==
                     actual.size()*sizeof(physx_gpu::SourceDyActorNumericalNative)) &&
-                (frame!=1u || metadata.actor_numerical_upload_bytes==0u),
+                (frame!=1u || (metadata.actor_numerical_upload_bytes==0u &&
+                 metadata.actor_numerical_reuses==actual.size())),
             "Resident Dy numerical preparation retained redundant authored payloads");
         require(metadata.device_preintegrated_bodies==actual.size() &&
                 metadata.device_sleep_bodies==actual.size() &&
