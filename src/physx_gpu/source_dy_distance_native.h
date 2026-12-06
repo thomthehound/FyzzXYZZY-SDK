@@ -1672,12 +1672,14 @@ public:
             const auto source=integration.source(ordinal);
             SourceDyPackedIntegrationNative record{};
             if(device_world_motion && !source.active) {
-                if(source_indexed_integration) {
-                    if(ordinal>=bodies.size())
-                        throw std::logic_error("Free Dy source is not active");
-                    record.active=source_dy_compact_result_flag;
-                }
-                publish_integration_record(ordinal,record);
+                if(source_indexed_integration && ordinal>=bodies.size())
+                    throw std::logic_error("Free Dy source is not active");
+                // World-motion holes own neither a standalone delta nor an actor.
+                record.active=8u|(source_indexed_integration
+                    ?source_dy_compact_result_flag:0u);
+                if(ordinal>=retained_integration_count ||
+                   packed_integration_[ordinal].active!=record.active)
+                    publish_integration_record(ordinal,record);
                 continue;
             }
             const native::GpuDyBodyIntegrationInput* payload=nullptr;
@@ -1847,7 +1849,7 @@ public:
                 // Infinite-mass kinematic joints contribute current
                 // velocity without creating a GPU-integrated actor.
                 const auto& input=load_input();
-                record.active=16u|(63u<<8u);
+                record.active=16u|(63u<<8u)|(device_world_motion?8u:0u);
                 record.velocity_offset=narrow(
                     prepared_velocity_components_.size()*sizeof(float));
                 prepared_velocity_components_.insert(
@@ -3830,6 +3832,7 @@ public:
             .compact_contact_admission=compact_contact_admission,
             .source_indexed_integration=source_indexed_integration,
             .active_prefix_end=active_prefix_end,
+            .active_prefix_count=active_prefix_count,
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
@@ -4336,10 +4339,11 @@ public:
         // Conditional inactive actors retain their resident comparison state.
         const auto mirror_actor=[&](std::size_t index,bool free_body,
                                     const native::GpuDyIntegrationSource& input) {
-            if(!device_world_motion && !device_unconstrained_preparation)return;
-            if(!(input.active&1u) &&
-               (free_body || !device_world_motion || !input.active))return;
-            const auto id=input.source_actor;
+            if(!(input.active&1u) ||
+               (!device_world_motion && !device_unconstrained_preparation))return;
+            const auto id=device_world_motion?input.source_actor:index;
+            if(id>=actor_state_.size())
+                throw std::logic_error("Dy result has no resident actor owner");
             auto& resident=actor_local_host_[id];
             auto& state=actor_state_[id];
             if(device_world_motion) {
@@ -4362,7 +4366,6 @@ public:
                 }
                 state|=actor_velocity_valid;
             }
-            if(!(input.active&1u))return;
             if(device_unconstrained_preparation) {
                 const auto& sleep=sleep_states[index];
                 for(const auto component:sleep.linear_acc)
@@ -4409,6 +4412,9 @@ public:
             if(pending.source_indexed_integration) {
                 if(!sparse_candidate_ordinals_.empty()) {
                     for(const auto index:sparse_candidate_ordinals_)visit(index);
+                }else if(pending.active_prefix_count==pending.active_prefix_end) {
+                    for(std::size_t index=0u;index<pending.active_prefix_end;++index)
+                        visit(index);
                 }else {
                     for(std::size_t index=0u;index<pending.active_prefix_end;++index)
                         if(packed_integration_[index].active&1u)visit(index);
@@ -4430,6 +4436,7 @@ public:
         // resident comparison state for solver and free-flight bodies.
         const auto publish_body=[&](std::size_t index,bool free_body) {
             const auto input=integration.source(index);
+            if(device_world_motion && !(input.active&1u))return;
             const auto row=result_index(index);
             if(free_body || (input.active&1u))
                 fetch_pose(index,row,input.active);
@@ -4671,7 +4678,7 @@ private:
         std::span<const std::uint32_t> source_to_solver_row{};
         bool compact_contact_admission=false;
         bool source_indexed_integration=false;
-        std::size_t active_prefix_end=0u;
+        std::size_t active_prefix_end=0u,active_prefix_count=0u;
         std::size_t response_capacity=0u;
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};

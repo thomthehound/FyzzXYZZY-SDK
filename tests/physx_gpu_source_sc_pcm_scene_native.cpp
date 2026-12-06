@@ -1024,6 +1024,9 @@ struct GpuPcmFrictionAnchorFixture {
                              return input.active && input.source_actor==id;
                          })!=1)
             throw std::runtime_error("Joint kinematic does not own one velocity source");
+        if(scene.gpu_broadphase_->gpu_dy_actor_metadata().reusable_motion(id,0u)&
+           gpu_dy_reuse_actor_velocity)
+            throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
     static void verify_resident_joint_rows(const Scene& scene) {
         const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
