@@ -4376,7 +4376,8 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
 }
 bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
     GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const {
-    const bool reversed=island_edges_[edge].gu_order_reversed;
+    const auto& owner=island_edges_[edge];
+    const bool reversed=owner.gu_order_reversed;
     const auto first_shape=reversed?pair.b:pair.a;
     const auto second_shape=reversed?pair.a:pair.b;
     const Pair material_shapes{first_shape,second_shape};
@@ -4386,8 +4387,8 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         material=prepare_contact_material(first_shape,second_shape);
         source.material_shapes=material_shapes;
     }
-    const BodyId id0=shapes_[first_shape].body;
-    const BodyId id1=shapes_[second_shape].body;
+    const BodyId id0=reversed?owner.pair.b:owner.pair.a;
+    const BodyId id1=reversed?owner.pair.a:owner.pair.b;
     if(id0>=actors_.size() || id1>=actors_.size())
         throw std::logic_error("Source numerical preparation has no actors");
     const auto& first=actors_[id0];
@@ -4616,19 +4617,18 @@ void Scene::prepare_pcm_friction_source(std::size_t i) {
     const auto& material=i<gpu_dy_candidate_sources_.size()
         ?gpu_dy_candidate_sources_[i].material:empty;
     if(material.prepared && material.disable_strong_friction)return;
-    const bool reversed=island_edges_[edge].gu_order_reversed;
-    const Shape& shape0=shapes_[reversed?pair.b:pair.a];
-    const Shape& shape1=shapes_[reversed?pair.a:pair.b];
+    const auto& owner=island_edges_[edge];
+    const bool reversed=owner.gu_order_reversed;
     // Zero-response material preparation omits the friction flags.
     if(!material.prepared || material.max_contact_impulse==0.0f) {
-        const auto& m0=shape0.material;
-        const auto& m1=shape1.material;
+        const auto& m0=shapes_[reversed?pair.b:pair.a].material;
+        const auto& m1=shapes_[reversed?pair.a:pair.b].material;
         if(m0.disable_friction || m1.disable_friction ||
            m0.disable_strong_friction || m1.disable_strong_friction)
             return;
     }
-    const Actor& actor0=actors_[shape0.body];
-    const Actor& actor1=actors_[shape1.body];
+    const Actor& actor0=actors_[reversed?owner.pair.b:owner.pair.a];
+    const Actor& actor1=actors_[reversed?owner.pair.a:owner.pair.b];
     const bool response_eligible=material.prepared &&
         material.max_contact_impulse!=0.0f;
     const auto compatible=[&](const FrictionPatch& old) {
@@ -8924,18 +8924,23 @@ void Scene::prepare_solver_tasks() {
                     "Active PhysX island has an unindexed contact manager");
             const auto manager_index=manifold_by_edge_[edge].index;
             indexed_managers_.push_back(manager_index);
+            const Pair pair=manager.pair;
+            const Actor& first=actors_[pair.a];
+            const Actor& second=actors_[pair.b];
+            bool responds;
             if(gpu_dy_prewitness_solve_) {
                 auto& manifold=manifolds_[manager_index];
                 step_checkpoint_.save_manifold_solver_metadata(*this,manager_index);
                 if(manifold.pcm_result_index!=0xffffffffu) {
-                    publish_submitted_pcm_contact(manifold,next_cache_epoch);
+                    responds=publish_submitted_pcm_contact(
+                        manifold,first,second,next_cache_epoch);
                 }else {
                     if(manifold.prepared_friction_epoch!=next_cache_epoch)
                         throw std::logic_error("Submitted Gu manager lacks correlated sources");
-                    const auto& a=actors_[manager.pair.a];
-                    const auto& b=actors_[manager.pair.b];
-                    if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
-                         (b.motion==Motion::Dynamic && !b.sleeping))) {
+                    responds=std::min(first.dynamics.max_contact_impulse,
+                                      second.dynamics.max_contact_impulse)!=0.0f;
+                    if(!((first.motion==Motion::Dynamic && !first.sleeping) ||
+                         (second.motion==Motion::Dynamic && !second.sleeping))) {
                         if(manifold.friction_patch_count)
                             next_friction_by_edge_[manifold.edge_handle].epoch=0u;
                         manifold.friction_patch_count=0;
@@ -8943,19 +8948,17 @@ void Scene::prepare_solver_tasks() {
                         manifold.friction_patch_offset=0u;
                     }else {
                         solver_kinematic_participant_ |=
-                            a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
+                            first.motion==Motion::Kinematic ||
+                            second.motion==Motion::Kinematic;
                     }
                 }
+            }else {
+                prepare_kinematic(pair.a);
+                prepare_kinematic(pair.b);
+                count_responding_constraint(first,second);
+                responds=std::min(first.dynamics.max_contact_impulse,
+                                  second.dynamics.max_contact_impulse)!=0.0f;
             }
-            const Pair pair=manager.pair;
-            prepare_kinematic(pair.a);
-            prepare_kinematic(pair.b);
-            const Actor& first=actors_[pair.a];
-            const Actor& second=actors_[pair.b];
-            count_responding_constraint(first,second);
-            const bool responds=std::min(
-                first.dynamics.max_contact_impulse,
-                second.dynamics.max_contact_impulse)!=0.0f;
             admit_dynamic(pair.a,responds);
             admit_dynamic(pair.b,responds);
         }
@@ -9607,56 +9610,39 @@ void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
         next_cache_epoch};
 }
 
-void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
-        std::uint64_t next_cache_epoch) {
+bool Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
+        const Actor& a,const Actor& b,std::uint64_t next_cache_epoch) {
     const auto edge=manifold.edge_handle;
     const auto source=manifold.candidate_ordinal;
     const auto pcm=manifold.pcm_result_index;
     if(!gpu_dy_source_body_order_ || edge>=island_edges_.size() ||
-       !(island_edges_[edge].shapes==manifold.pair) ||
-       source>=gpu_dy_contact_prep_indices_.size() ||
-       source>=previous_pairs_.size() || !(previous_pairs_[source]==manifold.pair) ||
-       source>=active_edge_handles_.size() || active_edge_handles_[source]!=edge ||
        pcm>=gpu_pcm_pairs_.size() || gpu_pcm_pairs_[pcm].edge!=edge ||
-       gpu_pcm_pairs_[pcm].candidate_ordinal!=source)
+       gpu_pcm_pairs_[pcm].candidate_ordinal!=source ||
+       pcm>=gpu_dy_candidate_sources_.size())
         throw std::logic_error("Submitted PCM publication lost its Sc candidate");
     manifold.prepared_friction_epoch=next_cache_epoch;
     manifold.solver_offset=prepared_contact_rows_;
     manifold.friction_patch_offset=next_friction_patches_.size();
     manifold.friction_patch_count=0u;
-    const auto& owner=island_edges_[edge];
-    const auto& a=actors_[owner.pair.a];
-    const auto& b=actors_[owner.pair.b];
     if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
-         (b.motion==Motion::Dynamic && !b.sleeping)))return;
+         (b.motion==Motion::Dynamic && !b.sleeping)))return false;
     solver_kinematic_participant_ |=
         a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
-    const auto slot=gpu_dy_contact_prep_indices_[source];
-    const auto prep_slot=slot&~unadmitted_dy_prep;
-    if(slot==0xffffffffu || (slot&unadmitted_dy_prep)==0u ||
-       prep_slot!=pcm || prep_slot>=gpu_dy_candidate_sources_.size() ||
-       prep_slot>=gpu_dy_contact_prep_pairs_.size() ||
-       prep_slot>=gpu_dy_contact_prep_sources_.size() ||
-       gpu_dy_contact_prep_sources_[prep_slot]!=source)
-        throw std::logic_error("Submitted PCM publication lost its preparation slot");
-    const auto& prep=gpu_dy_contact_prep_pairs_[prep_slot];
-    const auto& candidate=gpu_dy_candidate_sources_[prep_slot];
-    const bool reversed=owner.gu_order_reversed;
-    const auto id0=reversed?owner.pair.b:owner.pair.a;
-    const auto id1=reversed?owner.pair.a:owner.pair.b;
-    if(prep.pcm_pair_index!=pcm || prep.pcm_edge!=edge ||
-       prep.source_body0!=id0 || prep.source_body1!=id1 ||
-       !candidate.material.prepared)
-        throw std::logic_error("Submitted PCM publication lost its numerical source");
-    if(candidate.material.max_contact_impulse==0.0f)return;
+    // The PCM ordinal owns its material and patch; the original
+    // candidate ordinal addresses its submitted numerical manager.
+    const auto& candidate=gpu_dy_candidate_sources_[pcm];
+    if(!candidate.material.prepared)
+        throw std::logic_error("Submitted PCM publication lacks its material");
+    if(candidate.material.max_contact_impulse==0.0f)return false;
     if(source>=gpu_dy_manager_seeds_.size() ||
        pcm>=gpu_dy_pcm_patch_seeds_.size())
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
     const auto& manager=gpu_dy_manager_seeds_[source];
     const auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
     const auto capacity=seed.counts&255u;
-    const auto friction_capacity=pcm_friction_row_capacity(gpu_pcm_pairs_[pcm],candidate);
-    if(manager.patch!=pcm || manager.prep!=prep_slot ||
+    const auto friction_capacity=(seed.flags&0x80000000u)==0u?0u:
+        (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u;
+    if(manager.patch!=pcm || manager.prep!=pcm ||
        manifold.count==0u || manifold.count>capacity ||
        manager.source_begin>gpu_dy_prewitness_contact_rows_ ||
        capacity>gpu_dy_prewitness_contact_rows_-manager.source_begin ||
@@ -9664,10 +9650,13 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
        friction_capacity>gpu_dy_prewitness_friction_rows_-seed.row_offset)
         throw std::logic_error("Submitted PCM publication exceeds source rows");
     manifold.solver_offset=manager.source_begin;
-    append_gpu_pcm_public_patch(manifold,prep_slot,actors_[id0],true,next_cache_epoch);
+    const auto& owner=island_edges_[edge];
+    append_gpu_pcm_public_patch(manifold,pcm,
+        owner.gu_order_reversed?b:a,true,next_cache_epoch);
     auto& patch=next_friction_patches_.back();
     patch.row_offset=seed.row_offset;
     if(patch.disable_friction)patch.anchor_count=0u;
+    return true;
 }
 
 void Scene::prepare_contact_constraints(
