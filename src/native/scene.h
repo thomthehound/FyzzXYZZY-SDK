@@ -2843,7 +2843,10 @@ private:
     std::vector<BodyId> gpu_dy_free_ids_;
     bool gpu_dy_pose_ready_=false;
     bool gpu_dy_source_body_order_=false;
-    std::vector<GpuDyJointSource> gpu_dy_joint_sources_;
+    std::span<const GpuDyJointSource> gpu_dy_joint_sources_{};
+    std::vector<GpuDyJointSource> gpu_dy_early_joint_sources_,gpu_dy_late_joint_sources_;
+    bool gpu_dy_early_joint_sources_valid_=false;
+    std::size_t gpu_dy_joint_admission_prepared_count_=0u;
     std::size_t gpu_dy_joint_row_count_=0u;
     std::span<const GpuDyJointInput> gpu_dy_joint_inputs_{};
     std::vector<GpuDyJointInput> gpu_dy_joint_snapshot_,gpu_dy_late_joint_inputs_;

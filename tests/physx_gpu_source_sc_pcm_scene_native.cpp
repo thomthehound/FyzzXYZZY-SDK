@@ -1203,6 +1203,9 @@ struct GpuPcmFrictionAnchorFixture {
            gpu_dy_reuse_actor_velocity)
             throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
+    static std::size_t prepared_joint_admission(const Scene& scene) noexcept {
+        return scene.gpu_dy_joint_admission_prepared_count_;
+    }
     static std::size_t prepared_joint_geometry(const Scene& scene) noexcept {
         return scene.gpu_dy_joint_prepared_count_;
     }
@@ -6101,6 +6104,9 @@ void verify_single_pcm_joint_island_admission(
         native::GpuPcmFrictionAnchorFixture::
             verify_device_numerical_response_ownership(gpu);
         const auto stats=producer->dy_launch_stats();
+        require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==
+                    (frame==0u?2u:0u),
+            "Sc rebuilt retained joint admission without an endpoint or topology change");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge);
         constexpr auto node_bytes=6u*sizeof(std::uint32_t);

@@ -212,6 +212,8 @@ void Scene::update_mass_properties(BodyId id,float density) {
     // Friction anchors are expressed in the old mass frames.
     erase_body_friction_history(id);
     if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
+    if(body.inverse_mass!=inverse_mass)
+        gpu_dy_early_joint_sources_valid_=false;
     body.inverse_mass=inverse_mass;
     body.inverse_inertia_local={inverse.x,inverse.y,inverse.z};
     body.mass_local_pose={{center.x,center.y,center.z},{axes.x,axes.y,axes.z,axes.w}};
