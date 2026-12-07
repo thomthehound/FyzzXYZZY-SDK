@@ -551,6 +551,15 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t reused_pcm_seed_pairs(const Scene& scene) noexcept {
         return scene.gpu_dy_reused_pcm_seed_pairs_;
     }
+    static void verify_pcm_history_source_count(const Scene& scene,std::size_t count) {
+        const auto& seeds=scene.gpu_dy_pcm_patch_seeds_;
+        const auto expected=static_cast<std::size_t>(std::count_if(
+            seeds.begin(),seeds.end(),[](const auto& seed) {
+                return (seed.flags&gpu_dy_pcm_resident_history)!=0u;
+            }));
+        if(count!=expected || scene.gpu_dy_pcm_history_sources_!=expected)
+            throw std::runtime_error("Retained PCM history source count differs from seeds");
+    }
     static std::size_t verify_pcm_recheck_membership(const Scene& scene) {
         if(!scene.gpu_dy_pcm_complete_schedule_valid_)return 0u;
         if(scene.gpu_pcm_results_.size()!=scene.gpu_pcm_pairs_.size() ||
@@ -7309,6 +7318,8 @@ void verify_sparse_large_device_response_graph(
     // Complete PCM membership needs no separate numerical manager map.
     require(device->dy_launch_stats().device_manager_seed_bytes==0u,
         "Complete PCM schedule uploaded redundant manager indices");
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
+        gpu,device->dy_launch_stats().device_friction_history_sources);
     bool reused_manager_layout=device->dy_launch_stats().manager_source_visits==0u;
     bool retained_complete_schedule=
         native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;
@@ -7321,6 +7332,8 @@ void verify_sparse_large_device_response_graph(
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
         const auto stable=device->dy_launch_stats();
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
+            gpu,stable.device_friction_history_sources);
         reused_manager_layout|=stable.manager_source_visits==0u;
         retained_complete_schedule|=
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;

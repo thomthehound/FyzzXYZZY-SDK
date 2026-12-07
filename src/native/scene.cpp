@@ -4520,6 +4520,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_reused_pcm_seed_pairs_=0u;
     gpu_dy_skipped_pcm_preps_=0u;
     const bool prior_sparse_reservation=std::exchange(gpu_dy_pcm_sparse_reservation_,false);
+    gpu_dy_pcm_layout_retained_=false;
     gpu_dy_pcm_special_sources_.clear();
     gpu_dy_history_candidates_.clear();
     gpu_dy_contact_frame_={};
@@ -4562,6 +4563,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     // Retained patch extents contribute only to aggregate capacity.
     std::size_t contacts=sparse?gpu_dy_pcm_normal_capacity_:0u;
     std::size_t friction=sparse?gpu_dy_pcm_friction_capacity_:0u;
+    std::size_t history_sources=sparse?gpu_dy_pcm_history_sources_:0u;
+    bool retained_layout=sparse;
     if(!sparse)gpu_dy_pcm_immovable_sources_.clear();
     else if(collect_immovable)
         for(const auto id:gpu_dy_pcm_immovable_sources_)
@@ -4585,6 +4588,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     const auto author_patch=[&](std::size_t pcm,const GpuDyPcmPatchSeed& seed) {
         auto& prior=gpu_dy_pcm_patch_seeds_[pcm];
         if(std::memcmp(&prior,&seed,sizeof(seed))==0)return;
+        constexpr auto layout_flags=0x80000000u|gpu_dy_pcm_single_anchor;
+        retained_layout &= prior.counts==seed.counts &&
+            (prior.flags&layout_flags)==(seed.flags&layout_flags);
         prior=seed;
         gpu_dy_pcm_patch_dirty_end_=std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
     };
@@ -4673,6 +4679,11 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     throw std::logic_error("PCM aggregate capacity underflow");
                 contacts-=prior_capacity;
                 friction-=prior_friction;
+                if(seed.flags&gpu_dy_pcm_resident_history) {
+                    if(!history_sources)
+                        throw std::logic_error("PCM aggregate history count underflow");
+                    --history_sources;
+                }
             }
             if(material.max_contact_impulse==0.f) {
                 if(stable_source && seed.counts==0u)
@@ -4688,6 +4699,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 const bool grow=!material.disable_friction;
                 const bool resident=grow && candidate.resident_history;
                 const bool select=grow && candidate.retained_count!=0u;
+                history_sources+=resident;
                 if((resident && (select || friction_capacity!=4u)) ||
                    candidate.retained_count>32u)
                     throw std::logic_error("PCM retained patch exceeds source capacity");
@@ -4731,6 +4743,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_pcm_anchor_prefix_=friction/2u;
         gpu_dy_pcm_normal_capacity_=contacts;
         gpu_dy_pcm_friction_capacity_=friction;
+        gpu_dy_pcm_history_sources_=history_sources;
+        gpu_dy_pcm_layout_retained_=retained_layout;
         gpu_dy_prewitness_contact_rows_=contacts;
         gpu_dy_prewitness_friction_rows_=friction;
         gpu_dy_pcm_sparse_reservation_=collect_immovable && !gpu_pcm_pairs_.empty();

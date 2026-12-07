@@ -692,6 +692,7 @@ struct GpuDyContactSources {
     bool retained_pcm_materials=false;
     std::span<const std::uint32_t> source_ordinals{};
     bool retained_pcm_reservation=false;
+    std::size_t pcm_history_sources=0u;
 };
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
@@ -2935,8 +2936,10 @@ private:
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
                 gpu_dy_contact_frame_,retained,gpu_dy_contact_prep_sources_,
                 retained && gpu_dy_pcm_sparse_reservation_ &&
-                    gpu_dy_reused_pcm_seed_pairs_==gpu_pcm_pairs_.size() &&
-                    gpu_dy_pcm_patch_dirty_end_==0u};
+                    (gpu_dy_pcm_layout_retained_ ||
+                     (gpu_dy_reused_pcm_seed_pairs_==gpu_pcm_pairs_.size() &&
+                      gpu_dy_pcm_patch_dirty_end_==0u)),
+                gpu_dy_pcm_history_sources_};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
@@ -3109,6 +3112,8 @@ private:
     bool gpu_dy_pcm_sparse_reservation_=false;
     std::size_t gpu_dy_pcm_normal_capacity_=0u;
     std::size_t gpu_dy_pcm_friction_capacity_=0u;
+    std::size_t gpu_dy_pcm_history_sources_=0u;
+    bool gpu_dy_pcm_layout_retained_=false;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame

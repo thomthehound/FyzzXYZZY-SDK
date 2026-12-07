@@ -511,8 +511,7 @@ public:
         observe(manager_seeds_,manager_seed_working_set_);
         observe(explicit_manager_sources_,explicit_manager_source_working_set_);
         observe(friction_row_map_,friction_map_working_set_);
-        if(!solved || friction_row_map_.size()!=resident_pcm_layout_.map_words)
-            resident_pcm_layout_={};
+        if(!solved)resident_pcm_layout_={};
         if(integration_working_set_.should_contract(
                solved?packed_integration_.size():0u,packed_integration_.capacity())) {
             std::vector<SourceDyPackedIntegrationNative>{}.swap(packed_integration_);
@@ -1917,7 +1916,7 @@ public:
             if(!direct_manager_sources)
                 manager_seeds_.reserve(manifolds.size());
         }
-        // Retained Sc reservations and candidate topology authorize the same numerical layout.
+        // History selection does not change retained numerical ownership.
         const bool resident_pcm_layout=device_manager_sources && direct_manager_sources &&
             direct_pcm_patches && device_admission && device_partitions &&
             defer_result_dma && device_initial_bodies && device_world_motion &&
@@ -1928,15 +1927,13 @@ public:
             retained_candidates.empty() && pcm_patches.sequence!=0u;
         const bool reuse_pcm_layout=resident_pcm_layout && retain_endpoint_tags &&
             device_admission->retained_edges && contact_sources.retained_pcm_reservation &&
-            pcm_patches.dirty_end==0u && prior_pcm_layout.sequence!=0u &&
+            prior_pcm_layout.sequence!=0u &&
             pcm_patches.sequence-1u==prior_pcm_layout.sequence &&
             prep_count==prior_pcm_layout.prep_count &&
             manifolds.size()==prior_pcm_layout.manager_count &&
             contact_forces.size()==prior_pcm_layout.contact_rows &&
-            friction_count==prior_pcm_layout.friction_rows &&
-            friction_row_map_.size()==prior_pcm_layout.map_words;
-        // The anchor source window owns publication, not transient tangent rows.
-        if(!reuse_pcm_layout)friction_row_map_.clear();
+            friction_count==prior_pcm_layout.friction_rows;
+        friction_row_map_.clear();
         std::size_t local_friction_rows=0u,shared_friction_anchors=0u;
         bool scattered_local_friction=false;
         const auto friction_blocks=(anchor_count+31u)/32u;
@@ -2008,7 +2005,9 @@ public:
             single_point_managers=prior_pcm_layout.single_point;
             last_schedule_.resident_immovable_contact_bodies=prior_pcm_layout.immovable_refs;
             last_schedule_.retained_dynamic_contact_refs=dynamic_contact_refs;
-            last_schedule_.device_friction_history_sources=prior_pcm_layout.history_sources;
+            if(contact_sources.pcm_history_sources>pcm_pair_count)
+                throw std::logic_error("Resident PCM history exceeds source count");
+            last_schedule_.device_friction_history_sources=contact_sources.pcm_history_sources;
             last_schedule_.single_anchor_pcm_patches=prior_pcm_layout.single_anchors;
         }else for(std::size_t manager_index=0u;manager_index<manifolds.size();++manager_index) {
             ++last_schedule_.manager_source_visits;
@@ -2544,7 +2543,7 @@ public:
             resident_pcm_layout_={
                 .sequence=pcm_patches.sequence,.prep_count=prep_count,
                 .manager_count=manifolds.size(),.contact_rows=contact_forces.size(),
-                .friction_rows=friction_count,.map_words=friction_row_map_.size(),
+                .friction_rows=friction_count,
                 .reused_rows=reused_pcm_rows,.normal_bound=pcm_numerical_bound,
                 .exclusive_rows=exclusive_pcm_rows,.local_rows=local_friction_rows,
                 .friction_bytes=friction_bytes,
@@ -2552,7 +2551,6 @@ public:
                 .first_immovable=first_immovable_slot,.immovable_end=immovable_slot_end,
                 .immovable_refs=last_schedule_.resident_immovable_contact_bodies,
                 .dynamic_refs=dynamic_contact_refs,
-                .history_sources=last_schedule_.device_friction_history_sources,
                 .single_anchors=last_schedule_.single_anchor_pcm_patches,
                 .pending_refs=pending_device_contact_references,
                 .single_point=single_point_managers};
@@ -6152,12 +6150,11 @@ private:
     std::uint32_t inline_body_epoch_=0u;
     struct PcmManagerLayout {
         std::uint64_t sequence=0u;
-        std::size_t prep_count=0u,manager_count=0u,contact_rows=0u,friction_rows=0u,
-                    map_words=0u;
+        std::size_t prep_count=0u,manager_count=0u,contact_rows=0u,friction_rows=0u;
         std::size_t reused_rows=0u,normal_bound=0u,exclusive_rows=0u,local_rows=0u,
                     friction_bytes=0u,shared_basis_bytes=0u;
         std::size_t first_immovable=0u,immovable_end=0u,immovable_refs=0u,
-                    dynamic_refs=0u,history_sources=0u,single_anchors=0u;
+                    dynamic_refs=0u,single_anchors=0u;
         bool pending_refs=false,single_point=false;
     };
     PcmManagerLayout resident_pcm_layout_{};
