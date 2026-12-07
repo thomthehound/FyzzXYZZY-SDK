@@ -1533,18 +1533,32 @@ public:
         last_schedule_.device_sleep_bodies=
             last_schedule_.device_preintegrated_bodies;
         const bool compact_joint_rows=!joint_records.empty();
-        if(joint_records.size()!=joint_inputs.size() ||
+        if(joint_records.size()>joint_inputs.size() ||
+           (!compact_joint_rows && !joint_inputs.empty()) ||
            (compact_joint_rows && (!rows.empty() || !device_world_motion)))
             throw std::invalid_argument("Source Dy joint geometry requires compact native sources");
         std::size_t logical_joint_rows=rows.size();
+        std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
+        std::size_t joint_slot_end=0u;
         if(compact_joint_rows) {
-            joint_row_source_seen_.assign(joint_inputs.size(),0u);
+            if(++joint_row_source_epoch_==0u) {
+                std::fill(joint_row_source_seen_.begin(),joint_row_source_seen_.end(),0u);
+                joint_row_source_epoch_=1u;
+            }
+            if(joint_row_source_seen_.size()<joint_inputs.size())
+                joint_row_source_seen_.resize(joint_inputs.size(),0u);
             for(const auto& record:joint_records) {
                 const auto& desc=record.descriptor;
                 if(record.source_index>=joint_inputs.size() ||
-                   joint_row_source_seen_[record.source_index]++)
+                   joint_row_source_seen_[record.source_index]==joint_row_source_epoch_)
                     throw std::logic_error("Source Dy joint input lacks a unique source");
-                const auto kind=joint_inputs[record.source_index].kind;
+                joint_row_source_seen_[record.source_index]=joint_row_source_epoch_;
+                const auto& joint=joint_inputs[record.source_index];
+                if(joint.source_slot==0xffffffffu)
+                    throw std::logic_error("Native Dy joint has no live Sc constraint slot");
+                first_joint_slot=std::min(first_joint_slot,std::size_t(joint.source_slot));
+                joint_slot_end=std::max(joint_slot_end,std::size_t(joint.source_slot)+1u);
+                const auto kind=joint.kind;
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
                 if(kind>4u || (desc.row_count&255u)!=count ||
                    (desc.row_count&~0x3ffu)!=0u ||
@@ -1557,7 +1571,7 @@ public:
         last_schedule_.device_joint_input_rows=compact_joint_rows
             ?logical_joint_rows:std::count_if(rows.begin(),rows.end(),
                 [](const auto& row){return row.reserved==1u;});
-        last_schedule_.device_joint_geometry_count=joint_inputs.size();
+        last_schedule_.device_joint_geometry_count=joint_records.size();
         last_schedule_.device_joint_metadata_upload_bytes=
             prewitness_joint_source_upload_bytes_;
         last_schedule_.device_joint_metadata_upload_spans=
@@ -1634,14 +1648,6 @@ public:
             throw std::overflow_error(
                 "Source GPU friction history exceeds address space");
         const std::size_t history_bytes=next_history_capacity_*source_dy_friction_history_stride;
-        std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
-        std::size_t joint_slot_end=0u;
-        for(const auto& joint:joint_inputs) {
-            if(joint.source_slot==0xffffffffu)
-                throw std::logic_error("Native Dy joint has no live Sc constraint slot");
-            first_joint_slot=std::min(first_joint_slot,std::size_t(joint.source_slot));
-            joint_slot_end=std::max(joint_slot_end,std::size_t(joint.source_slot)+1u);
-        }
         const auto next_joint_capacity=std::max(joint_source_capacity_,joint_slot_end);
         if(next_joint_capacity>
                (std::numeric_limits<std::uint32_t>::max()-127u)/
@@ -1654,7 +1660,8 @@ public:
         joint_source_valid_.resize(next_joint_capacity,0u);
         joint_source_dirty_.clear();
         joint_source_late_upload_slots_.clear();
-        for(const auto& joint:joint_inputs) {
+        for(const auto& record:joint_records) {
+            const auto& joint=joint_inputs[record.source_index];
             const auto slot=joint.source_slot;
             const bool valid=joint_source_valid_[slot]!=0u;
             const bool staged=!valid &&
@@ -2259,7 +2266,7 @@ public:
         // One logical-row index word and eight source words per joint.
         const std::uint64_t joint_table_bytes=compact_joint_rows
             ?std::uint64_t(logical_joint_rows)*4u+
-                std::uint64_t(joint_inputs.size())*32u:0u;
+                std::uint64_t(joint_records.size())*32u:0u;
         if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-
                                 joint_table_begin)
             throw std::overflow_error("Source Dy joint table exceeds address space");
@@ -5954,7 +5961,9 @@ private:
     std::vector<SourceSapUpload> actor_local_uploads_;
     std::size_t actor_local_capacity_=0u,actor_local_live_slots_=0u;
     std::vector<native::GpuDyJointInput> joint_source_host_;
-    std::vector<std::uint8_t> joint_source_valid_,joint_row_source_seen_;
+    std::vector<std::uint8_t> joint_source_valid_;
+    std::vector<std::uint32_t> joint_row_source_seen_;
+    std::uint32_t joint_row_source_epoch_=0u;
     std::vector<std::uint32_t> joint_source_dirty_,local_joint_rows_,local_normal_managers_,
                                friction_row_map_;
     std::vector<std::uint32_t> joint_source_late_upload_slots_;

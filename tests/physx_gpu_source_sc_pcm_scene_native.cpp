@@ -1203,6 +1203,11 @@ struct GpuPcmFrictionAnchorFixture {
            gpu_dy_reuse_actor_velocity)
             throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
+    static bool uses_canonical_joint_geometry(const Scene& scene) noexcept {
+        return !scene.gpu_dy_joint_inputs_.empty() &&
+            scene.gpu_dy_joint_inputs_.data()==scene.gpu_dy_joint_snapshot_.data() &&
+            scene.gpu_dy_late_joint_inputs_.empty();
+    }
     static std::size_t prepared_joint_admission(const Scene& scene) noexcept {
         return scene.gpu_dy_joint_admission_prepared_count_;
     }
@@ -1238,7 +1243,7 @@ struct GpuPcmFrictionAnchorFixture {
             edges.data()!=scene.gpu_dy_ordered_joint_edges_.data()))
             throw std::runtime_error("Early numerical admission lost canonical joint order");
         if(!scene.joint_rows_.empty() ||
-           scene.gpu_dy_joint_inputs_.size()!=edges.size() ||
+           scene.gpu_dy_joint_inputs_.size()<edges.size() ||
            scene.gpu_dy_joint_sources_.size()!=edges.size())
             throw std::runtime_error(
                 "GPU joint preparation retained CPU rows or omitted compact sources");
@@ -1248,7 +1253,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& joint=scene.constraint_records_[edge.constraint_id];
             const auto& source=scene.gpu_dy_joint_sources_[i];
             if(source.source_index>=scene.gpu_dy_joint_inputs_.size() ||
-               source.source_index!=(scene.gpu_dy_source_body_order_?edges.size()-1u-i:i))
+               (scene.gpu_dy_source_body_order_ && source.source_index!=edges.size()-1u-i))
                 throw std::runtime_error("GPU joint source index differs from authored inputs");
             const auto& input=scene.gpu_dy_joint_inputs_[source.source_index];
             const auto count=joint.kind==Scene::JointKind::Distance?1u:
@@ -9325,6 +9330,7 @@ void verify_gpu_distance_solver(
                 producer->dy_gpu_integrated_body_count()>0u &&
                 producer->dy_launch_stats().device_joint_input_rows==3u &&
                 producer->dy_launch_stats().device_joint_geometry_count==3u &&
+                native::GpuPcmFrictionAnchorFixture::uses_canonical_joint_geometry(gpu) &&
                 producer->dy_launch_stats().joint_row_input_bytes==0u &&
                 producer->dy_launch_stats().compact_joint_source_bytes==108u &&
                 (frame==0?producer->dy_launch_stats().device_joint_metadata_upload_bytes==

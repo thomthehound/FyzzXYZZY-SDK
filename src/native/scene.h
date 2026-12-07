@@ -2855,11 +2855,7 @@ private:
     bool gpu_dy_joint_snapshot_valid_=false;
     bool gpu_dy_joint_snapshot_topology_dirty_=true;
     std::size_t gpu_dy_joint_prepared_count_=0u;
-    struct GpuDyJointSnapshotIndex {
-        std::uint32_t index=0xffffffffu,admission_epoch=0u;
-    };
-    std::vector<GpuDyJointSnapshotIndex> gpu_dy_joint_snapshot_indices_;
-    std::uint32_t gpu_dy_joint_admission_epoch_=0u;
+    std::vector<std::uint32_t> gpu_dy_joint_snapshot_indices_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
     std::vector<GpuDyIslandEdge> gpu_dy_island_edges_;
