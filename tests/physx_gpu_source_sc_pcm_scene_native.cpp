@@ -1266,6 +1266,9 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t wake_candidate_count(const Scene& scene) noexcept {
         return scene.gpu_dy_wake_candidates_.size();
     }
+    static std::size_t pcm_refresh_count(const Scene& scene) noexcept {
+        return scene.gpu_pcm_pairs_.size();
+    }
     static void verify_resident_joint_rows(const Scene& scene) {
         const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
             ?scene.gpu_dy_early_joint_edges_
@@ -6238,8 +6241,8 @@ void verify_retained_dormant_contact_admission(
     const Vec3 half{1.f,0.1f,0.1f};
     const Vec3 miss{25.5f,0.7f,0.f};
     const Quat turn{0.f,0.f,-0.382683432f,0.923879533f};
-    cpu.add_static_box(half,{24.f,0.f,0.f});
-    gpu.add_static_box(half,{24.f,0.f,0.f});
+    const auto empty_fixed_cpu=cpu.add_static_box(half,{24.f,0.f,0.f});
+    const auto empty_fixed_gpu=gpu.add_static_box(half,{24.f,0.f,0.f});
     const auto empty_cpu=cpu.add_dynamic_box(half,miss,1.f);
     const auto empty_gpu=gpu.add_dynamic_box(half,miss,1.f);
     cpu.set_pose(empty_cpu,miss,turn);
@@ -6271,6 +6274,13 @@ void verify_retained_dormant_contact_admission(
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
     gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
     for(unsigned frame=0u;frame<4u;++frame) {
+        if(frame==1u) {
+            // Invalidate the dormant miss without moving its dynamic endpoint.
+            cpu.set_position(empty_fixed_cpu,{24.f,0.f,0.f});
+            gpu.set_position(empty_fixed_gpu,{24.f,0.f,0.f});
+            require(native::GpuPcmFrictionAnchorFixture::wake_candidate_count(gpu)==1u,
+                "Authored cache invalidation did not nominate the dormant miss");
+        }
         if(frame==2u) {
             cpu.set_position(dormant_cpu,cpu.body_state(dormant_cpu).position);
             gpu.set_position(dormant_gpu,dormant_pose.position);
@@ -6310,8 +6320,11 @@ void verify_retained_dormant_contact_admission(
                 dormant_pose,0.000001f,
                 "Dormant contact acquired a motion result");
         native::GpuPcmFrictionAnchorFixture::verify_wake_candidates(gpu);
-        require(native::GpuPcmFrictionAnchorFixture::wake_candidate_count(gpu)==0u,
-            "Resolved dormant miss remained in the wake refresh stream");
+        require(native::GpuPcmFrictionAnchorFixture::wake_candidate_count(gpu)==
+                    (frame==1u?1u:0u) &&
+                native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
+                    active+(frame==1u?1u:0u),
+            "Dormant miss refresh nomination did not follow cache invalidation");
         require(gpu.body_is_sleeping(empty_gpu) &&
                 gpu.body_is_sleeping(tail_gpu) &&
                 gpu.lost_contacts().size()==(frame==3u?1u:0u),
