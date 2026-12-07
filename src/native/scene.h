@@ -129,7 +129,7 @@ struct GpuPcmBoxPair {
     // general managers in the same batch remain GPU-owned.
     bool candidate_complete=false;
     bool host_generated=false;
-    // Sc validates retained friction before GPU witness publication.
+    // Host history imports carry eligibility masks; resident geometry is tested on the device.
     std::uint32_t friction_history_mask=0u,friction_eligible_mask=0u;
     // Stable source candidate identity precedes Gu contact publication.
     std::uint32_t candidate_ordinal=0xffffffffu;
@@ -669,6 +669,7 @@ struct GpuDyFrictionPatchHistory {
     std::uint16_t contact_count = 0;
     std::uint8_t anchor_count = 0;
     bool broken = false;
+    bool device_normal_history = false;
 };
 
 inline constexpr float gpu_dy_rigid_contact_bias=0.8f;
@@ -678,38 +679,26 @@ struct GpuDyContactFrame {
     float rigid_contact_bias=gpu_dy_rigid_contact_bias;
     float bounce_threshold=gpu_dy_bounce_threshold;
 };
-// Sc supplies the candidate material arena and retained PCM anchor sources.
+// Sc supplies authored materials and the reserved PCM output extent.
 struct GpuDyContactSources {
     std::size_t prefix_count=0u;
     std::span<const GpuDyCandidateSource> candidates{};
-    std::span<const GpuDyFrictionPatchHistory> history{};
     GpuDyContactFrame frame{};
     bool retained_pcm_materials=false;
     std::span<const std::uint32_t> source_ordinals{};
 
-    void read(std::size_t pcm,std::span<GpuDyFrictionAnchorInput> out) const {
-        if(pcm>=candidates.size())
-            throw std::logic_error("PCM friction anchor source exceeds candidate storage");
-        const auto retained=candidates[pcm].retained_single_patch;
-        if(retained>=history.size() || history[retained].anchor_count!=out.size() ||
-           out.size()>2u)
-            throw std::logic_error("PCM friction anchor source lost retained history");
-        const auto& patch=history[retained];
-        for(std::size_t i=0u;i<out.size();++i) {
-            const auto a=patch.body0_anchors[i],b=patch.body1_anchors[i];
-            out[i]={{a.x,a.y,a.z},{b.x,b.y,b.z}};
-        }
-    }
 };
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
     std::uint32_t source_ordinal=0u;
     std::array<GpuDyFrictionAnchorInput,2> anchors{};
     std::uint32_t anchor_count=0u;
+    float body1_normal[3]{};
 };
-static_assert(sizeof(GpuDyRetainedFrictionCandidate)==68u &&
+static_assert(sizeof(GpuDyRetainedFrictionCandidate)==80u &&
               offsetof(GpuDyRetainedFrictionCandidate,anchors)==16u &&
-              offsetof(GpuDyRetainedFrictionCandidate,anchor_count)==64u);
+              offsetof(GpuDyRetainedFrictionCandidate,anchor_count)==64u &&
+              offsetof(GpuDyRetainedFrictionCandidate,body1_normal)==68u);
 struct GpuDyFrictionWriteback {
     float tangent[3]{};
     float applied_force=0.0f;
@@ -739,6 +728,9 @@ static_assert(sizeof(GpuDyFrictionRow)==52u &&
               offsetof(GpuDyFrictionRow,applied_force)==48u);
 // Fresh single-point PCM patches can grow only one anchor.
 inline constexpr std::uint32_t gpu_dy_pcm_single_anchor=0x08000000u;
+inline constexpr std::uint32_t gpu_dy_pcm_resident_history=0x01000000u;
+inline constexpr std::uint32_t gpu_dy_pcm_history_owned_report=0x400u;
+inline constexpr std::uint32_t gpu_dy_pcm_history_retained_report=0x800u;
 struct GpuDyContactPatch {
     std::uint32_t row_offset=0,contact_count=0,anchor_count=0,broken=0;
     float static_friction=0.0f,dynamic_friction=0.0f;
@@ -2883,13 +2875,12 @@ private:
         return gpu_dy_pcm_anchor_prefix_+gpu_dy_friction_anchors_.size();
     }
     GpuDyContactFrame gpu_dy_contact_frame_{};
-    GpuDyContactSources gpu_dy_contact_sources(
-            std::span<const FrictionPatch> history) const noexcept {
+    GpuDyContactSources gpu_dy_contact_sources() const noexcept {
         const bool retained=!gpu_dy_candidate_sources_compacted_ &&
             !gpu_pcm_pairs_.empty() &&
             gpu_dy_reused_contact_preps_==gpu_pcm_pairs_.size() &&
             gpu_dy_contact_prep_pairs_.size()==gpu_pcm_pairs_.size();
-        return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,history,
+        return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
                 gpu_dy_contact_frame_,retained,gpu_dy_contact_prep_sources_};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;

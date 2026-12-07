@@ -109,8 +109,11 @@ bool sourceDyDeviceAdmission() {
     return !dyPackedHostContact &&
         (dyPackedLocalContact || (p.launchControl&0x08000000u)!=0u);
 }
+static const uint sourceDyPcmResidentHistory=0x01000000u;
+static const uint sourceDyPcmHistoryOwnedReport=0x400u;
+static const uint sourceDyPcmHistoryRetainedReport=0x800u;
 uint sourceDyHistoryAddress(uint edge) {
-    return arena.Load(p.integrationBias-12u)+edge*64u;
+    return arena.Load(p.integrationBias-12u)+edge*80u;
 }
 uint sourceDyJointTable() {
     return arena.Load(p.integrationBias-4u);

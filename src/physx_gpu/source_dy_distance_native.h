@@ -62,6 +62,7 @@ struct SourceDyContactMaterialHash {
     }
 };
 inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
+inline constexpr std::size_t source_dy_friction_history_stride=80u;
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
 static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=native::GpuDyManagerSeed;
@@ -188,6 +189,7 @@ struct SourceDyLaunchStats {
     bool contact_material_table_reused=false;
     std::size_t retained_dynamic_contact_refs=0u;
     std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
+    std::size_t device_friction_history_sources=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t omitted_pcm_anchor_reservation_bytes=0u;
     std::size_t cpu_gu_manager_fixups=0u;
@@ -1603,10 +1605,10 @@ public:
         std::size_t pcm_numerical_bound=0u;
         std::size_t cpu_gu_rows=0u;
         if(next_history_capacity_>
-           (std::numeric_limits<std::uint32_t>::max()-127u)/64u)
+           (std::numeric_limits<std::uint32_t>::max()-127u)/source_dy_friction_history_stride)
             throw std::overflow_error(
                 "Source GPU friction history exceeds address space");
-        const std::size_t history_bytes=next_history_capacity_*64u;
+        const std::size_t history_bytes=next_history_capacity_*source_dy_friction_history_stride;
         std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
         std::size_t joint_slot_end=0u;
         for(const auto& joint:joint_inputs) {
@@ -1970,6 +1972,13 @@ public:
             for(std::size_t i=manager.patch_offset;
                 i<manager.patch_offset+manager.patch_count;++i) {
                 auto patch=i==manager.patch_offset?first_patch:patches[i];
+                if((patch.broken&native::gpu_dy_pcm_resident_history)!=0u) {
+                    if(!retained_history || (patch.broken&0x80000000u)==0u ||
+                       (patch.broken&0x78000000u)!=0u ||
+                       patch.anchor_count!=0u)
+                        throw std::logic_error("PCM resident history has no committed device record");
+                    ++last_schedule_.device_friction_history_sources;
+                }
                 if(pcm && (patch.broken&0x80000000u)!=0u &&
                    patch.anchor_count!=0u && !retained_history) {
                     patch.broken|=0x40000000u;
@@ -1978,7 +1987,7 @@ public:
                 }
                 if((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u) {
                     if(!pcm || (patch.broken&0x80000000u)==0u ||
-                       (patch.broken&0x30000000u)!=0u ||
+                       (patch.broken&(0x30000000u|native::gpu_dy_pcm_resident_history))!=0u ||
                        patch.contact_count!=1u || patch.anchor_count!=0u ||
                        patch.row_offset>friction_count ||
                        2u>friction_count-patch.row_offset)
@@ -2024,7 +2033,7 @@ public:
                         }
                     }
                 }
-                if(!retained_candidates.empty() && (patch.broken&0x10000000u)!=0u) {
+                if((patch.broken&0x10000000u)!=0u) {
                     const auto count=(patch.broken>>8u)&63u;
                     const auto first=patch.reserved;
                     if((patch.broken&0x80000000u)==0u ||
@@ -2823,21 +2832,11 @@ public:
             const auto distance=narrow(
                 (compact_anchor_count-anchor_cursor)*anchor_stride);
             const auto first=patch.row_offset/2u;
-            if(first<contact_sources.prefix_count) {
-                if(input.prep==invalid ||
-                   input.patch>=pcm_patches.seeds.size() ||
-                   patch.anchor_count>contact_sources.prefix_count-first)
-                    throw std::logic_error("PCM host anchor input exceeds its source window");
-                std::array<native::GpuDyFrictionAnchorInput,2> retained{};
-                contact_sources.read(input.patch,
-                    std::span{retained}.first(patch.anchor_count));
-                write_input(offsets[13]+anchor_cursor*anchor_stride,
-                            retained.data(),patch.anchor_count*anchor_stride);
-            }else {
-                write_input(offsets[13]+anchor_cursor*anchor_stride,
-                            anchors.data()+(first-contact_sources.prefix_count),
-                            patch.anchor_count*anchor_stride);
-            }
+            if(first<contact_sources.prefix_count)
+                throw std::logic_error("Host anchors cannot occupy a resident PCM window");
+            write_input(offsets[13]+anchor_cursor*anchor_stride,
+                        anchors.data()+(first-contact_sources.prefix_count),
+                        patch.anchor_count*anchor_stride);
             anchor_cursor+=patch.anchor_count;
             if(input.prep!=invalid)
                 packed_[input.prep].cpu_gu_offset=distance;
@@ -3110,17 +3109,17 @@ public:
         for(auto& span:integration_record_uploads_)
             span.destination+=arena_address;
         last_schedule_.numerical_arena_capacity=arena_.getSize();
-        last_schedule_.friction_history_bytes=next_history_capacity_*64u;
+        last_schedule_.friction_history_bytes=history_bytes;
         if(history_bytes>max_view_)
             throw std::overflow_error("Dy friction history exceeds device view");
         const auto old_history_capacity=friction_history_.getSize();
         if(history_bytes)
             friction_history_.allocateCopyPrefixAsync(history_bytes+127u,
-                friction_history_live_slots_*64u,stream_,PX_FL);
+                friction_history_live_slots_*source_dy_friction_history_stride,stream_,PX_FL);
         last_schedule_.friction_history_capacity=friction_history_.getSize();
         last_schedule_.friction_history_copy_bytes=
             old_history_capacity!=friction_history_.getSize()
-                ?friction_history_live_slots_*64u:0u;
+                ?friction_history_live_slots_*source_dy_friction_history_stride:0u;
         friction_history_capacity_=next_history_capacity_;
         if(next_joint_capacity>joint_source_capacity_) {
             joint_sources_.allocateCopyPrefixAsync(
@@ -3697,7 +3696,7 @@ public:
                 if(prepares) {
                     table(13u,A::Read);
                     if(pcm_pair_count && history_bytes)
-                        region(history_slot,0u,next_history_capacity_*64u,A::ReadWrite);
+                        region(history_slot,0u,history_bytes,A::ReadWrite);
                 }
             }
             if(initializes)table(16u,

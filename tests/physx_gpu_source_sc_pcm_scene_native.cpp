@@ -1680,10 +1680,11 @@ struct GpuPcmFrictionAnchorFixture {
                 if(slot>=scene.gpu_dy_candidate_sources_.size())
                     return false;
                 const auto& selected=scene.gpu_dy_candidate_sources_[slot];
-                const auto& history=scene.next_friction_by_edge_[request.edge];
-                return selected.retained_count==0u &&
-                       selected.retained_single_patch==
-                           history.offset+std::countr_zero(eligible_bit);
+                return selected.retained_count==1u &&
+                       selected.retained_single_patch==0xffffffffu &&
+                       selected.retained_first<scene.gpu_dy_history_candidates_.size() &&
+                       scene.gpu_dy_history_candidates_[selected.retained_first].source_ordinal==
+                           std::countr_zero(eligible_bit);
             });
     }
     static std::string friction_history_state(const Scene& scene) {
@@ -3652,12 +3653,54 @@ void verify_device_sc_dy_task_admission(
     producer->finish_gpu_dy_distance();
     require(contact_tasks[0].error==0u && poses[0].valid==1u &&
             (cached_patches[0].reserved&0x200u)!=0u &&
+            (cached_patches[0].reserved&native::gpu_dy_pcm_history_owned_report)!=0u &&
             cached_patches[0].anchor_count>0u,
         "GPU PCM friction retained a cached normal from another face");
     producer->finish_gpu_pcm_box_contacts();
     require(witness[0].status()==0u && witness[0].count()>0u,
         "GPU PCM normal revalidation lost its source manifold");
     producer->commit_gpu_step();
+
+    const auto solve_resident_history=[&](bool retain) {
+        cached_patches[0]={0u,contact_capacity,0u,
+            0x80000000u|native::gpu_dy_pcm_resident_history,
+            0.5f,0.5f,0x80000000u,0u};
+        body={};
+        body[0].inverse_mass=1.f;
+        contact_tasks={{{0u,1u,0u,1u,0u,1u,4u,1u,0u}}};
+        poses={};
+        sleep={};
+        witness={};
+        producer->enqueue_gpu_pcm_box_contacts(requests,witness);
+        producer->enqueue_gpu_dy_distance(
+            body,{},contact_desc,{},ordinals,contact_tasks,
+            capacity_forces,{},{},cached_anchors,cached_patches,
+            capacity_managers,{},contact_prep,inputs,poses,true,
+            cached_impulses,true,true,true,sleep);
+        producer->finish_gpu_dy_distance();
+        const auto report=cached_patches[0].reserved;
+        require(contact_tasks[0].error==0u && poses[0].valid==1u &&
+                cached_patches[0].anchor_count>0u &&
+                (report&native::gpu_dy_pcm_history_owned_report)!=0u &&
+                ((report&native::gpu_dy_pcm_history_retained_report)!=0u)==retain &&
+                ((report&0x200u)!=0u)==!retain &&
+                producer->dy_launch_stats().device_friction_history_sources==1u &&
+                producer->dy_friction_anchor_upload_bytes()==0u,
+            "Resident PCM did not independently correlate its committed friction history");
+        producer->finish_gpu_pcm_box_contacts();
+        require(witness[0].status()==0u && witness[0].count()>0u,
+            "Resident friction correlation changed Gu touch ownership");
+        producer->commit_gpu_step();
+    };
+    solve_resident_history(true);
+    contact_prep[0].body1.position[0]=0.1f;
+    solve_resident_history(false);
+    contact_prep[0].body1.orientation[2]=0.70710678f;
+    contact_prep[0].body1.orientation[3]=0.70710678f;
+    solve_resident_history(false);
+    contact_prep[0].body1.position[0]=0.f;
+    contact_prep[0].body1.orientation[2]=0.f;
+    contact_prep[0].body1.orientation[3]=1.f;
 
     // A candidate PCM manager can have zero current-frame contacts.
     // Its reserved numerical rows and old friction anchors must not
@@ -7247,6 +7290,7 @@ void verify_gpu_coupled_solver(
     bool saw_contact=false,saw_force=false,saw_friction=false;
     bool saw_correlated_multi_point=false;
     bool saw_early_pcm_history=false;
+    bool saw_resident_friction_history=false;
     bool saw_device_pcm_contact_rows=false;
     bool saw_compact_prep=false;
     std::int64_t saved_prep_bytes=0;
@@ -7308,6 +7352,8 @@ void verify_gpu_coupled_solver(
         saw_early_pcm_history |=
             native::GpuPcmFrictionAnchorFixture::
                 had_early_friction_history(gpu);
+        saw_resident_friction_history |=
+            producer->dy_launch_stats().device_friction_history_sources!=0u;
         require(producer->source_handle_projection_count()==1u,
             "Source GPU SAP remapped unchanged Sc ElementSim handles");
         if(frame>0u)
@@ -7481,8 +7527,8 @@ void verify_gpu_coupled_solver(
     require(saw_device_pcm_contact_rows,
         "Source Dy did not consume device-owned PCM contact rows");
     if(spring_mode==0u)
-        require(saw_early_pcm_history,
-            "Persistent PCM friction history was not validated during GPU Gu");
+        require(saw_early_pcm_history && saw_resident_friction_history,
+            "Persistent PCM friction history did not use resident geometric correlation");
     require(saw_compact_prep,
         "Source Dy contact prep did not reuse GPU-resident body inputs");
     require(saw_contact && saw_force && saw_friction &&
@@ -8159,8 +8205,9 @@ void verify_pcm_friction_normal_revalidation(
     require(producer->pcm_header_join_bytes()==
                 2u*sizeof(std::uint32_t),
         "Second-slot PCM friction requested an early normal transfer");
-    require(producer->dy_launch_stats().retained_friction_source_bytes==0u,
-        "Second-slot PCM friction uploaded redundant retained candidates");
+    require(producer->dy_launch_stats().retained_friction_source_bytes==
+                sizeof(native::GpuDyRetainedFrictionCandidate),
+        "Second-slot host friction import did not preserve its exact local history");
     require(gpu.contacts().size()==1u &&
             !gpu.solved_friction_patches().empty(),
         "Second-slot PCM friction lost its published contact patch");
