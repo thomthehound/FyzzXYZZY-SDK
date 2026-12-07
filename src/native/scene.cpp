@@ -690,7 +690,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         for(EdgeIndex edge_id:active_edge_handles_) {
             auto& edge=island_edges_[edge_id];
             if(edge.pair.a==id || edge.pair.b==id) {
-                edge.pcm_cache={};
+                reset_pcm_cache(edge_id);
                 invalidated=true;
             }
         }
@@ -1040,7 +1040,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
     erase_body_friction_history(id);
     for(EdgeIndex edge_id:active_edge_handles_) {
         auto& edge=island_edges_[edge_id];
-        if(edge.pair.a==id || edge.pair.b==id)edge.pcm_cache={};
+        if(edge.pair.a==id || edge.pair.b==id)reset_pcm_cache(edge_id);
     }
     // A mode change refilters the existing shape interactions and wakes
     // formerly touching dynamic partners as in Sc interaction dirtying.
@@ -1139,7 +1139,7 @@ void Scene::set_attached_shape_enabled(ShapeId id, bool enabled) {
         for(EdgeIndex edge_id:active_edge_handles_) {
             auto& edge=island_edges_[edge_id];
             if(edge.shapes.a==id || edge.shapes.b==id)
-                edge.pcm_cache={};
+                reset_pcm_cache(edge_id);
         }
     actor.simulation_shape_enabled=enabled;
     refresh_shape_links(actor.body);
@@ -1186,9 +1186,8 @@ void Scene::set_attached_shape_offsets(ShapeId id, float contact_offset,
     if(pcm_plane_box_enabled_ || pcm_box_box_enabled_)
         for(EdgeIndex edge_id:active_edge_handles_) {
             auto& edge=island_edges_[edge_id];
-            if(edge.shapes.a==id || edge.shapes.b==id) {
-                edge.pcm_cache={};
-            }
+            if(edge.shapes.a==id || edge.shapes.b==id)
+                reset_pcm_cache(edge_id);
         }
     if(actor.rest_offset!=rest_offset)gpu_dy_materials_valid_=false;
     actor.contact_offset=contact_offset;
@@ -2420,7 +2419,7 @@ void Scene::set_gpu_dy_device_admission_enabled(bool enabled) {
             "Resident Sc island admission requires the GPU PCM and Dy producer");
     if(gpu_dy_device_admission_enabled_!=enabled) {
         gpu_dy_early_graph_valid_=false;
-        gpu_dy_untouched_edges_valid_=false;
+        gpu_dy_wake_candidates_valid_=false;
     }
     gpu_dy_device_admission_enabled_=enabled;
 }
@@ -3452,40 +3451,53 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
     island_topology_dirty_=true;
     dirty_=true;
 }
-void Scene::update_gpu_dy_untouched_edge(EdgeIndex edge,bool present) {
-    if(!gpu_dy_untouched_edges_valid_)return;
-    if(edge>=gpu_dy_untouched_edge_indices_.size()) {
+void Scene::nominate_gpu_dy_wake_edge(EdgeIndex edge,bool present) {
+    if(!gpu_dy_wake_candidates_valid_)return;
+    if(edge>=gpu_dy_wake_candidate_indices_.size()) {
         if(!present)return;
-        gpu_dy_untouched_edge_indices_.resize(std::size_t(edge)+1u,invalid_edge);
+        const auto needed=std::size_t(edge)+1u;
+        auto& candidates=gpu_dy_wake_candidates_;
+        if(candidates.capacity()<needed)
+            candidates.reserve(std::max(needed,candidates.capacity()+
+                std::max<std::size_t>(candidates.capacity(),8u)));
+        gpu_dy_wake_candidate_indices_.resize(needed,invalid_edge);
     }
-    auto& index=gpu_dy_untouched_edge_indices_[edge];
+    auto& index=gpu_dy_wake_candidate_indices_[edge];
     if(present) {
         if(index!=invalid_edge)return;
-        if(gpu_dy_untouched_edges_.size()>=invalid_edge)
+        if(gpu_dy_wake_candidates_.size()>=invalid_edge)
             throw std::overflow_error("Sc untouched-edge extent exceeds handle range");
-        gpu_dy_untouched_edges_.push_back(edge);
-        index=static_cast<std::uint32_t>(gpu_dy_untouched_edges_.size()-1u);
+        gpu_dy_wake_candidates_.push_back(edge);
+        index=static_cast<std::uint32_t>(gpu_dy_wake_candidates_.size()-1u);
     }else if(index!=invalid_edge) {
-        if(index>=gpu_dy_untouched_edges_.size() || gpu_dy_untouched_edges_[index]!=edge)
+        if(index>=gpu_dy_wake_candidates_.size() || gpu_dy_wake_candidates_[index]!=edge)
             throw std::logic_error("Sc untouched-edge index lost its owner");
-        const auto tail=gpu_dy_untouched_edges_.back();
-        gpu_dy_untouched_edges_[index]=tail;
-        gpu_dy_untouched_edge_indices_[tail]=index;
-        gpu_dy_untouched_edges_.pop_back();
+        const auto tail=gpu_dy_wake_candidates_.back();
+        gpu_dy_wake_candidates_[index]=tail;
+        gpu_dy_wake_candidate_indices_[tail]=index;
+        gpu_dy_wake_candidates_.pop_back();
         index=invalid_edge;
     }
 }
 
-void Scene::prepare_gpu_dy_untouched_edges() {
-    if(gpu_dy_untouched_edges_valid_)return;
-    gpu_dy_untouched_edges_.clear();
-    gpu_dy_untouched_edge_indices_.assign(island_edges_.size(),invalid_edge);
-    gpu_dy_untouched_edges_valid_=true;
+void Scene::reset_pcm_cache(EdgeIndex edge) {
+    auto& manager=island_edges_[edge];
+    if(!manager.connected && manager.live && !manager.retiring)
+        nominate_gpu_dy_wake_edge(edge,true);
+    manager.pcm_cache={};
+}
+
+void Scene::prepare_gpu_dy_wake_candidates() {
+    if(gpu_dy_wake_candidates_valid_)return;
+    gpu_dy_wake_candidates_.clear();
+    gpu_dy_wake_candidates_.reserve(island_edges_.size());
+    gpu_dy_wake_candidate_indices_.assign(island_edges_.size(),invalid_edge);
+    gpu_dy_wake_candidates_valid_=true;
     try {
         for(const auto edge:active_edge_handles_)
-            if(!island_edges_[edge].connected)update_gpu_dy_untouched_edge(edge,true);
+            if(!island_edges_[edge].connected)nominate_gpu_dy_wake_edge(edge,true);
     }catch(...) {
-        gpu_dy_untouched_edges_valid_=false;
+        gpu_dy_wake_candidates_valid_=false;
         throw;
     }
 }
@@ -3522,7 +3534,7 @@ void Scene::publish_pairs() {
             previous_pairs_[old_index]<pending_pairs_[new_index])) {
             step_checkpoint_.save_handle_lists(*this);
             const EdgeIndex id=active_edge_handles_[old_index];
-            update_gpu_dy_untouched_edge(id,false);
+            nominate_gpu_dy_wake_edge(id,false);
             unlink_contact_edge(id,true);
             unlink_contact_edge(id,false);
             change_counted_interactions(island_edges_[id].pair,false);
@@ -3551,7 +3563,7 @@ void Scene::publish_pairs() {
                 (both_rigid && (a==Motion::Kinematic ||
                     (shapes_[pair.a].body<shapes_[pair.b].body && b==Motion::Dynamic)));
             link_contact_edge(id,false);
-            update_gpu_dy_untouched_edge(id,true);
+            nominate_gpu_dy_wake_edge(id,true);
             next_edge_handles_.push_back(id);
             next_found_.push_back(pair);
         } else {
@@ -4952,11 +4964,18 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     // Only refreshed, previously non-touching pairs can seed a wake.
     if(may_have_dormant && possible_wake_stamp) {
-        prepare_gpu_dy_untouched_edges();
-        FYZZ_PROFILE_COUNTER("sc.wake_candidate_visits",gpu_dy_untouched_edges_.size());
-        for(const auto edge:gpu_dy_untouched_edges_) {
+        prepare_gpu_dy_wake_candidates();
+        FYZZ_PROFILE_COUNTER("sc.wake_candidate_visits",gpu_dy_wake_candidates_.size());
+        for(std::size_t cursor=0u;cursor<gpu_dy_wake_candidates_.size();) {
+            const auto edge=gpu_dy_wake_candidates_[cursor];
             const auto pair=island_edges_[edge].shapes;
-            if(retained_pcm(pair,edge))continue;
+            if(retained_pcm(pair,edge)) {
+                // A resolved dormant miss cannot seed a wake until its
+                // cache is invalidated or an endpoint actually wakes.
+                nominate_gpu_dy_wake_edge(edge,false);
+                continue;
+            }
+            ++cursor;
             for(BodyId id:{shapes_[pair.a].body,shapes_[pair.b].body}) {
                 if(actors_[id].motion!=Motion::Dynamic ||
                    id>=speculative.node_island.size())continue;
@@ -6654,7 +6673,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             link_contact_edge(id,true);
             step_checkpoint_.save_edge(*this,id);
             island_edges_[id].connected=true;
-            update_gpu_dy_untouched_edge(id,false);
+            nominate_gpu_dy_wake_edge(id,false);
         }
     }
     for(Pair pair:next_lost_contacts_) {
@@ -6663,7 +6682,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             unlink_contact_edge(id,true);
             step_checkpoint_.save_edge(*this,id);
             island_edges_[id].connected=false;
-            update_gpu_dy_untouched_edge(id,true);
+            nominate_gpu_dy_wake_edge(id,true);
         }
     }
     manifolds_.swap(next_manifolds_);
@@ -8074,6 +8093,9 @@ void Scene::activate_node_contact_edges(BodyId node) noexcept {
             const auto& link=(accurate?edge.accurate:
                                        edge.speculative)[instance&1u];
             instance=link.next;
+            if(!accurate && edge.type==IslandEdgeType::ContactManager &&
+               edge.live && !edge.retiring && !edge.connected)
+                nominate_gpu_dy_wake_edge(id,true);
             activate_contact_edge(id,accurate);
         }
     }
@@ -13649,7 +13671,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_joint_snapshot_valid_=false;
     scene.gpu_dy_early_joint_sources_valid_=false;
     scene.gpu_dy_joint_sources_={};
-    scene.gpu_dy_untouched_edges_valid_=false;
+    scene.gpu_dy_wake_candidates_valid_=false;
     scene.gpu_dy_wide_bounds_cache_.valid=false;
     scene.gpu_dy_actor_metadata_view_={};
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
