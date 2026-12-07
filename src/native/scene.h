@@ -2874,6 +2874,8 @@ private:
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     bool gpu_dy_early_graph_valid_=false;
+    bool gpu_dy_pcm_refresh_membership_valid_=false;
+    std::size_t gpu_dy_pcm_route_visits_=0u;
     // Refreshable non-touching managers; dormant resolved misses leave
     // the stream until cache invalidation or endpoint activation.
     std::vector<EdgeIndex> gpu_dy_wake_candidates_;

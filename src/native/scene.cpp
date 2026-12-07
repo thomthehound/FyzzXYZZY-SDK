@@ -3481,6 +3481,7 @@ void Scene::nominate_gpu_dy_wake_edge(EdgeIndex edge,bool present) {
 }
 
 void Scene::reset_pcm_cache(EdgeIndex edge) {
+    gpu_dy_pcm_refresh_membership_valid_=false;
     auto& manager=island_edges_[edge];
     if(!manager.connected && manager.live && !manager.retiring)
         nominate_gpu_dy_wake_edge(edge,true);
@@ -4554,7 +4555,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         prior_sparse_reservation && reusable_count==gpu_pcm_pairs_.size() &&
         prior_patch_count==gpu_pcm_pairs_.size() &&
         prior_manager_count==previous_pairs_.size() &&
-        gpu_pcm_pairs_.size()==previous_pairs_.size() &&
         gpu_dy_gu_managers_.empty();
     if(!sparse)gpu_dy_pcm_immovable_sources_.clear();
     else if(collect_immovable)
@@ -4596,9 +4596,11 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             const auto end=recheck<gpu_dy_pcm_recheck_.size()
                 ?std::size_t(gpu_dy_pcm_recheck_[recheck]):gpu_pcm_pairs_.size();
             // Unchanged prefix addresses permit jumping over the entire range.
-            if(pcm<end && gpu_dy_manager_seeds_[pcm].source_begin==contacts &&
+            const auto source=gpu_pcm_pairs_[pcm].candidate_ordinal;
+            if(pcm<end && gpu_dy_manager_seeds_[source].source_begin==contacts &&
                gpu_dy_pcm_patch_seeds_[pcm].row_offset==friction) {
-                const auto& last_manager=gpu_dy_manager_seeds_[end-1u];
+                const auto last_source=gpu_pcm_pairs_[end-1u].candidate_ordinal;
+                const auto& last_manager=gpu_dy_manager_seeds_[last_source];
                 const auto& last_patch=gpu_dy_pcm_patch_seeds_[end-1u];
                 contacts=std::size_t(last_manager.source_begin)+(last_patch.counts&255u);
                 friction=std::size_t(last_patch.row_offset)+
@@ -4607,7 +4609,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 gpu_dy_reused_contact_preps_+=end-pcm;
                 gpu_dy_reused_pcm_seed_pairs_+=end-pcm;
                 gpu_dy_skipped_pcm_preps_+=end-pcm;
-                next_source=static_cast<std::uint32_t>(end);
+                next_source=last_source+1u;
                 pcm=end-1u;
                 continue;
             }
@@ -4617,7 +4619,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(source>=previous_pairs_.size() || source<next_source)
             throw std::logic_error(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
-        if(next_source<source) {
+        if(!sparse && next_source<source) {
             std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                       gpu_dy_contact_prep_indices_.begin()+source,0xffffffffu);
             if(reserve_pcm_rows)
@@ -4732,7 +4734,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             if(prep.solver_ordinal1==invalid_solver_row)stage(prep.source_body1);
         }
     }
-    if(next_source<gpu_dy_contact_prep_indices_.size()) {
+    if(!sparse && next_source<gpu_dy_contact_prep_indices_.size()) {
         std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                   gpu_dy_contact_prep_indices_.end(),0xffffffffu);
         if(reserve_pcm_rows && !gpu_dy_manager_seeds_.empty())
@@ -4743,8 +4745,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_pcm_anchor_prefix_=friction/2u;
         gpu_dy_prewitness_contact_rows_=contacts;
         gpu_dy_prewitness_friction_rows_=friction;
-        gpu_dy_pcm_sparse_reservation_=collect_immovable &&
-            !gpu_pcm_pairs_.empty() && gpu_pcm_pairs_.size()==previous_pairs_.size();
+        gpu_dy_pcm_sparse_reservation_=collect_immovable && !gpu_pcm_pairs_.empty();
     }
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
@@ -4963,6 +4964,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             (!dynamic_b || (actors_[b.body].sleeping && !speculative_wake(b.body)));
     };
     // Only refreshed, previously non-touching pairs can seed a wake.
+    bool conditional_wake=false;
     if(may_have_dormant && possible_wake_stamp) {
         prepare_gpu_dy_wake_candidates();
         FYZZ_PROFILE_COUNTER("sc.wake_candidate_visits",gpu_dy_wake_candidates_.size());
@@ -4984,6 +4986,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                    speculative.active_island_seen[owner]!=speculative_wake_stamp &&
                    speculative.active_island_seen[owner]!=possible_wake_stamp) {
                     speculative.active_island_seen[owner]=possible_wake_stamp;
+                    conditional_wake|=actors_[id].sleeping ||
+                        speculative.islands[owner].count>1u;
                     // Physical touch directly wakes a singleton accurate root.
                     if(speculative.islands[owner].count>1u)
                         projected_wake_groups.push_back(owner);
@@ -5036,8 +5040,22 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::size_t retained_descriptors=0u;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false;
+    // Without a topology or wake event, omitted resident managers
+    // cannot reenter the refresh stream. Compact the existing requests
+    // in place; the write cursor never overtakes the read cursor.
+    const bool reuse_refresh_membership=project_wakes &&
+        gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
+        !authored_activation_pending_ && projected_wake_groups.empty() &&
+        !conditional_wake && gpu_pcm_pairs_.size()<previous_pairs_.size();
+    gpu_dy_pcm_refresh_membership_valid_=false;
+    gpu_dy_pcm_route_visits_=source_gpu_pcm
+        ?(reuse_refresh_membership?gpu_pcm_pairs_.size():previous_pairs_.size()):0u;
     if(source_gpu_pcm) {
-        for(std::size_t i=0;i<previous_pairs_.size();++i) {
+        for(std::size_t scan=0;scan<gpu_dy_pcm_route_visits_;++scan) {
+            const auto i=reuse_refresh_membership
+                ?std::size_t(gpu_pcm_pairs_[scan].candidate_ordinal):scan;
+            if(i>=previous_pairs_.size())
+                throw std::logic_error("Resident PCM refresh lost its Sc candidate");
             const Pair pair=previous_pairs_[i];
             const Shape& a=shapes_[pair.a];
             const Shape& b=shapes_[pair.b];
@@ -5165,6 +5183,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
     }
     gpu_pcm_pairs_.resize(pcm_count);
+    gpu_dy_pcm_refresh_membership_valid_=project_wakes &&
+        early_contacts_eligible && !legacy_gu_present;
+    FYZZ_PROFILE_COUNTER("pcm.route_candidate_visits",gpu_dy_pcm_route_visits_);
     FYZZ_PROFILE_COUNTER("pcm.retained_pair_descriptors",retained_descriptors);
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
@@ -8083,6 +8104,7 @@ void Scene::clear_activated_edges(bool checkpointed) noexcept {
     }
 }
 void Scene::activate_node_contact_edges(BodyId node) noexcept {
+    gpu_dy_pcm_refresh_membership_valid_=false;
     // activateNodeInternal walks existing source intrusive edges.
     for(const bool accurate:{false,true}) {
         const auto& heads=accurate?accurate_node_first_:speculative_node_first_;

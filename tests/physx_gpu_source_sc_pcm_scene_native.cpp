@@ -1269,6 +1269,9 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t pcm_refresh_count(const Scene& scene) noexcept {
         return scene.gpu_pcm_pairs_.size();
     }
+    static std::size_t pcm_route_visits(const Scene& scene) noexcept {
+        return scene.gpu_dy_pcm_route_visits_;
+    }
     static void verify_resident_joint_rows(const Scene& scene) {
         const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
             ?scene.gpu_dy_early_joint_edges_
@@ -6273,19 +6276,19 @@ void verify_retained_dormant_contact_admission(
     const auto empty_pose=gpu.body_state(empty_gpu);
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
     gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
-    for(unsigned frame=0u;frame<4u;++frame) {
-        if(frame==1u) {
+    for(unsigned frame=0u;frame<6u;++frame) {
+        if(frame==2u) {
             // Invalidate the dormant miss without moving its dynamic endpoint.
             cpu.set_position(empty_fixed_cpu,{24.f,0.f,0.f});
             gpu.set_position(empty_fixed_gpu,{24.f,0.f,0.f});
             require(native::GpuPcmFrictionAnchorFixture::wake_candidate_count(gpu)==1u,
                 "Authored cache invalidation did not nominate the dormant miss");
         }
-        if(frame==2u) {
+        if(frame==4u) {
             cpu.set_position(dormant_cpu,cpu.body_state(dormant_cpu).position);
             gpu.set_position(dormant_gpu,dormant_pose.position);
         }
-        if(frame==3u) {
+        if(frame==5u) {
             cpu.set_shape_simulation_enabled(tail_cpu,false);
             gpu.set_shape_simulation_enabled(tail_gpu,false);
         }
@@ -6294,8 +6297,8 @@ void verify_retained_dormant_contact_admission(
         const auto stats=producer->dy_launch_stats();
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
-        const auto active=frame>=2u?2u:1u;
-        const auto contacts=frame==3u?2u:3u;
+        const auto active=frame>=4u?2u:1u;
+        const auto contacts=frame==5u?2u:3u;
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
                 gpu.contacts().size()==contacts && cpu.contacts().size()==contacts &&
                 gpu.pairs().size()==contacts+1u && cpu.pairs().size()==contacts+1u &&
@@ -6304,10 +6307,10 @@ void verify_retained_dormant_contact_admission(
                 stats.device_admitted_descriptors==active &&
                 producer->dy_gpu_integrated_body_count()==active &&
                 producer->dy_cpu_gu_geometry_bytes()==0u &&
-                (frame==3u || producer->pcm_early_gu_touch_bytes()==0u),
+                (frame==5u || producer->pcm_early_gu_touch_bytes()==0u),
             "Retained dormant contact changed current numerical admission");
-        require(gpu.body_is_sleeping(dormant_gpu)==(frame<2u) &&
-                cpu.body_is_sleeping(dormant_cpu)==(frame<2u),
+        require(gpu.body_is_sleeping(dormant_gpu)==(frame<4u) &&
+                cpu.body_is_sleeping(dormant_cpu)==(frame<4u),
             "Retained contact changed independent island activation");
         test::compound_compare_state(gpu.body_state(awake_gpu),
             cpu.body_state(awake_cpu),0.03f,
@@ -6315,19 +6318,26 @@ void verify_retained_dormant_contact_admission(
         test::compound_compare_state(gpu.body_state(dormant_gpu),
             cpu.body_state(dormant_cpu),0.03f,
             "Retained or reactivated contact motion diverged");
-        if(frame<2u)
+        if(frame<4u)
             test::compound_compare_state(gpu.body_state(dormant_gpu),
                 dormant_pose,0.000001f,
                 "Dormant contact acquired a motion result");
         native::GpuPcmFrictionAnchorFixture::verify_wake_candidates(gpu);
         require(native::GpuPcmFrictionAnchorFixture::wake_candidate_count(gpu)==
-                    (frame==1u?1u:0u) &&
+                    (frame==2u?1u:0u) &&
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
-                    active+(frame==1u?1u:0u),
+                    active+(frame==2u?1u:0u),
             "Dormant miss refresh nomination did not follow cache invalidation");
+        if(frame==1u || frame==3u)
+            require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==
+                        (frame==1u?1u:2u),
+                "Resident PCM refresh revisited dormant candidate membership");
+        if(frame==1u)
+            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==1u,
+                "Unchanged sparse PCM reservation rebuilt numerical seeds");
         require(gpu.body_is_sleeping(empty_gpu) &&
                 gpu.body_is_sleeping(tail_gpu) &&
-                gpu.lost_contacts().size()==(frame==3u?1u:0u),
+                gpu.lost_contacts().size()==(frame==5u?1u:0u),
             "Sparse PCM publication fabricated a wake or lost-touch event");
         test::compound_compare_state(gpu.body_state(empty_gpu),empty_pose,
             0.000001f,"Dormant separated PCM acquired motion");
