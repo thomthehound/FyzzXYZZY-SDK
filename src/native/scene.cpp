@@ -9063,45 +9063,17 @@ void Scene::prepare_solver_tasks() {
                     "Active PhysX island has an unindexed contact manager");
             const auto manager_index=manifold_by_edge_[edge].index;
             indexed_managers_.push_back(manager_index);
+            if(gpu_dy_prewitness_solve_)continue;
             const Pair pair=manager.pair;
             const Actor& first=actors_[pair.a];
             const Actor& second=actors_[pair.b];
-            bool responds;
-            if(gpu_dy_prewitness_solve_) {
-                auto& manifold=manifolds_[manager_index];
-                step_checkpoint_.save_manifold_solver_metadata(*this,manager_index);
-                if(manifold.pcm_result_index!=0xffffffffu) {
-                    responds=publish_submitted_pcm_contact(
-                        manifold,first,second,next_cache_epoch);
-                }else {
-                    if(manifold.prepared_friction_epoch!=next_cache_epoch)
-                        throw std::logic_error("Submitted Gu manager lacks correlated sources");
-                    responds=std::min(first.dynamics.max_contact_impulse,
-                                      second.dynamics.max_contact_impulse)!=0.0f;
-                    if(!((first.motion==Motion::Dynamic && !first.sleeping) ||
-                         (second.motion==Motion::Dynamic && !second.sleeping))) {
-                        if(manifold.friction_patch_count)
-                            next_friction_by_edge_[manifold.edge_handle].epoch=0u;
-                        manifold.friction_patch_count=0;
-                        manifold.solver_offset=prepared_contact_rows_;
-                        manifold.friction_patch_offset=0u;
-                    }else {
-                        solver_kinematic_participant_ |=
-                            first.motion==Motion::Kinematic ||
-                            second.motion==Motion::Kinematic;
-                    }
-                }
-            }else {
-                prepare_kinematic(pair.a);
-                prepare_kinematic(pair.b);
-                count_responding_constraint(first,second);
-                responds=std::min(first.dynamics.max_contact_impulse,
-                                  second.dynamics.max_contact_impulse)!=0.0f;
-            }
-            if(!gpu_dy_prewitness_solve_) {
-                admit_dynamic(pair.a,responds);
-                admit_dynamic(pair.b,responds);
-            }
+            prepare_kinematic(pair.a);
+            prepare_kinematic(pair.b);
+            count_responding_constraint(first,second);
+            const bool responds=std::min(first.dynamics.max_contact_impulse,
+                                         second.dynamics.max_contact_impulse)!=0.0f;
+            admit_dynamic(pair.a,responds);
+            admit_dynamic(pair.b,responds);
         }
         if(visited!=island.contact_count)
             throw std::logic_error(
@@ -9117,12 +9089,13 @@ void Scene::prepare_solver_tasks() {
                joint.constraint_id==invalid_edge)
                 throw std::logic_error("Source 1D constraint is not admitted");
             indexed_joints_.push_back(edge);
-            count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
-            if(!gpu_dy_prewitness_solve_)
+            if(!gpu_dy_prewitness_solve_) {
+                count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
                 for(BodyId id:{joint.pair.a,joint.pair.b}) {
                     prepare_kinematic(id,true);
                     admit_dynamic(id,true);
                 }
+            }
         }
         if(visited!=island.constraint_count)
             throw std::logic_error("Source 1D constraint island list truncated");
@@ -9724,8 +9697,8 @@ void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
         next_cache_epoch};
 }
 
-bool Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
-        const Actor& a,const Actor& b,std::uint64_t next_cache_epoch) {
+void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
+        std::uint64_t next_cache_epoch) {
     const auto edge=manifold.edge_handle;
     const auto source=manifold.candidate_ordinal;
     const auto pcm=manifold.pcm_result_index;
@@ -9738,16 +9711,9 @@ bool Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     manifold.solver_offset=prepared_contact_rows_;
     manifold.friction_patch_offset=next_friction_patches_.size();
     manifold.friction_patch_count=0u;
-    if(!((a.motion==Motion::Dynamic && !a.sleeping) ||
-         (b.motion==Motion::Dynamic && !b.sleeping)))return false;
-    solver_kinematic_participant_ |=
-        a.motion==Motion::Kinematic || b.motion==Motion::Kinematic;
-    // The PCM ordinal owns its material and patch; the original
-    // candidate ordinal addresses its submitted numerical manager.
-    const auto& candidate=gpu_dy_candidate_sources_[pcm];
-    if(!candidate.material.prepared)
+    // The admitted candidate addresses its submitted numerical manager.
+    if(!gpu_dy_candidate_sources_[pcm].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
-    if(candidate.material.max_contact_impulse==0.0f)return false;
     if(source>=gpu_dy_manager_seeds_.size() ||
        pcm>=gpu_dy_pcm_patch_seeds_.size())
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
@@ -9767,8 +9733,6 @@ bool Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     append_gpu_pcm_public_patch(manifold,pcm,true,next_cache_epoch);
     auto& patch=next_friction_patches_.back();
     patch.row_offset=seed.row_offset;
-    if(patch.disable_friction)patch.anchor_count=0u;
-    return true;
 }
 
 void Scene::prepare_contact_constraints(
@@ -10853,77 +10817,8 @@ void Scene::prepare_constraints(float seconds) {
                 gpu_dy_source_body_order_,false,next_cache_epoch);
         }
     }
-    // Preserve public island-task patch order independently of numerical
-    // source ordinals. Move correlated patches in place, without rebuilding them.
-    if(gpu_dy_prewitness_solve_ && !gpu_dy_gu_inputs_.empty()) {
-        FYZZ_PROFILE_SCOPE("sc.public_patch_order");
-        auto& permutation=gpu_dy_public_patch_permutation_;
-        permutation.assign(next_friction_patches_.size(),invalid_instance);
-        std::size_t destination=0u;
-        for(const auto index:indexed_managers_) {
-            auto& manager=manifolds_[index];
-            const auto begin=manager.friction_patch_offset;
-            const auto count=manager.friction_patch_count;
-            if(begin>permutation.size() || count>permutation.size()-begin)
-                throw std::logic_error("Early Gu public patch range is invalid");
-            manager.friction_patch_offset=destination;
-            if(count) {
-                auto& history=next_friction_by_edge_[manager.edge_handle];
-                if(history.epoch!=next_cache_epoch || history.offset!=begin ||
-                   history.count!=count)
-                    throw std::logic_error("Early Gu patch history lost its manager");
-                history.offset=destination;
-            }
-            for(std::size_t i=0u;i<count;++i) {
-                auto& target=permutation[begin+i];
-                if(target!=invalid_instance)
-                    throw std::logic_error("Early Gu public patch is owned twice");
-                target=destination++;
-            }
-        }
-        const auto public_count=destination;
-        if(public_count!=permutation.size()) {
-            // Unactivated Gu sources retain their borrowed numerical slots,
-            // but have no public friction history for this epoch.
-            for(std::size_t i=gpu_pcm_pairs_.size();
-                i<gpu_dy_contact_prep_sources_.size();++i) {
-                const auto source=gpu_dy_contact_prep_sources_[i];
-                const auto edge=active_edge_handles_[source];
-                const auto& lookup=manifold_by_edge_[edge];
-                if(lookup.generation!=manifold_lookup_generation_ ||
-                   lookup.index>=manifolds_.size())
-                    throw std::logic_error("Submitted Gu manager lost publication");
-                auto& manager=manifolds_[lookup.index];
-                if(!manager.friction_patch_count)continue;
-                const auto& history=next_friction_by_edge_[edge];
-                if(history.epoch!=next_cache_epoch)
-                    throw std::logic_error("Submitted Gu patch lost its correlation epoch");
-                // Active managers already carry their public destinations.
-                // Dormant managers retain the original source offsets.
-                const auto& a=actors_[shapes_[manager.pair.a].body];
-                const auto& b=actors_[shapes_[manager.pair.b].body];
-                if((a.motion==Motion::Dynamic && !a.sleeping) ||
-                   (b.motion==Motion::Dynamic && !b.sleeping))continue;
-                if(manager.friction_patch_offset>=permutation.size() ||
-                   permutation[manager.friction_patch_offset]!=invalid_instance)
-                    throw std::logic_error("Dormant Gu patch acquired public ownership");
-                next_friction_by_edge_[edge].epoch=0u;
-                manager.friction_patch_count=0u;
-                manager.friction_patch_offset=0u;
-                manager.solver_offset=0u;
-                manager.prepared_friction_epoch=0u;
-            }
-            for(auto& target:permutation)
-                if(target==invalid_instance)target=destination++;
-        }
-        for(std::size_t i=0u;i<permutation.size();++i)
-            while(permutation[i]!=i) {
-                const auto j=permutation[i];
-                std::swap(next_friction_patches_[i],next_friction_patches_[j]);
-                std::swap(permutation[i],permutation[j]);
-            }
-        next_friction_patches_.resize(public_count);
-    }
+    // Submitted numerical admission owns the final public patch selection.
+    if(gpu_dy_prewitness_solve_)return;
     if(gpu_normal_prep && !gpu_dy_source_body_order_) {
         // Host numerical tasks retain only their prepared managers.
         std::size_t packed=0u;
@@ -11705,10 +11600,9 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
            gpu_dy_gu_inputs_.size()!=gpu_dy_contact_order_.size())
             throw std::logic_error("Submitted Dy sources changed at Sc publication");
     }
-    // Sc's Gu-indexed force buffer and retired-manager bookkeeping are
-    // independent of the submitted numerical solve. Prepare them while
-    // the ordered GPU Dy task graph executes, before its result join.
-    begin_contact_writeback();
+    // Gu owns the point extent independently of numerical admission.
+    begin_normal_contact_writeback();
+    if(!gpu_dy_prewitness_solve_)begin_friction_contact_writeback();
     dirty_|=!solver_active_ids_.empty() || !gpu_dy_free_ids_.empty();
     std::size_t integrated;
     {
@@ -11748,6 +11642,10 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
         }
     }
     gpu_dy_pose_ready_=true;
+    if(gpu_dy_prewitness_solve_) {
+        prepare_submitted_friction_publication();
+        begin_friction_contact_writeback();
+    }
     // Dy keeps transient PGS deltas on device. Sc receives world-space
     // final and position-phase velocities needed by its task continuations.
     if(!solver_contact_points_.empty() ||
@@ -12258,6 +12156,10 @@ void Scene::publish_contact_events() {
     contact_events_.swap(next_contact_events_);
 }
 void Scene::begin_contact_writeback() {
+    begin_normal_contact_writeback();
+    begin_friction_contact_writeback();
+}
+void Scene::begin_normal_contact_writeback() {
     FYZZ_PROFILE_SCOPE("sc.contact_writeback_prepare");
     // DySolverConstraints.cpp::writeBackContact copies final forceBuffer
     // impulses after the last velocity/writeback solve. Gu contact order,
@@ -12272,6 +12174,9 @@ void Scene::begin_contact_writeback() {
         normal_impulse_writeback_.resize(contact_points_.size());
     else
         normal_impulse_writeback_.assign(contact_points_.size(),0.0);
+}
+void Scene::begin_friction_contact_writeback() {
+    FYZZ_PROFILE_SCOPE("sc.friction_writeback_prepare");
     friction_impulse_writeback_.resize(friction_patches_.size());
     // Only an unchanged Gu arena can retain the prior frame's Dy offsets.
     if(contact_epoch_!=step_checkpoint_.contact_epoch)return;
@@ -12298,6 +12203,110 @@ static bool admits_contact_source(std::span<const std::uint32_t> admitted,
         throw std::logic_error(
             "Source contact manager exceeds resident admission capacity");
     return (admitted[source/32u]&(1u<<(source&31u)))!=0u;
+}
+
+void Scene::prepare_submitted_friction_publication() {
+    FYZZ_PROFILE_SCOPE("sc.submitted_friction_publication");
+    if(!gpu_dy_prewitness_solve_ || !gpu_dy_pose_ready_ ||
+       friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
+        throw std::logic_error("Submitted friction publication lacks a numerical epoch");
+    const auto epoch=friction_cache_epoch_+1u;
+    const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
+    if(admitted.size()!=(gpu_dy_contact_managers().size()+31u)/32u)
+        throw std::logic_error("Submitted friction admission has invalid source capacity");
+    // Gu patches already occupy the numerical input order. PCM contributes
+    // public patches only after the device authorizes their response.
+    auto& permutation=gpu_dy_public_patch_permutation_;
+    const bool reorder=!next_friction_patches_.empty();
+    if(reorder)permutation.assign(next_friction_patches_.size(),invalid_instance);
+    std::size_t destination=0u;
+    for(const auto index:indexed_managers_) {
+        auto& manager=manifolds_[index];
+        step_checkpoint_.save_manifold_solver_metadata(*this,index);
+        const bool pcm=manager.pcm_result_index!=0xffffffffu;
+        if(!admits_contact_source(admitted,manager.candidate_ordinal)) {
+            if(manager.edge_handle>=next_friction_by_edge_.size())
+                throw std::logic_error("Excluded friction source has no edge");
+            next_friction_by_edge_[manager.edge_handle].epoch=0u;
+            manager.prepared_friction_epoch=epoch;
+            manager.solver_offset=prepared_contact_rows_;
+            manager.friction_patch_count=0u;
+            manager.friction_patch_offset=destination;
+            continue;
+        }
+        if(pcm)publish_submitted_pcm_contact(manager,epoch);
+        else if(manager.prepared_friction_epoch!=epoch || !manager.friction_patch_count)
+            throw std::logic_error("Admitted Gu manager lacks correlated numerical sources");
+        const auto begin=manager.friction_patch_offset;
+        const auto count=manager.friction_patch_count;
+        if(begin>next_friction_patches_.size() ||
+           count>next_friction_patches_.size()-begin ||
+           manager.edge_handle>=next_friction_by_edge_.size())
+            throw std::logic_error("Submitted public patch range is invalid");
+        auto& history=next_friction_by_edge_[manager.edge_handle];
+        if(history.epoch!=epoch || history.offset!=begin || history.count!=count)
+            throw std::logic_error("Submitted public patch lost its manager");
+        manager.friction_patch_offset=destination;
+        if(reorder) {
+            if(pcm) {
+                permutation.resize(next_friction_patches_.size(),invalid_instance);
+                history.offset=destination;
+            }
+            for(std::size_t i=0u;i<count;++i) {
+                auto& target=permutation[begin+i];
+                if(target!=invalid_instance)
+                    throw std::logic_error("Submitted public patch is owned twice");
+                target=destination++;
+            }
+        }else {
+            if(begin!=destination)
+                throw std::logic_error("PCM public patch order is not contiguous");
+            destination+=count;
+        }
+    }
+    if(reorder) {
+        // The original Gu offsets identify selected ranges even after
+        // their public offsets have been assigned. Unselected Gu history
+        // has no public owner, including late accurate-island deactivation.
+        for(std::size_t i=gpu_pcm_pairs_.size();i<gpu_dy_contact_prep_sources_.size();++i) {
+            const auto source=gpu_dy_contact_prep_sources_[i];
+            const auto edge=active_edge_handles_[source];
+            const auto& lookup=manifold_by_edge_[edge];
+            if(lookup.generation!=manifold_lookup_generation_ || lookup.index>=manifolds_.size())
+                throw std::logic_error("Submitted Gu manager lost publication");
+            auto& manager=manifolds_[lookup.index];
+            auto& history=next_friction_by_edge_[edge];
+            if(history.epoch!=epoch || !manager.friction_patch_count)continue;
+            if(history.offset>=permutation.size())
+                throw std::logic_error("Submitted Gu patch exceeds its source order");
+            const auto target=permutation[history.offset];
+            if(target!=invalid_instance) {
+                if(target!=manager.friction_patch_offset)
+                    throw std::logic_error("Submitted Gu patch changed public order");
+                history.offset=target;
+            }else {
+                step_checkpoint_.save_manifold_solver_metadata(*this,lookup.index);
+                history.epoch=0u;
+                manager.friction_patch_count=0u;
+                manager.friction_patch_offset=0u;
+                manager.solver_offset=0u;
+                manager.prepared_friction_epoch=0u;
+            }
+        }
+        const auto public_count=destination;
+        for(auto& target:permutation)
+            if(target==invalid_instance)target=destination++;
+        for(std::size_t i=0u;i<permutation.size();++i)
+            while(permutation[i]!=i) {
+                const auto j=permutation[i];
+                std::swap(next_friction_patches_[i],next_friction_patches_[j]);
+                std::swap(permutation[i],permutation[j]);
+            }
+        next_friction_patches_.resize(public_count);
+    }
+    friction_patches_.swap(next_friction_patches_);
+    friction_by_edge_.swap(next_friction_by_edge_);
+    friction_cache_epoch_=epoch;
 }
 
 bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {

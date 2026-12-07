@@ -2074,8 +2074,9 @@ private:
     void append_gpu_pcm_public_patch(ContactManifold& manifold,
         std::size_t prep_slot,bool source_body_order,
         std::uint64_t next_cache_epoch);
-    bool publish_submitted_pcm_contact(ContactManifold& manifold,
-        const Actor& a,const Actor& b,std::uint64_t next_cache_epoch);
+    void publish_submitted_pcm_contact(ContactManifold& manifold,
+        std::uint64_t next_cache_epoch);
+    void prepare_submitted_friction_publication();
     void prepare_contact_constraints(ContactManifold& manifold,float seconds,
         bool gpu_normal_prep,bool source_body_order,bool prewitness,
         std::uint64_t next_cache_epoch);
@@ -2102,6 +2103,8 @@ private:
     void complete_solver_end_task(std::size_t task_index,float seconds,
                                   std::vector<BodyId>& ready_nodes);
     void begin_contact_writeback();
+    void begin_normal_contact_writeback();
+    void begin_friction_contact_writeback();
     bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
     void publish_gpu_friction_patch(const ContactManifold& manifold,
         std::size_t patch_index,std::size_t patch_begin);
