@@ -1558,6 +1558,16 @@ public:
                     throw std::logic_error("Native Dy joint has no live Sc constraint slot");
                 first_joint_slot=std::min(first_joint_slot,std::size_t(joint.source_slot));
                 joint_slot_end=std::max(joint_slot_end,std::size_t(joint.source_slot)+1u);
+                if(prewitness_joint_authored_updates_) {
+                    const auto slot=joint.source_slot;
+                    if(slot>=joint_source_capacity_ || slot>=joint_source_valid_.size())
+                        throw std::logic_error("Authored joint source was not staged");
+                    if(joint_source_valid_[slot])
+                        ++last_schedule_.device_joint_metadata_reuses;
+                    else if(!std::binary_search(prewitness_joint_source_slots_.begin(),
+                                               prewitness_joint_source_slots_.end(),slot))
+                        throw std::logic_error("Authored joint source was not staged");
+                }
                 const auto kind=joint.kind;
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
                 if(kind>4u || (desc.row_count&255u)!=count ||
@@ -1586,7 +1596,6 @@ public:
             prewitness_actor_metadata_reuses_;
         FYZZ_PROFILE_COUNTER("dy.prewitness_actor_metadata_reuses",
                              prewitness_actor_metadata_reuses_);
-        last_schedule_.device_joint_metadata_reuses=0u;
         const bool source_descriptors=device_partitions &&
             device_initial_bodies && device_world_motion;
         std::size_t source_descriptor_full_count=0u;
@@ -1656,40 +1665,39 @@ public:
             throw std::overflow_error("Native Dy resident joints exceed device view");
         last_schedule_.resident_joint_source_bytes=
             next_joint_capacity*sizeof(native::GpuDyJointInput);
-        joint_source_host_.resize(next_joint_capacity);
-        joint_source_valid_.resize(next_joint_capacity,0u);
         joint_source_dirty_.clear();
         joint_source_late_upload_slots_.clear();
-        for(const auto& record:joint_records) {
-            const auto& joint=joint_inputs[record.source_index];
-            const auto slot=joint.source_slot;
-            const bool valid=joint_source_valid_[slot]!=0u;
-            const bool staged=!valid &&
-                std::binary_search(prewitness_joint_source_slots_.begin(),
-                                   prewitness_joint_source_slots_.end(),slot);
-            if(prewitness_joint_authored_updates_ && !valid && !staged)
-                throw std::logic_error("Authored joint source was not staged");
-            const bool unchanged=(valid || staged) &&
-                (prewitness_joint_authored_updates_ ||
-                 std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))==0);
-            if(valid && unchanged) {
-                ++last_schedule_.device_joint_metadata_reuses;
-                continue;
+        if(!prewitness_joint_authored_updates_) {
+            joint_source_host_.resize(next_joint_capacity);
+            joint_source_valid_.resize(next_joint_capacity,0u);
+            for(const auto& record:joint_records) {
+                const auto& joint=joint_inputs[record.source_index];
+                const auto slot=joint.source_slot;
+                const bool valid=joint_source_valid_[slot]!=0u;
+                const bool staged=!valid &&
+                    std::binary_search(prewitness_joint_source_slots_.begin(),
+                                       prewitness_joint_source_slots_.end(),slot);
+                const bool unchanged=(valid || staged) &&
+                    std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))==0;
+                if(valid && unchanged) {
+                    ++last_schedule_.device_joint_metadata_reuses;
+                    continue;
+                }
+                // A rejected frame never commits source-slot residency.
+                joint_source_valid_[slot]=0u;
+                joint_source_dirty_.push_back(slot);
+                if(!unchanged) {
+                    joint_source_host_[slot]=joint;
+                    joint_source_late_upload_slots_.push_back(slot);
+                }
             }
-            // A rejected frame never commits source-slot residency.
-            joint_source_valid_[slot]=0u;
-            joint_source_dirty_.push_back(slot);
-            if(!unchanged) {
-                joint_source_host_[slot]=joint;
-                joint_source_late_upload_slots_.push_back(slot);
-            }
+            std::sort(joint_source_dirty_.begin(),joint_source_dirty_.end());
+            std::sort(joint_source_late_upload_slots_.begin(),
+                      joint_source_late_upload_slots_.end());
+            if(std::adjacent_find(joint_source_dirty_.begin(),
+                                  joint_source_dirty_.end())!=joint_source_dirty_.end())
+                throw std::logic_error("Native Dy joint slot admitted more than once");
         }
-        std::sort(joint_source_dirty_.begin(),joint_source_dirty_.end());
-        std::sort(joint_source_late_upload_slots_.begin(),
-                  joint_source_late_upload_slots_.end());
-        if(std::adjacent_find(joint_source_dirty_.begin(),
-                              joint_source_dirty_.end())!=joint_source_dirty_.end())
-            throw std::logic_error("Native Dy joint slot admitted more than once");
         const std::size_t material_begin=prep_count
             ?source_dy_contact_frame_bytes+prep_count*sizeof(SourceDyPackedContactPrepNative):0u;
         const auto material_bytes=contact_materials_.size()*sizeof(SourceDyContactMaterialNative);
