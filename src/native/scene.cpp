@@ -5240,18 +5240,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         bool reuse_graph=early_contacts_eligible && gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
-        if(reuse_graph && !all_dynamic_available)
-            reuse_graph=std::all_of(
-                gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
-                [&](BodyId id) {
-                    const auto& actor=actors_[id];
-                    return actor.alive && actor.motion==Motion::Dynamic &&
-                        actor.dynamics.position_iterations!=0u;
-                });
         FYZZ_PROFILE_COUNTER("sc.early_graph_awake_reuse",
             (reuse_graph && all_dynamic_available)?1u:0u);
-        // Projected groups may need additional integration-only nodes.
-        if(reuse_graph)for(const auto owner:projected_wake_groups) {
+        // Only pending route repair can leave a multi-node component
+        // with members outside its current candidate edges.
+        const bool pending_speculative_repair=island_topology_dirty_ ||
+            !speculative_dirty_nodes_.empty();
+        if(reuse_graph && pending_speculative_repair)
+        for(const auto owner:projected_wake_groups) {
             const auto& group=speculative.islands[owner];
             if(group.count<=1u)continue;
             for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
@@ -5425,6 +5421,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // Wake membership can outlive a retired speculative bridge.
                 // Admit missing dormant members as isolated integration sources,
                 // not as artificial accurate contact or joint edges.
+                if(pending_speculative_repair)
                 for(const auto owner:projected_wake_groups) {
                     const auto& group=speculative.islands[owner];
                     if(group.count<=1u)continue;
@@ -5479,13 +5476,23 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(admitted) {
             // Only extra projected members alter canonical endpoint membership.
             gpu_dy_early_graph_valid_=!projected_members_added;
+            const auto count=gpu_dy_early_actor_ids_.size();
+            const auto prior_node_words=gpu_dy_island_node_flags_.size();
+            const bool project_groups=!projected_wake_groups.empty();
             const bool staged_nodes=reuse_graph && all_dynamic_available &&
-                gpu_dy_staged_node_count_==gpu_dy_early_actor_ids_.size() &&
-                gpu_dy_island_node_flags_.size()==gpu_dy_early_actor_ids_.size();
+                !project_groups && gpu_dy_staged_node_count_==count &&
+                prior_node_words==count;
             gpu_dy_cached_node_preparation_=staged_nodes;
-            bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_ ||
-                gpu_dy_island_node_flags_.size()!=gpu_dy_early_actor_ids_.size();
-            gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());
+            bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_;
+            bool groups_changed=false;
+            gpu_dy_island_node_flags_.resize(project_groups?count*2u:count,invalid);
+            auto& representatives=gpu_dy_wake_group_representatives_;
+            if(project_groups) {
+                if(representatives.size()<speculative.islands.size())
+                    representatives.resize(speculative.islands.size());
+                for(const auto owner:projected_wake_groups)
+                    representatives[owner]=invalid;
+            }
             if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
             if(!staged_nodes)for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
@@ -5499,10 +5506,32 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const auto word=gpu_dy_candidate_node_word(dynamics,awake);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
-                early_wake_groups|=actor.sleeping &&
-                    !projected_wake_groups.empty() &&
-                    (speculative_wake(id) || (possible_wake(id) &&
-                        speculative.islands[speculative.node_island[id]].count>1u));
+                // Candidate ordinals also address wake membership. The
+                // first eligible ordinal owns its group's authored seed.
+                if(project_groups) {
+                    std::uint32_t label=invalid;
+                    if(id<speculative.node_island.size()) {
+                        const auto owner=speculative.node_island[id];
+                        if(owner<speculative.active_island_seen.size() &&
+                           owner<speculative.islands.size()) {
+                            const auto stamp=speculative.active_island_seen[owner];
+                            const bool seeded=stamp==speculative_wake_stamp;
+                            const bool possible=stamp==possible_wake_stamp &&
+                                speculative.islands[owner].count>1u;
+                            if((seeded && actor.sleeping) || possible) {
+                                auto& representative=representatives[owner];
+                                if(representative==invalid)
+                                    representative=static_cast<std::uint32_t>(i);
+                                label=representative;
+                                if(seeded && representative==i)
+                                    label|=gpu_dy_speculative_wake_seed;
+                                early_wake_groups|=actor.sleeping;
+                            }
+                        }
+                    }
+                    groups_changed|=gpu_dy_island_node_flags_[count+i]!=label;
+                    gpu_dy_island_node_flags_[count+i]=label;
+                }
                 early_actor_inputs_valid&=actor.angular_inertia_available;
                 if(!all_dynamic_available)
                     append_gpu_dy_actor_source(id,false,true);
@@ -5510,32 +5539,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(!all_dynamic_available)submit_gpu_dy_actor_staging();
             FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
                 staged_nodes?gpu_dy_early_actor_ids_.size():0u);
-            // Label potentially waking groups independently of accurate roots.
-            if(early_wake_groups) {
-                const auto count=gpu_dy_early_actor_ids_.size();
-                gpu_dy_island_node_flags_.resize(count*2u,invalid);
-                // The group owner carries one wake seed; device Sc resolves the
-                // responding accurate roots from the same membership labels.
-                for(const auto owner:projected_wake_groups) {
-                    const auto stamp=speculative.active_island_seen[owner];
-                    const bool seeded=stamp==speculative_wake_stamp;
-                    if(!seeded && stamp!=possible_wake_stamp)continue;
-                    std::uint32_t representative=invalid;
-                    const auto& group=speculative.islands[owner];
-                    for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
-                        if(seeded && !actors_[id].sleeping)continue;
-                        const auto index=gpu_dy_find_source_body_index(id);
-                        if(index>=count)continue;
-                        if(representative==invalid)
-                            representative=static_cast<std::uint32_t>(index);
-                        gpu_dy_island_node_flags_[count+index]=representative;
-                    }
-                    if(seeded && representative!=invalid)
-                        gpu_dy_island_node_flags_[count+representative]|=
-                            gpu_dy_speculative_wake_seed;
-                }
-            }
-            if(nodes_changed || early_wake_groups) {
+            if(!early_wake_groups)gpu_dy_island_node_flags_.resize(count);
+            nodes_changed|=prior_node_words!=gpu_dy_island_node_flags_.size() ||
+                (early_wake_groups && groups_changed);
+            if(nodes_changed) {
                 if(gpu_dy_early_node_revision_==std::numeric_limits<std::uint64_t>::max())
                     throw std::overflow_error("Sc candidate node revision exhausted");
                 ++gpu_dy_early_node_revision_;

@@ -6501,6 +6501,33 @@ void verify_sleeping_new_touch_device_admission(
             speculative_cpu.body_is_sleeping(joint_cpu[0]) &&
             speculative_gpu.body_is_sleeping(joint_gpu[0]),
         "Physical-touch propagation fixture did not sleep");
+    // Refresh the same non-touching candidate twice while the group
+    // sleeps. Both frames must use the same candidate and wake labels.
+    const Vec3 group_miss{2.16f,3.16f,0.f};
+    std::uint64_t group_node_revision=0u;
+    for(unsigned frame=0u;frame<2u;++frame) {
+        speculative_cpu.set_pose(static_cpu,group_miss,{});
+        speculative_gpu.set_pose(static_gpu,group_miss,{});
+        speculative_cpu.step(seconds);
+        speculative_gpu.step(seconds);
+        const auto revision=native::GpuPcmFrictionAnchorFixture::
+            early_node_revision(speculative_gpu);
+        require(speculative_gpu.pairs().size()==2u &&
+                speculative_gpu.contacts().empty() &&
+                speculative_cpu.contacts().empty() &&
+                speculative_gpu.body_is_sleeping(candidate_gpu) &&
+                speculative_gpu.body_is_sleeping(joint_gpu[0]) &&
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(speculative_gpu) &&
+                speculative_producer->dy_gpu_integrated_body_count()==0u,
+            "Speculative wake group integrated without a physical touch");
+        if(frame==0u)group_node_revision=revision;
+        else require(revision==group_node_revision &&
+                     speculative_producer->sc_island_source_retained_bytes()>=
+                        2u*sizeof(std::uint32_t)*3u,
+            "Unchanged speculative wake membership was retransferred");
+        native::GpuPcmFrictionAnchorFixture::
+            verify_pre_witness_device_admission(speculative_gpu);
+    }
     const Vec3 new_touch{1.08f,2.75f,0.f};
     speculative_cpu.set_pose(static_cpu,new_touch,{});
     speculative_gpu.set_pose(static_gpu,new_touch,{});

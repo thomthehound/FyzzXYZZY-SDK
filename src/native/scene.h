@@ -2867,6 +2867,7 @@ private:
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
     std::vector<GpuDyIslandEdge> gpu_dy_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
+    std::vector<std::uint32_t> gpu_dy_wake_group_representatives_;
     std::vector<std::size_t> gpu_dy_kinematic_graph_edges_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
     std::uint64_t gpu_dy_early_node_revision_=0u;
