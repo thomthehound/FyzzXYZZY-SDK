@@ -510,6 +510,13 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Retained Dy contact frame has obsolete timestep coefficients");
         return scene.gpu_dy_reused_contact_preps_;
     }
+    static void set_contact_publication_parallelism(Scene& scene,bool enabled) noexcept {
+        scene.parallel_solver_enabled_=enabled;
+        scene.parallel_solver_min_descriptors_=1u;
+    }
+    static std::size_t concurrent_contact_publications(const Scene& scene) noexcept {
+        return scene.concurrent_contact_publications_;
+    }
     static std::size_t reused_pcm_seed_pairs(const Scene& scene) noexcept {
         return scene.gpu_dy_reused_pcm_seed_pairs_;
     }
@@ -6568,6 +6575,8 @@ void verify_early_pcm_island_pipeline(
     // Static actors separate stable ActorIDs from the dense Dy rows.
     // Only physically touching candidates acquire numerical task ranges.
     for(std::uint32_t frame=0u;frame<3u;++frame) {
+        native::GpuPcmFrictionAnchorFixture::set_contact_publication_parallelism(
+            gpu,frame!=1u);
         if(frame==1u) {
             Material material{};
             material.static_friction=0.35f;
@@ -6578,6 +6587,10 @@ void verify_early_pcm_island_pipeline(
         }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
+        if(!enhanced_determinism)
+            require(native::GpuPcmFrictionAnchorFixture::concurrent_contact_publications(gpu)==
+                        (frame==2u?2u:1u),
+                "Deferred PCM contact publication lost its independent range dispatch");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
         native::GpuPcmFrictionAnchorFixture::
             verify_pcm_candidate_ownership(gpu);

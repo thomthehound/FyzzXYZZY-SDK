@@ -8008,6 +8008,8 @@ void Scene::run_third_pass_worker() noexcept {
         const bool repair_only=work.repair_only;
         const auto solver_first=work.solver_first;
         const auto solver_end=work.solver_end;
+        const auto contact_first=work.contact_first;
+        const auto contact_end=work.contact_end;
         const bool integrate_solver=work.integrate_solver;
         const float seconds=work.seconds;
         RigidStepJoin* const solver_join=work.solver_join;
@@ -8022,12 +8024,15 @@ void Scene::run_third_pass_worker() noexcept {
         hardware_profile::begin_worker(trace_id,trace_origin);
 #endif
         bool split=false;
+        ContactPublication contact_publication{};
         std::exception_ptr error;
         {
-        FYZZ_PROFILE_SCOPE(solver_first!=invalid_instance
-            ?"dy.worker_solver":"sc.worker_third_pass");
+        FYZZ_PROFILE_SCOPE(contact_first!=invalid_instance?"sc.worker_contact_publish":
+            solver_first!=invalid_instance?"dy.worker_solver":"sc.worker_third_pass");
         try {
-            if(solver_first!=invalid_instance) {
+            if(contact_first!=invalid_instance) {
+                contact_publication=publish_contact_range(contact_first,contact_end,true);
+            }else if(solver_first!=invalid_instance) {
                 // Each independent source Dy task chain can progress
                 // directly from PGS to PxsSolverEndTask: no other island's
                 // solve must finish before this group's writeback,
@@ -8052,6 +8057,7 @@ void Scene::run_third_pass_worker() noexcept {
 #endif
         lock.lock();
         work.split=split;
+        work.contact_publication=contact_publication;
         work.error=error;
         work.done=true;
         lock.unlock();
@@ -8060,7 +8066,11 @@ void Scene::run_third_pass_worker() noexcept {
 }
 void Scene::dispatch_third_pass_worker(
     bool repair_only,std::size_t solver_first,
-    bool integrate_solver,float seconds,RigidStepJoin* solver_join) {
+    bool integrate_solver,float seconds,RigidStepJoin* solver_join,
+    std::size_t contact_first) {
+    if(contact_first!=invalid_instance &&
+       (solver_first!=invalid_instance || contact_first>=manifolds_.size()))
+        throw std::logic_error("Invalid contact publication worker range");
     if(integrate_solver && !solver_join)
         throw std::logic_error("Source Dy task missing completion join");
     if(!third_pass_worker_state_)
@@ -8081,6 +8091,9 @@ void Scene::dispatch_third_pass_worker(
         work.solver_first=solver_first;
         work.solver_end=solver_first==invalid_instance
             ? 0:solver_tasks_.size();
+        work.contact_first=contact_first;
+        work.contact_end=contact_first==invalid_instance?0u:manifolds_.size();
+        work.contact_publication={};
 #if defined(FYZZXYZZY_PROFILE_GPU)
         work.trace_id=hardware_profile::current_trace_id();
         work.trace_origin=hardware_profile::current_frame_begin();
@@ -12288,13 +12301,8 @@ bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {
     return admits_contact_source(gpu_broadphase_->gpu_dy_admitted_contact_sources(),
                                  manifold.candidate_ordinal);
 }
-void Scene::write_back_contacts(std::size_t first,std::size_t last) {
-    const bool deferred=gpu_dy_pose_ready_ && gpu_pcm_points_deferred_;
-    FYZZ_PROFILE_SCOPE_IF("sc.contact_writeback",!deferred && first!=last);
-    FYZZ_PROFILE_SCOPE_IF("sc.contact_point_force_publish",deferred);
-    if(first>last || last>indexed_managers_.size() ||
-       (deferred && (first!=0u || last!=indexed_managers_.size())))
-        throw std::logic_error("Native Dy task owns an invalid Gu manager range");
+Scene::ContactPublication Scene::publish_contact_range(
+        std::size_t first,std::size_t last,bool deferred) {
     const auto admitted=gpu_dy_pose_ready_ && gpu_broadphase_
         ?gpu_broadphase_->gpu_dy_admitted_contact_sources()
         :std::span<const std::uint32_t>{};
@@ -12422,20 +12430,19 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
             }
         }
     };
+    ContactPublication publication{};
     if(deferred) {
-        // Gu point and force windows share manager identity. Publish
-        // both in source order while the current contact geometry is hot.
-        std::size_t patch_count=0u,validated=0u,published_points=0u;
-        std::size_t prior_candidate=0u;
-        bool first_candidate=true;
-        for(const auto& manifold:manifolds_) {
+        // Each source manager owns disjoint point, force and friction windows.
+        // Publication is independent of numerical island connectivity.
+        std::size_t published_points=first==0u?0u:manifolds_[first-1u].contact_offset+
+            manifolds_[first-1u].count;
+        for(std::size_t index=first;index<last;++index) {
+            const auto& manifold=manifolds_[index];
             const auto candidate=manifold.candidate_ordinal;
             const bool admitted_here=admits_contact_source(admitted,candidate);
             if(!admitted.empty()) {
-                if(!first_candidate && candidate<=prior_candidate)
+                if(index!=0u && candidate<=manifolds_[index-1u].candidate_ordinal)
                     throw std::logic_error("Sc Gu candidate order is not unique");
-                first_candidate=false;
-                prior_candidate=candidate;
                 if(admitted_here) {
                     if(candidate>=previous_pairs_.size() ||
                        candidate>=active_edge_handles_.size() ||
@@ -12448,10 +12455,11 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                        manifold_by_edge_[edge].index!=
                            static_cast<std::size_t>(&manifold-manifolds_.data()))
                         throw std::logic_error("Sc device contact source lost its Gu manager");
-                    ++validated;
+                    ++publication.admitted;
                 }
             }
             if(manifold.contact_offset!=published_points ||
+               published_points>normal_impulse_writeback_.size() ||
                manifold.count>normal_impulse_writeback_.size()-published_points)
                 throw std::logic_error("Sc Gu force publication lost its point window");
             published_points+=manifold.count;
@@ -12462,23 +12470,57 @@ void Scene::write_back_contacts(std::size_t first,std::size_t last) {
                             manifold.count,0.0);
             if(!current)continue;
             publish(manifold,admitted_here);
-            patch_count+=manifold.friction_patch_count;
+            publication.patches+=manifold.friction_patch_count;
         }
-        if(published_points!=normal_impulse_writeback_.size())
+        const auto point_end=last==manifolds_.size()?normal_impulse_writeback_.size():
+            manifolds_[last].contact_offset;
+        if(published_points!=point_end)
             throw std::logic_error("Sc Gu force publication omitted point results");
-        std::size_t admitted_count=0u;
-        for(const auto bits:admitted)admitted_count+=std::popcount(bits);
-        if(validated!=admitted_count)
-            throw std::logic_error("Sc device admission returned a contact without a Gu manager");
-        if(patch_count!=friction_patches_.size())
-            throw std::logic_error("Sc friction publication lost a prepared patch");
-        gpu_pcm_points_deferred_=false;
     }else {
         for(std::size_t manager=first;manager<last;++manager) {
             const auto& manifold=manifolds_[indexed_managers_[manager]];
             publish(manifold,admits_contact_source(admitted,manifold.candidate_ordinal));
         }
     }
+    return publication;
+}
+void Scene::write_back_contacts(std::size_t first,std::size_t last) {
+    const bool deferred=gpu_dy_pose_ready_ && gpu_pcm_points_deferred_;
+    FYZZ_PROFILE_SCOPE_IF("sc.contact_writeback",!deferred && first!=last);
+    FYZZ_PROFILE_SCOPE_IF("sc.contact_point_force_publish",deferred);
+    if(first>last || last>indexed_managers_.size() ||
+       (deferred && (first!=0u || last!=indexed_managers_.size())))
+        throw std::logic_error("Native Dy task owns an invalid Gu manager range");
+    if(!deferred) {
+        publish_contact_range(first,last,false);
+        return;
+    }
+    ContactPublication publication{};
+    const auto count=manifolds_.size();
+    const auto middle=count/2u;
+    if(parallel_solver_enabled_ &&
+       middle>=std::max<std::size_t>(1u,parallel_solver_min_descriptors_)) {
+        dispatch_third_pass_worker(false,invalid_instance,false,0.0f,nullptr,middle);
+        try {
+            publication=publish_contact_range(0u,middle,true);
+        }catch(...) {
+            join_third_pass_worker();
+            throw;
+        }
+        complete_third_pass_worker();
+        const auto other=third_pass_worker_state_->contact_publication;
+        publication.patches+=other.patches;
+        publication.admitted+=other.admitted;
+        ++concurrent_contact_publications_;
+    }else publication=publish_contact_range(0u,count,true);
+    std::size_t admitted_count=0u;
+    for(const auto bits:gpu_broadphase_->gpu_dy_admitted_contact_sources())
+        admitted_count+=std::popcount(bits);
+    if(publication.admitted!=admitted_count)
+        throw std::logic_error("Sc device admission returned a contact without a Gu manager");
+    if(publication.patches!=friction_patches_.size())
+        throw std::logic_error("Sc friction publication lost a prepared patch");
+    gpu_pcm_points_deferred_=false;
 }
 void Scene::update_threshold_stream(float seconds) {
     FYZZ_PROFILE_SCOPE("sc.threshold_events");
@@ -14144,6 +14186,7 @@ void Scene::step(float seconds) {
     FYZZ_PROFILE_COUNTER("solver_bodies",solver_active_ids_.size());
     FYZZ_PROFILE_COUNTER("dy.host_solver_rows",solver_rows_.size());
     FYZZ_PROFILE_COUNTER("gu_managers",indexed_managers_.size());
+    FYZZ_PROFILE_COUNTER("sc.concurrent_contact_publications",concurrent_contact_publications_);
     FYZZ_PROFILE_COUNTER("contact_rows",prepared_contact_rows_);
     FYZZ_PROFILE_COUNTER("friction_rows",prepared_friction_rows_);
     FYZZ_PROFILE_COUNTER("constraint_descriptors",ordered_constraints_.size());

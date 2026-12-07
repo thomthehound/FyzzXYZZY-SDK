@@ -2014,7 +2014,8 @@ private:
                                     std::size_t solver_first=invalid_instance,
                                     bool integrate_solver=false,
                                     float seconds=0.0f,
-                                    RigidStepJoin* solver_join=nullptr);
+                                    RigidStepJoin* solver_join=nullptr,
+                                    std::size_t contact_first=invalid_instance);
     void join_third_pass_worker() noexcept;
     bool complete_third_pass_worker();
     bool process_third_pass_island_task(bool accurate);
@@ -2086,6 +2087,10 @@ private:
     void publish_gpu_friction_patch(const ContactManifold& manifold,
         std::size_t patch_index,std::size_t patch_begin,const Actor& a,const Actor& b,
         FrictionCorrelationFrame& frame);
+    struct ContactPublication {
+        std::size_t patches=0u,admitted=0u;
+    };
+    ContactPublication publish_contact_range(std::size_t first,std::size_t last,bool deferred);
     void write_back_contacts(std::size_t first,std::size_t last);
     void update_threshold_stream(float seconds);
     void publish_contact_events();
@@ -2427,6 +2432,7 @@ private:
     std::size_t concurrent_solver_dispatches_=0;
     std::size_t concurrent_integration_dispatches_=0;
     std::size_t concurrent_solver_worker_jobs_=0;
+    std::size_t concurrent_contact_publications_=0;
     bool parallel_solver_enabled_=true;
     // Published by existing source contact/1D preparation, not a
     // second scan over all task descriptors on each active PGS frame.
@@ -3130,6 +3136,8 @@ private:
         float seconds=0.0f;
         RigidStepJoin* solver_join=nullptr;
         std::size_t solver_first=invalid_instance, solver_end=0;
+        std::size_t contact_first=invalid_instance,contact_end=0u;
+        ContactPublication contact_publication{};
 #if defined(FYZZXYZZY_PROFILE_GPU)
         std::uint64_t trace_id=0u,trace_origin=0u,trace_frame=0u;
 #endif
