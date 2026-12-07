@@ -6338,7 +6338,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_integration_view(step_seconds,GpuDySourceMode::Scheduled),
             {},true,
             GpuDyOutputView<GpuDyFrictionAnchorImpulse>{gpu_dy_friction_impulse_count_},true,true,true,{},
-            gpu_dy_joint_inputs_,false,true,
+            {},false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
             resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers(),
             gpu_dy_pcm_patch_sources(),gpu_dy_contact_sources());
@@ -9813,9 +9813,9 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
             (body1.motion==Motion::Dynamic?0x200u:0u);
         if(gpu_dy_joint_row_count_>std::numeric_limits<std::uint32_t>::max()-count)
             throw std::overflow_error("Native GPU joint row count overflow");
-        sources.push_back({
-            {static_cast<std::uint32_t>(index),row0,row1,flags},
-            source_index});
+        sources.push_back({row0,row1,flags,
+            static_cast<std::uint32_t>(gpu_dy_joint_row_count_),
+            edge.constraint_id,joint.generation});
         gpu_dy_joint_row_count_+=count;
     }
     if(!source_order) {
@@ -11742,7 +11742,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
         {},
         gpu_dy_integration_view(seconds),{},true,
         GpuDyOutputView<GpuDyFrictionAnchorImpulse>{gpu_dy_friction_impulse_count_},true,true,true,{},
-        gpu_dy_joint_inputs_,false,device_admission,
+        gpu_dy_late_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
         gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
         gpu_dy_contact_sources());

@@ -1081,10 +1081,9 @@ struct GpuPcmFrictionAnchorFixture {
                 const auto& joint=scene.constraint_records_[
                     scene.island_edges_[edge.edge_index].constraint_id];
                 const auto& source=scene.gpu_dy_joint_sources_[i];
-                const auto& input=scene.gpu_dy_joint_inputs_[source.source_index];
-                if(source.descriptor.index!=edge.source_index ||
-                   input.source_slot!=scene.island_edges_[edge.edge_index].constraint_id ||
-                   input.source_generation!=joint.generation)
+                if(i!=edge.source_index ||
+                   source.source_slot!=scene.island_edges_[edge.edge_index].constraint_id ||
+                   source.source_generation!=joint.generation)
                     throw std::runtime_error(
                         "Device joint token does not address its authored source");
             }
@@ -1252,17 +1251,13 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& edge=scene.island_edges_[edges[i]];
             const auto& joint=scene.constraint_records_[edge.constraint_id];
             const auto& source=scene.gpu_dy_joint_sources_[i];
-            if(source.source_index>=scene.gpu_dy_joint_inputs_.size() ||
-               (scene.gpu_dy_source_body_order_ && source.source_index!=edges.size()-1u-i))
-                throw std::runtime_error("GPU joint source index differs from authored inputs");
-            const auto& input=scene.gpu_dy_joint_inputs_[source.source_index];
             const auto count=joint.kind==Scene::JointKind::Distance?1u:
                 joint.kind==Scene::JointKind::Spherical?3u:
                 joint.kind==Scene::JointKind::Fixed?6u:5u;
-            if(source.descriptor.index!=i ||
-               (source.descriptor.row_count&255u)!=count ||
-               input.source_slot!=edge.constraint_id ||
-               input.source_generation!=joint.generation)
+            if(source.row_offset!=expected_rows ||
+               (source.row_count&255u)!=count ||
+               source.source_slot!=edge.constraint_id ||
+               source.source_generation!=joint.generation)
                 throw std::runtime_error(
                     "Compact GPU joint source changed logical row or constraint identity");
             expected_rows+=count;
@@ -6146,8 +6141,8 @@ void verify_single_pcm_joint_island_admission(
                 native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
                     (frame==0u?2u:0u) &&
                 stats.joint_row_input_bytes==0u &&
-                stats.compact_joint_source_bytes==
-                    2u*24u &&
+                stats.compact_joint_source_bytes==2u*sizeof(native::GpuDyJointSource) &&
+                stats.joint_source_relocations==0u &&
                 (frame!=0u ||
                     (stats.prewitness_actor_local_upload_bytes>=
                         offsetof(physx_gpu::SourceDyActorLocalNative,

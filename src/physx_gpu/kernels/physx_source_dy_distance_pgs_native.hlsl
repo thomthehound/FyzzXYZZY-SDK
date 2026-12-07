@@ -137,6 +137,10 @@ uint sourceDyJointTable() {
 uint sourceDyJointSource(uint index,uint table) {
     return index<p.rowCount?table+index*24u:invalidBody;
 }
+uint sourceDyJointRowAddress(uint record) {
+    const uint row=arena.Load(record+12u);
+    return row==invalidBody?invalidBody:(p.distanceBias&~1u)+row*52u;
+}
 bool sourceDyJointExtentValid(uint index,uint count) {
     if(index>=p.rowCount || count==0u)return false;
     if((p.distanceBias&1u)!=0u)return count<=6u;
@@ -347,7 +351,7 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                 sourceDyTaskErrorOr(errorAddress,1u);
                 return false;
             }
-            first=arena.Load(record+12u);
+            first=sourceDyJointRowAddress(record);
             const uint flags=arena.Load(record+8u);
             [branch]
             if((flags&0x100u)!=0u) {
@@ -2000,7 +2004,7 @@ float3 sourceDyJointInertia(uint ordinal,float3 angular,SourceDyLaneBodies owned
 bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   bool retainSingle,SourceDyLaneBodies owned,
                                   inout SourceDyPreparedJoint prepared) {
-    const uint first=arena.Load(record+12u);
+    const uint first=sourceDyJointRowAddress(record);
     const uint slot=arena.Load(record+16u);
     const uint source=arena.Load(p.integrationBias-8u)+slot*152u;
     if(jointSources.Load(source+144u)!=slot ||

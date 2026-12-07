@@ -252,6 +252,7 @@ struct SourceDyLaunchStats {
     std::size_t device_joint_geometry_count=0u;
     std::size_t joint_row_input_bytes=0u;
     std::size_t compact_joint_source_bytes=0u;
+    std::size_t joint_source_relocations=0u;
     std::size_t joint_numerical_bytes=0u;
     std::size_t single_anchor_pcm_patches=0u;
     std::size_t normal_numerical_bytes=0u;
@@ -1533,9 +1534,11 @@ public:
         last_schedule_.device_sleep_bodies=
             last_schedule_.device_preintegrated_bodies;
         const bool compact_joint_rows=!joint_records.empty();
-        if(joint_records.size()>joint_inputs.size() ||
-           (!compact_joint_rows && !joint_inputs.empty()) ||
-           (compact_joint_rows && (!rows.empty() || !device_world_motion)))
+        if((!compact_joint_rows && !joint_inputs.empty()) ||
+           (compact_joint_rows && (!rows.empty() || !device_world_motion)) ||
+           (prewitness_joint_authored_updates_ && !joint_inputs.empty()) ||
+           (compact_joint_rows && !prewitness_joint_authored_updates_ &&
+            joint_records.size()!=joint_inputs.size()))
             throw std::invalid_argument("Source Dy joint geometry requires compact native sources");
         std::size_t logical_joint_rows=rows.size();
         std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
@@ -1545,22 +1548,16 @@ public:
                 std::fill(joint_row_source_seen_.begin(),joint_row_source_seen_.end(),0u);
                 joint_row_source_epoch_=1u;
             }
-            if(joint_row_source_seen_.size()<joint_inputs.size())
-                joint_row_source_seen_.resize(joint_inputs.size(),0u);
-            std::size_t joint_index=0u;
-            for(const auto& record:joint_records) {
-                const auto& desc=record.descriptor;
-                if(record.source_index>=joint_inputs.size() ||
-                   joint_row_source_seen_[record.source_index]==joint_row_source_epoch_)
-                    throw std::logic_error("Source Dy joint input lacks a unique source");
-                joint_row_source_seen_[record.source_index]=joint_row_source_epoch_;
-                const auto& joint=joint_inputs[record.source_index];
-                if(joint.source_slot==0xffffffffu)
-                    throw std::logic_error("Native Dy joint has no live Sc constraint slot");
-                first_joint_slot=std::min(first_joint_slot,std::size_t(joint.source_slot));
-                joint_slot_end=std::max(joint_slot_end,std::size_t(joint.source_slot)+1u);
+            for(std::size_t i=0u;i<joint_records.size();++i) {
+                const auto& record=joint_records[i];
+                const auto slot=record.source_slot;
+                if(slot==0xffffffffu ||
+                   std::size_t(slot)+1u>
+                       (std::numeric_limits<std::uint32_t>::max()-127u)/sizeof(native::GpuDyJointInput) ||
+                   std::size_t(slot)+1u>max_view_/sizeof(native::GpuDyJointInput))
+                    throw std::overflow_error("Native Dy joint source exceeds device view");
+                const native::GpuDyJointInput* input=nullptr;
                 if(prewitness_joint_authored_updates_) {
-                    const auto slot=joint.source_slot;
                     if(slot>=joint_source_capacity_ || slot>=joint_source_valid_.size())
                         throw std::logic_error("Authored joint source was not staged");
                     if(joint_source_valid_[slot])
@@ -1568,12 +1565,22 @@ public:
                     else if(!std::binary_search(prewitness_joint_source_slots_.begin(),
                                                prewitness_joint_source_slots_.end(),slot))
                         throw std::logic_error("Authored joint source was not staged");
-                }
-                const auto kind=joint.kind;
+                    input=&joint_source_host_[slot];
+                }else input=&joint_inputs[i];
+                if(input->source_slot!=slot || input->source_generation!=record.source_generation)
+                    throw std::logic_error("Dy joint source identity disagrees with resident geometry");
+                if(slot>=joint_row_source_seen_.size())
+                    joint_row_source_seen_.resize(std::size_t(slot)+1u,0u);
+                if(joint_row_source_seen_[slot]==joint_row_source_epoch_)
+                    throw std::logic_error("Source Dy joint input lacks a unique source");
+                joint_row_source_seen_[slot]=joint_row_source_epoch_;
+                first_joint_slot=std::min(first_joint_slot,std::size_t(slot));
+                joint_slot_end=std::max(joint_slot_end,std::size_t(slot)+1u);
+                const auto kind=input->kind;
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
-                if(kind>4u || (desc.row_count&255u)!=count ||
-                   (desc.row_count&~0x3ffu)!=0u ||
-                   desc.index!=joint_index++ ||
+                if(kind>4u || (record.row_count&255u)!=count ||
+                   (record.row_count&~0x3ffu)!=0u ||
+                   record.row_offset!=logical_joint_rows ||
                    logical_joint_rows>std::numeric_limits<std::uint32_t>::max()-count)
                     throw std::logic_error("Source Dy joint kind and row extent disagree");
                 logical_joint_rows+=count;
@@ -1616,7 +1623,7 @@ public:
             if(!count)continue;
             if(compact_joint_rows) {
                 if(descriptor.index>=joint_records.size() ||
-                   (joint_records[descriptor.index].descriptor.row_count&255u)!=count)
+                   (joint_records[descriptor.index].row_count&255u)!=count)
                     throw std::logic_error("Source Dy descriptor exceeds joint source storage");
                 continue;
             }
@@ -1677,8 +1684,7 @@ public:
         if(!prewitness_joint_authored_updates_) {
             joint_source_host_.resize(next_joint_capacity);
             joint_source_valid_.resize(next_joint_capacity,0u);
-            for(const auto& record:joint_records) {
-                const auto& joint=joint_inputs[record.source_index];
+            for(const auto& joint:joint_inputs) {
                 const auto slot=joint.source_slot;
                 const bool valid=joint_source_valid_[slot]!=0u;
                 const bool staged=!valid &&
@@ -2280,7 +2286,7 @@ public:
         const std::size_t joint_table_begin=mass_offset+mass_bytes;
         // Compact joint tokens address six-word source records directly.
         const std::uint64_t joint_table_bytes=compact_joint_rows
-            ?std::uint64_t(joint_records.size())*24u:0u;
+            ?std::uint64_t(joint_records.size())*sizeof(native::GpuDyJointSource):0u;
         if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-
                                 joint_table_begin)
             throw std::overflow_error("Source Dy joint table exceeds address space");
@@ -3477,7 +3483,7 @@ public:
                             9u*sizeof(float));
             }
         }
-        // Joint records address only materialized numerical rows.
+        // Joint records use relative numerical row offsets.
         const auto joint_table=offsets[12]+joint_table_begin;
         const auto joint_table_bias=compact_joint_rows
             ?narrow(std::size_t(params[28])+joint_table):0u;
@@ -3489,33 +3495,29 @@ public:
             history_bias,joint_source_bias,joint_table_bias};
         write_input(offsets[12]-sizeof(source_header),
                     source_header.data(),sizeof(source_header));
-        std::size_t local_cursor=0u,physical_row=0u,local_row_count=0u;
-        for(std::size_t i=0u;i<joint_records.size();++i) {
-            const auto& joint=joint_records[i];
-            const auto& desc=joint.descriptor;
-            const auto& input=joint_inputs[joint.source_index];
-            const auto count=desc.row_count&255u;
-            const bool local=local_cursor<local_joint_rows_.size() &&
-                local_joint_rows_[local_cursor]==desc.index;
-            if(local && (count==0u || count>6u))
-                throw std::logic_error("Packed Dy joint row extent disagrees with owner");
-            const auto address=local?invalid:narrow(
-                std::size_t(params[28])+offsets[1]+
-                physical_row*joint_row_bytes);
-            if(local) {
-                ++local_cursor;
-                local_row_count+=count;
-            }else physical_row+=count;
-            const auto record_offset=joint_table+i*24u;
-            const std::array<std::uint32_t,6> record{
-                desc.row0,desc.row1,desc.row_count,address,
-                input.source_slot,input.source_generation};
-            write_input(record_offset,record.data(),sizeof(record));
+        write_input(joint_table,joint_records.data(),joint_records.size_bytes());
+        if(!local_joint_rows_.empty()) {
+            std::size_t local_cursor=0u,local_row_count=0u;
+            for(std::size_t i=local_joint_rows_.front();i<joint_records.size();++i) {
+                const auto& joint=joint_records[i];
+                const auto count=joint.row_count&255u;
+                const bool local=local_cursor<local_joint_rows_.size() &&
+                    local_joint_rows_[local_cursor]==i;
+                if(joint.row_offset<local_row_count)
+                    throw std::logic_error("Packed Dy joint row extent disagrees with owner");
+                const auto row=local?invalid:narrow(joint.row_offset-local_row_count);
+                if(local) {
+                    ++local_cursor;
+                    local_row_count+=count;
+                }
+                write_input(joint_table+i*sizeof(native::GpuDyJointSource)+
+                    offsetof(native::GpuDyJointSource,row_offset),&row,sizeof(row));
+                ++last_schedule_.joint_source_relocations;
+            }
+            if(local_cursor!=local_joint_rows_.size() ||
+               local_row_count!=local_joint_row_count)
+                throw std::logic_error("Source Dy numerical row ownership disagrees with allocation");
         }
-        if(local_cursor!=local_joint_rows_.size() ||
-           local_row_count!=local_joint_row_count ||
-           (compact_joint_rows && physical_row!=materialized_joint_rows))
-            throw std::logic_error("Source Dy numerical row ownership disagrees with allocation");
         // Changed actor-local fields share contiguous source DMA spans.
         build_actor_local_uploads();
         for(const auto& upload:actor_local_uploads_)
@@ -3571,7 +3573,7 @@ public:
             params[0]=local_body_preparation?3u:1u;
         }
         if(compact_joint_rows) {
-            // Bit zero selects generated rows and their physical-row map.
+            // Bit zero selects generated joint rows.
             if(params[1]&1u)
                 throw std::logic_error("Source Dy joint arena is not word aligned");
             params[1]|=1u;

@@ -573,10 +573,13 @@ struct GpuDyDistanceDescriptor {
 };
 static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
 struct GpuDyJointSource {
-    GpuDyDistanceDescriptor descriptor;
-    std::uint32_t source_index=0u;
+    std::uint32_t row0=0xffffffffu,row1=0xffffffffu,row_count=0u;
+    std::uint32_t row_offset=0u;
+    std::uint32_t source_slot=0xffffffffu,source_generation=0u;
 };
-static_assert(sizeof(GpuDyJointSource)==20u);
+static_assert(sizeof(GpuDyJointSource)==24u &&
+              offsetof(GpuDyJointSource,row_offset)==12u &&
+              offsetof(GpuDyJointSource,source_slot)==16u);
 struct GpuDyDistanceTask {
     std::uint32_t descriptor_begin=0,descriptor_end=0;
     std::uint32_t partition_begin=0,partition_end=0;
