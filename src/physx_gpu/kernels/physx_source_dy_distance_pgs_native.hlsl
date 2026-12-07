@@ -271,9 +271,18 @@ uint sourceDyResponseExtent(uint scratch,uint index) {
     const uint offset=arena.Load(scratch+28u);
     return scIslandWork.Load(p.ordinalBias+offset+index*4u);
 }
-uint sourceDyContactPrefix(uint scratch,uint response) {
+uint2 sourceDyContactPrefix(uint scratch,uint response) {
     const uint offset=arena.Load(scratch+44u);
-    return scIslandWork.Load(p.ordinalBias+offset+response*4u);
+    return scIslandWork.Load2(p.ordinalBias+offset+response*8u);
+}
+uint sourceDyPatchReportStride() {
+    return arena.Load(p.integrationBias+72u);
+}
+uint sourceDyPatchReportAddress(uint patch) {
+    return p.writebackBias+p.resultPatchOffset+patch*sourceDyPatchReportStride();
+}
+uint sourceDyPoseResultAddress(uint ordinal) {
+    return sourceDyPatchReportAddress(p.patchCount)+ordinal*32u;
 }
 uint sourceDyTaskLoad(uint address) {
     return sourceDyDeviceAdmission()
@@ -960,6 +969,13 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         return false;
     }
     const uint extent=sourceDyResponseExtent(scratch,responseIndex);
+    const uint2 prefix=sourceDyContactPrefix(scratch,responseIndex);
+    if(prefix.y>publicationCount || exact>publicationCount-prefix.y) {
+        sourceDyTaskErrorOr(errorAddress,65536u);
+        return false;
+    }
+    // Publication is compact even when the normal rows are register-owned.
+    arena.Store(sourceDyPatchReportAddress(patchFirst)+4u,prefix.y);
     if((extent&0x40000000u)!=0u) {
         if(!exclusive || exact==0u || exact>4u || (!pcm && exact!=1u) ||
            patchCount!=1u ||
@@ -970,7 +986,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         arena.Store(manager+8u,sourceDyLocalNormalRow);
         return true;
     }
-    const uint firstRow=sourceDyContactPrefix(scratch,responseIndex);
+    const uint firstRow=prefix.x;
     if(firstRow>p.contactCount || exact>p.contactCount-firstRow) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
@@ -982,7 +998,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         if(firstRow!=source) {
             uint previous;
             arena.InterlockedOr(
-                p.writebackBias+p.resultPatchOffset+patchFirst*4u,
+                sourceDyPatchReportAddress(patchFirst),
                 sourceDyPcmCompacted,previous);
         }
     }else {
@@ -1185,8 +1201,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     arena.Store(patch+4u,emitted);
                 }
                 arena.Store(patch+24u,0x80000000u|sourceBegin);
-                arena.Store(p.writebackBias+p.resultPatchOffset+
-                            patchIndex*4u,
+                arena.Store(sourceDyPatchReportAddress(patchIndex),
                             sourceDyPcmExtentValid|(emitted<<sourceDyPcmExtentShift));
             } else if(sourceDyDeviceAdmission()) {
                 const uint first=arena.Load(manager);
@@ -1199,8 +1214,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     return false;
                 }
                 for(uint i=0u;i<count;++i)
-                    arena.Store(p.writebackBias+p.resultPatchOffset+
-                                (first+i)*4u,0u);
+                    arena.Store(sourceDyPatchReportAddress(first+i),0u);
             }
             const uint refA=refs.x;
             const uint refB=refs.y;
@@ -2567,8 +2581,7 @@ void integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     }
     // Position integration consumes the saved position-iteration state.
     if((inputFlags&1u)==0u)return;
-    const uint destination=p.writebackBias+p.resultPatchOffset+
-        p.patchCount*4u+resultOrdinal*32u;
+    const uint destination=sourceDyPoseResultAddress(resultOrdinal);
     arena.Store(destination+28u,0u);
     const uint local=sourceDyIntegrationLocal(input);
     const uint locks=arena.Load(sourceDyActorNumerical(input))&63u;
@@ -4134,8 +4147,7 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                        scIslandWork.Load(sourceHeaderBias+sourceCounts+
                                          root*24u+8u)==0u) {
                         const uint input=sourceDyIntegrationRecord(ordinal);
-                        const uint destination=p.writebackBias+p.resultPatchOffset+
-                            p.patchCount*4u+sourceDyResultOrdinal(input,flags,ordinal)*32u;
+                        const uint destination=sourceDyPoseResultAddress(sourceDyResultOrdinal(input,flags,ordinal));
                         arena.Store(destination+28u,root<p.bodyCount?2u:0u);
                         continue;
                     }

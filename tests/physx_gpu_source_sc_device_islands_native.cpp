@@ -642,19 +642,22 @@ void verify(Context& context,const char* filename) {
         check_task_mapping(result);
         require(header(result).admitted_edges==nodes,
                 "Device Sc numerical extent omitted a live contact source");
-        std::uint32_t expected_prefix=0u;
+        std::uint32_t expected_prefix=0u,expected_publication=0u;
         for(std::uint32_t i=0u;i<nodes;++i) {
             const auto source=load<std::uint32_t>(
                 result.second,result.first.response_order+i*4u);
             const auto extent=load<std::uint32_t>(
                 result.second,result.first.response_extents+i*4u);
             const auto prefix=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*4u);
+                result.second,result.first.response_prefixes+i*8u);
+            const auto publication=load<std::uint32_t>(
+                result.second,result.first.response_prefixes+i*8u+4u);
             const auto contacts=count(source);
             const bool local=(source&1u)==0u || contacts==1u;
             const auto expected_extent=0x80000000u|contacts|
                 (local?0x40000000u:0u);
-            if(source>=nodes || extent!=expected_extent || prefix!=expected_prefix)
+            if(source>=nodes || extent!=expected_extent || prefix!=expected_prefix ||
+               publication!=expected_publication)
                 throw std::runtime_error(
                     "Device Sc numerical extent or contact prefix mismatch: nodes="+
                     std::to_string(nodes)+" source="+std::to_string(source)+
@@ -663,6 +666,7 @@ void verify(Context& context,const char* filename) {
                     " prefix="+std::to_string(prefix)+
                     " expected_prefix="+std::to_string(expected_prefix));
             if(!local)expected_prefix+=contacts;
+            expected_publication+=contacts;
         }
     }
     // A large candidate graph can have few possible responses, and
@@ -692,13 +696,16 @@ void verify(Context& context,const char* filename) {
         require(result.first.body_order-result.first.response_order==aligned &&
                 result.first.response_extents-result.first.response_tokens==aligned &&
                 result.first.response_prefixes-result.first.response_extents==aligned &&
-                result.first.contact_admissions-result.first.response_prefixes==aligned,
+                result.first.contact_admissions-result.first.response_prefixes==
+                    ((std::size_t(capacity)*8u+15u)&~std::size_t(15u)),
                 "Sc numerical response storage retained candidate capacity");
         for(std::uint32_t i=0u;i<expected;++i) {
             require(load<std::uint32_t>(result.second,
                         result.first.response_order+i*4u)==i*127u &&
                     load<std::uint32_t>(result.second,
-                        result.first.response_prefixes+i*4u)==i*2u,
+                        result.first.response_prefixes+i*8u)==i*2u &&
+                    load<std::uint32_t>(result.second,
+                        result.first.response_prefixes+i*8u+4u)==i*2u,
                     "Sparse Sc numerical prefix lost admitted rows");
         }
     }
@@ -723,10 +730,12 @@ void verify(Context& context,const char* filename) {
             const auto extent=load<std::uint32_t>(
                 result.second,result.first.response_extents+i*4u);
             const auto prefix=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*4u);
+                result.second,result.first.response_prefixes+i*8u);
             require(source==i && extent==(i==2u?0xc0000001u:0x80000001u) &&
-                    prefix==i,
-                    "Coupled normals lost their materialized prefix or exclusive owner");
+                    prefix==i &&
+                    load<std::uint32_t>(result.second,
+                        result.first.response_prefixes+i*8u+4u)==i,
+                    "Coupled normals lost their materialized or publication prefix");
         }
     }
     {

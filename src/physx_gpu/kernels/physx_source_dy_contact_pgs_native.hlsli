@@ -132,7 +132,7 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
 }
 struct SourceDyContactSpan {
     uint4 manager;
-    uint sourceBegin,normalBegin;
+    uint sourceBegin,normalBegin,publicationBegin;
     float impulseLimit;
     uint guNormalBase;
     float3 pcmNormal;
@@ -154,8 +154,15 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     // Zero-response descriptors carry source endpoint ordinals in the
     // otherwise unused patch offsets. They have no contact rows to read.
     if(span.manager.y==0u)return true;
+    if(span.manager.x>=p.patchCount ||
+       span.manager.y>p.patchCount-span.manager.x) {
+        sourceDyTaskErrorOr(errorAddress,64u);
+        return false;
+    }
     span.sourceBegin=arena.Load(managerAddress+20u);
     span.normalBegin=span.manager.z;
+    span.publicationBegin=sourceDyDeviceAdmission()
+        ?arena.Load(sourceDyPatchReportAddress(span.manager.x)+4u):span.sourceBegin;
     if(!sourceDyDeviceAdmission() || span.normalBegin==sourceDyLocalNormalRow)
         span.manager.z=span.sourceBegin;
     const uint4 manager=span.manager;
@@ -166,6 +173,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         (manager.w!=0u && span.normalBegin!=sourceDyLocalNormalRow))) ||
        manager.z>logicalCount || manager.w>logicalCount-manager.z ||
        span.sourceBegin>logicalCount || manager.w>logicalCount-span.sourceBegin ||
+       span.publicationBegin>logicalCount || manager.w>logicalCount-span.publicationBegin ||
        !sourceDyNormalStorageValid(span.normalBegin,manager.w)) {
         sourceDyTaskErrorOr(errorAddress,64u);
         return false;
@@ -355,7 +363,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       SourceDyPreparedFriction preparedFriction) {
     const uint4 manager=span.manager;
     if(manager.y==0u)return true;
-    const uint sourceBegin=span.sourceBegin;
+    const uint publicationBegin=span.publicationBegin;
     const bool singlePatch=dySinglePatchContact || manager.y==1u;
     const uint a=descriptor.y,b=descriptor.z;
     const float ma=state.ma,mb=state.mb;
@@ -439,7 +447,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             }
             if(finalPass)
                 arena.Store(p.writebackBias+p.resultContactOffset+
-                    (sourceBegin+(pointIndex-manager.z))*4u,asuint(nextForce));
+                    (publicationBegin+(pointIndex-manager.z))*4u,asuint(nextForce));
             else if(!dyPointContact && !retainNormal)
                 arena.Store(co+sourceDyNormalImpulseOffset,asuint(nextForce));
             normalImpulse+=nextForce;
@@ -529,8 +537,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         if(finalPass) {
             bool gpuGrowth=(patch.w&0x80000000u)!=0u;
             arena.Store(po+12u,broken?1u:0u);
-            uint reportAddress=p.writebackBias+p.resultPatchOffset+
-                patchIndex*4u;
+            uint reportAddress=sourceDyPatchReportAddress(patchIndex);
             uint report=(gpuGrowth ||
                 sourceDyDeviceAdmission())
                 ?arena.Load(reportAddress):0u;
@@ -943,8 +950,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     if(patch.y==0u) {
         frictionHistory.Store2(history,sourceDyHistoryState(0u));
         arena.Store(po+8u,0u);
-        const uint report=p.writebackBias+p.resultPatchOffset+
-            patchIndex*4u;
+        const uint report=sourceDyPatchReportAddress(patchIndex);
         arena.Store(report,arena.Load(report)&
             (sourceDyPcmExtentValid|(7u<<sourceDyPcmExtentShift)|sourceDyPcmCompacted));
         return;
@@ -1241,8 +1247,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         ((changed1?(selected1+1u):0u)<<6u) |
         (normalChanged?0x200u:0u) |
         (retainedOrdinal<<19u);
-    const uint reportAddress=p.writebackBias+p.resultPatchOffset+
-        patchIndex*4u;
+    const uint reportAddress=sourceDyPatchReportAddress(patchIndex);
     report|=arena.Load(reportAddress)&
         (sourceDyPcmExtentValid|(7u<<sourceDyPcmExtentShift)|sourceDyPcmCompacted);
     arena.Store(reportAddress,report);

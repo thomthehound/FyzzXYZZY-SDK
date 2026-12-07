@@ -12679,8 +12679,10 @@ Scene::ContactPublication Scene::publish_contact_range(
            manifold.count>row_count-manifold.solver_offset)
             throw std::logic_error(
                 "Native Dy contact writeback offset exceeds solver rows");
+        const auto patch_begin=gpu_dy_pose_ready_
+            ?gpu_dy_contact_managers()[manifold.candidate_ordinal].patch_offset:0u;
         const auto normal_results=gpu_dy_pose_ready_
-            ?gpu_broadphase_->gpu_dy_normal_results(manifold.solver_offset,manifold.count)
+            ?gpu_broadphase_->gpu_dy_normal_results(patch_begin,manifold.solver_offset,manifold.count)
             :std::span<const std::uint8_t>{};
         for (std::size_t i=0;i<manifold.count;++i) {
             float force=0.f;
@@ -12713,8 +12715,6 @@ Scene::ContactPublication Scene::publish_contact_range(
             actor0=&actors_[owner.gu_order_reversed?owner.pair.b:owner.pair.a];
         }
         FrictionCorrelationFrame frame;
-        const auto patch_begin=gpu_dy_pose_ready_
-            ?gpu_dy_contact_managers()[manifold.candidate_ordinal].patch_offset:0u;
         for (std::size_t p=manifold.friction_patch_offset;
              p<manifold.friction_patch_offset+
                  manifold.friction_patch_count; ++p) {

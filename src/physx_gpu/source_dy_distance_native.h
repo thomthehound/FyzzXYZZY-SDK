@@ -2315,7 +2315,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=72u;
+        constexpr std::size_t integration_header_bytes=76u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -2639,7 +2639,7 @@ public:
                (layout.device_contact_prefix &&
                 descriptor_capacity>
                    (layout.contact_admissions-layout.response_prefixes)/
-                       sizeof(std::uint32_t)))
+                       (2u*sizeof(std::uint32_t))))
                 throw std::out_of_range(
                     "Source Sc device admission capacity exceeds its typed stream");
         }
@@ -2723,9 +2723,10 @@ public:
         // standalone conformance may return complete tangent/force rows.
         constexpr std::array<std::size_t,6> output_inputs{
             0u,5u,6u,7u,8u,12u};
+        const std::size_t patch_report_stride=device_admission?8u:4u;
         const std::array<std::size_t,6> output_strides{
             device_unconstrained_preparation?52u:48u,
-            4u,4u,compact_friction?anchor_result_stride:16u,4u,32u};
+            4u,4u,compact_friction?anchor_result_stride:16u,patch_report_stride,32u};
         static_assert(offsetof(native::GpuDyJointRow,applied_force)==60u &&
                       offsetof(native::GpuDyDistanceTask,error)==32u &&
                       offsetof(native::GpuDyContactPoint,applied_force)==52u &&
@@ -3406,7 +3407,7 @@ public:
             pcm_pair_count?pcm_witness_map.bytes():total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,18> integration_header{
+        std::array<std::uint32_t,19> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3419,7 +3420,8 @@ public:
             local_world_inertia?invalid:
                 (narrow(std::size_t(params[28])+offsets[16])|
                     (device_generated_inertia?1u:0u)),
-            0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u};
+            0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
+            narrow(patch_report_stride)};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -3753,7 +3755,7 @@ public:
                     sc_region(layout.response_tokens,response_bytes,A::Read);
                     sc_region(layout.response_extents,response_bytes,A::Read);
                     if(layout.device_contact_prefix)
-                        sc_region(layout.response_prefixes,response_bytes,A::Read);
+                        sc_region(layout.response_prefixes,response_bytes*2u,A::Read);
                 }
                 if(expands && pending_device_contact_references)
                     sc_region(layout.contact_endpoints,
@@ -4452,7 +4454,7 @@ public:
                 }
                 ranges[count++]={first,end};
             };
-            std::size_t pcm_contact_end=0u;
+            std::size_t pcm_contact_end=0u,emitted_pcm_rows=0u;
             for(std::size_t i=0u;i<seeds.size();++i) {
                 const auto& seed=seeds[i];
                 const auto capacity=seed.counts&255u;
@@ -4465,18 +4467,22 @@ public:
                     throw std::logic_error("Dy witness result exceeds PCM source");
                 pcm_contact_end+=capacity;
                 if(!count)continue;
-                add_range(0u,offsets[2]+std::size_t(seed.source_begin)*4u,
-                    offsets[2]+(std::size_t(seed.source_begin)+count)*4u);
+                emitted_pcm_rows+=count;
                 if((seed.flags&0x80000000u)!=0u) {
                     const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
                     const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*pending.anchor_result_stride;
                     add_range(1u,first,first+anchors*pending.anchor_result_stride);
                 }
-                add_range(2u,offsets[4]+i*4u,offsets[4]+(i+1u)*4u);
+                add_range(2u,offsets[4]+i*8u,offsets[4]+(i+1u)*8u);
             }
-            add_range(0u,offsets[2]+pcm_contact_end*4u,offsets[3]);
+            // Exact device publication is a prefix of the physical witness bound.
+            const auto normal_capacity=(offsets[3]-offsets[2])/sizeof(float);
+            if(pcm_contact_end>normal_capacity || emitted_pcm_rows>pcm_contact_end)
+                throw std::logic_error("Dy normal publication exceeds witness bound");
+            const auto normal_bound=emitted_pcm_rows+normal_capacity-pcm_contact_end;
+            add_range(0u,offsets[2],offsets[2]+normal_bound*sizeof(float));
             add_range(1u,offsets[3]+pending.pcm_anchor_prefix*pending.anchor_result_stride,offsets[4]);
-            add_range(2u,offsets[4]+seeds.size()*4u,offsets[5]);
+            add_range(2u,offsets[4]+seeds.size()*8u,offsets[5]);
             if(offsets[2])result_download_ranges_.push_back({0u,offsets[2]});
             for(std::size_t section=0u;section<sections.size();++section)
                 result_download_ranges_.insert(result_download_ranges_.end(),
@@ -4538,6 +4544,7 @@ public:
         const auto contact_order=pending.contact_order;
         const auto prep_count=packed_.size();
         const auto result_offsets=pending.result_offsets;
+        const std::size_t patch_report_stride=pending.device_admission?8u:4u;
         const auto output_bytes=pending.output_bytes;
         const auto friction_count=pending.friction_count;
         const auto uploaded_bytes=pending.uploaded_bytes;
@@ -4677,7 +4684,7 @@ public:
             if(resident_extent) {
                 admitted_pcm_rows+=capacity;
                 std::memcpy(&extent_report,result_at(4u,result_offsets[4]+
-                            manager.patch_offset*4u,sizeof(extent_report)),sizeof(extent_report));
+                            manager.patch_offset*patch_report_stride,sizeof(extent_report)),sizeof(extent_report));
                 if((extent_report&source_dy_pcm_extent_valid_bit)==0u)
                     throw std::logic_error(
                         "Source Dy resident PCM contact extent was not published");
@@ -4686,6 +4693,16 @@ public:
                 if(exact_contacts>capacity || exact_contacts>4u)
                     throw std::logic_error(
                         "Source Dy resident PCM contact extent exceeds capacity");
+            }
+            std::size_t publication_begin=source_begin;
+            if(pending.device_admission) {
+                std::uint32_t offset=0u;
+                std::memcpy(&offset,result_at(4u,result_offsets[4]+
+                    manager.patch_offset*patch_report_stride+4u,4u),4u);
+                publication_begin=offset;
+                if(publication_begin>contact_forces.size() ||
+                   exact_contacts>contact_forces.size()-publication_begin)
+                    throw std::logic_error("Device Dy normal publication exceeds capacity");
             }
             std::size_t written=0u;
             for(std::size_t patch_index=manager.patch_offset;
@@ -4714,7 +4731,7 @@ public:
                         throw std::logic_error("Source Dy contact writeback index invalid");
                     if(count && contact_forces.has_host_rows())
                         std::memcpy(contact_forces.data()+begin,
-                            result_at(2u,result_offsets[2]+begin*sizeof(float),
+                            result_at(2u,result_offsets[2]+(publication_begin+begin-source_begin)*sizeof(float),
                                       count*sizeof(float)),count*sizeof(float));
                 }else for(std::size_t k=0u;k<count;++k) {
                     const auto index=contact_order[begin+k];
@@ -4724,7 +4741,7 @@ public:
                             "Source Dy contact writeback index invalid");
                     if(contact_forces.has_host_rows())
                         std::memcpy(&contact_forces[index],
-                            result_at(2u,result_offsets[2]+index*4u,4u),4u);
+                            result_at(2u,result_offsets[2]+(publication_begin+index-source_begin)*4u,4u),4u);
                 }
                 if(resident_extent)
                     patch.contact_count=static_cast<std::uint32_t>(count);
@@ -4734,7 +4751,7 @@ public:
                 std::uint32_t report=extent_report;
                 if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
-                        result_at(4u,result_offsets[4]+patch_index*4u,4u),4u);
+                        result_at(4u,result_offsets[4]+patch_index*patch_report_stride,4u),4u);
                 const auto anchor_count=pcm_growth?(report>>1u)&3u:
                     patch.anchor_count;
                 const auto anchor_capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
@@ -5010,7 +5027,8 @@ public:
             mapped_result_offsets_=result_offsets;
             mapped_anchor_result_stride_=pending.anchor_result_stride;
             mapped_result_dense_=dense_result;
-            mapped_contact_ranges_={range_cache[2],range_cache[3]};
+            mapped_contact_ranges_={range_cache[2],range_cache[3],range_cache[4]};
+            mapped_patch_report_stride_=patch_report_stride;
             motion_result_lease_.emplace(std::move(result));
         }else result_download_ranges_.clear();
     }
@@ -5042,6 +5060,23 @@ public:
         auto cursor=mapped_contact_ranges_[section-2u];
         return result_window(mapped_result_dense_,cursor,
                              begin+first*stride,count*stride);
+    }
+    std::span<const std::uint8_t> normal_result(std::size_t patch,
+            std::size_t first,std::size_t count) const {
+        if(!motion_result_lease_)
+            throw std::logic_error("Source Dy mapped normal result has no owner");
+        if(mapped_patch_report_stride_==8u) {
+            const auto base=mapped_result_offsets_[4];
+            const auto patches=(mapped_result_offsets_[5]-base)/8u;
+            if(patch>=patches)
+                throw std::logic_error("Device Dy normal result has no patch owner");
+            auto cursor=mapped_contact_ranges_[2];
+            std::uint32_t offset=0u;
+            const auto bytes=result_window(mapped_result_dense_,cursor,base+patch*8u+4u,4u);
+            std::memcpy(&offset,bytes.data(),sizeof(offset));
+            first=offset;
+        }
+        return contact_result(2u,first,count,sizeof(float));
     }
     std::size_t anchor_result_stride() const noexcept {
         return mapped_anchor_result_stride_;
@@ -5326,7 +5361,8 @@ private:
     std::size_t mapped_anchor_result_stride_=sizeof(native::GpuDyFrictionAnchorImpulse);
     std::span<const std::uint8_t> mapped_result_dense_{};
     // Immutable range hints shared by the contact publication readers.
-    std::array<std::size_t,2> mapped_contact_ranges_{};
+    std::array<std::size_t,3> mapped_contact_ranges_{};
+    std::size_t mapped_patch_report_stride_=4u;
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
     struct ResultDownloadRange {
         std::size_t begin,end;
