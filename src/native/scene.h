@@ -133,6 +133,7 @@ struct GpuPcmBoxPair {
     // Stable source candidate identity precedes Gu contact publication.
     std::uint32_t candidate_ordinal=0xffffffffu;
     bool early_host_normal=false;
+    // Stable finite manager identity is independent of refresh ordinal.
     bool routing_retained=false;
 };
 enum class GpuPcmTouchTransition : std::uint32_t {

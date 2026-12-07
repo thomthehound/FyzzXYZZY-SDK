@@ -89,6 +89,10 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_candidate_dispatches() : 0u;
     }
+    static std::size_t pcm_route_storage_capacity(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->pcm_route_storage_capacity() : 0u;
+    }
     static std::size_t pcm_transaction_storage_capacity(
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->pcm_transaction_storage_capacity() : 0u;
@@ -2505,6 +2509,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     const auto transaction_capacity=physx_gpu::SourceScDeviceIslandFixture::
         pcm_transaction_storage_capacity(*producer);
     require(transaction_capacity>0u,"GPU PCM did not allocate transaction storage");
+    const auto route_capacity=physx_gpu::SourceScDeviceIslandFixture::
+        pcm_route_storage_capacity(*producer);
+    require(route_capacity>0u,"GPU PCM did not allocate resident routing");
     const auto island_capacity=physx_gpu::SourceScDeviceIslandFixture::
         island_storage_capacity(*producer);
     require(island_capacity>0u,"Device island did not allocate working storage");
@@ -2528,6 +2535,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
                     ?0u:transaction_capacity),
             "Idle PCM transaction storage did not retire");
+        require(physx_gpu::SourceScDeviceIslandFixture::
+                    pcm_route_storage_capacity(*producer)==route_capacity,
+            "Idle PCM refresh retired stable EdgeIndex routing");
         require(physx_gpu::SourceScDeviceIslandFixture::
                     island_storage_capacity(*producer)==
                 (frame+1u==physx_gpu::FrameWorkingSet::contraction_frames
@@ -2559,8 +2569,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 pcm_scratch_capacity(*producer)>0u &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_transaction_storage_capacity(*producer)>0u &&
-            producer->pcm_pair_upload_bytes()==
-                sizeof(physx_gpu::SourcePcmBoxPairNative)+sizeof(std::uint32_t) &&
+            producer->pcm_pair_upload_bytes()==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_route_storage_capacity(*producer)==route_capacity &&
             repeated[0].edge==edge && repeated[0].count()>0u &&
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
         "PCM scratch retirement lost the resident contact on reuse");
@@ -5229,14 +5240,17 @@ void verify_sparse_contact_stream(
     check_limit(4u);
     check_limit(16u);
     // Schedule contraction and expansion preserve the existing route slots.
+    for(auto& request:local_limits)request.routing_retained=true;
     std::array<native::GpuPcmBoxPair,2> scheduled{
         local_limits.back(),local_limits.front()};
     std::array<native::GpuPcmBoxResult,2> scheduled_results{};
     producer->enqueue_gpu_pcm_box_contacts(scheduled,scheduled_results);
     producer->finish_gpu_pcm_box_contacts();
     producer->commit_gpu_step();
-    require(producer->pcm_pair_upload_bytes()==2u*sizeof(std::uint32_t),
-        "PCM schedule contraction retransferred retained routing");
+    require(producer->pcm_pair_upload_bytes()==2u*sizeof(std::uint32_t) &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_retained_pair_routing(*producer)==scheduled.size(),
+        "PCM schedule contraction rebuilt retained routing");
     for(std::size_t i=0;i<scheduled.size();++i)
         require(scheduled_results[i].edge==scheduled[i].edge &&
                 scheduled_results[i].count()>0u,
@@ -5245,8 +5259,10 @@ void verify_sparse_contact_stream(
     producer->finish_gpu_pcm_box_contacts();
     producer->commit_gpu_step();
     require(producer->pcm_pair_upload_bytes()==
-                local_limits.size()*sizeof(std::uint32_t),
-        "PCM schedule expansion retransferred retained routing");
+                local_limits.size()*sizeof(std::uint32_t) &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_retained_pair_routing(*producer)==local_limits.size(),
+        "PCM schedule expansion rebuilt retained routing");
     for(std::size_t i=0;i<local_limits.size();++i)
         require(limit_results[i].edge==local_limits[i].edge &&
                 limit_results[i].count()>0u,

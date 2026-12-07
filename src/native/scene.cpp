@@ -5170,6 +5170,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         capacity,false,0.f,0.f,previously_touching,complete};
                 }
                 request.candidate_ordinal=ordinal;
+                request.routing_retained=!plane && !reset_cache;
                 if(pcm_count<gpu_pcm_pairs_.size())
                     gpu_pcm_pairs_[pcm_count]=request;
                 else gpu_pcm_pairs_.push_back(request);
