@@ -6100,6 +6100,8 @@ void verify_single_pcm_joint_island_admission(
             iterations.position_iterations=6u;
             cpu.set_dynamics(joints_cpu[0],iterations);
             gpu.set_dynamics(joints_gpu[0],iterations);
+            cpu.update_mass_properties(joints_cpu[0],1.5f);
+            gpu.update_mass_properties(joints_gpu[0],1.5f);
         }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
@@ -6110,7 +6112,7 @@ void verify_single_pcm_joint_island_admission(
         const auto stats=producer->dy_launch_stats();
         require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==
                     (frame==0u?2u:0u),
-            "Sc rebuilt retained joint admission without an endpoint or topology change");
+            "Sc rebuilt retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge);
         constexpr auto node_bytes=6u*sizeof(std::uint32_t);
@@ -6145,7 +6147,7 @@ void verify_single_pcm_joint_island_admission(
                     (frame==0u?2u:0u) &&
                 stats.joint_row_input_bytes==0u &&
                 stats.compact_joint_source_bytes==
-                    2u*32u+stats.device_joint_input_rows*4u &&
+                    2u*24u+stats.device_joint_input_rows*4u &&
                 (frame!=0u ||
                     (stats.prewitness_actor_local_upload_bytes>=
                         offsetof(physx_gpu::SourceDyActorLocalNative,
@@ -9332,7 +9334,7 @@ void verify_gpu_distance_solver(
                 producer->dy_launch_stats().device_joint_geometry_count==3u &&
                 native::GpuPcmFrictionAnchorFixture::uses_canonical_joint_geometry(gpu) &&
                 producer->dy_launch_stats().joint_row_input_bytes==0u &&
-                producer->dy_launch_stats().compact_joint_source_bytes==108u &&
+                producer->dy_launch_stats().compact_joint_source_bytes==84u &&
                 (frame==0?producer->dy_launch_stats().device_joint_metadata_upload_bytes==
                     3u*sizeof(native::GpuDyJointInput)
                     :producer->dy_launch_stats().device_joint_metadata_upload_bytes==0u) &&
@@ -10841,7 +10843,7 @@ void verify_gpu_wide_island_solver(
                 schedule.device_joint_geometry_count>=connected_bodies/2u &&
                 schedule.joint_row_input_bytes==0u &&
                 schedule.compact_joint_source_bytes==
-                    schedule.device_joint_geometry_count*32u+
+                    schedule.device_joint_geometry_count*24u+
                     schedule.device_joint_input_rows*4u &&
                 schedule.joint_numerical_bytes==schedule.device_joint_input_rows*52u,
             "Wide Dy task lost compact device joint preparation or coloring");

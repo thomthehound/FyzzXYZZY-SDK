@@ -574,9 +574,8 @@ static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
 struct GpuDyJointSource {
     GpuDyDistanceDescriptor descriptor;
     std::uint32_t source_index=0u;
-    float inverse_mass_a=0.0f,inverse_mass_b=0.0f;
 };
-static_assert(sizeof(GpuDyJointSource)==28u);
+static_assert(sizeof(GpuDyJointSource)==20u);
 struct GpuDyDistanceTask {
     std::uint32_t descriptor_begin=0,descriptor_end=0;
     std::uint32_t partition_begin=0,partition_end=0;

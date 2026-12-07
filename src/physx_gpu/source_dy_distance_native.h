@@ -2263,10 +2263,10 @@ public:
         const std::size_t mass_bytes=upload_body_masses
             ? bodies.size()*sizeof(float):0u;
         const std::size_t joint_table_begin=mass_offset+mass_bytes;
-        // One logical-row index word and eight source words per joint.
+        // One logical-row index word and six source words per joint.
         const std::uint64_t joint_table_bytes=compact_joint_rows
             ?std::uint64_t(logical_joint_rows)*4u+
-                std::uint64_t(joint_records.size())*32u:0u;
+                std::uint64_t(joint_records.size())*24u:0u;
         if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-
                                 joint_table_begin)
             throw std::overflow_error("Source Dy joint table exceeds address space");
@@ -3492,12 +3492,10 @@ public:
                 ++local_cursor;
                 local_row_count+=count;
             }else physical_row+=count;
-            const auto record_offset=joint_table+logical_joint_rows*4u+i*32u;
+            const auto record_offset=joint_table+logical_joint_rows*4u+i*24u;
             const auto record_address=narrow(std::size_t(params[28])+record_offset);
-            const std::array<std::uint32_t,8> record{
+            const std::array<std::uint32_t,6> record{
                 desc.row0,desc.row1,desc.row_count,address,
-                std::bit_cast<std::uint32_t>(joint.inverse_mass_a),
-                std::bit_cast<std::uint32_t>(joint.inverse_mass_b),
                 input.source_slot,input.source_generation};
             const auto entry_offset=joint_table+desc.index*4u;
             write_input(entry_offset,&record_address,sizeof(record_address));

@@ -202,6 +202,12 @@ float sourceDyBodyMass(uint ordinal) {
     if(sourceDyLocalBodies())return asfloat(sourceDyResidentMassBits(ordinal));
     return asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
 }
+float sourceDyJointEndpointMass(uint ordinal,uint flags,uint dynamicBit) {
+    [branch]
+    if((flags&dynamicBit)==0u)return 0.0f;
+    if(ordinal>=p.bodyCount)return asfloat(0x7fc00000u);
+    return asfloat(sourceDyResidentMassBits(ordinal));
+}
 static const uint sourceDyPcmExtentValid = 1u<<30u;
 static const uint sourceDyPcmExtentShift = 16u;
 static const uint sourceDyPcmCompacted = 1u<<28u;
@@ -337,9 +343,25 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                 return false;
             }
             first=arena.Load(record+12u);
-            const float2 masses=asfloat(arena.Load2(record+16u));
-            state.ma=masses.x;
-            state.mb=masses.y;
+            const uint flags=arena.Load(record+8u);
+            [branch]
+            if((flags&0x100u)!=0u) {
+                if(desc.y>=p.bodyCount) {
+                    sourceDyTaskErrorOr(errorAddress,1u);
+                    return false;
+                }
+                state.ma=desc.y==retained.x?prior.ma:
+                    desc.y==retained.y?prior.mb:sourceDyBodyMass(desc.y);
+            }
+            [branch]
+            if((flags&0x200u)!=0u) {
+                if(desc.z>=p.bodyCount) {
+                    sourceDyTaskErrorOr(errorAddress,1u);
+                    return false;
+                }
+                state.mb=desc.z==retained.x?prior.ma:
+                    desc.z==retained.y?prior.mb:sourceDyBodyMass(desc.z);
+            }
         }else {
             state.ma=loadScalar(first+36u);
             state.mb=loadScalar(first+40u);
@@ -1974,10 +1996,10 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   bool retainSingle,SourceDyLaneBodies owned,
                                   inout SourceDyPreparedJoint prepared) {
     const uint first=arena.Load(record+12u);
-    const uint slot=arena.Load(record+24u);
+    const uint slot=arena.Load(record+16u);
     const uint source=arena.Load(p.integrationBias-8u)+slot*152u;
     if(jointSources.Load(source+144u)!=slot ||
-       jointSources.Load(source+148u)!=arena.Load(record+28u)) {
+       jointSources.Load(source+148u)!=arena.Load(record+20u)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
     }
@@ -2013,8 +2035,14 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float d=qa.w*qb.w-sourceDyDot3(va,vb);
     const float overlap=qa.w*qb.w+sourceDyDot3(va,vb);
     const float3 c=qa.w*vb+qb.w*va;
-    const uint2 masses=arena.Load2(record+16u);
-    const float mass0=asfloat(masses.x),mass1=asfloat(masses.y);
+    const uint flags=arena.Load(record+8u);
+    const float mass0=sourceDyJointEndpointMass(desc.y,flags,0x100u);
+    const float mass1=sourceDyJointEndpointMass(desc.z,flags,0x200u);
+    if(((flags&0x100u)!=0u && (!(mass0>0.0f) || !isfinite(mass0))) ||
+       ((flags&0x200u)!=0u && (!(mass1>0.0f) || !isfinite(mass1)))) {
+        sourceDyTaskErrorOr(endError,8192u);
+        return false;
+    }
     const uint dtOrdinal=mass0>0.0f?desc.y:desc.z;
     [branch]
     if(dtOrdinal>=p.bodyCount) {

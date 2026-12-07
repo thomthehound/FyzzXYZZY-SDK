@@ -9792,8 +9792,6 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
         const auto count=joint.kind==JointKind::Distance?1u:
             joint.kind==JointKind::Spherical?3u:
             joint.kind==JointKind::Fixed?6u:5u;
-        const float mass0=body0.motion==Motion::Dynamic?body0.inverse_mass:0.0f;
-        const float mass1=body1.motion==Motion::Dynamic?body1.inverse_mass:0.0f;
         const auto source_row=[&](BodyId id) {
             const auto& actor=actors_[id];
             if(!rigid_node(actor.motion))return invalid_solver_row;
@@ -9818,7 +9816,7 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
             throw std::overflow_error("Native GPU joint row count overflow");
         sources.push_back({
             {static_cast<std::uint32_t>(gpu_dy_joint_row_count_),row0,row1,flags},
-            source_index,mass0,mass1});
+            source_index});
         gpu_dy_joint_row_count_+=count;
     }
     if(!source_order) {
