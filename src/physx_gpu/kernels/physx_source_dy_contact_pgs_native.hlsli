@@ -1209,7 +1209,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     frictionHistory.Store2(history,sourceDyHistoryState(count));
     arena.Store(po+8u,count);
     uint report=(count<<1u) |
-        (normalOwned && count!=0u?sourceDyPcmHistoryOwnedReport:0u) |
+        (normalOwned || count==0u?sourceDyPcmHistoryOwnedReport:0u) |
         (residentAccepted?sourceDyPcmHistoryRetainedReport:0u) |
         ((changed0?(selected0+1u):0u)<<3u) |
         ((changed1?(selected1+1u):0u)<<6u) |

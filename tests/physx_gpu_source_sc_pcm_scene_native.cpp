@@ -1680,7 +1680,7 @@ struct GpuPcmFrictionAnchorFixture {
                     return false;
                 const auto& selected=scene.gpu_dy_candidate_sources_[slot];
                 return selected.retained_count==1u &&
-                       selected.retained_single_patch==0xffffffffu &&
+                       !selected.resident_history &&
                        selected.retained_first<scene.gpu_dy_history_candidates_.size() &&
                        scene.gpu_dy_history_candidates_[selected.retained_first].source_ordinal==
                            std::countr_zero(eligible_bit);
@@ -1818,6 +1818,7 @@ struct GpuPcmFrictionAnchorFixture {
         scene.friction_patches_[span.offset].broken=broken;
         scene.friction_patches_.push_back(patch);
         scene.friction_by_edge_[edge].count=2u;
+        scene.friction_by_edge_[edge].resident_history=false;
     }
     static void invalidate_first_friction_material(Scene& scene,Pair shapes) {
         const auto edge=scene.contact_edge_index(shapes);
@@ -6919,8 +6920,8 @@ void verify_sparse_large_device_response_graph(
         "Stable sparse PCM graph reuploaded its unchanged patch suffix");
     require(reused_seed_pairs>=inactive,
         "Stable sparse PCM graph reconstructed history-free seed pairs");
-    require(skipped_preps>=inactive,
-        "Stable sparse PCM graph revisited unchanged numerical source ranges");
+    require(skipped_preps>inactive,
+        "Stable PCM graph revisited unchanged touching numerical sources");
     Material changed{};
     changed.restitution=0.5f;
     cpu.set_material(cpu_candidates[0],changed);

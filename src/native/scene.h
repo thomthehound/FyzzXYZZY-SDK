@@ -107,8 +107,7 @@ struct GpuDyCandidateSource {
     GpuDyPairMaterial material{};
     Pair material_shapes{};
     std::uint32_t retained_first=0u,retained_count=0u;
-    std::uint32_t retained_single_patch=0xffffffffu;
-    bool retained_full=false;
+    bool resident_history=false,retained_full=false;
 };
 // Gu PCM contacts remain keyed by Sc's original contact-manager EdgeIndex.
 // These are borrowed per-frame views; GPU state belongs to the same Sc edge.
@@ -669,7 +668,6 @@ struct GpuDyFrictionPatchHistory {
     std::uint16_t contact_count = 0;
     std::uint8_t anchor_count = 0;
     bool broken = false;
-    bool device_normal_history = false;
 };
 
 inline constexpr float gpu_dy_rigid_contact_bias=0.8f;
@@ -2796,6 +2794,7 @@ private:
         Pair pair{};
         std::size_t offset=0;
         std::uint8_t count=0;
+        bool resident_history=false;
         std::uint64_t epoch=0;
     };
     std::vector<FrictionManagerSpan> friction_by_edge_;
