@@ -2070,8 +2070,12 @@ public:
             for(std::size_t i=manager.patch_offset;
                 i<manager.patch_offset+manager.patch_count;++i) {
                 auto patch=i==manager.patch_offset?first_patch:patches[i];
+                const bool probe_history=(patch.broken&native::gpu_dy_pcm_probe_history)!=0u;
+                if(probe_history &&
+                   (patch.broken&native::gpu_dy_pcm_resident_history)==0u)
+                    throw std::logic_error("PCM history probe lacks device ownership");
                 if((patch.broken&native::gpu_dy_pcm_resident_history)!=0u) {
-                    if(!pcm || completed_history_epoch_==0u ||
+                    if(!pcm || (!probe_history && completed_history_epoch_==0u) ||
                        (patch.broken&0x80000000u)==0u ||
                        (patch.broken&0x78000000u)!=0u ||
                        patch.anchor_count!=0u)

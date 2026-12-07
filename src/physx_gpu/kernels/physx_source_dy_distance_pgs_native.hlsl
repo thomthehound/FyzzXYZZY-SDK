@@ -110,6 +110,7 @@ bool sourceDyDeviceAdmission() {
         (dyPackedLocalContact || (p.launchControl&0x08000000u)!=0u);
 }
 static const uint sourceDyPcmResidentHistory=0x01000000u;
+static const uint sourceDyPcmProbeHistory=0x00400000u;
 static const uint sourceDyPcmHistoryOwnedReport=0x400u;
 static const uint sourceDyPcmHistoryRetainedReport=0x800u;
 // The two header words encode anchor count, broken state and solve epoch.
@@ -880,6 +881,11 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 uint sourceDyPrepAddress(uint index) {
     return p.prepBias+48u+index*24u;
 }
+uint sourceDyPcmWitnessIndex(uint pair) {
+    const uint edge=arena.Load(pair+16u);
+    const uint3 map=arena.Load3(p.prepBias+36u);
+    return edge<map.y?pcmContacts.Load(p.pcmBias+map.x+edge*4u):invalidBody;
+}
 uint sourceDyPrepMaterial(uint pair) {
     return p.prepBias+48u+p.prepCount*24u+arena.Load(pair+8u)*28u;
 }
@@ -1163,8 +1169,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                // Later preparation and PGS consume the resolved device slot.
-                arena.Store(prep+12u,pcmIndex);
+                // The preparation record retains its stable patch identity.
                 if(numericalBegin==invalidBody)
                     arena.Store(manager+8u,sourceBegin);
                 if(admitted==0u) {

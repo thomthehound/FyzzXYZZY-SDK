@@ -771,6 +771,8 @@ void Scene::acquire_gpu_friction_history(std::span<const std::uint32_t> edges) {
         }
     }
     for(const auto edge:edges)friction_by_edge_[edge].resident_history=false;
+    gpu_dy_pcm_sparse_reservation_=false;
+    gpu_dy_pcm_complete_schedule_valid_=false;
 }
 void Scene::erase_body_friction_history(BodyId id) {erase_friction_history(id,true);}
 void Scene::erase_shape_friction_history(ShapeId id) {erase_friction_history(id,false);}
@@ -782,6 +784,8 @@ void Scene::erase_friction_history(std::uint32_t id,bool body_scope) {
         return body_scope ? (shapes_[patch.pair.a].body==id || shapes_[patch.pair.b].body==id)
                           : (patch.pair.a==id || patch.pair.b==id);
     }))return;
+    gpu_dy_pcm_sparse_reservation_=false;
+    gpu_dy_pcm_complete_schedule_valid_=false;
     for(auto& span:friction_by_edge_) {
         span.resident_history &= span.epoch==friction_cache_epoch_;
         span.epoch=0u;
@@ -4661,11 +4665,16 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         candidate.retained_count=0u;
         candidate.resident_history=false;
         candidate.retained_full=false;
+        candidate.probe_history=false;
         if(!retained || request.previously_touching) {
             prepare_pcm_friction_source(pcm,retained);
             ++history_candidates;
             resident_history_candidates+=candidate.resident_history;
         }
+        // Only an unchanged material with committed device ownership can
+        // authorize autonomous reuse of subsequent edge history epochs.
+        candidate.probe_history=reserve_pcm_rows && reuse_submitted_sources &&
+            retained && candidate.resident_history;
         if(reserve_pcm_rows) {
             const bool stable_source=retained &&
                 pcm<prior_patch_count && source<prior_manager_count;
@@ -4695,7 +4704,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     throw std::logic_error("PCM retained patch exceeds source capacity");
                 const auto stable_flags=(grow?0x80000000u:0u)|
                     (friction_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
-                    (resident?gpu_dy_pcm_resident_history:0u);
+                    (resident?gpu_dy_pcm_resident_history:0u)|
+                    (candidate.probe_history?gpu_dy_pcm_probe_history:0u);
                 if(stable_source && !select && seed.counts==capacity &&
                    seed.flags==stable_flags && seed.retained==0u &&
                    manager.source==dense) {
@@ -5065,6 +5075,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const Pair pair=island_edges_[edge].shapes;
         while(prior_special<gpu_dy_pcm_special_sources_.size() &&
               gpu_dy_pcm_special_sources_[prior_special]<pcm)++prior_special;
+        request.reset_cache=false;
+        request.previously_touching=previously_touching;
+        request.host_generated=false;
+        request.friction_history_mask=0u;
+        request.friction_eligible_mask=0u;
+        request.early_host_normal=false;
+        request.routing_retained=true;
+        const bool special=prior_special<gpu_dy_pcm_special_sources_.size() &&
+            gpu_dy_pcm_special_sources_[prior_special]==pcm;
+        const bool probe=pcm<gpu_dy_candidate_sources_.size() &&
+            gpu_dy_candidate_sources_[pcm].probe_history;
+        if(probe && reuse_submitted_sources && gpu_dy_materials_valid_ &&
+           gpu_dy_pcm_sparse_reservation_)return special;
         const bool history_enabled=pcm>=gpu_dy_candidate_sources_.size() ||
             (!gpu_dy_candidate_sources_[pcm].material.disable_strong_friction &&
              !gpu_dy_candidate_sources_[pcm].material.disable_friction);
@@ -5078,16 +5101,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             friction_by_edge_[edge].resident_history;
         const bool retained_resident=pcm<gpu_dy_candidate_sources_.size() &&
             gpu_dy_candidate_sources_[pcm].resident_history;
-        request.reset_cache=false;
-        request.previously_touching=previously_touching;
-        request.host_generated=false;
-        request.friction_history_mask=0u;
-        request.friction_eligible_mask=0u;
-        request.early_host_normal=false;
-        request.routing_retained=true;
         return (current_history && !resident) || resident!=retained_resident ||
-            (prior_special<gpu_dy_pcm_special_sources_.size() &&
-             gpu_dy_pcm_special_sources_[prior_special]==pcm);
+            (resident && !probe) || special;
     };
     gpu_dy_pcm_route_visits_=source_gpu_pcm && !reuse_complete_schedule
         ?(reuse_refresh_membership?gpu_pcm_pairs_.size():previous_pairs_.size()):0u;
@@ -11712,6 +11727,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
                 (pcm_growth?0x80000000u:0u)|
                 (row_capacity==2u?gpu_dy_pcm_single_anchor:0u)|
                 (resident_history?gpu_dy_pcm_resident_history:0u)|
+                (resident_history && source.probe_history?gpu_dy_pcm_probe_history:0u)|
                 (select_history?0x10000000u|
                     (source.retained_count<<8u)|
                     (source.retained_full?0x04000000u:0u):0u),

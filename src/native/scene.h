@@ -107,7 +107,7 @@ struct GpuDyCandidateSource {
     GpuDyPairMaterial material{};
     Pair material_shapes{};
     std::uint32_t retained_first=0u,retained_count=0u;
-    bool resident_history=false,retained_full=false;
+    bool resident_history=false,retained_full=false,probe_history=false;
 };
 // Gu PCM contacts remain keyed by Sc's original contact-manager EdgeIndex.
 // These are borrowed per-frame views; GPU state belongs to the same Sc edge.
@@ -748,6 +748,7 @@ static_assert(sizeof(GpuDyFrictionRow)==52u &&
 // Fresh single-point PCM patches can grow only one anchor.
 inline constexpr std::uint32_t gpu_dy_pcm_single_anchor=0x08000000u;
 inline constexpr std::uint32_t gpu_dy_pcm_resident_history=0x01000000u;
+inline constexpr std::uint32_t gpu_dy_pcm_probe_history=0x00400000u;
 inline constexpr std::uint32_t gpu_dy_pcm_history_owned_report=0x400u;
 inline constexpr std::uint32_t gpu_dy_pcm_history_retained_report=0x800u;
 struct GpuDyContactPatch {

@@ -3786,9 +3786,11 @@ void verify_device_sc_dy_task_admission(
         "GPU PCM normal revalidation lost its source manifold");
     producer->commit_gpu_step();
 
-    const auto solve_resident_history=[&](bool retain,bool accept=true) {
+    const auto solve_resident_history=[&](bool retain,bool accept=true,
+            bool probe=false,bool fresh=false) {
         cached_patches[0]={0u,contact_capacity,0u,
-            0x80000000u|native::gpu_dy_pcm_resident_history,
+            0x80000000u|native::gpu_dy_pcm_resident_history|
+                (probe?native::gpu_dy_pcm_probe_history:0u),
             0.5f,0.5f,0x80000000u,0u};
         body={};
         body[0].inverse_mass=1.f;
@@ -3796,7 +3798,12 @@ void verify_device_sc_dy_task_admission(
         poses={};
         sleep={};
         witness={};
-        producer->enqueue_gpu_pcm_box_contacts(requests,witness);
+        auto current=requests;
+        if(fresh) {
+            current[0].reset_cache=true;
+            current[0].previously_touching=false;
+        }
+        producer->enqueue_gpu_pcm_box_contacts(current,witness);
         producer->enqueue_gpu_dy_distance(
             body,{},contact_desc,{},ordinals,contact_tasks,
             capacity_forces,{},{},cached_anchors,cached_patches,
@@ -3808,17 +3815,21 @@ void verify_device_sc_dy_task_admission(
                 cached_patches[0].anchor_count>0u &&
                 (report&native::gpu_dy_pcm_history_owned_report)!=0u &&
                 ((report&native::gpu_dy_pcm_history_retained_report)!=0u)==retain &&
-                ((report&0x200u)!=0u)==!retain &&
+                ((report&0x200u)!=0u)==(!retain && !fresh) &&
                 producer->dy_launch_stats().device_friction_history_sources==1u &&
                 producer->dy_friction_anchor_upload_bytes()==0u,
             "Resident PCM did not independently correlate its committed friction history");
         producer->finish_gpu_pcm_box_contacts();
-        require(witness[0].status()==0u && witness[0].count()>0u,
+        require(witness[0].status()==0u && witness[0].count()>0u &&
+                (!fresh || witness[0].touch_transition()==native::GpuPcmTouchTransition::Found),
             "Resident friction correlation changed Gu touch ownership");
         if(accept)producer->commit_gpu_step();
         else producer->invalidate_after_rollback();
     };
     solve_resident_history(true);
+    solve_resident_history(true,true,true);
+    solve_resident_history(false,true,true,true);
+    solve_resident_history(true,true,true);
     contact_prep[0].body1.position[0]=0.1f;
     solve_resident_history(false,false);
     solve_resident_history(false,false);
