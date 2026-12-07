@@ -3,7 +3,7 @@
 #pragma once
 
 #include "physx_gpu/source_sap_dma_native.h"
-#include "physx_gpu/source_native_view.h"
+#include "physx_gpu/source_pcm_box_candidates_native.h"
 
 #include <algorithm>
 #include <array>
@@ -70,6 +70,8 @@ public:
             phase==Phase::PublishHostTouch ||
             phase==Phase::PublishHostWithSnapshot ||
             phase==Phase::RestoreHost;
+        if(phase!=Phase::Initialize && !host_stream && pairCount>edgeCapacity)
+            throw std::out_of_range("Sc contact journal exceeds PCM route capacity");
         const std::uint64_t word_count=host_stream
             ?records:std::uint64_t(records)*60u;
         if(word_count>std::numeric_limits<std::uint32_t>::max())
@@ -77,9 +79,9 @@ public:
         const auto words=static_cast<std::uint32_t>(word_count);
         std::array<std::uint32_t,8> args{};
         const auto edgeBytes=source_allocation_bytes(edgeCapacity,240u);
-        const auto pairBytes=phase==Phase::Initialize
-            ?edgeBytes:source_allocation_bytes(pairCount,
-                compact_gu?8u:(host_stream?84u:20u));
+        const auto pairBytes=phase==Phase::Initialize?edgeBytes:
+            host_stream?source_allocation_bytes(pairCount,compact_gu?8u:84u):
+                source_pcm_route_bytes(edgeCapacity);
         const auto journalBytes=phase==Phase::Initialize
             ?edgeBytes:source_allocation_bytes(pairCount,
                 host_stream?8u:240u);
@@ -99,6 +101,8 @@ public:
                         phase==Phase::PublishHostTouch
                         ?compute::BufferAccess::Read
                         :compute::BufferAccess::ReadWrite,args[2],max_view_)};
+        if(phase!=Phase::Initialize && !host_stream)
+            args[0]=source_pcm_schedule_bias(args[0],edgeCapacity);
         args[3]=static_cast<std::uint32_t>(phase);
         args[5]=words;
         args[6]=edgeCapacity;

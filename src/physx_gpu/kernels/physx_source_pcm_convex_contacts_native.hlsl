@@ -69,7 +69,8 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 void main(uint3 thread : SV_DispatchThreadID) {
     const uint i=thread.x;
     if(i>=p.pairCount)return;
-    const uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     if((pairs.Load(source+16u)&0x10000000u)!=0u)return;
     const uint result=p.resultBias+i*32u;
     // GJK/EPA transfer publication ownership for regenerated face pairs.

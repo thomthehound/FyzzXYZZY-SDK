@@ -82,7 +82,7 @@ void verify(Context& context,const char* advance_dxil,
     constexpr std::size_t transforms_offset=0u;
     constexpr std::size_t geometry_offset=aligned(transforms_offset+sizeof(transforms));
     constexpr std::size_t pair_offset=aligned(geometry_offset+sizeof(geometry));
-    constexpr std::size_t result_offset=aligned(pair_offset+sizeof(pair));
+    constexpr std::size_t result_offset=aligned(pair_offset+sizeof(pair)+4u);
     constexpr std::size_t edge_offset=aligned(result_offset+sizeof(result));
     constexpr std::size_t work_offset=aligned(edge_offset+sizeof(edge));
     constexpr std::size_t output_offset=aligned(work_offset+8u);
@@ -92,6 +92,8 @@ void verify(Context& context,const char* advance_dxil,
     std::memcpy(data.data()+transforms_offset,transforms.data(),sizeof(transforms));
     std::memcpy(data.data()+geometry_offset,geometry.data(),sizeof(geometry));
     std::memcpy(data.data()+pair_offset,&pair,sizeof(pair));
+    const auto route=source_pcm_route_offset(1u,0u,0u);
+    std::memcpy(data.data()+pair_offset+sizeof(pair),&route,sizeof(route));
     std::memcpy(data.data()+result_offset,&result,sizeof(result));
     std::memcpy(data.data()+edge_offset,&edge,sizeof(edge));
     const std::array<std::uint32_t,2> compact_work{1u,0u};
@@ -110,7 +112,7 @@ void verify(Context& context,const char* advance_dxil,
         root,transforms_offset,sizeof(transforms));
     const auto geometry_address=addresses.register_slice(
         root,geometry_offset,sizeof(geometry));
-    const auto pair_address=addresses.register_slice(root,pair_offset,sizeof(pair));
+    const auto pair_address=addresses.register_slice(root,pair_offset,sizeof(pair)+4u);
     const auto result_address=addresses.register_slice(root,result_offset,sizeof(result));
     const auto edge_address=addresses.register_slice(root,edge_offset,sizeof(edge));
     const auto work_address=addresses.register_slice(root,work_offset,8u);

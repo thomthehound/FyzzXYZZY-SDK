@@ -4,7 +4,7 @@
 #pragma once
 
 #include "physx_gpu/source_sap_dma_native.h"
-#include "physx_gpu/source_native_view.h"
+#include "physx_gpu/source_pcm_box_candidates_native.h"
 
 #include <algorithm>
 #include <array>
@@ -89,6 +89,8 @@ public:
                 std::uint32_t compact_header_pair_count=0u,
                 std::uint32_t first_pair=0u) const {
         if(!pair_count)return;
+        if(first_pair>edge_capacity || pair_count>edge_capacity-first_pair)
+            throw std::invalid_argument("Source PCM continuation exceeds route capacity");
         if(compact_header_pair_count &&
            (first_pair>compact_header_pair_count ||
             pair_count>compact_header_pair_count-first_pair))
@@ -125,7 +127,7 @@ public:
                  0u,compute::BufferAccess::Read,1u),
             view(geometry,source_allocation_bytes(shape_capacity,64u),
                  1u,compute::BufferAccess::Read,2u),
-            view(pairs,source_allocation_bytes(pair_count,20u),
+            view(pairs,source_pcm_route_bytes(edge_capacity),
                  2u,compute::BufferAccess::Read,3u),
             view(results,source_allocation_bytes(pair_count,32u),
                  3u,publishes_?compute::BufferAccess::ReadWrite:
@@ -213,6 +215,7 @@ public:
                 }
             }
         }
+        params[3]=source_pcm_schedule_bias(params[3],edge_capacity,first_pair);
         if(face_geometry_)
             std::move(params.begin()+7,params.end(),params.begin()+6);
         const auto params_bytes=face_geometry_?16u*sizeof(std::uint32_t):

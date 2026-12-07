@@ -423,7 +423,8 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
     uint geometryPolicy=pairs.Load(source+12u);

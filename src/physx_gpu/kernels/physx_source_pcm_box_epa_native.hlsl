@@ -73,7 +73,8 @@ bool loadEpaPair(uint groupIndex,out uint i,out uint result,
     if(i>=p.pairCount)return false;
     result=p.resultBias+i*32u;
     if(results.Load(result+8u)!=4u)return false;
-    uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     a=pairs.Load(source); b=pairs.Load(source+4u);
     edge=pairs.Load(source+8u);
     geometryPolicy=pairs.Load(source+12u);

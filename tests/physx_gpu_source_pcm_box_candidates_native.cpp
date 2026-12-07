@@ -205,7 +205,7 @@ void verify(Context& context,const char* transform_shader,
     const std::size_t transform_offset=bounds_offset+capacity*24u+4u;
     const std::size_t geometry_offset=transform_offset+capacity*32u+4u;
     const std::size_t pair_offset=geometry_offset+capacity*64u+4u;
-    const std::size_t result_offset=pair_offset+sizeof(pairs)+4u;
+    const std::size_t result_offset=pair_offset+source_pcm_route_bytes(edge_capacity)+4u;
     const std::size_t edge_offset=result_offset+sizeof(results)+4u;
     const std::size_t work_offset=
         edge_offset+edge_caches.size()*sizeof(edge_caches[0])+16u;
@@ -214,8 +214,19 @@ void verify(Context& context,const char* transform_shader,
     const auto root=context.create_buffer(
         output_offset+published.size()*sizeof(published[0])+16u);
     const auto args_buffer=context.create_buffer(16u,MemoryPlacement::DeviceLocal);
+    const auto upload_routes=[&](std::span<const SourcePcmBoxPairNative> records) {
+        std::vector<std::uint32_t> routed(source_pcm_route_bytes(edge_capacity)/4u);
+        for(std::uint32_t i=0;i<records.size();++i) {
+            const auto slot=edge_capacity-1u-i;
+            std::memcpy(routed.data()+std::size_t(slot)*5u,
+                        &records[i],sizeof(records[i]));
+            routed[std::size_t(edge_capacity)*5u+i]=
+                source_pcm_route_offset(edge_capacity,i,slot);
+        }
+        context.upload(root,pair_offset,routed.data(),routed.size()*4u);
+    };
     context.upload(root,input_offset,boxes.data(),sizeof(boxes));
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     context.upload(root,edge_offset,edge_caches.data(),
                    edge_caches.size()*sizeof(edge_caches[0]));
     CudaDeviceAddressMap addresses;
@@ -223,7 +234,7 @@ void verify(Context& context,const char* transform_shader,
     const auto bounds=addresses.register_slice(root,bounds_offset,capacity*24u);
     const auto transforms=addresses.register_slice(root,transform_offset,capacity*32u);
     const auto geometry=addresses.register_slice(root,geometry_offset,capacity*64u);
-    const auto pair_data=addresses.register_slice(root,pair_offset,sizeof(pairs));
+    const auto pair_data=addresses.register_slice(root,pair_offset,source_pcm_route_bytes(edge_capacity));
     const auto result_data=addresses.register_slice(root,result_offset,sizeof(results));
     const auto edge_data=addresses.register_slice(
         root,edge_offset,edge_caches.size()*sizeof(edge_caches[0]));
@@ -733,7 +744,7 @@ void verify(Context& context,const char* transform_shader,
     require(results.back().status==2u && results.back().regenerated==1u,
             "Same-pose overflow incorrectly used the empty Sc PCM cache");
     pairs.back().candidate_capacity=per_pair;
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
@@ -788,7 +799,7 @@ void verify(Context& context,const char* transform_shader,
         static_cast<std::size_t>(filtered_edge)*sizeof(filtered),
         &filtered,sizeof(filtered));
     const auto submit_filtered=[&] {
-        context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+        upload_routes(pairs);
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
                    result_data,edge_data,args_data,output_data,
@@ -819,7 +830,7 @@ void verify(Context& context,const char* transform_shader,
             results[filtered_index].candidate_count==3u,
             "Quiet PCM failed to recover after enlarging its output window");
     pairs[filtered_index].candidate_capacity=per_pair;
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     // Refresh moves the cached witness in the second box's local frame.
     // A small pose change must update separation without invoking SAT.
     const auto prior=edge_caches[pairs[0].edge_handle];
@@ -1085,7 +1096,7 @@ void verify(Context& context,const char* transform_shader,
     context.upload(root,edge_offset+far_edge*sizeof(stale),
                    &stale,sizeof(stale));
     pairs[separated_pair].candidate_capacity|=source_pcm_reset_cache_bit;
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,
@@ -1113,7 +1124,7 @@ void verify(Context& context,const char* transform_shader,
     const auto original_x=boxes[0].position[0];
     const auto advance_touch=[&] {
         context.upload(root,input_offset,boxes.data(),sizeof(boxes));
-        context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+        upload_routes(pairs);
         SourceSapDmaNative stream(context,addresses);
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
@@ -1199,7 +1210,7 @@ void verify(Context& context,const char* transform_shader,
                 for(std::size_t i=0u;i<n;++i)
                     source[i]={1u,6u,touch_edges[i],0u,
                         (i&1u)?source_pcm_host_gu_bit:1u};
-                context.upload(root,pair_offset,source.data(),sizeof(source));
+                upload_routes(source);
             }
             SourceSapDmaNative stream(context,addresses);
             if(mixed)
@@ -1248,7 +1259,7 @@ void verify(Context& context,const char* transform_shader,
         }};
         const auto execute=[&] {
             context.upload(root,input_offset,capsules.data(),sizeof(capsules));
-            context.upload(root,pair_offset,plane_pairs.data(),sizeof(plane_pairs));
+            upload_routes(plane_pairs);
             SourceSapDmaNative stream(context,addresses);
             producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                             inputs,0u,2u,capacity);

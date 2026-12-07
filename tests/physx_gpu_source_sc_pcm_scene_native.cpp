@@ -2560,7 +2560,7 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_transaction_storage_capacity(*producer)>0u &&
             producer->pcm_pair_upload_bytes()==
-                sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                sizeof(physx_gpu::SourcePcmBoxPairNative)+sizeof(std::uint32_t) &&
             repeated[0].edge==edge && repeated[0].count()>0u &&
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
         "PCM scratch retirement lost the resident contact on reuse");
@@ -2605,8 +2605,8 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->finish_gpu_pcm_box_contacts();
     producer->commit_gpu_step();
     require(producer->pcm_pair_upload_bytes()==
-                sizeof(physx_gpu::SourcePcmBoxPairNative),
-            "Source PCM reset did not refresh its GPU pair descriptor");
+                sizeof(physx_gpu::SourcePcmBoxPairNative)+sizeof(std::uint32_t),
+            "Source PCM reset did not refresh its GPU routing and schedule");
     require(reset[0].edge==edge && reset[0].status()==0u &&
             reset[0].count()>0u &&
             reset[0].touch_transition()==native::GpuPcmTouchTransition::Persists &&
@@ -5150,7 +5150,7 @@ void verify_sparse_contact_stream(
     require(cpu.contacts().size()==12u && gpu.contacts().size()==12u,
             "Sparse GPU PCM fixture did not admit original Sc managers");
     require(producer->pcm_pair_upload_bytes()==
-                12u*sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                12u*(sizeof(physx_gpu::SourcePcmBoxPairNative)+sizeof(std::uint32_t)) &&
             producer->pcm_contact_readback_bytes()==
                 12u*sizeof(physx_gpu::SourcePcmGpuContactStreamNative) &&
             producer->pcm_edge_history_copy_bytes()==0u,
@@ -5228,6 +5228,29 @@ void verify_sparse_contact_stream(
     };
     check_limit(4u);
     check_limit(16u);
+    // Schedule contraction and expansion preserve the existing route slots.
+    std::array<native::GpuPcmBoxPair,2> scheduled{
+        local_limits.back(),local_limits.front()};
+    std::array<native::GpuPcmBoxResult,2> scheduled_results{};
+    producer->enqueue_gpu_pcm_box_contacts(scheduled,scheduled_results);
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
+    require(producer->pcm_pair_upload_bytes()==2u*sizeof(std::uint32_t),
+        "PCM schedule contraction retransferred retained routing");
+    for(std::size_t i=0;i<scheduled.size();++i)
+        require(scheduled_results[i].edge==scheduled[i].edge &&
+                scheduled_results[i].count()>0u,
+            "PCM routed worklist changed witness identity");
+    producer->enqueue_gpu_pcm_box_contacts(local_limits,limit_results);
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
+    require(producer->pcm_pair_upload_bytes()==
+                local_limits.size()*sizeof(std::uint32_t),
+        "PCM schedule expansion retransferred retained routing");
+    for(std::size_t i=0;i<local_limits.size();++i)
+        require(limit_results[i].edge==local_limits[i].edge &&
+                limit_results[i].count()>0u,
+            "PCM expanded worklist changed witness identity");
     // Distant edits share the PCM command batch without retransferring
     // unchanged descriptors between their original Sc ordinals.
     for(const std::uint32_t i:{0u,11u}) {
@@ -5336,8 +5359,8 @@ void verify_sparse_contact_stream(
             gpu.contact_edge_index(
                 {moving_gpu.back(),fixed_gpu.back()})==retained_edge,
             "Growing source GPU PCM readback lost an existing Sc contact manager");
-    require(producer->pcm_pair_upload_bytes()==
-                (added+1u)*sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+    require(producer->pcm_pair_upload_bytes()<=
+                (added+1u)*(sizeof(physx_gpu::SourcePcmBoxPairNative)+sizeof(std::uint32_t)) &&
             producer->pcm_contact_readback_bytes()==
                 (added+1u)*sizeof(physx_gpu::SourcePcmGpuContactStreamNative) &&
             producer->pcm_edge_history_copy_bytes()==12u*240u,

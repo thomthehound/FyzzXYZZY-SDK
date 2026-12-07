@@ -82,10 +82,12 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         return;
     }
     // Primitive Gu does not own numerical PCM cache state.
-    if((pairInputs.Load(p.pairBias+record*20u+16u)&0x10000000u)!=0u &&
+    const uint scheduled=p.pairBias+record*4u;
+    const uint source=scheduled+pairInputs.Load(scheduled);
+    if((pairInputs.Load(source+16u)&0x10000000u)!=0u &&
        lane!=18u && lane!=19u)
         return;
-    const uint edge=pairInputs.Load(p.pairBias+record*20u+8u);
+    const uint edge=pairInputs.Load(source+8u);
     if(edge>=p.edgeCapacity)return;
     const uint cache=p.edgeBias+edge*240u+lane*4u;
     const uint saved=p.checkpointBias+word*4u;
