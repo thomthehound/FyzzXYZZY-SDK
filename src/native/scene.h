@@ -596,6 +596,8 @@ struct GpuDyIslandEdge {
     std::uint32_t source_index=0,kind=0;
 };
 static_assert(sizeof(GpuDyIslandEdge)==20u);
+// Committed Gu touch participates in connectivity without a numerical source.
+inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
 // CPU Gu uses the shared EdgeIndex journal. Bits 0–1 record touch,
 // bits 8–15 encode exact contact count, and bit 17 marks that extent.
 struct GpuGuTouchRecord {

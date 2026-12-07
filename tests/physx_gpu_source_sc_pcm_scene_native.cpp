@@ -971,8 +971,16 @@ struct GpuPcmFrictionAnchorFixture {
                          scene.gpu_dy_early_actor_ids_[node]==id
                         :node==0xffffffffu;
                 };
+                constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
+                if((edge.kind&retained)!=0u &&
+                   (scene.gpu_dy_contact_prep_indices_[candidate]!=0xffffffffu ||
+                    (scene.actors_[a].motion==Scene::Motion::Dynamic &&
+                     !scene.actors_[a].sleeping) ||
+                    (scene.actors_[b].motion==Scene::Motion::Dynamic &&
+                     !scene.actors_[b].sleeping)))
+                    throw std::runtime_error("Dormant retained contact acquired numerical ownership");
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
-                   edge.source_index!=candidate || (edge.kind&~veto)!=expected_kind ||
+                   edge.source_index!=candidate || (edge.kind&~(veto|retained))!=expected_kind ||
                    !check_node(a,edge.node_a) || !check_node(b,edge.node_b))
                     throw std::runtime_error(
                         "Early device Sc graph lost its contact connectivity");

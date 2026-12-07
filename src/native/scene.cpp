@@ -4991,6 +4991,24 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     // The current Gu routing owns contact eligibility for early admission.
     bool early_contacts_eligible=true;
+    bool legacy_gu_present=!source_gpu_pcm && !previous_pairs_.empty();
+    bool retained_contact_kind_changed=false;
+    const bool refresh_retained_kinds=gpu_dy_early_graph_valid_ &&
+        (may_have_dormant || gpu_pcm_pairs_.size()!=previous_pairs_.size());
+    const auto update_retained_kind=[&](std::size_t source,bool retained) {
+        if(!refresh_retained_kinds)return;
+        if(gpu_dy_island_edges_.size()<previous_pairs_.size())
+            throw std::logic_error("Retained Sc graph lost contact membership");
+        auto& edge=gpu_dy_island_edges_[
+            gpu_dy_island_edges_.size()-previous_pairs_.size()+source];
+        if(edge.edge_index!=active_edge_handles_[source] ||
+           edge.source_index!=source || (edge.kind&1u))
+            throw std::logic_error("Retained Sc contact lost its source edge");
+        const auto kind=(edge.kind&~gpu_dy_island_retained_contact_bit)|
+            (retained?gpu_dy_island_retained_contact_bit:0u);
+        retained_contact_kind_changed|=kind!=edge.kind;
+        edge.kind=kind;
+    };
     std::size_t pcm_count=0u,prior_special=0u;
     gpu_dy_pcm_recheck_.clear();
     std::size_t retained_descriptors=0u;
@@ -5006,6 +5024,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const EdgeIndex edge=active_edge_handles_[i];
             if((plane && !pcm_plane_box_enabled_) ||
                (!plane && !pcm_box_box_enabled_)) {
+                legacy_gu_present=true;
+                update_retained_kind(i,false);
                 if(may_have_dormant && early_contacts_eligible)
                     early_contacts_eligible=!unprojected_contact(pair);
                 if(device_pcm_seen && !overlap_legacy_gu &&
@@ -5013,9 +5033,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 continue;
             }
             if(dormant_pcm(pair,edge)) {
-                if(may_have_dormant)early_contacts_eligible=false;
+                const bool retained=may_have_dormant &&
+                    island_edges_[edge].pcm_cache.device_history;
+                if(may_have_dormant && !retained)early_contacts_eligible=false;
+                update_retained_kind(i,retained);
                 continue;
             }
+            update_retained_kind(i,false);
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
                 throw std::overflow_error("Native Gu contact distance overflow");
@@ -5250,9 +5274,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_early_graph_valid_=false;
         if(reuse_graph) {
             early_joint_rows=gpu_dy_early_graph_joint_rows_;
-            has_legacy_gu=gpu_pcm_pairs_.size()!=previous_pairs_.size();
+            has_legacy_gu=legacy_gu_present;
             early_host_pcm=host_pcm_seen;
-            bool changed=false;
+            bool changed=retained_contact_kind_changed;
             for(const auto index:gpu_dy_kinematic_graph_edges_) {
                 auto& edge=gpu_dy_island_edges_[index];
                 const auto pair=island_edges_[edge.edge_index].pair;
@@ -5351,7 +5375,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_pcm_pairs_[pcm_index].edge!=edge ||
                     gpu_dy_contact_prep_pairs_[dense].pcm_edge!=edge))
                     throw std::logic_error("Early Sc graph lost its PCM EdgeIndex");
-                if(!pcm_source)has_legacy_gu=true;
+                const bool plane=shapes_[pair.a].geometry==Geometry::Plane ||
+                    shapes_[pair.b].geometry==Geometry::Plane;
+                const bool retained_contact=!pcm_source && source_gpu_pcm &&
+                    (plane?pcm_plane_box_enabled_:pcm_box_box_enabled_) &&
+                    island_edges_[edge].pcm_cache.device_history;
+                if(!pcm_source)has_legacy_gu|=!retained_contact;
                 else early_host_pcm|=gpu_pcm_pairs_[pcm_index].host_generated;
                 const BodyId id0=pcm_source
                     ?(reversed?gpu_dy_contact_prep_pairs_[dense].source_body1:
@@ -5385,6 +5414,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     static_cast<std::uint32_t>(i),
                     (responding?0u:2u)|
                         (reversed?4u:0u)|
+                        (retained_contact?gpu_dy_island_retained_contact_bit:0u)|
                         kinematic_veto(id0,id1)});
             }
             if(admitted) {
@@ -5637,6 +5667,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             old_cursor<manifolds_.size() &&
             manifolds_[old_cursor].pair==pair;
         const auto* prior=previously_touching?&manifolds_[old_cursor]:nullptr;
+        const bool retained_device_contact=
+            (gpu_dy_early_islands_ || early_device_graph_awaits_gu) &&
+            (gpu_dy_island_edges_[gpu_dy_early_joint_edges_.size()+candidate_ordinal].kind&
+                gpu_dy_island_retained_contact_bit)!=0u;
 
         // The submitted PCM stream owns admission and witness capacity.
         if(gpu_pcm_index<gpu_pcm_pairs_.size() &&
@@ -5998,7 +6032,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
         // CPU Gu prepares numerical inputs only for physical contacts,
         // while submitted PCM is still producing its device witnesses.
-        if(early_device_materials && step_seconds>0.0f && manifold.count!=0u) {
+        if(early_device_materials && step_seconds>0.0f && manifold.count!=0u &&
+           !retained_device_contact) {
             prepare_gpu_dy_contact_prep(candidate_ordinal,step_seconds);
             const auto slot=gpu_dy_contact_prep_indices_[candidate_ordinal]&
                 ~unadmitted_dy_prep;
@@ -6018,7 +6053,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             next_lost_contacts_.push_back(pair);
         }
         if(manifold.count>0u) {
-            if(source_device_gu_history)
+            if(source_device_gu_history && !retained_device_contact)
                 gpu_dy_gu_touches_.push_back({
                     edge,0x20000u|
                         (static_cast<std::uint32_t>(manifold.count)<<8u)|

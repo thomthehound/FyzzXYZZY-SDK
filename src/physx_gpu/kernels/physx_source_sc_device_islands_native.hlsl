@@ -57,9 +57,10 @@ static const uint deviceJoint=16u;
 static const uint nonrespondingNode=0x20000u;
 static const uint requireContactTask=0x40000u;
 static const uint kinematicAwake=32u;
+static const uint retainedContact=64u;
 static const uint reuseOrdering=1u,reuseTaskRanges=2u;
 static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact|
-    kinematicAwake;
+    kinematicAwake|retainedContact;
 
 void reject(uint bits) {
     uint previous;
@@ -129,7 +130,8 @@ bool edgeConnected(uint edge,uint kind) {
     }
     if((kind&~permittedKinds)!=0u ||
        ((kind&deviceJoint)!=0u && (kind&jointEdge)==0u) ||
-       ((kind&reverseContact)!=0u && (kind&jointEdge)!=0u)) {
+       ((kind&reverseContact)!=0u && (kind&jointEdge)!=0u) ||
+       ((kind&retainedContact)!=0u && (kind&(jointEdge|kinematicAwake))!=0u)) {
         reject(1u);
         return false;
     }
@@ -263,7 +265,14 @@ uint responseToken(uint edgeIndex) {
 // Admitted source responses retain the device-published numerical extent.
 uint responseExtent(uint edgeIndex) {
     const uint address=p.admissionBias+edgeIndex*24u;
-    if((work.Load(address+20u)&jointEdge)!=0u)return 0u;
+    const uint kind=work.Load(address+20u);
+    if((kind&jointEdge)!=0u)return 0u;
+    if((kind&retainedContact)!=0u) {
+        // A retained dormant witness cannot supply an admitted response.
+        reject(256u);
+        invalidateDispatch();
+        return 0u;
+    }
     const uint edge=work.Load(address+4u);
     if(edge>=p.edgeCapacity) {
         reject(1u);
@@ -582,7 +591,7 @@ void admitCompact(uint lane,bool speculativeWake) {
                         work.InterlockedAdd(count+4u,1u,previous);
                     if((kind&kinematicAwake)!=0u)
                         work.InterlockedAdd(count+8u,1u,previous);
-                    if((kind&jointEdge)==0u &&
+                    if((kind&(jointEdge|retainedContact))==0u &&
                        (edgeHistory.Load(p.touchBias+edge.x*240u+76u)&1u)==0u) {
                         work.InterlockedAdd(count+8u,1u,previous);
                         if(speculativeWake) {
@@ -1096,7 +1105,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                                             1u,previous);
                     // Physical new-touch activation is derived from
                     // the journaled prior state for both Gu producers.
-                    if((kind&jointEdge)==0u) {
+                    if((kind&(jointEdge|retainedContact))==0u) {
                         const uint cache=p.touchBias+edge.x*240u;
                         const uint prior=edgeHistory.Load(cache+76u)&1u;
                         if(prior==0u) {
