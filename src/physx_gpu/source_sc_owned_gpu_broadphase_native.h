@@ -518,6 +518,11 @@ public:
         return dy_distance_?dy_distance_->anchor_result_stride():
             sizeof(native::GpuDyFrictionAnchorImpulse);
     }
+    void read_gpu_dy_friction_history(std::span<const std::uint32_t> edges,
+            std::span<native::GpuDyFrictionHistoryRecord> records) override {
+        if(!dy_distance_)throw std::logic_error("Source GPU Dy shader is not installed");
+        dy_distance_->read_friction_history(edges,records);
+    }
     void release_gpu_dy_motion_results() noexcept override {
         if(dy_distance_)dy_distance_->release_motion_results();
     }

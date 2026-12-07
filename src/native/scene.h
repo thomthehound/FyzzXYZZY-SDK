@@ -648,8 +648,7 @@ struct GpuDyFrictionAnchorInput {
 static_assert(sizeof(GpuDyFrictionAnchorInput)==24u);
 struct GpuDyFrictionPatchHistory {
     Pair pair{};
-    // Source DyFrictionPatch stores both previous-frame normals in
-    // body-local coordinates; the active row normal remains world-space.
+    // CPU-owned correlation retains body-local normals and anchors.
     Vec3 normal{};
     float static_friction=0.5f;
     float dynamic_friction=0.5f;
@@ -710,11 +709,25 @@ struct GpuDyFrictionAnchorImpulse {
 static_assert(sizeof(GpuDyFrictionAnchorImpulse)==12u);
 struct GpuDyFrictionAnchorResult {
     GpuDyFrictionAnchorImpulse impulse;
-    Vec3 local_a{},local_b{},position{};
+    Vec3 position{};
 };
-static_assert(sizeof(GpuDyFrictionAnchorResult)==48u &&
-              offsetof(GpuDyFrictionAnchorResult,local_a)==12u &&
-              offsetof(GpuDyFrictionAnchorResult,position)==36u);
+static_assert(sizeof(GpuDyFrictionAnchorResult)==24u &&
+              offsetof(GpuDyFrictionAnchorResult,position)==12u);
+// Committed edge history is acquired only by a new numerical owner.
+struct GpuDyFrictionHistoryRecord {
+    std::uint32_t state=0u,epoch_low=0u;
+    std::array<GpuDyFrictionAnchorInput,2> anchors{};
+    Vec3 normal_a{},normal_b{};
+    std::uint32_t count() const noexcept {return state&3u;}
+    bool broken() const noexcept {return (state&4u)!=0u;}
+    std::uint64_t epoch() const noexcept {
+        return (std::uint64_t(state>>3u)<<32u)|epoch_low;
+    }
+};
+static_assert(sizeof(GpuDyFrictionHistoryRecord)==80u &&
+              offsetof(GpuDyFrictionHistoryRecord,anchors)==8u &&
+              offsetof(GpuDyFrictionHistoryRecord,normal_a)==56u &&
+              offsetof(GpuDyFrictionHistoryRecord,normal_b)==68u);
 // The GPU friction row retains source PxReal coefficients and impulses.
 struct GpuDyFrictionRow {
     float tangent[3]{},angular_a[3]{},angular_b[3]{};
@@ -1053,6 +1066,10 @@ public:
     }
     virtual std::size_t gpu_dy_anchor_result_stride() const noexcept {
         return sizeof(GpuDyFrictionAnchorImpulse);
+    }
+    virtual void read_gpu_dy_friction_history(std::span<const std::uint32_t>,
+            std::span<GpuDyFrictionHistoryRecord>) {
+        throw std::logic_error("Source GPU Dy friction history is unavailable");
     }
     virtual void release_gpu_dy_motion_results() noexcept {}
     virtual std::span<const std::uint32_t> gpu_dy_admitted_response_tokens() const {
@@ -2068,6 +2085,7 @@ private:
     void erase_shape_friction_history(ShapeId id);
     void erase_body_friction_history(BodyId id);
     void erase_friction_history(std::uint32_t id,bool body_scope);
+    void acquire_gpu_friction_history(std::span<const std::uint32_t> edges);
     void wake_shape_partners(ShapeId id);
     void publish_cpu_gu_touch_history(
         std::span<const Pair> lost_pairs,
@@ -2086,9 +2104,7 @@ private:
     void begin_contact_writeback();
     bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
     void publish_gpu_friction_patch(const ContactManifold& manifold,
-        std::size_t patch_index,std::size_t patch_begin,const Actor& a,const Actor& b,
-        FrictionCorrelationFrame& frame,std::size_t anchor_stride,
-        std::span<const std::uint8_t>& anchor_results);
+        std::size_t patch_index,std::size_t patch_begin);
     struct ContactPublication {
         std::size_t patches=0u,admitted=0u;
     };

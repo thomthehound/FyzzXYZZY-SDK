@@ -62,7 +62,8 @@ struct SourceDyContactMaterialHash {
     }
 };
 inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
-inline constexpr std::size_t source_dy_friction_history_stride=160u;
+inline constexpr std::size_t source_dy_friction_history_stride=
+    2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
 static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=native::GpuDyManagerSeed;
@@ -163,7 +164,7 @@ struct SourceDyLaunchStats {
     std::size_t device_epoch_error_readback_bytes=0u;
     std::size_t device_contact_admission_readback_bytes=0u;
     std::size_t device_body_admission_readback_bytes=0u;
-    std::size_t device_friction_history_result_bytes=0u;
+    std::size_t anchor_position_result_bytes=0u;
     std::size_t omitted_contact_result_bytes=0u,contact_result_download_spans=0u;
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
@@ -1592,11 +1593,9 @@ public:
             throw std::overflow_error("Source Dy friction anchor count overflow");
         const auto anchor_count=contact_sources.prefix_count+anchors.size();
         const bool compact_friction=!anchor_impulses.empty();
-        const auto anchor_result_stride=device_admission && compact_friction
-            ?sizeof(native::GpuDyFrictionAnchorResult)
-            :sizeof(native::GpuDyFrictionAnchorImpulse);
-        last_schedule_.device_friction_history_result_bytes=compact_friction
-            ?anchor_impulses.size()*(anchor_result_stride-sizeof(native::GpuDyFrictionAnchorImpulse)):0u;
+        constexpr auto anchor_result_stride=sizeof(native::GpuDyFrictionAnchorResult);
+        last_schedule_.anchor_position_result_bytes=compact_friction
+            ?anchor_impulses.size()*sizeof(Vec3):0u;
         if(compact_friction && !friction.empty())
             throw std::invalid_argument(
                 "Source Dy friction cannot return rows and anchors together");
@@ -1614,7 +1613,7 @@ public:
         last_schedule_.omitted_pcm_anchor_reservation_bytes=
             contact_sources.prefix_count*sizeof(native::GpuDyFrictionAnchorInput);
         last_friction_writeback_bytes_=compact_friction
-            ? anchor_impulses.size()*sizeof(native::GpuDyFrictionAnchorImpulse)
+            ? anchor_impulses.size()*anchor_result_stride
             : friction.size()*sizeof(native::GpuDyFrictionWriteback);
         std::size_t reused_pcm_rows=0u;
         std::size_t pcm_numerical_bound=0u;
@@ -4638,8 +4637,7 @@ public:
                     patch.contact_count=static_cast<std::uint32_t>(count);
                 written+=count;
                 const bool pcm_growth=(patch.broken&0x80000000u)!=0u;
-                // The report retains extent and source witness identity;
-                // device-admitted anchor results carry the physical history.
+                // The report retains contact extent and selected witness identity.
                 std::uint32_t report=extent_report;
                 if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
@@ -4954,6 +4952,31 @@ public:
     }
     std::size_t anchor_result_stride() const noexcept {
         return mapped_anchor_result_stride_;
+    }
+    void read_friction_history(std::span<const std::uint32_t> edges,
+            std::span<native::GpuDyFrictionHistoryRecord> records) {
+        if(edges.size()!=records.size() || pending_solve_ || motion_result_lease_ ||
+           history_result_ready_ || history_relocation_pending_)
+            throw std::logic_error("Dy friction acquisition requires a committed numerical epoch");
+        if(edges.empty())return;
+        if(completed_history_epoch_==0u)
+            throw std::logic_error("Dy has no committed friction history");
+        std::vector<compute::DownloadSpan> downloads;
+        downloads.reserve(edges.size());
+        constexpr auto record_bytes=sizeof(native::GpuDyFrictionHistoryRecord);
+        for(std::size_t i=0u;i<edges.size();++i) {
+            if(edges[i]>=friction_history_live_slots_)
+                throw std::out_of_range("Dy friction acquisition exceeds committed edge capacity");
+            const auto address=friction_history_.getDevicePtr()+
+                std::size_t(edges[i])*source_dy_friction_history_stride+
+                (completed_history_epoch_&1u)*record_bytes;
+            const auto mapped=addresses_.resolve(address,record_bytes);
+            downloads.push_back({mapped.buffer,mapped.offset,&records[i],record_bytes,false});
+        }
+        stream_.fetch(downloads);
+        for(const auto& record:records)
+            if(record.epoch()!=completed_history_epoch_ || record.count()>2u)
+                throw std::logic_error("Dy friction acquisition selected an obsolete edge record");
     }
     void release_motion_results() noexcept {
         result_download_ranges_.clear();

@@ -376,7 +376,7 @@ struct GpuPcmFrictionAnchorFixture {
         return integrated*(52u+32u)+
             scene.gpu_dy_tasks_.size()*sizeof(std::uint32_t)+
             scene.gpu_dy_contact_force_count_*sizeof(float)+
-            scene.gpu_dy_friction_impulse_count_*sizeof(GpuDyFrictionAnchorImpulse)+
+            scene.gpu_dy_friction_impulse_count_*sizeof(GpuDyFrictionAnchorResult)+
             scene.gpu_dy_patch_count()*sizeof(std::uint32_t);
     }
     static void verify_compact_body_results(const Scene& scene,
@@ -518,11 +518,11 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.concurrent_contact_publications_;
     }
     static void verify_device_publication_sources(const Scene& scene,
-            std::size_t history_bytes,std::size_t body_bytes) {
+            std::size_t anchor_position_bytes,std::size_t body_bytes) {
         const auto bodies=scene.gpu_broadphase_->gpu_dy_admitted_body_sources();
         if(bodies.size()!=(scene.gpu_dy_early_actor_ids_.size()+31u)/32u ||
            body_bytes!=bodies.size_bytes() ||
-           history_bytes!=scene.gpu_dy_friction_impulse_count_*
+           anchor_position_bytes!=scene.gpu_dy_friction_impulse_count_*
                (sizeof(GpuDyFrictionAnchorResult)-sizeof(GpuDyFrictionAnchorImpulse)))
             throw std::runtime_error("Device publication source extent is inconsistent");
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
@@ -1809,6 +1809,7 @@ struct GpuPcmFrictionAnchorFixture {
            span.offset+span.count!=scene.friction_patches_.size())
             throw std::runtime_error(
                 "Multi-patch PCM fixture lacks one current friction patch");
+        if(span.resident_history)scene.acquire_gpu_friction_history(std::span(&edge,1u));
         auto patch=scene.friction_patches_[span.offset];
         if(patch.contact_count==0u || patch.anchor_count==0u ||
            patch.disable_friction || patch.disable_strong_friction)
@@ -1920,44 +1921,71 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& reference=cpu.friction_patches_;
         const auto& actual=gpu.friction_patches_;
         if(reference.size()!=actual.size())
-            throw std::runtime_error(
-                "GPU PCM friction changed Sc source patch count");
+            throw std::runtime_error("GPU PCM friction changed Sc source patch count");
         const auto near=[](Vec3 a,Vec3 b) {
             return std::fabs(a.x-b.x)<0.005f &&
                    std::fabs(a.y-b.y)<0.005f &&
                    std::fabs(a.z-b.z)<0.005f;
         };
+        const auto aligned=[](Vec3 a,Vec3 b) {
+            return a.x*b.x+a.y*b.y+a.z*b.z>0.999f;
+        };
+        constexpr auto absent=std::numeric_limits<std::size_t>::max();
+        std::vector<std::size_t> record_by_patch(actual.size(),absent);
+        std::vector<std::uint32_t> edges;
+        for(std::size_t edge=0u;edge<gpu.friction_by_edge_.size();++edge) {
+            const auto& owner=gpu.friction_by_edge_[edge];
+            if(owner.epoch!=gpu.friction_cache_epoch_ || !owner.resident_history)continue;
+            if(owner.count!=1u || owner.offset>=actual.size())
+                throw std::runtime_error("Device friction owner lost its patch metadata");
+            const auto& patch=actual[owner.offset];
+            if(!near(patch.body0_normal,{}) || !near(patch.body1_normal,{}) ||
+               !near(patch.body0_anchors[0],{}) || !near(patch.body1_anchors[0],{}) ||
+               !near(patch.body0_anchors[1],{}) || !near(patch.body1_anchors[1],{}))
+                throw std::runtime_error("Device friction history retained a host numerical mirror");
+            if(!patch.anchor_count)continue;
+            record_by_patch[owner.offset]=edges.size();
+            edges.push_back(static_cast<std::uint32_t>(edge));
+        }
+        std::vector<GpuDyFrictionHistoryRecord> records(edges.size());
+        if(!edges.empty())gpu.gpu_broadphase_->read_gpu_dy_friction_history(edges,records);
         for(std::size_t i=0u;i<reference.size();++i) {
             const auto& a=reference[i];
             const auto& b=actual[i];
-            // PCM friction extent belongs to the resident Gu producer
-            // when GPU Dy owns preparation. Its CPU mirror deliberately
-            // retains no numerical bounds; source touch, patch identity,
-            // normals and local anchor history remain authoritative here.
             const auto manager=std::lower_bound(
                 gpu.manifolds_.begin(),gpu.manifolds_.end(),b.pair,
                 [](const auto& m,Pair pair) {return m.pair<pair;});
             const bool resident_bounds=
-                gpu.gpu_broadphase_ &&
-                gpu.gpu_broadphase_->has_gpu_dy_distance() &&
-                manager!=gpu.manifolds_.end() &&
-                manager->pair==b.pair &&
-                manager->pcm_result_index!=
-                    std::numeric_limits<std::uint32_t>::max();
+                gpu.gpu_dy_pose_ready_ &&
+                manager!=gpu.manifolds_.end() && manager->pair==b.pair &&
+                manager->pcm_result_index!=std::numeric_limits<std::uint32_t>::max();
             if(a.pair!=b.pair || a.contact_count!=b.contact_count ||
                a.anchor_count!=b.anchor_count ||
-               !near(a.normal,b.normal) ||
+               (!resident_bounds && !near(a.normal,b.normal)) ||
                (resident_bounds
                   ?(!near(b.bounds_min,{}) || !near(b.bounds_max,{}))
-                  :(!near(a.bounds_min,b.bounds_min) ||
-                    !near(a.bounds_max,b.bounds_max))))
-                throw std::runtime_error(
-                    "GPU PCM changed source correlated friction topology or restored host-owned bounds");
-            for(std::size_t k=0u;k<a.anchor_count;++k)
-                if(!near(a.body0_anchors[k],b.body0_anchors[k]) ||
-                   !near(a.body1_anchors[k],b.body1_anchors[k]))
-                    throw std::runtime_error(
-                        "GPU PCM friction anchor does not match source local witness");
+                  :(!near(a.bounds_min,b.bounds_min) || !near(a.bounds_max,b.bounds_max))))
+                throw std::runtime_error("GPU PCM changed source correlated friction topology");
+            if(resident_bounds && b.anchor_count) {
+                if(record_by_patch[i]==absent)
+                    throw std::runtime_error("GPU PCM anchor has no committed device record");
+                const auto& record=records[record_by_patch[i]];
+                if(record.count()!=b.anchor_count || record.broken()!=b.broken ||
+                   !aligned(a.body0_normal,record.normal_a) ||
+                   !aligned(a.body1_normal,record.normal_b))
+                    throw std::runtime_error("Device friction record differs from source correlation");
+                for(std::size_t k=0u;k<a.anchor_count;++k) {
+                    const auto& anchor=record.anchors[k];
+                    if(!near(a.body0_anchors[k],{anchor.local_a[0],anchor.local_a[1],anchor.local_a[2]}) ||
+                       !near(a.body1_anchors[k],{anchor.local_b[0],anchor.local_b[1],anchor.local_b[2]}))
+                        throw std::runtime_error("GPU PCM friction anchor differs from source local witness");
+                }
+            }else {
+                for(std::size_t k=0u;k<a.anchor_count;++k)
+                    if(!near(a.body0_anchors[k],b.body0_anchors[k]) ||
+                       !near(a.body1_anchors[k],b.body1_anchors[k]))
+                        throw std::runtime_error("Host friction anchor differs from source local witness");
+            }
         }
     }
 };
@@ -6714,7 +6742,7 @@ void verify_early_pcm_island_pipeline(
         const auto responding=with_sphere?3u:2u;
         if(!enhanced_determinism) {
             native::GpuPcmFrictionAnchorFixture::verify_device_publication_sources(
-                gpu,schedule.device_friction_history_result_bytes,
+                gpu,schedule.anchor_position_result_bytes,
                 schedule.device_body_admission_readback_bytes);
             const auto source_capacity=responding+
                 (identity_order?0u:1u);
@@ -6846,7 +6874,7 @@ void verify_sparse_large_device_response_graph(
         verify_device_numerical_response_ownership(gpu);
     const auto schedule=device->dy_launch_stats();
     native::GpuPcmFrictionAnchorFixture::verify_device_publication_sources(
-        gpu,schedule.device_friction_history_result_bytes,
+        gpu,schedule.anchor_position_result_bytes,
         schedule.device_body_admission_readback_bytes);
     require(gpu.pairs().size()==inactive+2u &&
             gpu.contacts().size()==2u &&
@@ -7468,7 +7496,7 @@ void verify_gpu_coupled_solver(
                 producer->dy_friction_anchor_upload_bytes()==0u,
             "Resident PCM friction anchors were retransferred to GPU Dy");
         require(producer->dy_friction_writeback_bytes()*2u==
-                    producer->dy_friction_prepared_rows()*12u,
+                    producer->dy_friction_prepared_rows()*sizeof(native::GpuDyFrictionAnchorResult),
             "Source GPU Dy downloaded tangent rows instead of anchor impulses");
         require(producer->dy_pcm_contact_upload_bytes_saved()==
                     device_rows*sizeof(native::GpuDyContactPoint),
@@ -7771,7 +7799,7 @@ void verify_cpu_gu_gpu_dy_solver(
                         sizeof(native::GpuDyFrictionAnchorInput)/2u,
             "CPU Gu solver staged complete friction rows");
         require(producer->dy_friction_writeback_bytes()*2u==
-                    producer->dy_friction_prepared_rows()*12u,
+                    producer->dy_friction_prepared_rows()*sizeof(native::GpuDyFrictionAnchorResult),
             "CPU Gu GPU Dy returned tangent rows instead of anchor impulses");
         require(producer->dy_contact_prep_upload_saving()==
                     std::int64_t(sizeof(native::GpuDyContactPrepPair)-
@@ -8574,7 +8602,7 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                             sizeof(native::GpuDyFrictionAnchorInput)/2u,
                 "Mixed Dy source upload still includes resident PCM anchors");
             require(producer->dy_friction_writeback_bytes()*2u==
-                        producer->dy_friction_prepared_rows()*12u,
+                        producer->dy_friction_prepared_rows()*sizeof(native::GpuDyFrictionAnchorResult),
                 "Mixed source Gu/PCM Dy returned tangent rows instead of anchors");
             native::GpuPcmFrictionAnchorFixture::verify(cpu,gpu);
             const auto source_count=native::GpuPcmFrictionAnchorFixture::
