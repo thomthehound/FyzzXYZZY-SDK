@@ -2876,7 +2876,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_untouched_edge_indices_;
     bool gpu_dy_untouched_edges_valid_=false;
     struct GpuDyWideBoundsCache {
-        std::array<std::uint64_t,3> revisions{};
+        std::uint64_t topology_revision=0u;
         GpuDyWideScheduleBounds bounds{};
         bool valid=false;
     } gpu_dy_wide_bounds_cache_;

@@ -1257,6 +1257,9 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     if((actor.dynamics.max_contact_impulse==0.f)!=(d.max_contact_impulse==0.f))
         gpu_dy_early_graph_valid_=false;
+    if(actor.dynamics.position_iterations!=d.position_iterations ||
+       actor.dynamics.velocity_iterations!=d.velocity_iterations)
+        gpu_dy_wide_bounds_cache_.valid=false;
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     actor.dynamics=d;
@@ -5286,6 +5289,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(changed)advance_graph_revision();
         }else if(admitted) {
+            gpu_dy_wide_bounds_cache_.valid=false;
             gpu_dy_early_actor_ids_.clear();
             gpu_dy_island_edges_.clear();
             gpu_dy_joint_kinematic_ids_.clear();
@@ -6137,14 +6141,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
        !early_host_pcm && early_actor_inputs_valid;
     GpuDyWideScheduleBounds wide_bounds{};
     auto& bounds_cache=gpu_dy_wide_bounds_cache_;
-    const std::array<std::uint64_t,3> bounds_revisions{
-        gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
-        island_topology_revision_};
+    // The envelope bounds candidate connectivity and authored iterations,
+    // independently of current wake labels or accurate touch admission.
     const bool cacheable_bounds=prewitness_ready && gpu_dy_early_graph_valid_ &&
-        !island_topology_dirty_ && found_.empty() && lost_.empty() &&
-        !early_wake_groups;
+        !island_topology_dirty_ && found_.empty() && lost_.empty();
     const bool reuse_bounds=cacheable_bounds && bounds_cache.valid &&
-        bounds_cache.revisions==bounds_revisions;
+        bounds_cache.topology_revision==island_topology_revision_;
     if(reuse_bounds)
         wide_bounds=bounds_cache.bounds;
     else if(prewitness_ready &&
@@ -6259,7 +6261,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     if(!reuse_bounds) {
         bounds_cache.valid=cacheable_bounds && prewitness_ready;
         if(bounds_cache.valid) {
-            bounds_cache.revisions=bounds_revisions;
+            bounds_cache.topology_revision=island_topology_revision_;
             bounds_cache.bounds=wide_bounds;
         }
     }

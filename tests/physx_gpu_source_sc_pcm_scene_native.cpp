@@ -7410,6 +7410,7 @@ void verify_resident_wide_device_response(
         }
     };
     bool reused=false;
+    std::size_t partition_dispatches=0u;
     for(std::size_t frame=0u;frame<2u;++frame) {
         reset(cpu,a);
         reset(gpu,b);
@@ -7433,12 +7434,30 @@ void verify_resident_wide_device_response(
             require(next.resident_schedule_reused,
                     "Stable resident endpoints rebuilt their retained schedule");
         reused|=next.resident_schedule_reused;
+        partition_dispatches=next.device_partition_indirect_dispatches;
         check_impulses();
         for(std::size_t i=0u;i<b.size();++i)
             test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
                 0.03f,"Retained wide schedule changed body motion");
     }
     require(reused,"Repeated resident frames did not retain coloring and tiles");
+    reset(cpu,a);
+    reset(gpu,b);
+    auto edited=dynamics;
+    edited.position_iterations=2u;
+    cpu.set_dynamics(a[0],edited);
+    gpu.set_dynamics(b[0],edited);
+    cpu.step(dt);
+    gpu.step(dt);
+    const auto changed=producer->dy_launch_stats();
+    require(changed.resident_wide_schedule &&
+            changed.device_admitted_descriptors==schedule.device_admitted_descriptors &&
+            changed.device_partition_indirect_dispatches>partition_dispatches,
+        "Authored solver iterations did not invalidate the wide command envelope");
+    check_impulses();
+    for(std::size_t i=0u;i<b.size();++i)
+        test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
+            0.03f,"Edited resident wide iteration budget changed body motion");
     std::cout<<"FYZZXYZZY_METRIC resident_wide tasks="
              <<schedule.device_admitted_tasks
              <<" tiled="<<schedule.wide_tasks
