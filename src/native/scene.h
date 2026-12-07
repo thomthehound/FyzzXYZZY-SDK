@@ -767,7 +767,7 @@ inline constexpr std::uint32_t gpu_dy_pcm_extent_count_mask=7u;
 struct GpuDyPcmPatchSeed {
     std::uint32_t row_offset=0u,counts=0u,flags=0u;
     float static_friction=0.0f,dynamic_friction=0.0f;
-    std::uint32_t retained=0u,source_begin=0u;
+    std::uint32_t retained=0u;
 
     GpuDyContactPatch source() const noexcept {
         return {row_offset,counts&255u,counts>>8u,flags,
@@ -786,10 +786,9 @@ struct GpuDyPcmPatchSeed {
         return patch;
     }
 };
-static_assert(sizeof(GpuDyPcmPatchSeed)==28u &&
+static_assert(sizeof(GpuDyPcmPatchSeed)==24u &&
               offsetof(GpuDyPcmPatchSeed,static_friction)==12u &&
-              offsetof(GpuDyPcmPatchSeed,retained)==20u &&
-              offsetof(GpuDyPcmPatchSeed,source_begin)==24u);
+              offsetof(GpuDyPcmPatchSeed,retained)==20u);
 
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
@@ -859,7 +858,7 @@ struct GpuDyContactManagerView {
         if(prep<resident.pcm.size()) {
             const auto& patch=resident.pcm[prep];
             if((patch.counts&255u)==0u)return {};
-            return {prep,1u,0xffffffffu,0u,prep,patch.source_begin};
+            return {prep,1u,0xffffffffu,0u,prep,0u};
         }
         if(slot&0x80000000u)return {};
         const auto gu=prep-resident.pcm.size();
@@ -3108,6 +3107,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_pcm_special_sources_,gpu_dy_pcm_recheck_;
     std::vector<BodyId> gpu_dy_pcm_immovable_sources_;
     bool gpu_dy_pcm_sparse_reservation_=false;
+    std::size_t gpu_dy_pcm_normal_capacity_=0u;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame

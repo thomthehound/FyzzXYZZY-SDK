@@ -912,7 +912,7 @@ bool sourceDyAuthorGuPatches(uint first,uint count,uint errorAddress) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
-    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+pcmCount*28u;
+    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+pcmCount*24u;
     const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
     for(uint i=first;i<first+count;++i) {
         const uint dst=p.patchBias+i*32u;
@@ -1085,11 +1085,27 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint seed=p.prepBias+arena.Load(p.prepBias+24u)+patch*28u;
+                const uint seed=p.prepBias+arena.Load(p.prepBias+24u)+patch*24u;
                 const uint4 head=arena.Load4(seed);
-                const uint3 tail=arena.Load3(seed+16u);
+                const uint2 tail=arena.Load2(seed+16u);
                 const uint capacity=head.y&255u,anchors=head.y>>8u;
-                const uint begin=tail.z,publicationCount=sourceDyContactPublicationCount();
+                // Resident PCM uses a patch-local coordinate; explicit callers retain their output window.
+                uint begin=0u;
+                if(gu.x==0u) {
+                    if(prepIndex>=gu.y) {
+                        sourceDyTaskErrorOr(errorAddress,65536u);
+                        return false;
+                    }
+                    const uint explicitManager=seeds+8u+p.manifoldCount*4u+prepIndex*24u;
+                    const uint2 identity=arena.Load2(explicitManager);
+                    const uint2 address=arena.Load2(explicitManager+16u);
+                    if(identity.x!=patch || identity.y!=1u || address.x!=prepIndex) {
+                        sourceDyTaskErrorOr(errorAddress,65536u);
+                        return false;
+                    }
+                    begin=address.y;
+                }
+                const uint publicationCount=sourceDyContactPublicationCount();
                 if(capacity==0u || capacity>4u || anchors>2u ||
                    begin>publicationCount || capacity>publicationCount-begin) {
                     sourceDyTaskErrorOr(errorAddress,65536u);

@@ -66,7 +66,7 @@ inline constexpr std::size_t source_dy_contact_frame_bytes=48u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
-static_assert(sizeof(SourceDyPcmPatchSeedNative)==28u);
+static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=std::uint32_t;
 
 // Numerical properties follow the actor slot, not solver ordering.
@@ -503,7 +503,7 @@ public:
         observe(host_anchor_inputs_,host_anchor_working_set_);
         observe(cpu_gu_managers_,cpu_gu_manager_working_set_);
         observe(manager_seeds_,manager_seed_working_set_);
-        observe(gu_manager_sources_,gu_manager_source_working_set_);
+        observe(explicit_manager_sources_,explicit_manager_source_working_set_);
         observe(friction_row_map_,friction_map_working_set_);
         if(!solved || friction_row_map_.size()!=resident_pcm_layout_.map_words)
             resident_pcm_layout_={};
@@ -563,7 +563,7 @@ public:
                     host_anchor_inputs_.capacity()*sizeof(HostAnchorInput)+
                     cpu_gu_managers_.capacity()*sizeof(std::uint32_t)+
                     manager_seeds_.capacity()*sizeof(SourceDyManagerSeedNative)+
-                    gu_manager_sources_.capacity()*sizeof(native::GpuDyContactManifold)+
+                    explicit_manager_sources_.capacity()*sizeof(native::GpuDyContactManifold)+
                     friction_row_map_.capacity()*sizeof(std::uint32_t),
                 packed_integration_.capacity()*sizeof(SourceDyPackedIntegrationNative)+
                     actor_numerical_.capacity()*sizeof(SourceDyActorNumericalNative)+
@@ -1893,21 +1893,20 @@ public:
         const bool device_manager_sources=source_indexed_integration &&
             source_descriptors && prep_count!=0u && !manifolds.empty();
         const bool direct_manager_sources=!resident_managers.source_indices.empty();
-        if(direct_manager_sources && !device_manager_sources)
-            throw std::logic_error("Resident manager sources require device expansion");
+        if(direct_manager_sources &&
+           (!device_manager_sources || !device_admission ||
+            (!contact_forces.empty() && contact_forces.has_host_rows())))
+            throw std::logic_error("Resident manager sources require device publication");
         const bool direct_pcm_patches=!pcm_patches.seeds.empty();
         if(direct_pcm_patches && !device_manager_sources)
             throw std::logic_error("Resident PCM patch sources require device expansion");
         manager_seeds_.clear();
-        gu_manager_sources_.clear();
-        std::vector<std::uint32_t> explicit_pcm_begins;
+        explicit_manager_sources_.clear();
         if(device_manager_sources) {
             if(pcm_pair_count>patches.size())
                 throw std::logic_error("Resident PCM patch prefix exceeds source capacity");
-            if(!direct_manager_sources) {
+            if(!direct_manager_sources)
                 manager_seeds_.reserve(manifolds.size());
-                explicit_pcm_begins.resize(pcm_pair_count);
-            }
         }
         // Retained Sc reservations and candidate topology authorize the same numerical layout.
         const bool resident_pcm_layout=device_manager_sources && direct_manager_sources &&
@@ -2057,23 +2056,17 @@ public:
                     if(manager.patch_offset!=pair.pcm_pair_index ||
                        manager.patch_offset>=pcm_pair_count)
                         throw std::logic_error("Resident PCM patch lost its producer slot");
-                    if(!direct_manager_sources) {
-                        manager_seeds_.push_back(manager.prep_index);
-                        explicit_pcm_begins[manager.patch_offset]=manager.source_order_offset;
-                    }
-                }else {
-                    if(manager.patch_offset<pcm_pair_count)
-                        throw std::logic_error("CPU Gu patch aliases resident PCM source");
-                    if(!direct_manager_sources) {
-                        auto source=manager;
-                        source.source_order_offset=source.order_offset;
-                        manager_seeds_.push_back(manager.prep_index);
-                        if(gu_manager_sources_.empty())gu_manager_sources_.resize(prep_count);
-                        auto& target=gu_manager_sources_[manager.prep_index];
-                        if(target.patch_count)
-                            throw std::logic_error("Resident Gu preparation has duplicate ownership");
-                        target=source;
-                    }
+                }else if(manager.patch_offset<pcm_pair_count)
+                    throw std::logic_error("CPU Gu patch aliases resident PCM source");
+                if(!direct_manager_sources) {
+                    auto source=manager;
+                    if(!pcm)source.source_order_offset=source.order_offset;
+                    manager_seeds_.push_back(manager.prep_index);
+                    if(explicit_manager_sources_.empty())explicit_manager_sources_.resize(prep_count);
+                    auto& target=explicit_manager_sources_[manager.prep_index];
+                    if(target.patch_count)
+                        throw std::logic_error("Explicit Dy preparation has duplicate ownership");
+                    target=source;
                 }
             }
             for(std::size_t i=manager.patch_offset;
@@ -2244,7 +2237,7 @@ public:
                 std::span<const SourceDyManagerSeedNative>{manager_seeds_};
         const std::span<const native::GpuDyContactManifold> gu_manager_view=
             direct_manager_sources?resident_managers.gu:
-                std::span<const native::GpuDyContactManifold>{gu_manager_sources_};
+                std::span<const native::GpuDyContactManifold>{explicit_manager_sources_};
         const auto manager_seed_bytes=manager_seed_view.size_bytes();
         const auto gu_manager_bytes=gu_manager_view.size_bytes();
         const auto gu_base=direct_manager_sources?pcm_pair_count:0u;
@@ -3013,8 +3006,7 @@ public:
                     throw std::logic_error("Resident PCM patch has invalid source extent");
                 const SourceDyPcmPatchSeedNative seed{
                     patch.row_offset,patch.contact_count|(patch.anchor_count<<8u),
-                    patch.broken,patch.static_friction,patch.dynamic_friction,patch.reserved,
-                    explicit_pcm_begins.at(i)};
+                    patch.broken,patch.static_friction,patch.dynamic_friction,patch.reserved};
                 write_input(seed_base+i*sizeof(seed),&seed,sizeof(seed));
             }
             if(gu_patch_seed_bytes)
@@ -4462,8 +4454,7 @@ public:
                 const auto& pair=packed_[i];
                 const auto count=witnesses[i].count();
                 if(pair.pcm_pair_index!=i || count>capacity ||
-                   witnesses[i].edge!=pair.pcm_edge ||
-                   seed.source_begin!=pcm_contact_end)
+                   witnesses[i].edge!=pair.pcm_edge)
                     throw std::logic_error("Dy witness result exceeds PCM source");
                 pcm_contact_end+=capacity;
                 if(!count)continue;
@@ -6012,7 +6003,7 @@ private:
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
-                    manager_seed_working_set_,gu_manager_source_working_set_,
+                    manager_seed_working_set_,explicit_manager_source_working_set_,
                     friction_map_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
@@ -6031,7 +6022,7 @@ private:
     std::vector<HostAnchorInput> host_anchor_inputs_;
     std::vector<std::uint32_t> cpu_gu_managers_;
     std::vector<SourceDyManagerSeedNative> manager_seeds_;
-    std::vector<native::GpuDyContactManifold> gu_manager_sources_;
+    std::vector<native::GpuDyContactManifold> explicit_manager_sources_;
     std::vector<native::GpuDyRetainedFrictionCandidate> packed_retained_candidates_;
     const native::GpuDyRetainedFrictionCandidate* prewitness_retained_source_data_=nullptr;
     std::size_t prewitness_retained_source_count_=0u;

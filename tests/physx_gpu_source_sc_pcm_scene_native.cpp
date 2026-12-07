@@ -1543,9 +1543,9 @@ struct GpuPcmFrictionAnchorFixture {
             }
             const auto capacity=request.candidate_capacity==1u?1u:4u;
             if(manager.prep_index!=i ||
-               manager.source_order_offset!=expected_normal || (seed.counts&255u)!=capacity ||
+               manager.source_order_offset!=0u || (seed.counts&255u)!=capacity ||
                seed.row_offset!=expected_friction)
-                throw std::runtime_error("PCM source windows are not contiguous");
+                throw std::runtime_error("PCM acquired a host normal address or invalid anchor range");
             expected_normal+=capacity;
             expected_friction+=expected_pcm_friction_rows(scene,i);
         }
@@ -1576,18 +1576,15 @@ struct GpuPcmFrictionAnchorFixture {
                manager.patch_count!=1u)
                 throw std::runtime_error("PCM response lost its original preparation slot");
         }
-        std::vector<bool> published(expected_contacts,false);
+        std::size_t published=0u;
         for(const auto index:scene.indexed_managers_) {
             const auto& m=scene.manifolds_[index];
             if(!m.friction_patch_count)continue;
-            if(m.solver_offset>published.size() ||
-               m.count>published.size()-m.solver_offset)
-                throw std::runtime_error("PCM result window exceeds source capacity");
-            for(std::size_t j=0u;j<m.count;++j) {
-                if(published[m.solver_offset+j])
-                    throw std::runtime_error("PCM source result windows overlap");
-                published[m.solver_offset+j]=true;
-            }
+            if(m.pcm_result_index==0xffffffffu || m.solver_offset!=0u)
+                throw std::runtime_error("Resident PCM publication retained a host normal address");
+            if(published>expected_contacts || m.count>expected_contacts-published)
+                throw std::runtime_error("PCM result extent exceeds aggregate capacity");
+            published+=m.count;
         }
         for(const auto& m:scene.manifolds_) {
             if(scene.gpu_dy_admits_contact(m) && m.friction_patch_count)continue;
@@ -1640,11 +1637,10 @@ struct GpuPcmFrictionAnchorFixture {
                     const auto numerical=scene.gpu_dy_contact_managers()[manager.candidate_ordinal];
                     const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(manager.pcm_result_index);
                     if(numerical.prep_index!=manager.pcm_result_index ||
-                       manager.solver_offset!=numerical.source_order_offset ||
-                       manager.solver_offset>scene.gpu_dy_prewitness_contact_rows_ ||
-                       capacity>scene.gpu_dy_prewitness_contact_rows_-manager.solver_offset)
+                       numerical.source_order_offset!=0u || manager.solver_offset!=0u ||
+                       capacity>scene.gpu_dy_prewitness_contact_rows_)
                         throw std::runtime_error(
-                            "PCM manager lost its pre-witness numerical range");
+                            "PCM manager acquired a host normal reservation");
                     const auto& patch=scene.friction_patches_[
                         manager.friction_patch_offset];
                     if(!patch.disable_friction &&
