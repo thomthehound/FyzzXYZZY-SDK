@@ -3384,7 +3384,7 @@ Scene::EdgeIndex Scene::add_constraint_edge(BodyId a, BodyId b) {
     link_contact_edge(id,true);
     active_constraint_handles_.push_back(id);
     gpu_dy_joint_order_dirty_=true;
-    gpu_dy_joint_snapshot_valid_=false;
+    gpu_dy_joint_snapshot_topology_dirty_=true;
     gpu_dy_early_graph_valid_=false;
     gpu_dy_early_joint_edges_={};
     const bool awake_a=actors_[a].motion==Motion::Dynamic &&
@@ -3442,7 +3442,7 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
     }
     active_constraint_handles_.erase(it);
     gpu_dy_joint_order_dirty_=true;
-    gpu_dy_joint_snapshot_valid_=false;
+    gpu_dy_joint_snapshot_topology_dirty_=true;
     gpu_dy_early_graph_valid_=false;
     gpu_dy_early_joint_edges_={};
     retired_edge_handles_.push_back(id);
@@ -9659,6 +9659,9 @@ void Scene::invalidate_gpu_dy_joint_actor(BodyId id) {
 
 void Scene::stage_gpu_dy_joint_sources() {
     prepare_gpu_dy_joint_order();
+    auto& slots=gpu_dy_joint_dirty_slots_;
+    std::sort(slots.begin(),slots.end());
+    slots.erase(std::unique(slots.begin(),slots.end()),slots.end());
     gpu_dy_joint_updates_.clear();
     if(!gpu_dy_joint_snapshot_valid_) {
         gpu_dy_joint_snapshot_.clear();
@@ -9666,11 +9669,30 @@ void Scene::stage_gpu_dy_joint_sources() {
         for(auto it=gpu_dy_ordered_joint_edges_.rbegin();
             it!=gpu_dy_ordered_joint_edges_.rend();++it)
             gpu_dy_joint_snapshot_.push_back(pack_gpu_dy_joint_input(*it));
+        gpu_dy_joint_prepared_count_=gpu_dy_joint_snapshot_.size();
         gpu_broadphase_->enqueue_gpu_dy_joint_sources(gpu_dy_joint_snapshot_,true);
+    }else if(gpu_dy_joint_snapshot_topology_dirty_) {
+        // Slot generations preserve unaffected definitions across joint insertion and retirement.
+        std::vector<GpuDyJointInput> next;
+        next.reserve(gpu_dy_ordered_joint_edges_.size());
+        auto old=gpu_dy_joint_snapshot_.begin();
+        for(auto it=gpu_dy_ordered_joint_edges_.rbegin();
+            it!=gpu_dy_ordered_joint_edges_.rend();++it) {
+            const auto slot=island_edges_[*it].constraint_id;
+            while(old!=gpu_dy_joint_snapshot_.end() && old->source_slot<slot)++old;
+            if(old!=gpu_dy_joint_snapshot_.end() && old->source_slot==slot &&
+               old->source_generation==constraint_records_[slot].generation &&
+               !std::binary_search(slots.begin(),slots.end(),slot))
+                next.push_back(*old);
+            else {
+                next.push_back(pack_gpu_dy_joint_input(*it));
+                gpu_dy_joint_updates_.push_back(next.back());
+            }
+        }
+        gpu_dy_joint_snapshot_.swap(next);
+        gpu_dy_joint_prepared_count_=gpu_dy_joint_updates_.size();
+        gpu_broadphase_->enqueue_gpu_dy_joint_sources(gpu_dy_joint_updates_,true);
     }else {
-        auto& slots=gpu_dy_joint_dirty_slots_;
-        std::sort(slots.begin(),slots.end());
-        slots.erase(std::unique(slots.begin(),slots.end()),slots.end());
         gpu_dy_joint_updates_.reserve(slots.size());
         for(const auto slot:slots) {
             const auto found=std::lower_bound(gpu_dy_joint_snapshot_.begin(),
@@ -9684,13 +9706,13 @@ void Scene::stage_gpu_dy_joint_sources() {
             *found=pack_gpu_dy_joint_input(constraint_records_[slot].edge);
             gpu_dy_joint_updates_.push_back(*found);
         }
+        gpu_dy_joint_prepared_count_=gpu_dy_joint_updates_.size();
         gpu_broadphase_->enqueue_gpu_dy_joint_sources(gpu_dy_joint_updates_,true);
     }
-    gpu_dy_joint_prepared_count_=gpu_dy_joint_snapshot_valid_
-        ?gpu_dy_joint_updates_.size():gpu_dy_joint_snapshot_.size();
     FYZZ_PROFILE_COUNTER("sc.joint_geometry_prepared",gpu_dy_joint_prepared_count_);
     gpu_dy_joint_snapshot_valid_=true;
-    gpu_dy_joint_dirty_slots_.clear();
+    gpu_dy_joint_snapshot_topology_dirty_=false;
+    slots.clear();
     gpu_dy_joint_inputs_=gpu_dy_joint_snapshot_;
 }
 

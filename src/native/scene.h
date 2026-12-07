@@ -2850,6 +2850,7 @@ private:
     std::vector<GpuDyJointInput> gpu_dy_joint_updates_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
     bool gpu_dy_joint_snapshot_valid_=false;
+    bool gpu_dy_joint_snapshot_topology_dirty_=true;
     std::size_t gpu_dy_joint_prepared_count_=0u;
     std::vector<std::uint32_t> gpu_dy_joint_source_slots_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;

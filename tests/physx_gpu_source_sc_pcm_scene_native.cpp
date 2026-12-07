@@ -9476,7 +9476,9 @@ void verify_gpu_distance_solver(
         if(!(stats.device_joint_geometry_count==3u &&
              stats.device_joint_metadata_upload_bytes==
                  (frame==0u?sizeof(native::GpuDyJointInput):0u) &&
-             stats.device_joint_metadata_reuses==(frame==0u?2u:3u)))
+             stats.device_joint_metadata_reuses==(frame==0u?2u:3u) &&
+             native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
+                 (frame==0u?1u:0u)))
             throw std::runtime_error(
                 "Recycled native joint slot residency mismatch: frame="+
                 std::to_string(frame)+
@@ -9512,7 +9514,8 @@ void verify_gpu_distance_solver(
             cpu.contacts().size()==gpu.contacts().size() &&
             growth.device_joint_geometry_count==3u &&
             growth.device_joint_metadata_upload_bytes==0u &&
-            growth.device_joint_metadata_reuses==3u,
+            growth.device_joint_metadata_reuses==3u &&
+            native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==0u,
         "PCM friction-history growth reuploaded unchanged joint sources");
 
     // Long axial joints have no positional residual at rest. A small
