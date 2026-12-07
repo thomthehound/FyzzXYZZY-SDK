@@ -6558,7 +6558,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             };
             std::size_t special_cursor=0u;
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
-                const auto& request=gpu_pcm_pairs_[index];
+                auto& request=gpu_pcm_pairs_[index];
                 const auto source=request.candidate_ordinal;
                 if(source>=previous_pairs_.size() ||
                    (!sparse_pcm_publication && source!=index) ||
@@ -6589,8 +6589,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     const bool special=special_cursor<gpu_dy_pcm_special_sources_.size() &&
                         gpu_dy_pcm_special_sources_[special_cursor]==index;
                     special_cursor+=special;
-                    if(result.count() || request.previously_touching || special)
+                    const bool probe=index<gpu_dy_candidate_sources_.size() &&
+                        gpu_dy_candidate_sources_[index].probe_history;
+                    const bool touching=result.count()!=0u;
+                    // Device-owned persistent contacts need no host history refresh.
+                    if(special || touching!=request.previously_touching ||
+                       (touching && !probe))
                         gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(index));
+                    if(probe) {
+                        request.friction_history_mask=0u;
+                        request.friction_eligible_mask=0u;
+                    }
                 }
                 if(result.count()==0u) {
                     if(result.edge!=request.edge || result.status()!=0u)

@@ -548,6 +548,32 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t reused_pcm_seed_pairs(const Scene& scene) noexcept {
         return scene.gpu_dy_reused_pcm_seed_pairs_;
     }
+    static std::size_t verify_pcm_recheck_membership(const Scene& scene) {
+        if(!scene.gpu_dy_pcm_complete_schedule_valid_)return 0u;
+        if(scene.gpu_pcm_results_.size()!=scene.gpu_pcm_pairs_.size() ||
+           scene.gpu_dy_candidate_sources_.size()!=scene.gpu_pcm_pairs_.size())
+            throw std::runtime_error("Complete PCM schedule lost its source extent");
+        std::size_t persistent_probes=0u;
+        for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
+            const auto transition=scene.gpu_pcm_results_[i].touch_transition();
+            const auto slot=static_cast<std::uint32_t>(i);
+            const bool queued=std::binary_search(scene.gpu_dy_pcm_recheck_.begin(),
+                scene.gpu_dy_pcm_recheck_.end(),slot);
+            const bool special=std::binary_search(scene.gpu_dy_pcm_special_sources_.begin(),
+                scene.gpu_dy_pcm_special_sources_.end(),slot);
+            if(transition==GpuPcmTouchTransition::Found ||
+               transition==GpuPcmTouchTransition::Lost || special) {
+                if(!queued)
+                    throw std::runtime_error("PCM recheck omitted a changed source");
+            }else if(transition==GpuPcmTouchTransition::Persists &&
+                     scene.gpu_dy_candidate_sources_[i].probe_history) {
+                if(queued)
+                    throw std::runtime_error("Persistent device PCM history queued host refresh");
+                ++persistent_probes;
+            }
+        }
+        return persistent_probes;
+    }
     static void verify_early_pcm_numerical_materials(const Scene& scene) {
         if(scene.gpu_pcm_pairs_.empty() ||
            scene.gpu_dy_candidate_sources_.size()!=
@@ -7280,6 +7306,8 @@ void verify_sparse_large_device_response_graph(
     std::size_t retained_patch_bytes=device->dy_launch_stats().retained_patch_seed_bytes;
     std::size_t reused_seed_pairs=native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu);
     std::size_t skipped_preps=native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu);
+    std::size_t persistent_probes=
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
     for(unsigned frame=0u;frame<2u;++frame) {
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
@@ -7294,6 +7322,8 @@ void verify_sparse_large_device_response_graph(
             native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu));
         skipped_preps=std::max(skipped_preps,
             native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu));
+        persistent_probes+=
+            native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
         require(stable.retained_patch_seed_bytes<=stable.device_patch_seed_bytes &&
                 device->dy_upload_span_count()==1u &&
                 stable.mapped_input_bytes+stable.integration_record_upload_bytes+
@@ -7310,6 +7340,8 @@ void verify_sparse_large_device_response_graph(
         "Stable sparse PCM graph reconstructed history-free seed pairs");
     require(skipped_preps>inactive,
         "Stable PCM graph revisited unchanged touching numerical sources");
+    require(persistent_probes!=0u,
+        "Stable PCM graph did not exercise device-owned persistent history");
     Material changed{};
     changed.restitution=0.5f;
     cpu.set_material(cpu_candidates[0],changed);
