@@ -5221,8 +5221,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(!reuse_graph)break;
         }
-        // A dormant endpoint without projected wake needs fresh device touch
-        // authorization on every incident source, not a rebuilt ordinal map.
+        // Dormant joints remain resident. Contact geometry requires a
+        // current Gu source when a dormant endpoint has no projected wake.
         if(reuse_graph && needs_touch_validation) {
             const auto needs_touch=[&](std::uint32_t node) {
                 return node!=invalid &&
@@ -5231,10 +5231,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             for(std::size_t i=0u;i<gpu_dy_island_edges_.size();++i) {
                 const auto& edge=gpu_dy_island_edges_[i];
                 if(!needs_touch(edge.node_a) && !needs_touch(edge.node_b))continue;
-                if(i<gpu_dy_early_joint_edges_.size()) {
-                    reuse_graph=false;
-                    break;
-                }
+                if(i<gpu_dy_early_joint_edges_.size())continue;
                 const auto source=i-gpu_dy_early_joint_edges_.size();
                 const auto slot=gpu_dy_contact_prep_indices_[source];
                 const auto pcm=slot==invalid?invalid:
@@ -5315,8 +5312,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     if(actor.motion==Motion::Kinematic)
                         append_source(gpu_dy_joint_kinematic_ids_,id);
                     if(actor.motion!=Motion::Dynamic)continue;
-                    if((actor.sleeping && !speculative_wake(id) &&
-                        !possible_wake(id)) || !actor.dynamics.position_iterations) {
+                    if(!actor.dynamics.position_iterations) {
                         admitted=false;
                         break;
                     }

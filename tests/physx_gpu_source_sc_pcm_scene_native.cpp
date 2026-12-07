@@ -6301,21 +6301,25 @@ void verify_sleeping_new_touch_device_admission(
     auto* speculative_producer=speculative_owner.get();
     speculative_gpu.set_gpu_broadphase(std::move(speculative_owner));
     speculative_gpu.set_gpu_dy_device_admission_enabled(true);
-    const auto make_joint=[&](native::Scene& scene) {
+    const auto make_joint=[&](native::Scene& scene,float x) {
         const auto a=scene.add_dynamic_box(
-            {0.5f,0.5f,0.5f},{0.f,1.f,0.f},1.f);
+            {0.5f,0.5f,0.5f},{x,1.f,0.f},1.f);
         const auto b=scene.add_dynamic_box(
-            {0.5f,0.5f,0.5f},{-3.f,1.f,0.f},1.f);
+            {0.5f,0.5f,0.5f},{x-3.f,1.f,0.f},1.f);
         scene.set_dynamics(a,dynamics);
         scene.set_dynamics(b,dynamics);
         scene.create_center_distance_constraint(a,b,3.f);
         return std::array<BodyId,2>{a,b};
     };
-    const auto joint_cpu=make_joint(speculative_cpu);
-    const auto joint_gpu=make_joint(speculative_gpu);
+    const auto joint_cpu=make_joint(speculative_cpu,0.f);
+    const auto joint_gpu=make_joint(speculative_gpu,0.f);
+    const auto dormant_cpu=make_joint(speculative_cpu,40.f);
+    const auto dormant_gpu=make_joint(speculative_gpu,40.f);
     for(unsigned frame=0u;frame<40u &&
         (!speculative_cpu.body_is_sleeping(joint_cpu[0]) ||
-         !speculative_gpu.body_is_sleeping(joint_gpu[0]));++frame) {
+         !speculative_gpu.body_is_sleeping(joint_gpu[0]) ||
+         !speculative_cpu.body_is_sleeping(dormant_cpu[0]) ||
+         !speculative_gpu.body_is_sleeping(dormant_gpu[0]));++frame) {
         speculative_cpu.step(seconds);
         speculative_gpu.step(seconds);
     }
@@ -6323,6 +6327,10 @@ void verify_sleeping_new_touch_device_admission(
         require(speculative_cpu.body_is_sleeping(joint_cpu[i]) &&
                 speculative_gpu.body_is_sleeping(joint_gpu[i]),
             "Speculative activation fixture joint did not sleep");
+    for(std::size_t i=0u;i<dormant_cpu.size();++i)
+        require(speculative_cpu.body_is_sleeping(dormant_cpu[i]) &&
+                speculative_gpu.body_is_sleeping(dormant_gpu[i]),
+            "Independent joint component did not sleep");
     const auto add_candidate=[&](native::Scene& scene) {
         const Vec3 p{1.08f,2.08f,0.f};
         const Quat q{0.f,0.f,0.382683432f,0.923879533f};
@@ -6343,6 +6351,7 @@ void verify_sleeping_new_touch_device_admission(
             projected.device_admitted_tasks==1u &&
             projected.device_admitted_bodies==2u &&
             projected.device_admitted_descriptors==1u &&
+            projected.device_joint_geometry_count==2u &&
             speculative_producer->dy_gpu_integrated_body_count()==3u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(speculative_gpu),
         "SAP-only wake did not admit dormant joint bodies before Gu publication");
@@ -6358,6 +6367,15 @@ void verify_sleeping_new_touch_device_admission(
             speculative_gpu.body_state(joint_gpu[i]),
             speculative_cpu.body_state(joint_cpu[i]),0.003f,
             "Speculative joint activation changed numerical motion");
+    }
+    for(std::size_t i=0u;i<dormant_cpu.size();++i) {
+        require(speculative_gpu.body_is_sleeping(dormant_gpu[i]) &&
+                speculative_cpu.body_is_sleeping(dormant_cpu[i]),
+            "Device admission activated an unrelated dormant joint component");
+        test::compound_compare_state(
+            speculative_gpu.body_state(dormant_gpu[i]),
+            speculative_cpu.body_state(dormant_cpu[i]),0.003f,
+            "Dormant device joint changed numerical motion");
     }
     test::compound_compare_state(
         speculative_gpu.body_state(candidate_gpu),
