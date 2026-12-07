@@ -1111,13 +1111,10 @@ public:
     virtual void set_actor_motion(BodyId,GpuBroadphaseBox::Motion)=0;
     // Sc::Scene::postReportsCleanup follows fetched GPU/Sc publication.
     virtual void post_reports_cleanup()=0;
-    // The successful Sc publication accepts the same device contact
-    // epoch. Before this call, GPU PCM history remains speculative.
+    // Sc publication accepts the speculative device contact and numerical history.
     virtual void commit_gpu_step() {}
     virtual bool needs_gpu_contact_rebuild() const noexcept {return false;}
-    // The source GPU has already advanced its histories at fetch. A
-    // rejected Sc/Dy transaction invalidates that frame; the owner must
-    // reconstruct its GPU histories from the next authoritative scene.
+    // Reject speculative device state while retaining committed contact history.
     virtual void invalidate_after_rollback() noexcept=0;
 };
 

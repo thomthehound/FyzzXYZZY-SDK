@@ -62,7 +62,7 @@ struct SourceDyContactMaterialHash {
     }
 };
 inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
-inline constexpr std::size_t source_dy_friction_history_stride=80u;
+inline constexpr std::size_t source_dy_friction_history_stride=160u;
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
 static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
 using SourceDyManagerSeedNative=native::GpuDyManagerSeed;
@@ -285,6 +285,7 @@ public:
         : context_(context),addresses_(addresses),stream_(stream),
           arena_(allocator,physx::PxsHeapStats::eSOLVER),
           friction_history_(allocator,physx::PxsHeapStats::eSOLVER),
+          previous_friction_history_(allocator,physx::PxsHeapStats::eSOLVER),
           actor_locals_(allocator,physx::PxsHeapStats::eSOLVER),
           joint_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_sources_(allocator,physx::PxsHeapStats::eSOLVER),
@@ -326,6 +327,7 @@ public:
         if(input_upload_buffer_)context_.retire_buffer(input_upload_buffer_);
         arena_.deallocate();
         friction_history_.deallocate();
+        previous_friction_history_.deallocate();
         actor_locals_.deallocate();
         joint_sources_.deallocate();
         retained_sources_.deallocate();
@@ -361,7 +363,11 @@ public:
         std::fill(joint_source_valid_.begin(),joint_source_valid_.end(),0u);
         actor_local_live_slots_=0u;
         joint_source_live_slots_=0u;
-        friction_history_live_slots_=0u;
+        if(history_relocation_pending_)
+            physx::PxgCudaBuffer::swapBuffer(friction_history_,previous_friction_history_);
+        history_relocation_pending_=false;
+        friction_history_capacity_=friction_history_live_slots_;
+        history_result_ready_=false;
         prewitness_joint_source_slots_.clear();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
@@ -372,7 +378,6 @@ public:
         prewitness_retained_source_data_=nullptr;
         prewitness_retained_source_count_=0u;
         retained_source_address_=0u;
-        completed_history_epoch_=0u;
     }
 
     void discard_unconsumed_retained_friction_sources() noexcept {
@@ -521,6 +526,15 @@ public:
         }
         update_partition_dispatch_storage(0u);
         upload_retained_friction_sources({});
+    }
+
+    // The Sc transaction accepts the numerical bank after all fallible publication.
+    void accept_friction_history() noexcept {
+        if(!history_result_ready_)return;
+        completed_history_epoch_=history_epoch_;
+        friction_history_live_slots_=friction_history_capacity_;
+        history_relocation_pending_=false;
+        history_result_ready_=false;
     }
 
     // Current allocations, independently of the last completed solve's metrics.
@@ -697,6 +711,7 @@ public:
                 device_unconstrained_preparation,sleep_states,joint_inputs,
                  std::nullopt,{},true,false,{},{},false,{},{},joint_records);
         finish();
+        accept_friction_history();
     }
     void enqueue(native::GpuDyBodyView bodies,
                std::span<native::GpuDyJointRow> rows,
@@ -751,11 +766,15 @@ public:
            (resident_managers.seeds.empty() && !resident_managers.gu.empty()))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
-        if(pending_solve_ || motion_result_lease_)
+        if(pending_solve_ || motion_result_lease_ || history_result_ready_ ||
+           history_relocation_pending_)
             throw std::logic_error("Source Dy numerical epoch already owned");
-        if(history_epoch_==((std::uint64_t{1}<<61u)-1u))
+        if(previous_friction_history_.getSize())previous_friction_history_.deallocate();
+        // Every attempt targets the bank opposite the committed epoch, including retries.
+        const auto advance=((history_epoch_^completed_history_epoch_)&1u)!=0u?2u:1u;
+        if(history_epoch_>((std::uint64_t{1}<<61u)-1u)-advance)
             throw std::overflow_error("Dy friction history epoch exhausted");
-        ++history_epoch_;
+        history_epoch_+=advance;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
@@ -3103,14 +3122,26 @@ public:
         last_schedule_.friction_history_bytes=history_bytes;
         if(history_bytes>max_view_)
             throw std::overflow_error("Dy friction history exceeds device view");
-        const auto old_history_capacity=friction_history_.getSize();
-        if(history_bytes)
-            friction_history_.allocateCopyPrefixAsync(history_bytes+127u,
-                friction_history_live_slots_*source_dy_friction_history_stride,stream_,PX_FL);
+        if(history_bytes && history_bytes+127u>friction_history_.getSize()) {
+            const auto retained_bytes=friction_history_live_slots_*source_dy_friction_history_stride;
+            const auto old_capacity=friction_history_.getSize();
+            const auto limit=std::min<std::size_t>(max_view_,
+                std::numeric_limits<std::uint32_t>::max()-127u)+127u;
+            const auto grown=old_capacity>limit/2u?limit:old_capacity*2u;
+            previous_friction_history_.allocate(std::max(history_bytes+127u,grown),PX_FL);
+            try {
+                if(retained_bytes)
+                    stream_.queue_device_copy(previous_friction_history_.getDevicePtr(),
+                        friction_history_.getDevicePtr(),retained_bytes);
+            } catch (...) {
+                previous_friction_history_.deallocate();
+                throw;
+            }
+            physx::PxgCudaBuffer::swapBuffer(friction_history_,previous_friction_history_);
+            history_relocation_pending_=true;
+            last_schedule_.friction_history_copy_bytes=retained_bytes;
+        }
         last_schedule_.friction_history_capacity=friction_history_.getSize();
-        last_schedule_.friction_history_copy_bytes=
-            old_history_capacity!=friction_history_.getSize()
-                ?friction_history_live_slots_*source_dy_friction_history_stride:0u;
         friction_history_capacity_=next_history_capacity_;
         if(next_joint_capacity>joint_source_capacity_) {
             joint_sources_.allocateCopyPrefixAsync(
@@ -4862,8 +4893,7 @@ public:
             last_reused_pcm_contact_rows_*sizeof(native::GpuDyContactPoint);
         last_cpu_gu_geometry_bytes_=pending.cpu_gu_bytes;
         last_friction_anchor_upload_bytes_=compact_anchor_bytes;
-        completed_history_epoch_=history_epoch_;
-        friction_history_live_slots_=friction_history_capacity_;
+        history_result_ready_=true;
         last_friction_prepared_rows_=friction_count;
         // The device accepted each changed joint only after all source
         // task results and their lifetime checks were published.
@@ -5747,7 +5777,7 @@ private:
     compute::Context& context_;
     CudaDeviceAddressMap& addresses_;
     SourceSapDmaNative& stream_;
-    physx::PxgCudaBuffer arena_,friction_history_;
+    physx::PxgCudaBuffer arena_,friction_history_,previous_friction_history_;
     physx::PxgCudaBuffer actor_locals_;
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
@@ -5937,6 +5967,7 @@ private:
     std::size_t last_friction_anchor_upload_bytes_=0u;
     std::size_t friction_history_capacity_=0u,friction_history_live_slots_=0u;
     std::uint64_t history_epoch_=0u,completed_history_epoch_=0u;
+    bool history_result_ready_=false,history_relocation_pending_=false;
     std::size_t last_friction_prepared_rows_=0u;
     std::int64_t last_contact_prep_upload_saving_=0;
 };

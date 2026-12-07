@@ -13452,14 +13452,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_actor_metadata_view_={};
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
     scene.authored_activation_pending_=authored_activation_pending;
-    // GPU source histories already rotate at successful fetch, before
-    // the Sc/Dy transaction has committed. Rejecting this transaction
-    // must force their original AABB/SAP owner to rebuild next frame.
-    if(scene.gpu_broadphase_) {
-        scene.gpu_broadphase_->invalidate_after_rollback();
-        for(auto& span:scene.friction_by_edge_)
-            span.resident_history=false;
-    }
+    // Device numerical history retains the committed edge bank on rejection.
+    if(scene.gpu_broadphase_)scene.gpu_broadphase_->invalidate_after_rollback();
     for(const auto& undo:shape_bounds) {
         auto& shape=scene.shapes_[undo.id];
         scene.refresh_shape_pose(shape);

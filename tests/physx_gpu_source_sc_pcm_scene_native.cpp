@@ -3661,7 +3661,7 @@ void verify_device_sc_dy_task_admission(
         "GPU PCM normal revalidation lost its source manifold");
     producer->commit_gpu_step();
 
-    const auto solve_resident_history=[&](bool retain) {
+    const auto solve_resident_history=[&](bool retain,bool accept=true) {
         cached_patches[0]={0u,contact_capacity,0u,
             0x80000000u|native::gpu_dy_pcm_resident_history,
             0.5f,0.5f,0x80000000u,0u};
@@ -3690,8 +3690,14 @@ void verify_device_sc_dy_task_admission(
         producer->finish_gpu_pcm_box_contacts();
         require(witness[0].status()==0u && witness[0].count()>0u,
             "Resident friction correlation changed Gu touch ownership");
-        producer->commit_gpu_step();
+        if(accept)producer->commit_gpu_step();
+        else producer->invalidate_after_rollback();
     };
+    solve_resident_history(true);
+    contact_prep[0].body1.position[0]=0.1f;
+    solve_resident_history(false,false);
+    solve_resident_history(false,false);
+    contact_prep[0].body1.position[0]=0.f;
     solve_resident_history(true);
     contact_prep[0].body1.position[0]=0.1f;
     solve_resident_history(false);

@@ -927,7 +927,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     uint body0=arena.Load(pair);
     uint body1=arena.Load(pair+4u);
     // The edge record supplies both correlation and tangent preparation.
-    uint history=sourceDyHistoryAddress(arena.Load(pair+16u));
+    const uint edge=arena.Load(pair+16u);
+    const uint history=sourceDyHistoryAddress(edge);
     // A reserved contact manager can resolve to no physical touch.
     // Discard its previous anchors before any friction-row preparation.
     if(patch.y==0u) {
@@ -960,7 +961,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     bool normalChanged=false;
     bool residentAccepted=false;
     if(residentHistory) {
-        const uint2 state=frictionHistory.Load2(history);
+        const uint previous=sourceDyPreviousHistoryAddress(edge);
+        const uint2 state=frictionHistory.Load2(previous);
         const uint2 epoch=uint2(state.y,state.x>>3u);
         if(any(epoch!=sourceDyCompletedHistoryEpoch()) ||
            all(epoch==0u) || (state.x&sourceDyHistoryCountMask)>capacity) {
@@ -979,8 +981,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
             }
             const float4 qa=frame.a.orientation,qb=frame.b.orientation;
             const float4 invA=float4(-qa.xyz,qa.w);
-            const float3 localA=asfloat(frictionHistory.Load3(history+56u));
-            const float3 localB=asfloat(frictionHistory.Load3(history+68u));
+            const float3 localA=asfloat(frictionHistory.Load3(previous+56u));
+            const float3 localB=asfloat(frictionHistory.Load3(previous+68u));
             const float3 worldA=sourceRigidRotate(qa,localA);
             const float3 worldB=sourceRigidRotate(qb,localB);
             const float3 normalBInA=sourceRigidRotate(invA,worldB);
@@ -993,8 +995,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
                        sourceDyDot3(worldA,current)>=0.999f;
             [loop]
             for(uint k=0u;k<count && valid;++k) {
-                const float3 a=asfloat(frictionHistory.Load3(history+8u+k*24u));
-                const float3 b=asfloat(frictionHistory.Load3(history+20u+k*24u));
+                const float3 a=asfloat(frictionHistory.Load3(previous+8u+k*24u));
+                const float3 b=asfloat(frictionHistory.Load3(previous+20u+k*24u));
                 const float3 world=sourceRigidRotate(qb,b)+frame.b.position;
                 const float3 inA=sourceRigidRotate(invA,world-frame.a.position);
                 const float separation=sourceDyDot3(a-inA,localA);
@@ -1003,6 +1005,15 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
                     return;
                 }
                 valid=abs(separation)<0.025f;
+                if(valid) {
+                    frictionHistory.Store3(history+8u+k*24u,asuint(a));
+                    frictionHistory.Store3(history+20u+k*24u,asuint(b));
+                }
+            }
+            if(valid) {
+                frictionHistory.Store(history,count);
+                frictionHistory.Store3(history+56u,asuint(localA));
+                frictionHistory.Store3(history+68u,asuint(localB));
             }
             normalOwned=valid;
             residentAccepted=valid;

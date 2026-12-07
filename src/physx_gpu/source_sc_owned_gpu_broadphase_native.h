@@ -835,6 +835,7 @@ public:
         FYZZ_PROFILE_COUNTER("sc.island_remap_dispatches",
             pcm_?pcm_->last_remap_dispatches():0u);
 #endif
+        if(dy_distance_)dy_distance_->accept_friction_history();
     }
     bool needs_gpu_contact_rebuild() const noexcept override {
         return pcm_ && pcm_->needs_contact_rebuild();

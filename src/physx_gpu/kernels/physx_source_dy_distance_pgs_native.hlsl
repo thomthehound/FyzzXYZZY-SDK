@@ -115,8 +115,14 @@ static const uint sourceDyPcmHistoryRetainedReport=0x800u;
 // The two header words encode anchor count, broken state and solve epoch.
 static const uint sourceDyHistoryCountMask=3u;
 static const uint sourceDyHistoryBroken=4u;
+uint sourceDyHistoryBankAddress(uint edge,uint epoch) {
+    return arena.Load(p.integrationBias-12u)+edge*160u+(epoch&1u)*80u;
+}
 uint sourceDyHistoryAddress(uint edge) {
-    return arena.Load(p.integrationBias-12u)+edge*80u;
+    return sourceDyHistoryBankAddress(edge,arena.Load(p.integrationBias-28u));
+}
+uint sourceDyPreviousHistoryAddress(uint edge) {
+    return sourceDyHistoryBankAddress(edge,arena.Load(p.integrationBias-20u));
 }
 uint2 sourceDyHistoryState(uint count) {
     const uint2 epoch=arena.Load2(p.integrationBias-28u);
