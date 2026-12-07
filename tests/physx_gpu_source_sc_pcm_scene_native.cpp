@@ -117,6 +117,10 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_retained_pair_routing() : 0u;
     }
+    static std::size_t pcm_native_route_visits(
+            const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_ ? owner.pcm_->last_route_source_visits() : 0u;
+    }
     static bool software_adapter(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.context_.device_info().software_adapter;
     }
@@ -5296,8 +5300,10 @@ void verify_sparse_contact_stream(
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==0u &&
             physx_gpu::SourceScDeviceIslandFixture::
-                pcm_pair_upload_spans(*producer)==0u,
-        "Unchanged PCM pair input retained dirty transfer spans");
+                pcm_pair_upload_spans(*producer)==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_native_route_visits(*producer)==0u,
+        "Unchanged PCM routing rebuilt its resident schedule");
     check_ordinals();
     // Physically retire disjoint managers before their BP EdgeIndex
     // handles are reused. The simultaneous lost and later found sets

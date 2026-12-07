@@ -150,6 +150,7 @@ public:
         deferred_point_downloads_.clear();
         published_pair_count_=0u;
         pair_inputs_valid_=false;
+        retained_route_plan_={};
         rebuild_required_=true;
         if(pcm_transaction_pending_) {
             // A submitted PCM epoch may have changed Gu witnesses even
@@ -301,7 +302,7 @@ public:
                   std::span<native::GpuPcmBoxResult> output,
                   std::uint32_t shape_capacity,
                   std::uint32_t minimum_edge_capacity=0u,
-                  bool defer_points=false) {
+                  bool defer_points=false,bool retained_schedule=false) {
         if(requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(pcm_transaction_pending_)
@@ -310,6 +311,7 @@ public:
         // The contact result extent is independent of retained routing.
         published_pair_count_=0u;
         last_retained_pair_routing_=0u;
+        last_route_source_visits_=0u;
         last_pair_upload_bytes_=0u;
         last_pair_upload_spans_=0u;
         last_contact_download_bytes_=0u;
@@ -334,6 +336,7 @@ public:
         last_remap_dispatches_=0u;
         FYZZ_PROFILE_COUNTER("pcm.gjk_staged",staged_gjk_?1u:0u);
         if(requests.empty()) {
+            retained_route_plan_={};
             update_pcm_scratch(0u,0u);
             update_transient(dense_contacts_,dense_working_set_,0u);
             update_transient(journal_,journal_working_set_,0u);
@@ -366,8 +369,16 @@ public:
             throw std::out_of_range("Source GPU PCM pair capacity overflow");
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
         auto edge_capacity=std::max(minimum_edge_capacity,pair_route_capacity_);
-        bool has_gpu_requests=false;
-        for(const auto& request:requests) {
+        const auto projection=sc_.source_handle_projection_count();
+        const auto prior_plan=std::exchange(retained_route_plan_,RoutePlan{});
+        // Sc certifies unchanged membership and finite geometry in schedule order.
+        const bool reuse_schedule=retained_schedule && prior_plan.valid &&
+            pair_inputs_valid_ && !reset_manifolds_ &&
+            edge_capacity==pair_route_capacity_ && pair_schedule_.size()==pair_count &&
+            prior_plan.projection==projection && prior_plan.shape_capacity==shape_capacity;
+        bool has_gpu_requests=reuse_schedule;
+        if(!reuse_schedule)for(const auto& request:requests) {
+            ++last_route_source_visits_;
             if(request.edge==std::numeric_limits<std::uint32_t>::max())
                 throw std::out_of_range("Source Sc edge watermark overflow");
             edge_capacity=std::max(edge_capacity,request.edge+1u);
@@ -375,15 +386,16 @@ public:
         }
         if(pair_count>edge_capacity)
             throw std::logic_error("PCM refresh exceeds source routing capacity");
-        bool needs_continuation=false;
-        bool has_device_witnesses=false,has_host_witnesses=false;
+        bool needs_continuation=reuse_schedule && prior_plan.needs_continuation;
+        bool has_device_witnesses=reuse_schedule,has_host_witnesses=false;
         bool has_early_normals=false;
-        std::uint32_t first_face_pair=pair_count,face_pair_end=0u;
-        const auto projection=sc_.source_handle_projection_count();
+        std::uint32_t first_face_pair=reuse_schedule?prior_plan.first_face:pair_count;
+        std::uint32_t face_pair_end=reuse_schedule?prior_plan.face_end:0u;
+        bool clean_schedule=!reset_manifolds_;
         const bool layout_changed=pair_route_capacity_!=edge_capacity;
         // Route slots follow the EdgeIndex lifetime, not refresh demand.
         const bool full_upload=!pair_inputs_valid_ || reset_manifolds_;
-        if(has_gpu_requests) {
+        if(has_gpu_requests && !reuse_schedule) {
             const auto route_bytes=source_pcm_route_bytes(edge_capacity);
             if(route_bytes>pairs_.getSize())
                 pairs_.allocateCopyPrefixAsync(route_bytes,
@@ -399,12 +411,16 @@ public:
             if(full_upload || layout_changed)pair_schedule_.clear();
         }
         const auto old_schedule_count=pair_schedule_.size();
-        if(has_gpu_requests)pair_schedule_.resize(pair_count);
+        if(has_gpu_requests && !reuse_schedule)pair_schedule_.resize(pair_count);
         auto& dirty_slots=pair_dirty_slots_;
         dirty_slots.clear();
         std::uint32_t first_schedule_dirty=pair_count,last_schedule_dirty=0u;
-        for(std::uint32_t i=0u;i<pair_count;++i) {
+        if(reuse_schedule)last_retained_pair_routing_=pair_count;
+        else for(std::uint32_t i=0u;i<pair_count;++i) {
+            ++last_route_source_visits_;
             const auto& request=requests[i];
+            clean_schedule&=!request.reset_cache && !request.plane_pair &&
+                !request.host_generated && !request.early_host_normal;
             needs_continuation|=!request.candidate_complete;
             has_device_witnesses|=!request.host_generated;
             has_host_witnesses|=request.host_generated;
@@ -495,6 +511,10 @@ public:
             pair_route_capacity_=edge_capacity;
             pair_inputs_valid_=true;
         }
+        if(clean_schedule && has_device_witnesses)
+            retained_route_plan_={projection,shape_capacity,first_face_pair,
+                                  face_pair_end,needs_continuation,true};
+        FYZZ_PROFILE_COUNTER("pcm.native_route_source_visits",last_route_source_visits_);
         FYZZ_PROFILE_COUNTER("pcm.retained_native_pair_routing",last_retained_pair_routing_);
         update_pcm_scratch(
             has_device_witnesses?source_allocation_bytes(pair_count,32u):0u,
@@ -1242,6 +1262,9 @@ public:
     std::size_t last_retained_pair_routing() const noexcept {
         return last_retained_pair_routing_;
     }
+    std::size_t last_route_source_visits() const noexcept {
+        return last_route_source_visits_;
+    }
     std::size_t last_contact_download_bytes() const noexcept {
         return last_contact_download_bytes_;
     }
@@ -1303,6 +1326,7 @@ public:
     }
 private:
     void invalidate_pair_route(std::uint32_t edge) noexcept {
+        retained_route_plan_={};
         if(edge<pair_host_.size())pair_host_[edge].edge_handle=0xffffffffu;
     }
     bool update_transient(physx::PxgCudaBuffer& buffer,
@@ -1476,6 +1500,12 @@ private:
     std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_;
     std::uint32_t pair_route_capacity_=0u;
     bool pair_inputs_valid_=false;
+    struct RoutePlan {
+        std::uint64_t projection=0u;
+        std::uint32_t shape_capacity=0u,first_face=0u,face_end=0u;
+        bool needs_continuation=false,valid=false;
+    };
+    RoutePlan retained_route_plan_{};
     // Dormant routes retain the projection under which they were translated.
     std::vector<std::uint64_t> pair_route_projections_;
     struct PcmHeader {
@@ -1512,6 +1542,7 @@ private:
     std::size_t last_pair_upload_bytes_=0u;
     std::size_t last_pair_upload_spans_=0u;
     std::size_t last_retained_pair_routing_=0u;
+    std::size_t last_route_source_visits_=0u;
     std::size_t last_contact_download_bytes_=0u;
     std::size_t last_header_join_bytes_=0u;
     std::size_t last_deferred_point_download_bytes_=0u;

@@ -692,11 +692,11 @@ public:
             std::span<const native::GpuPcmBoxPair> requests,
             std::span<native::GpuPcmBoxResult> results,
             std::uint32_t edge_capacity=0u,
-            bool defer_points=false) override {
+            bool defer_points=false,bool retained_schedule=false) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
         pcm_->enqueue(requests,results,aabb_->capacity(),edge_capacity,
-                      defer_points);
+                      defer_points,retained_schedule);
     }
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)

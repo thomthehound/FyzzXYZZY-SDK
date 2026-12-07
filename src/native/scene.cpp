@@ -5035,6 +5035,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         retained_contact_kind_changed|=kind!=edge.kind;
         edge.kind=kind;
     };
+    const auto prior_pcm_count=gpu_pcm_pairs_.size();
     std::size_t pcm_count=0u,prior_special=0u;
     gpu_dy_pcm_recheck_.clear();
     std::size_t retained_descriptors=0u;
@@ -5183,6 +5184,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             host_pcm_seen|=request.host_generated;
         }
     }
+    const bool retained_pcm_schedule=pcm_count!=0u &&
+        pcm_count==prior_pcm_count && retained_descriptors==pcm_count;
     gpu_pcm_pairs_.resize(pcm_count);
     gpu_dy_pcm_refresh_membership_valid_=project_wakes &&
         early_contacts_eligible && !legacy_gu_present;
@@ -5228,7 +5231,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_broadphase_->has_gpu_dy_distance() &&
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
-            defer_device_points);
+            defer_device_points,retained_pcm_schedule);
     // A lone CPU-authored source needs no device island graph. GPU PCM
     // still admits its resident touch response before the host witness join.
     const bool early_device_graph=defer_device_points &&
