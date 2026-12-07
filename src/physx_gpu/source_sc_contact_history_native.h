@@ -80,6 +80,8 @@ public:
         std::array<std::uint32_t,8> args{};
         const auto edgeBytes=source_allocation_bytes(edgeCapacity,240u);
         const auto pairBytes=phase==Phase::Initialize?edgeBytes:
+            phase==Phase::PublishHostWithSnapshot
+                ?source_pcm_witness_map(pairCount,edgeCapacity).bytes():
             host_stream?source_allocation_bytes(pairCount,compact_gu?8u:84u):
                 source_pcm_route_bytes(edgeCapacity);
         const auto journalBytes=phase==Phase::Initialize
@@ -90,7 +92,9 @@ public:
         dispatch.buffers={
             source_native_view(addresses,
                 phase==Phase::Initialize?edges:pairs,pairBytes,
-                alignment_,0u,compute::BufferAccess::Read,args[0],max_view_),
+                alignment_,0u,phase==Phase::PublishHostWithSnapshot
+                    ?compute::BufferAccess::ReadWrite:compute::BufferAccess::Read,
+                args[0],max_view_),
             source_native_view(addresses,edges,edgeBytes,
                 alignment_,1u,compute::BufferAccess::ReadWrite,args[1],max_view_),
             source_native_view(addresses,

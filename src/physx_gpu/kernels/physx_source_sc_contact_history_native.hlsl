@@ -56,9 +56,11 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         const uint packed=pairInputs.Load(p.pairBias+word*84u+4u);
         const uint transition=(packed>>13u)&3u;
         const uint cache=p.edgeBias+edge*240u+72u;
-        if(p.phase==4u)
+        if(p.phase==4u) {
             checkpoint.Store2(p.checkpointBias+word*8u,
                               edgeCaches.Load2(cache));
+            pairInputs.Store(p.pairBias+p.wordCount*84u+edge*4u,word);
+        }
         const uint emitted=(packed>>10u)&7u;
         edgeCaches.Store2(cache,uint2(
             (transition==1u || transition==2u?1u:0u)|

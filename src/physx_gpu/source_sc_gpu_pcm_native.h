@@ -237,8 +237,8 @@ public:
         update_pcm_scratch(0u,0u);
         const auto edge_capacity=std::max(
             largest_edge+1u,minimum_edge_capacity);
-        const auto bytes=source_allocation_bytes(
-            pair_count,sizeof(SourcePcmGpuContactStreamNative));
+        witness_map_=source_pcm_witness_map(pair_count,edge_capacity);
+        const auto bytes=witness_map_.bytes();
         for(const auto& request:requests)
             invalidate_pair_route(request.edge);
         last_retained_pair_routing_=0u;
@@ -510,10 +510,9 @@ public:
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
             source_allocation_bytes(pair_count,has_device_witnesses?240u:8u));
-        update_transient(dense_contacts_,dense_working_set_,
-            source_allocation_bytes(
-                pair_count,sizeof(SourcePcmGpuContactStreamNative)+
-                    (defer_points && has_device_witnesses?8u:0u)));
+        witness_map_=source_pcm_witness_map(
+            pair_count,edge_capacity,defer_points && has_device_witnesses);
+        update_transient(dense_contacts_,dense_working_set_,witness_map_.bytes());
         // Routing slots and refresh membership have independent lifetimes.
         auto& uploads=stream_.upload_scratch();
         if(has_device_witnesses) {
@@ -1218,6 +1217,9 @@ public:
     CudaDeviceAddressMap::Address device_contact_stream_address() const noexcept {
         return device_contact_pair_count()?dense_contacts_.getDevicePtr():0u;
     }
+    SourcePcmWitnessMap device_contact_witness_map() const noexcept {
+        return device_contact_pair_count()?witness_map_:SourcePcmWitnessMap{};
+    }
     // Dormant managers can retain their last committed physical touch
     // even when no new PCM pair is admitted this frame. The journal
     // high-watermark and the last published EdgeIndex prefix coexist.
@@ -1506,6 +1508,7 @@ private:
     std::size_t journal_batch_generation_=0u,gu_touch_batch_generation_=0u;
     std::size_t pending_edge_span_bytes_=0u;
     std::uint32_t published_pair_count_=0u;
+    SourcePcmWitnessMap witness_map_{};
     std::size_t last_pair_upload_bytes_=0u;
     std::size_t last_pair_upload_spans_=0u;
     std::size_t last_retained_pair_routing_=0u;

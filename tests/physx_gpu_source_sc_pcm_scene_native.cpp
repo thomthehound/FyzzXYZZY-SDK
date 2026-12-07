@@ -4356,8 +4356,9 @@ void verify_device_sc_dy_compact_contact_ranges(
         "Coupled PCM compaction requires two live contact edges");
     constexpr std::uint32_t capacity=5u;
     constexpr float seconds=1.f/120.f;
+    // PCM witness ordering differs from Dy's patch and force reservations.
     const std::array<native::GpuPcmBoxPair,2> requests{{
-        {moving,left,edge0,false},{moving,right,edge1,false}
+        {moving,right,edge1,false},{moving,left,edge0,false}
     }};
     std::array<native::GpuPcmBoxResult,2> witness{};
     const std::array<physx_gpu::SourceScDeviceIslandEdge,2> edges{{
@@ -4482,8 +4483,9 @@ void verify_device_sc_dy_compact_contact_ranges(
             forces[2u*capacity-1u]==-17.f,
         "GPU coupled PCM compaction lost source-indexed force publication");
     producer->finish_gpu_pcm_box_contacts();
-    require(witness[0].count()==patches[0].contact_count &&
-            witness[1].count()==patches[1].contact_count,
+    require(witness[0].edge==edge1 && witness[1].edge==edge0 &&
+            witness[1].count()==patches[0].contact_count &&
+            witness[0].count()==patches[1].contact_count,
         "Compacted PCM extents disagree with physical contact publication");
     producer->commit_gpu_step();
 }

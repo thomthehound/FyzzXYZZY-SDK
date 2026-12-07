@@ -878,10 +878,10 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return p.prepBias+36u+index*24u;
+    return p.prepBias+48u+index*24u;
 }
 uint sourceDyPrepMaterial(uint pair) {
-    return p.prepBias+36u+p.prepCount*24u+arena.Load(pair+8u)*28u;
+    return p.prepBias+48u+p.prepCount*24u+arena.Load(pair+8u)*28u;
 }
 uint sourceDyGuBase() {
     return p.prepBias+arena.Load(p.prepBias+16u);
@@ -1120,8 +1120,19 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
                 arena.Store2(prep,refs);
             }
-            const uint pcmIndex=arena.Load(prep+12u);
-            if(pcmIndex!=invalidBody) {
+            if(arena.Load(prep+12u)!=invalidBody) {
+                // The seed selects the patch; PCM's inverse map selects its witness.
+                const uint edge=arena.Load(prep+16u);
+                const uint3 map=arena.Load3(p.prepBias+36u);
+                if(edge>=map.y) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                const uint pcmIndex=pcmContacts.Load(p.pcmBias+map.x+edge*4u);
+                if(pcmIndex>=map.z) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
                 const uint source=p.pcmBias+pcmIndex*84u;
                 const uint packed=pcmContacts.Load(source+4u);
                 const uint emitted=(packed>>10u)&7u;
@@ -1138,7 +1149,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 const uint patch=p.patchBias+patchIndex*32u;
                 const uint capacity=arena.Load(patch+4u);
                 const uint publicationCount=sourceDyContactPublicationCount();
-                if(pcmContacts.Load(source)!=arena.Load(prep+16u) ||
+                if(pcmContacts.Load(source)!=edge ||
                    ((packed>>3u)&7u)!=0u ||
                    (sourceDyDeviceAdmission() &&
                     (extent&0x80000000u)==0u) ||
@@ -1152,6 +1163,8 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
+                // Later preparation and PGS consume the resolved device slot.
+                arena.Store(prep+12u,pcmIndex);
                 if(numericalBegin==invalidBody)
                     arena.Store(manager+8u,sourceBegin);
                 if(admitted==0u) {

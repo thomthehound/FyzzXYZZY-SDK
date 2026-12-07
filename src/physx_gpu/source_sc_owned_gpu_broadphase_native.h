@@ -398,7 +398,8 @@ public:
                             retained_candidates,
                             pcm_ && pcm_->needs_witness_before_point_dma(),
                             wide_bounds,resident_capacity,joint_sources,resident_managers,
-                            pcm_patches,contact_sources,shape_admission);
+                            pcm_patches,contact_sources,shape_admission,
+                            pcm_?pcm_->device_contact_witness_map():SourcePcmWitnessMap{});
         if(!deferred_points.empty())
             pcm_->mark_deferred_points_in_numerical();
         ++dy_distance_dispatch_count_;

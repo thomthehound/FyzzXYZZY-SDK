@@ -10,6 +10,7 @@
 #include "physx_gpu/frame_working_set.h"
 #include "physx_gpu/source_sap_dma_native.h"
 #include "physx_gpu/source_sc_device_islands_native.h"
+#include "physx_gpu/source_pcm_box_candidates_native.h"
 #include "physx_port/gpucommon/PxgCudaBuffer.h"
 
 #include <algorithm>
@@ -61,7 +62,7 @@ struct SourceDyContactMaterialHash {
         return value;
     }
 };
-inline constexpr std::size_t source_dy_contact_frame_bytes=36u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=48u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
@@ -716,7 +717,8 @@ public:
                bool device_unconstrained_preparation=false,
                std::span<native::GpuDySleepState> sleep_states={},
                std::span<const native::GpuDyJointInput> joint_inputs={},
-                std::span<const native::GpuDyJointSource> joint_records={}) {
+                std::span<const native::GpuDyJointSource> joint_records={},
+                SourcePcmWitnessMap pcm_witness_map={}) {
         enqueue(bodies,rows,descriptors,partition_ends,body_ordinals,
                 tasks,contact_forces,cpu_gu,friction,anchors,patches,
                 manifolds,contact_order,contact_prep,integration,
@@ -725,7 +727,8 @@ public:
                 convex_vertex_count,device_partitions,anchor_impulses,
                 device_initial_bodies,device_world_motion,
                 device_unconstrained_preparation,sleep_states,joint_inputs,
-                 std::nullopt,{},true,false,{},{},false,{},{},joint_records);
+                 std::nullopt,{},true,false,{},{},false,{},{},joint_records,
+                 {},{},{},{},pcm_witness_map);
         finish();
         accept_friction_history();
     }
@@ -773,7 +776,13 @@ public:
          native::GpuDyResidentManagerSources resident_managers={},
           native::GpuDyPcmPatchSources pcm_patches={},
           native::GpuDyContactSources contact_sources={},
-          SourceDyShapeAdmission shape_admission={}) {
+          SourceDyShapeAdmission shape_admission={},
+          SourcePcmWitnessMap pcm_witness_map={}) {
+        if(pcm_pair_count &&
+           (!pcm_witness_map.edge_capacity ||
+            (pcm_witness_map.offset!=std::uint64_t(pcm_pair_count)*84u &&
+             pcm_witness_map.offset!=std::uint64_t(pcm_pair_count)*92u)))
+            throw std::invalid_argument("Dy PCM witness stream lacks its EdgeIndex map");
         if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
            (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
@@ -883,7 +892,7 @@ public:
                                     source.pcm_edge,source.cpu_gu_offset};
             if(source.pcm_pair_index==0xffffffffu)return;
             if(!pcm_contacts || source.pcm_pair_index>=pcm_pair_count ||
-               source.pcm_edge==0xffffffffu)
+               source.pcm_edge>=pcm_witness_map.edge_capacity)
                 throw std::logic_error(
                     "Source Dy PCM contact provenance is invalid");
             next_history_capacity_=std::max(next_history_capacity_,
@@ -3039,11 +3048,12 @@ public:
             write_input(offsets[11],contact_frame.data(),sizeof(contact_frame));
             const auto gu_begin=narrow(prep_bytes);
             write_input(offsets[11]+sizeof(contact_frame),&gu_begin,sizeof(gu_begin));
-            const std::array<std::uint32_t,4> source_views{
+            const std::array<std::uint32_t,7> source_views{
                 device_manager_sources?narrow(manager_seed_begin):0u,
                 device_manager_sources?narrow(patch_seed_begin):0u,
                 device_friction_map_bytes?narrow(friction_map_begin):0u,
-                device_manager_sources?narrow(pcm_pair_count):0u};
+                device_manager_sources?narrow(pcm_pair_count):0u,
+                pcm_witness_map.offset,pcm_witness_map.edge_capacity,pcm_pair_count};
             write_input(offsets[11]+20u,source_views.data(),sizeof(source_views));
             write_input(offsets[11]+material_begin,contact_materials_.data(),material_bytes);
         }
@@ -3371,8 +3381,7 @@ public:
         // never index this slot; reuse the existing solver allocation.
         dispatch.buffers.push_back(source_native_view(
             addresses_,pcm_pair_count?pcm_contacts:address,
-            pcm_pair_count
-                ? source_allocation_bytes(pcm_pair_count,84u):total,
+            pcm_pair_count?pcm_witness_map.bytes():total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
         std::array<std::uint32_t,18> integration_header{
@@ -3783,8 +3792,8 @@ public:
                             last_schedule_.friction_row_map_bytes,A::Read);
                     table(9u,admits_extents?A::ReadWrite:A::Read);
                     table(10u,expands && device_admission?A::ReadWrite:A::Read);
-                    table(11u,expands && pending_device_contact_references
-                        ?A::ReadWrite:A::Read);
+                    table(11u,(expands && pending_device_contact_references) ||
+                        (admits_extents && pcm_pair_count)?A::ReadWrite:A::Read);
                 }
                 if(prepares)table(13u,A::Read);
                 if((prepares || solves) && pcm_pair_count && history_bytes)
