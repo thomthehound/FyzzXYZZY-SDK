@@ -805,6 +805,13 @@ struct GpuPcmFrictionAnchorFixture {
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
+    static void verify_singleton_wake_admission(const Scene& scene) {
+        if(!scene.gpu_dy_prewitness_solve_ ||
+           scene.gpu_dy_early_actor_ids_.size()!=1u ||
+           scene.gpu_dy_island_node_flags_.size()!=1u)
+            throw std::runtime_error(
+                "Singleton physical touch retained speculative wake membership");
+    }
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
         if(scene.gpu_dy_prewitness_solve_) {
@@ -6237,6 +6244,7 @@ void verify_sleeping_new_touch_device_admission(
     native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(
         gpu,producer->dy_launch_stats());
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_singleton_wake_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_untouched_edges(gpu);
     const auto dormant_graph_revision=
         native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
@@ -6268,6 +6276,7 @@ void verify_sleeping_new_touch_device_admission(
         "New physical touch did not wake an early device-admitted island");
     native::GpuPcmFrictionAnchorFixture::
         verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_singleton_wake_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_untouched_edges(gpu);
     require(dormant_graph_revision!=0u &&
             native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu)==
