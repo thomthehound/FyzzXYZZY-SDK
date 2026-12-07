@@ -12742,6 +12742,7 @@ Scene::ContactPublication Scene::publish_contact_range(
                    source.anchor_count>gpu_dy_friction_impulse_count_-source.row_offset/2u)
                     throw std::logic_error("Source GPU friction anchor writeback range invalid");
                 anchor_results=gpu_broadphase_->gpu_dy_anchor_results(
+                    patch_begin+p-manifold.friction_patch_offset,
                     source.row_offset/2u,source.anchor_count);
             }
             for (std::size_t k=0;k<source.anchor_count;++k) {

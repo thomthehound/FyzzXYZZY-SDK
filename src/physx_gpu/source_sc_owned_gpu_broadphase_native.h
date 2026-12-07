@@ -513,9 +513,9 @@ public:
         return dy_distance_->normal_result(patch,first,count);
     }
     std::span<const std::uint8_t> gpu_dy_anchor_results(
-            std::size_t first,std::size_t count) const override {
+            std::size_t patch,std::size_t first,std::size_t count) const override {
         if(!dy_distance_)throw std::logic_error("Source GPU Dy shader is not installed");
-        return dy_distance_->contact_result(3u,first,count,dy_distance_->anchor_result_stride());
+        return dy_distance_->anchor_result(patch,first,count);
     }
     std::size_t gpu_dy_anchor_result_stride() const noexcept override {
         return dy_distance_?dy_distance_->anchor_result_stride():

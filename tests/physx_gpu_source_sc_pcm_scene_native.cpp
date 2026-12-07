@@ -7260,6 +7260,8 @@ void verify_sparse_large_device_response_graph(
             schedule.device_admitted_tasks==2u &&
             schedule.device_admitted_descriptors==2u &&
             schedule.pcm_history_rechecks==0u &&
+            schedule.device_anchor_publication &&
+            schedule.anchor_position_result_bytes!=0u &&
             schedule.omitted_contact_result_bytes>=inactive*4u &&
             schedule.contact_result_download_spans<=6u &&
             schedule.device_manager_seed_bytes==0u &&

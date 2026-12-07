@@ -281,6 +281,13 @@ uint sourceDyPatchReportStride() {
 uint sourceDyPatchReportAddress(uint patch) {
     return p.writebackBias+p.resultPatchOffset+patch*sourceDyPatchReportStride();
 }
+bool sourceDyDeviceAnchorPublication() {
+    return sourceDyPatchReportStride()==12u;
+}
+uint sourceDyAnchorPublicationBegin(uint patchIndex,uint sourceBegin) {
+    return sourceDyDeviceAnchorPublication()
+        ?arena.Load(sourceDyPatchReportAddress(patchIndex)+8u):sourceBegin;
+}
 uint sourceDyPoseResultAddress(uint ordinal) {
     return sourceDyPatchReportAddress(p.patchCount)+ordinal*32u;
 }

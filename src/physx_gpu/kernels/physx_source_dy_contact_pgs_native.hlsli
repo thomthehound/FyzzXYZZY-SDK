@@ -460,6 +460,8 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         bool broken=false;
         const bool publishAnchors=finalPass &&
             (p.launchControl&0x20000000u)!=0u;
+        const uint anchorBegin=publishAnchors
+            ?sourceDyAnchorPublicationBegin(patchIndex,patch.x/2u):0u;
         precise float3 firstImpulse=0.0f;
         const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
         const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase;
@@ -526,7 +528,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                         return false;
                     }
                     arena.Store3(p.writebackBias+p.resultFrictionOffset+
-                        ((k-1u)/2u)*24u,asuint(impulse));
+                        (anchorBegin+rowIndex/2u)*24u,asuint(impulse));
                 }
             } else if(finalPass) {
                 const uint target=p.writebackBias+p.resultFrictionOffset+k*16u;
@@ -1343,6 +1345,17 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
         arena.Store3(basis,asuint(tangent0));
         arena.Store3(basis+12u,asuint(tangent1));
     }
+    uint publicationBegin=patch.x/2u;
+    if(sourceDyDeviceAnchorPublication()) {
+        // Correlation owns the exact anchor extent before either result is written.
+        arena.InterlockedAdd(p.integrationBias+76u,patch.z,publicationBegin);
+        const uint capacity=(p.resultPatchOffset-p.resultFrictionOffset)/24u;
+        if(publicationBegin>capacity || patch.z>capacity-publicationBegin) {
+            sourceDyTaskErrorOr(errorAddress,16384u);
+            return;
+        }
+        arena.Store(sourceDyPatchReportAddress(patchIndex)+8u,publicationBegin);
+    }
     for(uint anchor=0u;anchor<patch.z;++anchor) {
         const uint address=anchorBase+anchor*24u;
         const float3 localA=asfloat(residentAnchors
@@ -1354,7 +1367,7 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
         const float3 worldA=r0+a.position;
         if((p.launchControl&0x20000000u)!=0u) {
             const uint result=p.writebackBias+p.resultFrictionOffset+
-                (patch.x/2u+anchor)*24u;
+                (publicationBegin+anchor)*24u;
             arena.Store3(result+12u,asuint(worldA));
         }
         const float3 error=prepSlop(worldA-(r1+b.position),slop);

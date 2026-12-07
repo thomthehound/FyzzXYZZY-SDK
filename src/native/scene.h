@@ -1068,7 +1068,7 @@ public:
     virtual std::span<const std::uint8_t> gpu_dy_normal_results(std::size_t,std::size_t,std::size_t) const {
         throw std::logic_error("Source GPU Dy normal results are unavailable");
     }
-    virtual std::span<const std::uint8_t> gpu_dy_anchor_results(std::size_t,std::size_t) const {
+    virtual std::span<const std::uint8_t> gpu_dy_anchor_results(std::size_t,std::size_t,std::size_t) const {
         throw std::logic_error("Source GPU Dy anchor results are unavailable");
     }
     virtual std::size_t gpu_dy_anchor_result_stride() const noexcept {
