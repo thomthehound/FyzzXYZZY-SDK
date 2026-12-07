@@ -529,6 +529,11 @@ public:
             throw std::logic_error("Source GPU Dy shader is not installed");
         return dy_distance_->admitted_contact_sources();
     }
+    std::span<const std::uint32_t> gpu_dy_admitted_body_sources() const override {
+        if(!dy_distance_)
+            throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->admitted_body_sources();
+    }
     bool has_queued_gpu_dy_distance() const noexcept {
         return dy_distance_ && dy_distance_->has_queued_solve();
     }

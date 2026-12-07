@@ -1061,6 +1061,9 @@ public:
     virtual std::span<const std::uint32_t> gpu_dy_admitted_contact_sources() const {
         throw std::logic_error("Source GPU Dy contact admission is unavailable");
     }
+    virtual std::span<const std::uint32_t> gpu_dy_admitted_body_sources() const {
+        throw std::logic_error("Source GPU Dy body admission is unavailable");
+    }
     virtual void publish_device_integrated_pose(BodyId,float) {
         throw std::logic_error("Source GPU owner has no device pose cache");
     }

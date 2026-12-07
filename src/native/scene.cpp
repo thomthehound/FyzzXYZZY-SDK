@@ -8904,14 +8904,6 @@ void Scene::prepare_solver_tasks() {
     const auto admit_dynamic=[&](BodyId id,bool responds) {
         auto& actor=actors_[id];
         if(actor.motion!=Motion::Dynamic || actor.sleeping)return;
-        if(gpu_dy_prewitness_solve_) {
-            if(!responds || actor.solver_row_generation==solver_preparation_generation_)
-                return;
-            actor.solver_row_index=gpu_dy_source_body_index(id);
-            actor.solver_row_generation=solver_preparation_generation_;
-            actor.solver_row_prepared=true;
-            return;
-        }
         admit_solver_ordinal(id,gpu_integration);
         if(responds)actor.solver_row_prepared=true;
     };
@@ -9083,8 +9075,10 @@ void Scene::prepare_solver_tasks() {
                 responds=std::min(first.dynamics.max_contact_impulse,
                                   second.dynamics.max_contact_impulse)!=0.0f;
             }
-            admit_dynamic(pair.a,responds);
-            admit_dynamic(pair.b,responds);
+            if(!gpu_dy_prewitness_solve_) {
+                admit_dynamic(pair.a,responds);
+                admit_dynamic(pair.b,responds);
+            }
         }
         if(visited!=island.contact_count)
             throw std::logic_error(
@@ -9101,10 +9095,11 @@ void Scene::prepare_solver_tasks() {
                 throw std::logic_error("Source 1D constraint is not admitted");
             indexed_joints_.push_back(edge);
             count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
-            for(BodyId id:{joint.pair.a,joint.pair.b}) {
-                prepare_kinematic(id,true);
-                admit_dynamic(id,true);
-            }
+            if(!gpu_dy_prewitness_solve_)
+                for(BodyId id:{joint.pair.a,joint.pair.b}) {
+                    prepare_kinematic(id,true);
+                    admit_dynamic(id,true);
+                }
         }
         if(visited!=island.constraint_count)
             throw std::logic_error("Source 1D constraint island list truncated");
@@ -13691,6 +13686,10 @@ void Scene::integrate_solver_task(
     // has pre-recorded every active rigid actor before parallel entry.
     auto& task=solver_tasks_[task_index];
     const bool submitted=gpu_dy_prewitness_solve_ && gpu_dy_pose_ready_;
+    const auto admitted_bodies=submitted?gpu_broadphase_->gpu_dy_admitted_body_sources():
+        std::span<const std::uint32_t>{};
+    if(submitted && admitted_bodies.size()!=(gpu_dy_early_actor_ids_.size()+31u)/32u)
+        throw std::logic_error("Sc device body admission has invalid source capacity");
     auto free_index=task_index?solver_tasks_[task_index-1].gpu_free_end:0u;
     auto solved_index=task_index?solver_tasks_[task_index-1].solver_body_end:0u;
     const bool gravity_overflow=gpu_dy_pose_ready_ && !std::isfinite(-9.81f*seconds);
@@ -13706,8 +13705,8 @@ void Scene::integrate_solver_task(
             // integrateCore applies world linear locks after the solve.
             // Scene clock increments in advance_collision_internal; only
             // this frame's actual contact participants own motion snapshots.
-            const bool solved_contact =
-                actor.solver_row_generation==solver_preparation_generation_ &&
+            bool solved_contact =
+                !submitted && actor.solver_row_generation==solver_preparation_generation_ &&
                 actor.solver_row_prepared;
             if(gpu_dy_pose_ready_) {
                 std::size_t pose_index;
@@ -13715,10 +13714,16 @@ void Scene::integrate_solver_task(
                     if(id>=gpu_dy_source_ordinals_.size())
                         throw std::logic_error("Submitted Dy result lacks a source ordinal");
                     pose_index=gpu_dy_source_ordinals_[id];
-                    if((pose_index>=gpu_dy_early_actor_ids_.size() &&
-                        pose_index<gpu_dy_body_count_) ||
-                       (solved_contact && pose_index!=actor.solver_row_index))
+                    if(pose_index>=gpu_dy_early_actor_ids_.size() &&
+                       pose_index<gpu_dy_body_count_)
                         throw std::logic_error("Submitted Dy result has an invalid source ordinal");
+                    solved_contact=pose_index<gpu_dy_early_actor_ids_.size() &&
+                        (admitted_bodies[pose_index/32u]&(1u<<(pose_index&31u)))!=0u;
+                    if(solved_contact) {
+                        actor.solver_row_index=pose_index;
+                        actor.solver_row_generation=solver_preparation_generation_;
+                        actor.solver_row_prepared=true;
+                    }
                 }else if(solved_contact) {
                     if(solved_index>=task.solver_body_end ||
                        solver_active_ids_[solved_index]!=id)

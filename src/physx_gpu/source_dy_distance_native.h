@@ -161,6 +161,7 @@ struct SourceDyLaunchStats {
     std::size_t device_task_readback_bytes=0u;
     std::size_t device_epoch_error_readback_bytes=0u;
     std::size_t device_contact_admission_readback_bytes=0u;
+    std::size_t device_body_admission_readback_bytes=0u;
     std::size_t omitted_contact_result_bytes=0u,contact_result_download_spans=0u;
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
@@ -2431,10 +2432,12 @@ public:
                device_admission->contact_manager_capacity!=manifolds.size())
                 throw std::logic_error("Sc device endpoints require a complete Dy source table");
             if(compact_contact_admission &&
-               (layout.contact_admissions>layout.bytes ||
+               (layout.contact_admissions>layout.body_admissions ||
+                layout.body_admissions>layout.bytes ||
                 ((std::size_t(device_admission->contact_manager_capacity)+31u)/32u)*
-                    sizeof(std::uint32_t)>
-                    layout.bytes-layout.contact_admissions))
+                    sizeof(std::uint32_t)!=layout.body_admissions-layout.contact_admissions ||
+                ((std::size_t(layout.node_count)+31u)/32u)*sizeof(std::uint32_t)>
+                    layout.bytes-layout.body_admissions))
                 throw std::out_of_range(
                     "Source Sc device contact admission exceeds its view");
             if(device_admission->deferred_body_remap &&
@@ -2636,6 +2639,10 @@ public:
         last_schedule_.device_contact_admission_readback_bytes=
             compact_contact_admission
                 ?((std::size_t(device_admission->contact_manager_capacity)+31u)/32u)*
+                    sizeof(std::uint32_t):0u;
+        last_schedule_.device_body_admission_readback_bytes=
+            compact_contact_admission
+                ?((std::size_t(device_admission->layout.node_count)+31u)/32u)*
                     sizeof(std::uint32_t):0u;
         last_schedule_.free_velocity_readback_bytes=free_velocity_bytes;
         last_schedule_.sleep_readback_bytes=
@@ -4178,18 +4185,21 @@ public:
         result_download_ranges_.clear();
         append_download(address,readback_bytes,nullptr);
         admitted_response_tokens_.clear();
-        admitted_contact_sources_.clear();
+        admitted_source_words_.clear();
+        admitted_contact_word_count_=0u;
         if(device_admission) {
             const auto& view=*device_admission;
             append_download(view.work+view.layout.tasks,device_task_bytes,nullptr);
             if(readback_body_ordinals)
                 append_download(view.work+view.layout.body_order,ordinal_bytes,nullptr);
             if(compact_contact_admission) {
-                admitted_contact_sources_.resize(
-                    (std::size_t(view.contact_manager_capacity)+31u)/32u);
+                admitted_contact_word_count_=
+                    (std::size_t(view.contact_manager_capacity)+31u)/32u;
+                admitted_source_words_.resize(admitted_contact_word_count_+
+                    (std::size_t(view.layout.node_count)+31u)/32u);
                 append_download(view.work+view.layout.contact_admissions,
-                    admitted_contact_sources_.size()*sizeof(std::uint32_t),
-                    admitted_contact_sources_.data());
+                    admitted_source_words_.size()*sizeof(std::uint32_t),
+                    admitted_source_words_.data());
             }else {
                 admitted_response_tokens_.resize(descriptor_capacity);
                 append_download(view.work+view.layout.response_tokens,
@@ -4658,14 +4668,15 @@ public:
             if(pending.compact_contact_admission) {
                 // Device Sc exposes the original candidate ownership.
                 // Numerical publication does not reconstruct an edge map.
-                if(admitted_contact_sources_.size()!=
+                const auto contact_sources=admitted_contact_sources();
+                if(contact_sources.size()!=
                     (manifolds.size()+31u)/32u)
                     throw std::logic_error(
                         "Resident Sc returned an invalid candidate admission mask");
                 std::size_t admitted=0u;
-                for(std::size_t word=0u;word<admitted_contact_sources_.size();
+                for(std::size_t word=0u;word<contact_sources.size();
                     ++word) {
-                    std::uint32_t bits=admitted_contact_sources_[word];
+                    std::uint32_t bits=contact_sources[word];
                     while(bits) {
                         const auto source=word*32u+std::countr_zero(bits);
                         if(source>=manifolds.size() ||
@@ -4863,7 +4874,7 @@ public:
             // Admitted descriptors already publish their history ownership.
             // Only previously valid, now unadmitted sources need invalidation.
             for(const auto& [candidate,edge]:prior_pcm_history_candidates_)
-                if((admitted_contact_sources_[candidate/32u]&(1u<<(candidate&31u)))==0u)
+                if((admitted_contact_sources()[candidate/32u]&(1u<<(candidate&31u)))==0u)
                     history_epochs_[edge]=0u;
         }else if(pending.has_pcm_sources)
             for(std::size_t i=0u;i<manifolds.size();++i) {
@@ -4952,8 +4963,12 @@ public:
                      last_schedule_.device_admitted_descriptors)};
     }
     std::span<const std::uint32_t> admitted_contact_sources() const noexcept {
-        return {admitted_contact_sources_.data(),
-                admitted_contact_sources_.size()};
+        return std::span<const std::uint32_t>{admitted_source_words_}.first(
+            admitted_contact_word_count_);
+    }
+    std::span<const std::uint32_t> admitted_body_sources() const noexcept {
+        return std::span<const std::uint32_t>{admitted_source_words_}.subspan(
+            admitted_contact_word_count_);
     }
     std::pair<std::size_t,std::size_t> last_transfer_bytes() const noexcept {
         return last_transfer_bytes_;
@@ -5832,7 +5847,8 @@ private:
                     friction_map_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
-    std::vector<std::uint32_t> admitted_contact_sources_;
+    std::vector<std::uint32_t> admitted_source_words_;
+    std::size_t admitted_contact_word_count_=0u;
     std::vector<SourceDyPackedContactPrepNative> packed_;
     std::vector<SourceDyContactMaterialNative> contact_materials_;
     struct RetainedPatchInput {

@@ -196,9 +196,14 @@ void connectNodes(uint a,uint b,uint parentBias) {
 
 // Body-remap storage becomes live only after admission. During the
 // parallel union it holds temporary parents, separate from canonical roots.
+uint contactAdmissionWords() {
+    return (p.primaryCapacity>>5u)+uint((p.primaryCapacity&31u)!=0u);
+}
+uint admissionWords() {
+    return contactAdmissionWords()+(p.nodeCount>>5u)+uint((p.nodeCount&31u)!=0u);
+}
 uint unionParentBias() {
-    const uint words=(p.primaryCapacity>>5u)+uint((p.primaryCapacity&31u)!=0u);
-    return p.contactAdmissionBias+((words*4u+15u)&~15u);
+    return p.contactAdmissionBias+((admissionWords()*4u+15u)&~15u);
 }
 bool retainedUnion(uint item) {
     const uint address=p.admissionBias+item*24u;
@@ -306,19 +311,25 @@ uint itemKey(uint item) {
 void publishContactSource(uint edge) {
     const uint address=p.admissionBias+edge*24u;
     const uint kind=work.Load(address+20u);
+    const uint nodeA=work.Load(address+8u);
+    const uint nodeB=work.Load(address+12u);
+    // Numerical participation is an endpoint property, not a component property.
+    const uint bodyBits=p.contactAdmissionBias+contactAdmissionWords()*4u;
+    uint unused;
+    if(respondingNode(nodeA))
+        work.InterlockedOr(bodyBits+(nodeA>>5u)*4u,1u<<(nodeA&31u),unused);
+    if(respondingNode(nodeB))
+        work.InterlockedOr(bodyBits+(nodeB>>5u)*4u,1u<<(nodeB&31u),unused);
     if((kind&jointEdge)!=0u)return;
     const uint source=work.Load(address);
     if(source>=p.primaryCapacity) {
         reject(64u);
         return;
     }
-    const uint nodeA=work.Load(address+8u);
-    const uint nodeB=work.Load(address+12u);
     const uint endpointBase=p.bodyOrderBias+
         ((p.nodeCount*4u+15u)&~15u)+source*8u;
     work.Store2(endpointBase,(kind&reverseContact)!=0u
         ?uint2(nodeB,nodeA):uint2(nodeA,nodeB));
-    uint unused;
     work.InterlockedOr(p.contactAdmissionBias+(source>>5u)*4u,
         1u<<(source&31u),unused);
 }
@@ -471,8 +482,7 @@ void admitCompact(uint lane,bool speculativeWake) {
         resetDispatch();
         work.Store3(p.workBias+36u,uint3(0u,0u,0u));
     }
-    for(uint word=lane;word<(p.primaryCapacity/32u+
-            uint((p.primaryCapacity&31u)!=0u));word+=128u)
+    for(uint word=lane;word<admissionWords();word+=128u)
         work.Store(p.contactAdmissionBias+word*4u,0u);
     for(uint node=lane;node<p.nodeCount;node+=128u) {
         if(!retained)work.Store(p.rootBias+node*4u,node);
@@ -991,8 +1001,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 work.InterlockedOr(p.workBias+40u,1u,unused);
             }
         }
-        if(index<(p.primaryCapacity/32u+
-            uint((p.primaryCapacity&31u)!=0u)))
+        if(index<admissionWords())
             work.Store(p.contactAdmissionBias+index*4u,0u);
         if(index<p.nodeCount) {
             work.Store(unionParentBias()+index*4u,index);

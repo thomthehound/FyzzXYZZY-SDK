@@ -126,7 +126,7 @@ struct SourceScDeviceIslandLayout {
     std::size_t response_order=0u,body_order=0u;
     std::size_t contact_endpoints=0u;
     std::size_t response_tokens=0u,response_extents=0u;
-    std::size_t response_prefixes=0u,contact_admissions=0u;
+    std::size_t response_prefixes=0u,contact_admissions=0u,body_admissions=0u;
     std::size_t body_remap=0u,joint_remap=0u;
     bool device_contact_prefix=false;
     std::size_t radix_histogram=0u,bytes=0u;
@@ -209,8 +209,10 @@ struct SourceScDeviceIslandLayout {
         result.contact_admissions=static_cast<std::size_t>(
             align(std::uint64_t(result.response_prefixes)+response_bytes));
         result.device_contact_prefix=true;
-        bytes=align(std::uint64_t(result.contact_admissions)+
-                    ((std::uint64_t(contact_manager_count)+31u)/32u)*4u);
+        result.body_admissions=result.contact_admissions+
+            ((std::uint64_t(contact_manager_count)+31u)/32u)*4u;
+        bytes=align(std::uint64_t(result.body_admissions)+
+                    ((std::uint64_t(node_count)+31u)/32u)*4u);
         result.body_remap=static_cast<std::size_t>(bytes);
         result.joint_remap=static_cast<std::size_t>(
             align(bytes+std::uint64_t(node_count)*4u));
@@ -411,7 +413,8 @@ public:
         launch(initialize,std::max(
             std::max(std::max(1u,node_count),retain_roots?edge_count:0u),
             static_cast<std::uint32_t>(
-                (std::uint64_t(sources.contact_managers)+31u)/32u)));
+                (std::uint64_t(sources.contact_managers)+31u)/32u+
+                (std::uint64_t(node_count)+31u)/32u)));
         launch(1u,edge_count);
         launch(sources.speculative_wake_groups?40u:2u,
                std::max(node_count,edge_count));
@@ -599,7 +602,8 @@ private:
             work(layout.response_primary,nodes*4u,access);
         };
         const auto contact_bits=[&](A access) {
-            work(layout.contact_admissions,((contacts+31u)/32u)*4u,access);
+            work(layout.contact_admissions,
+                (((contacts+31u)/32u)+((nodes+31u)/32u))*4u,access);
         };
         const auto keys=[&]() {
             header(A::Read);roots(A::Read);counts(A::Read);admissions(A::Read);
