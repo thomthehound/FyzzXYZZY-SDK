@@ -1987,7 +1987,8 @@ private:
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false,
-                                               bool reserve_pcm_rows=false);
+                                               bool reserve_pcm_rows=false,
+                                               bool retained_pcm_routing=false);
     void prepare_pcm_friction_source(std::size_t index,bool retained_material=false);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
@@ -3041,6 +3042,11 @@ private:
     bool gpu_dy_candidate_sources_compacted_=false;
     std::size_t gpu_dy_reused_contact_preps_=0u;
     std::size_t gpu_dy_reused_pcm_seed_pairs_=0u;
+    std::size_t gpu_dy_skipped_pcm_preps_=0u;
+    // Sorted exceptions to history-free PCM source ranges.
+    std::vector<std::uint32_t> gpu_dy_pcm_special_sources_,gpu_dy_pcm_recheck_;
+    std::vector<BodyId> gpu_dy_pcm_immovable_sources_;
+    bool gpu_dy_pcm_sparse_reservation_=false;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame

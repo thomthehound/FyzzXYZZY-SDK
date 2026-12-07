@@ -4408,10 +4408,13 @@ static std::uint32_t pcm_friction_row_capacity(
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
-    bool reserve_pcm_rows) {
+    bool reserve_pcm_rows,bool retained_pcm_routing) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_reused_contact_preps_=0u;
     gpu_dy_reused_pcm_seed_pairs_=0u;
+    gpu_dy_skipped_pcm_preps_=0u;
+    const bool prior_sparse_reservation=std::exchange(gpu_dy_pcm_sparse_reservation_,false);
+    gpu_dy_pcm_special_sources_.clear();
     gpu_dy_history_candidates_.clear();
     gpu_dy_contact_frame_={};
     if(!gpu_dy_active() || seconds<=0.0f) {
@@ -4446,6 +4449,16 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     std::size_t contacts=0u,friction=0u;
     const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
     const auto prior_manager_count=gpu_dy_manager_seeds_.size();
+    const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
+        prior_sparse_reservation && reusable_count==gpu_pcm_pairs_.size() &&
+        prior_patch_count==gpu_pcm_pairs_.size() &&
+        prior_manager_count==previous_pairs_.size() &&
+        gpu_pcm_pairs_.size()==previous_pairs_.size() &&
+        gpu_dy_gu_managers_.empty();
+    if(!sparse)gpu_dy_pcm_immovable_sources_.clear();
+    else if(collect_immovable)
+        for(const auto id:gpu_dy_pcm_immovable_sources_)
+            append_gpu_dy_actor_source(id,true);
     if(reserve_pcm_rows) {
         // Patch slots follow the PCM producer; manager slots follow Sc candidates.
         gpu_dy_patches_.clear();
@@ -4456,6 +4469,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         ++gpu_dy_pcm_patch_sequence_;
         gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
         gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
+        std::fill(gpu_dy_pcm_patch_reports_.begin(),gpu_dy_pcm_patch_reports_.end(),0u);
         gpu_dy_gu_managers_.clear();
         if(gpu_pcm_pairs_.empty()) {
             gpu_dy_manager_seeds_.clear();
@@ -4473,7 +4487,30 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     };
     std::uint32_t next_source=0u;
     [[maybe_unused]] std::size_t recomputed=0u,history_candidates=0u;
+    std::size_t recheck=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
+        if(sparse) {
+            while(recheck<gpu_dy_pcm_recheck_.size() &&
+                  gpu_dy_pcm_recheck_[recheck]<pcm)++recheck;
+            const auto end=recheck<gpu_dy_pcm_recheck_.size()
+                ?std::size_t(gpu_dy_pcm_recheck_[recheck]):gpu_pcm_pairs_.size();
+            // Unchanged prefix addresses permit jumping over the entire range.
+            if(pcm<end && gpu_dy_manager_seeds_[pcm].source_begin==contacts &&
+               gpu_dy_pcm_patch_seeds_[pcm].row_offset==friction) {
+                const auto& last_manager=gpu_dy_manager_seeds_[end-1u];
+                const auto& last_patch=gpu_dy_pcm_patch_seeds_[end-1u];
+                contacts=std::size_t(last_manager.source_begin)+(last_patch.counts&255u);
+                friction=std::size_t(last_patch.row_offset)+
+                    ((last_patch.flags&0x80000000u)==0u?0u:
+                        (last_patch.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u);
+                gpu_dy_reused_contact_preps_+=end-pcm;
+                gpu_dy_reused_pcm_seed_pairs_+=end-pcm;
+                gpu_dy_skipped_pcm_preps_+=end-pcm;
+                next_source=static_cast<std::uint32_t>(end);
+                pcm=end-1u;
+                continue;
+            }
+        }
         const auto& request=gpu_pcm_pairs_[pcm];
         const auto source=request.candidate_ordinal;
         if(source>=previous_pairs_.size() || source<next_source)
@@ -4530,7 +4567,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             ++history_candidates;
         }
         if(reserve_pcm_rows) {
-            gpu_dy_pcm_patch_reports_[pcm]=0u;
             const bool stable_source=retained && !request.previously_touching &&
                 pcm<prior_patch_count && source<prior_manager_count;
             auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
@@ -4593,11 +4629,19 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 }
             }
         }
-        if(collect_immovable && material.max_contact_impulse!=0.f) {
-            if(prep.solver_ordinal0==invalid_solver_row)
-                append_gpu_dy_actor_source(prep.source_body0,true);
-            if(prep.solver_ordinal1==invalid_solver_row)
-                append_gpu_dy_actor_source(prep.source_body1,true);
+        if(reserve_pcm_rows &&
+           (material.max_contact_impulse==0.f ||
+            candidate.retained_count!=0u ||
+            candidate.retained_single_patch!=0xffffffffu))
+            gpu_dy_pcm_special_sources_.push_back(dense);
+        if(collect_immovable && !sparse && material.max_contact_impulse!=0.f) {
+            const auto stage=[&](BodyId id) {
+                if(gpu_dy_actor_source_selected(id))return;
+                append_gpu_dy_actor_source(id,true);
+                if(reserve_pcm_rows)gpu_dy_pcm_immovable_sources_.push_back(id);
+            };
+            if(prep.solver_ordinal0==invalid_solver_row)stage(prep.source_body0);
+            if(prep.solver_ordinal1==invalid_solver_row)stage(prep.source_body1);
         }
     }
     if(next_source<gpu_dy_contact_prep_indices_.size()) {
@@ -4611,11 +4655,14 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_pcm_anchor_prefix_=friction/2u;
         gpu_dy_prewitness_contact_rows_=contacts;
         gpu_dy_prewitness_friction_rows_=friction;
+        gpu_dy_pcm_sparse_reservation_=collect_immovable &&
+            !gpu_pcm_pairs_.empty() && gpu_pcm_pairs_.size()==previous_pairs_.size();
     }
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
     FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
     FYZZ_PROFILE_COUNTER("dy.reused_pcm_seed_pairs",gpu_dy_reused_pcm_seed_pairs_);
+    FYZZ_PROFILE_COUNTER("dy.skipped_pcm_preps",gpu_dy_skipped_pcm_preps_);
     FYZZ_PROFILE_COUNTER("pcm.friction_history_candidates",history_candidates);
 }
 void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
@@ -4878,8 +4925,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             !possible_wake(shapes_[pair.a].body) &&
             !possible_wake(shapes_[pair.b].body);
     };
-    std::size_t pcm_count=0u;
-    [[maybe_unused]] std::size_t retained_descriptors=0u;
+    std::size_t pcm_count=0u,prior_special=0u;
+    gpu_dy_pcm_recheck_.clear();
+    std::size_t retained_descriptors=0u;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false;
     if(source_gpu_pcm) {
@@ -4926,6 +4974,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 !gpu_pcm_pairs_[pcm_count].plane_pair;
             if(retain) {
                 auto& request=gpu_pcm_pairs_[pcm_count];
+                while(prior_special<gpu_dy_pcm_special_sources_.size() &&
+                      gpu_dy_pcm_special_sources_[prior_special]<pcm_count)++prior_special;
+                if(previously_touching || request.previously_touching ||
+                   (prior_special<gpu_dy_pcm_special_sources_.size() &&
+                    gpu_dy_pcm_special_sources_[prior_special]==pcm_count))
+                    gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(pcm_count));
                 request.reset_cache=false;
                 request.previously_touching=previously_touching;
                 request.host_generated=false;
@@ -5030,7 +5084,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {
         prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points,
-                                               reuse_submitted_sources,early_device_graph);
+                                               reuse_submitted_sources,early_device_graph,
+                                               retained_descriptors==gpu_pcm_pairs_.size());
         if(gpu_results_pending && !gpu_dy_history_candidates_.empty())
             gpu_broadphase_->enqueue_gpu_dy_retained_friction_sources(
                 gpu_dy_history_candidates_);

@@ -517,6 +517,9 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t concurrent_contact_publications(const Scene& scene) noexcept {
         return scene.concurrent_contact_publications_;
     }
+    static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
+        return scene.gpu_dy_skipped_pcm_preps_;
+    }
     static std::size_t reused_pcm_seed_pairs(const Scene& scene) noexcept {
         return scene.gpu_dy_reused_pcm_seed_pairs_;
     }
@@ -6798,6 +6801,7 @@ void verify_sparse_large_device_response_graph(
     bool reused_manager_seeds=device->dy_launch_stats().retained_manager_seed_bytes!=0u;
     std::size_t retained_patch_bytes=device->dy_launch_stats().retained_patch_seed_bytes;
     std::size_t reused_seed_pairs=native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu);
+    std::size_t skipped_preps=native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu);
     for(unsigned frame=0u;frame<2u;++frame) {
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
@@ -6807,6 +6811,8 @@ void verify_sparse_large_device_response_graph(
         retained_patch_bytes=std::max(retained_patch_bytes,stable.retained_patch_seed_bytes);
         reused_seed_pairs=std::max(reused_seed_pairs,
             native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu));
+        skipped_preps=std::max(skipped_preps,
+            native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu));
         require(stable.retained_patch_seed_bytes<=stable.device_patch_seed_bytes &&
                 device->dy_upload_span_count()==1u &&
                 stable.mapped_input_bytes+stable.integration_record_upload_bytes+
@@ -6819,6 +6825,8 @@ void verify_sparse_large_device_response_graph(
         "Stable sparse PCM graph reuploaded its unchanged patch suffix");
     require(reused_seed_pairs>=inactive,
         "Stable sparse PCM graph reconstructed history-free seed pairs");
+    require(skipped_preps>=inactive,
+        "Stable sparse PCM graph revisited unchanged numerical source ranges");
     Material changed{};
     changed.restitution=0.5f;
     cpu.set_material(cpu_candidates[0],changed);
@@ -6827,6 +6835,7 @@ void verify_sparse_large_device_response_graph(
     gpu.step(dt);
     require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==0u &&
             native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu)==0u &&
+            native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==0u &&
             !device->dy_launch_stats().contact_material_table_reused &&
             device->dy_launch_stats().retained_manager_seed_bytes==0u &&
             device->dy_launch_stats().retained_patch_seed_bytes==0u,
