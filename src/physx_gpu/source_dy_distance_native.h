@@ -4935,7 +4935,8 @@ public:
         const auto extent=(mapped_result_offsets_[section+1u]-begin)/stride;
         if(first>extent || count>extent-first)
             throw std::logic_error("Source Dy mapped contact result exceeds extent");
-        return result_window(mapped_result_dense_,mapped_contact_ranges_[section-2u],
+        auto cursor=mapped_contact_ranges_[section-2u];
+        return result_window(mapped_result_dense_,cursor,
                              begin+first*stride,count*stride);
     }
     void release_motion_results() noexcept {
@@ -5191,8 +5192,8 @@ private:
     bool motion_result_source_indexed_=false;
     std::array<std::size_t,6> mapped_result_offsets_{};
     std::span<const std::uint8_t> mapped_result_dense_{};
-    // Sc publishes mapped contact windows serially within the result lease.
-    mutable std::array<std::size_t,2> mapped_contact_ranges_{};
+    // Immutable range hints shared by the contact publication readers.
+    std::array<std::size_t,2> mapped_contact_ranges_{};
     std::vector<compute::DownloadSpan> deferred_result_downloads_;
     struct ResultDownloadRange {
         std::size_t begin,end;
