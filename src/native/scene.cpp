@@ -4962,7 +4962,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                    speculative.active_island_seen[owner]!=speculative_wake_stamp &&
                    speculative.active_island_seen[owner]!=possible_wake_stamp) {
                     speculative.active_island_seen[owner]=possible_wake_stamp;
-                    projected_wake_groups.push_back(owner);
+                    // Physical touch directly wakes a singleton accurate root.
+                    if(speculative.islands[owner].count>1u)
+                        projected_wake_groups.push_back(owner);
                 }
             }
         }
@@ -4979,6 +4981,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             !possible_wake(shapes_[pair.a].body) &&
             !possible_wake(shapes_[pair.b].body);
     };
+    const auto unprojected_sleep=[&](BodyId id) {
+        return actors_[id].motion==Motion::Dynamic && actors_[id].sleeping &&
+            !speculative_wake(id) && !possible_wake(id);
+    };
+    const auto unprojected_contact=[&](Pair pair) {
+        return unprojected_sleep(shapes_[pair.a].body) ||
+            unprojected_sleep(shapes_[pair.b].body);
+    };
+    // The current Gu routing owns contact eligibility for early admission.
+    bool early_contacts_eligible=true;
     std::size_t pcm_count=0u,prior_special=0u;
     gpu_dy_pcm_recheck_.clear();
     std::size_t retained_descriptors=0u;
@@ -4994,11 +5006,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const EdgeIndex edge=active_edge_handles_[i];
             if((plane && !pcm_plane_box_enabled_) ||
                (!plane && !pcm_box_box_enabled_)) {
+                if(may_have_dormant && early_contacts_eligible)
+                    early_contacts_eligible=!unprojected_contact(pair);
                 if(device_pcm_seen && !overlap_legacy_gu &&
                    !dormant_pcm(pair,edge))overlap_legacy_gu=true;
                 continue;
             }
-            if(dormant_pcm(pair,edge))continue;
+            if(dormant_pcm(pair,edge)) {
+                if(may_have_dormant)early_contacts_eligible=false;
+                continue;
+            }
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
                 throw std::overflow_error("Native Gu contact distance overflow");
@@ -5094,6 +5111,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 else gpu_pcm_pairs_.push_back(request);
             }
             const auto& request=gpu_pcm_pairs_[pcm_count++];
+            if(may_have_dormant && early_contacts_eligible &&
+               (request.host_generated || request.previously_touching))
+                early_contacts_eligible=!unprojected_contact(pair);
             device_pcm_seen|=!request.host_generated;
             host_pcm_seen|=request.host_generated;
         }
@@ -5187,12 +5207,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         };
         prepare_gpu_dy_joint_order();
         gpu_dy_early_joint_edges_=gpu_dy_ordered_joint_edges_;
-        const auto unprojected_sleep=[&](BodyId id) {
-            return actors_[id].sleeping && !speculative_wake(id) &&
-                !possible_wake(id);
-        };
-        bool needs_touch_validation=false;
-        bool reuse_graph=gpu_dy_early_graph_valid_ &&
+        if(!source_gpu_pcm && !all_dynamic_available)
+            early_contacts_eligible=std::none_of(
+                previous_pairs_.begin(),previous_pairs_.end(),unprojected_contact);
+        bool reuse_graph=early_contacts_eligible && gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
         if(reuse_graph && !all_dynamic_available)
@@ -5200,7 +5218,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
                 [&](BodyId id) {
                     const auto& actor=actors_[id];
-                    needs_touch_validation|=unprojected_sleep(id);
                     return actor.alive && actor.motion==Motion::Dynamic &&
                         actor.dynamics.position_iterations!=0u;
                 });
@@ -5221,30 +5238,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(!reuse_graph)break;
         }
-        // Dormant joints remain resident. Contact geometry requires a
-        // current Gu source when a dormant endpoint has no projected wake.
-        if(reuse_graph && needs_touch_validation) {
-            const auto needs_touch=[&](std::uint32_t node) {
-                return node!=invalid &&
-                    unprojected_sleep(gpu_dy_early_actor_ids_[node]);
-            };
-            for(std::size_t i=0u;i<gpu_dy_island_edges_.size();++i) {
-                const auto& edge=gpu_dy_island_edges_[i];
-                if(!needs_touch(edge.node_a) && !needs_touch(edge.node_b))continue;
-                if(i<gpu_dy_early_joint_edges_.size())continue;
-                const auto source=i-gpu_dy_early_joint_edges_.size();
-                const auto slot=gpu_dy_contact_prep_indices_[source];
-                const auto pcm=slot==invalid?invalid:
-                    gpu_dy_contact_prep_pairs_[slot&~unadmitted_dy_prep].pcm_pair_index;
-                if(pcm==invalid || gpu_pcm_pairs_[pcm].host_generated ||
-                   gpu_pcm_pairs_[pcm].previously_touching) {
-                    reuse_graph=false;
-                    break;
-                }
-            }
-        }
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
-        bool admitted=true;
+        bool admitted=early_contacts_eligible;
         bool has_legacy_gu=false;
         bool projected_members_added=false;
         const auto advance_graph_revision=[&] {
@@ -5266,7 +5261,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 edge.kind=kind;
             }
             if(changed)advance_graph_revision();
-        }else {
+        }else if(admitted) {
             gpu_dy_early_actor_ids_.clear();
             gpu_dy_island_edges_.clear();
             gpu_dy_joint_kinematic_ids_.clear();
@@ -5356,10 +5351,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_pcm_pairs_[pcm_index].edge!=edge ||
                     gpu_dy_contact_prep_pairs_[dense].pcm_edge!=edge))
                     throw std::logic_error("Early Sc graph lost its PCM EdgeIndex");
-                if(!pcm_source && dormant_pcm(pair,edge)) {
-                    admitted=false;
-                    break;
-                }
                 if(!pcm_source)has_legacy_gu=true;
                 else early_host_pcm|=gpu_pcm_pairs_[pcm_index].host_generated;
                 const BodyId id0=pcm_source
@@ -5375,20 +5366,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     :std::min(actors_[id0].dynamics.max_contact_impulse,
                               actors_[id1].dynamics.max_contact_impulse)!=0.f;
                 std::uint32_t nodes[2]{invalid,invalid};
-                const bool new_device_touch_candidate=pcm_source &&
-                    !gpu_pcm_pairs_[pcm_index].host_generated &&
-                    !gpu_pcm_pairs_[pcm_index].previously_touching;
                 for(std::size_t side=0u;side<2u;++side) {
                     const BodyId id=side?id1:id0;
                     const auto& actor=actors_[id];
                     if(actor.motion!=Motion::Dynamic)continue;
-                    // Sleep-ready bodies retain their candidate identity;
-                    // only the accurate component can authorize deactivation.
-                    if(actor.sleeping && !speculative_wake(id) &&
-                       !new_device_touch_candidate && !possible_wake(id)) {
-                        admitted=false;
-                        break;
-                    }
                     // Physical connectivity retains dynamic endpoints even
                     // when the contact contributes no numerical response.
                     if(actor.dynamics.position_iterations==0u) {
@@ -5485,7 +5466,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
                 early_wake_groups|=actor.sleeping &&
-                    (speculative_wake(id) || possible_wake(id));
+                    !projected_wake_groups.empty() &&
+                    (speculative_wake(id) || (possible_wake(id) &&
+                        speculative.islands[speculative.node_island[id]].count>1u));
                 early_actor_inputs_valid&=actor.angular_inertia_available;
                 if(!all_dynamic_available)
                     append_gpu_dy_actor_source(id,false,true);
