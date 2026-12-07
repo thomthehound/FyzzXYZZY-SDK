@@ -897,35 +897,21 @@ uint sourceDyFrictionMapAddress() {
         ?arena.Load(p.prepBias+28u):0u;
     return offset!=0u?p.prepBias+offset:p.patchBias+p.patchCount*32u;
 }
-bool sourceDyAuthorPatches(uint first,uint count,uint errorAddress) {
-    if(first>p.patchCount || count>p.patchCount-first) {
+bool sourceDyAuthorGuPatches(uint first,uint count,uint errorAddress) {
+    const uint pcmCount=arena.Load(p.prepBias+32u);
+    if(first<pcmCount || first>p.patchCount || count>p.patchCount-first) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
-    const uint base=p.prepBias+arena.Load(p.prepBias+24u);
-    const uint pcmCount=arena.Load(p.prepBias+32u);
+    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+pcmCount*28u;
     const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
     for(uint i=first;i<first+count;++i) {
         const uint dst=p.patchBias+i*32u;
-        if(i<pcmCount) {
-            const uint src=base+i*24u;
-            const uint4 head=arena.Load4(src);
-            const uint2 tail=arena.Load2(src+16u);
-            const uint capacity=head.y&255u;
-            const uint anchors=head.y>>8u;
-            if(capacity>4u || anchors>2u) {
-                sourceDyTaskErrorOr(errorAddress,65536u);
-                return false;
-            }
-            arena.Store4(dst,uint4(head.x,capacity,anchors,head.z|mapped));
-            arena.Store4(dst+16u,uint4(head.w,tail.x,0u,tail.y));
-        }else {
-            const uint src=base+pcmCount*24u+(i-pcmCount)*32u;
-            uint4 head=arena.Load4(src);
-            head.w|=mapped;
-            arena.Store4(dst,head);
-            arena.Store4(dst+16u,arena.Load4(src+16u));
-        }
+        const uint src=base+(i-pcmCount)*32u;
+        uint4 head=arena.Load4(src);
+        head.w|=mapped;
+        arena.Store4(dst,head);
+        arena.Store4(dst+16u,arena.Load4(src+16u));
     }
     return true;
 }
@@ -1053,31 +1039,53 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             ?arena.Load(p.prepBias+20u):0u;
         if(seedOffset!=0u) {
             const uint seeds=p.prepBias+seedOffset;
-            const uint2 seed=arena.Load2(seeds+index*8u);
-            if(seed.x==invalidBody) {
+            const uint2 gu=arena.Load2(seeds);
+            const bool implicitPcm=gu.x==p.manifoldCount && gu.y==0u;
+            const uint slot=implicitPcm?index:arena.Load(seeds+8u+index*4u);
+            const uint prepIndex=slot&0x7fffffffu;
+            if(slot==invalidBody || prepIndex>=p.prepCount) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
-            if((seed.x&0x80000000u)!=0u) {
-                const uint source=seeds+p.manifoldCount*8u+(seed.x&0x7fffffffu)*24u;
-                arena.Store4(manager,arena.Load4(source));
-                arena.Store2(manager+16u,arena.Load2(source+16u));
-            }else {
-                if(seed.x>=p.prepCount || seed.y>=sourceDyContactPublicationCount()) {
+            const uint patch=arena.Load(sourceDyPrepAddress(prepIndex)+12u);
+            if(patch==invalidBody) {
+                if(implicitPcm || (slot&0x80000000u)!=0u || prepIndex<gu.x ||
+                   prepIndex-gu.x>=gu.y) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint patch=arena.Load(sourceDyPrepAddress(seed.x)+12u);
+                const uint source=seeds+8u+p.manifoldCount*4u+(prepIndex-gu.x)*24u;
+                const uint4 head=arena.Load4(source);
+                const uint2 tail=arena.Load2(source+16u);
+                if(head.y==0u || tail.x!=prepIndex) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                arena.Store4(manager,head);
+                arena.Store2(manager+16u,tail);
+                if(!sourceDyAuthorGuPatches(head.x,head.y,errorAddress))return false;
+            }else {
                 if(patch>=p.patchCount || patch>=arena.Load(p.prepBias+32u)) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
+                const uint seed=p.prepBias+arena.Load(p.prepBias+24u)+patch*28u;
+                const uint4 head=arena.Load4(seed);
+                const uint3 tail=arena.Load3(seed+16u);
+                const uint capacity=head.y&255u,anchors=head.y>>8u;
+                const uint begin=tail.z,publicationCount=sourceDyContactPublicationCount();
+                if(capacity==0u || capacity>4u || anchors>2u ||
+                   begin>publicationCount || capacity>publicationCount-begin) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
+                const uint dst=p.patchBias+patch*32u;
+                arena.Store4(dst,uint4(head.x,capacity,anchors,head.z|mapped));
+                arena.Store4(dst+16u,uint4(head.w,tail.x,0u,tail.y));
                 arena.Store4(manager,uint4(patch,1u,invalidBody,0u));
-                arena.Store2(manager+16u,seed);
+                arena.Store2(manager+16u,uint2(prepIndex,begin));
             }
-            if(!sourceDyAuthorPatches(arena.Load(manager),
-                                      arena.Load(manager+4u),errorAddress))
-                return false;
         }
         if(arena.Load(manager+4u)==0u) {
             desc=uint4(index,arena.Load(manager),

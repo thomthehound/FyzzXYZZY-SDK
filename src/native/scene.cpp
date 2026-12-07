@@ -4551,10 +4551,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_contact_prep_pairs_.resize(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_sources_.resize(gpu_pcm_pairs_.size());
     if(collect_immovable)begin_gpu_dy_actor_staging();
+    const auto prior_manager_count=gpu_dy_contact_prep_indices_.size();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
     std::size_t contacts=0u,friction=0u;
     const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
-    const auto prior_manager_count=gpu_dy_manager_seeds_.size();
     const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
         prior_sparse_reservation && reusable_count==gpu_pcm_pairs_.size() &&
         prior_patch_count==gpu_pcm_pairs_.size() &&
@@ -4576,13 +4576,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
         std::fill(gpu_dy_pcm_patch_reports_.begin(),gpu_dy_pcm_patch_reports_.end(),0u);
         gpu_dy_gu_managers_.clear();
-        if(gpu_pcm_pairs_.empty()) {
-            gpu_dy_manager_seeds_.clear();
+        if(gpu_pcm_pairs_.empty())
             gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
-        }else {
-            gpu_dy_manifolds_.clear();
-            gpu_dy_manager_seeds_.resize(previous_pairs_.size());
-        }
+        else gpu_dy_manifolds_.clear();
     }
     const auto author_patch=[&](std::size_t pcm,const GpuDyPcmPatchSeed& seed) {
         auto& prior=gpu_dy_pcm_patch_seeds_[pcm];
@@ -4600,13 +4596,12 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             const auto end=recheck<gpu_dy_pcm_recheck_.size()
                 ?std::size_t(gpu_dy_pcm_recheck_[recheck]):gpu_pcm_pairs_.size();
             // Unchanged prefix addresses permit jumping over the entire range.
-            const auto source=gpu_pcm_pairs_[pcm].candidate_ordinal;
-            if(pcm<end && gpu_dy_manager_seeds_[source].source_begin==contacts &&
+            if(pcm<end && (gpu_dy_pcm_patch_seeds_[pcm].counts&255u)!=0u &&
+               gpu_dy_pcm_patch_seeds_[pcm].source_begin==contacts &&
                gpu_dy_pcm_patch_seeds_[pcm].row_offset==friction) {
                 const auto last_source=gpu_pcm_pairs_[end-1u].candidate_ordinal;
-                const auto& last_manager=gpu_dy_manager_seeds_[last_source];
                 const auto& last_patch=gpu_dy_pcm_patch_seeds_[end-1u];
-                contacts=std::size_t(last_manager.source_begin)+(last_patch.counts&255u);
+                contacts=std::size_t(last_patch.source_begin)+(last_patch.counts&255u);
                 friction=std::size_t(last_patch.row_offset)+
                     ((last_patch.flags&0x80000000u)==0u?0u:
                         (last_patch.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u);
@@ -4626,9 +4621,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(!sparse && next_source<source) {
             std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                       gpu_dy_contact_prep_indices_.begin()+source,0xffffffffu);
-            if(reserve_pcm_rows)
-                std::fill(gpu_dy_manager_seeds_.begin()+next_source,
-                          gpu_dy_manager_seeds_.begin()+source,GpuDyManagerSeed{});
         }
         next_source=source+1u;
         const auto dense=static_cast<std::uint32_t>(pcm);
@@ -4679,14 +4671,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             const bool stable_source=retained &&
                 pcm<prior_patch_count && source<prior_manager_count;
             auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
-            auto& manager=gpu_dy_manager_seeds_[source];
             if(material.max_contact_impulse==0.f) {
-                if(stable_source && seed.counts==0u && manager.empty())
+                if(stable_source && seed.counts==0u)
                     ++gpu_dy_reused_pcm_seed_pairs_;
-                else {
-                    author_patch(pcm,{});
-                    manager={};
-                }
+                else author_patch(pcm,{});
             }else {
                 const auto capacity=request.candidate_capacity==1u?1u:4u;
                 const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
@@ -4707,17 +4695,15 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     (resident?gpu_dy_pcm_resident_history:0u)|
                     (candidate.probe_history?gpu_dy_pcm_probe_history:0u);
                 if(stable_source && !select && seed.counts==capacity &&
-                   seed.flags==stable_flags && seed.retained==0u &&
-                   manager.source==dense) {
-                    const bool patch_moved=seed.row_offset!=friction_begin;
-                    const bool manager_moved=manager.source_begin!=contact_begin;
-                    if(patch_moved) {
+                   seed.flags==stable_flags && seed.retained==0u) {
+                    const bool moved=seed.row_offset!=friction_begin ||
+                        seed.source_begin!=contact_begin;
+                    if(moved) {
                         seed.row_offset=friction_begin;
+                        seed.source_begin=contact_begin;
                         gpu_dy_pcm_patch_dirty_end_=
                             std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
-                    }
-                    if(manager_moved)manager.source_begin=contact_begin;
-                    if(!patch_moved && !manager_moved)++gpu_dy_reused_pcm_seed_pairs_;
+                    }else ++gpu_dy_reused_pcm_seed_pairs_;
                 }else {
                     author_patch(pcm,{
                         friction_begin,capacity,
@@ -4725,8 +4711,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                             (select?0x10000000u|(candidate.retained_count<<8u)|
                                 (candidate.retained_full?0x04000000u:0u):0u),
                         material.static_friction,material.dynamic_friction,
-                        select?candidate.retained_first:0u});
-                    manager={dense,contact_begin};
+                        select?candidate.retained_first:0u,contact_begin});
                 }
             }
         }
@@ -4747,9 +4732,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(!sparse && next_source<gpu_dy_contact_prep_indices_.size()) {
         std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                   gpu_dy_contact_prep_indices_.end(),0xffffffffu);
-        if(reserve_pcm_rows && !gpu_dy_manager_seeds_.empty())
-            std::fill(gpu_dy_manager_seeds_.begin()+next_source,
-                      gpu_dy_manager_seeds_.end(),GpuDyManagerSeed{});
     }
     if(reserve_pcm_rows) {
         gpu_dy_pcm_anchor_prefix_=friction/2u;
@@ -10074,22 +10056,21 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     // The admitted candidate addresses its submitted numerical manager.
     if(!gpu_dy_candidate_sources_[pcm].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
-    if(source>=gpu_dy_manager_seeds_.size() ||
-       pcm>=gpu_dy_pcm_patch_seeds_.size())
+    if(source>=gpu_dy_contact_prep_indices_.size() ||
+       pcm>=gpu_dy_pcm_patch_seeds_.size() ||
+       gpu_dy_contact_prep_slot(source)!=pcm)
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
-    const auto& manager=gpu_dy_manager_seeds_[source];
     const auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
     const auto capacity=seed.counts&255u;
     const auto friction_capacity=(seed.flags&0x80000000u)==0u?0u:
         (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u;
-    if(manager.source!=pcm ||
-       manifold.count==0u || manifold.count>capacity ||
-       manager.source_begin>gpu_dy_prewitness_contact_rows_ ||
-       capacity>gpu_dy_prewitness_contact_rows_-manager.source_begin ||
+    if(manifold.count==0u || manifold.count>capacity ||
+       seed.source_begin>gpu_dy_prewitness_contact_rows_ ||
+       capacity>gpu_dy_prewitness_contact_rows_-seed.source_begin ||
        seed.row_offset>gpu_dy_prewitness_friction_rows_ ||
        friction_capacity>gpu_dy_prewitness_friction_rows_-seed.row_offset)
         throw std::logic_error("Submitted PCM publication exceeds source rows");
-    manifold.solver_offset=manager.source_begin;
+    manifold.solver_offset=seed.source_begin;
     append_gpu_pcm_public_patch(manifold,pcm,true,next_cache_epoch);
     auto& patch=next_friction_patches_.back();
     patch.row_offset=seed.row_offset;
@@ -10252,15 +10233,15 @@ void Scene::prepare_contact_constraints(
     const float pair_max_impulse=numerical.max_contact_impulse;
     if(pair_max_impulse==0.0f)return;
     if(source_body_order && resident_pcm_material) {
-        if(source>=gpu_dy_manager_seeds_.size() ||
+        if(source>=gpu_dy_contact_prep_indices_.size() ||
            manifold.pcm_result_index>=gpu_dy_pcm_patch_seeds_.size())
             throw std::logic_error("PCM manager lacks pre-witness source");
-        const auto& manager=gpu_dy_manager_seeds_[source];
-        if(manager.source!=manifold.pcm_result_index ||
-           manager.source!=prep_slot ||
-           manager.source_begin>=gpu_dy_prewitness_contact_rows_)
+        const auto& seed=gpu_dy_pcm_patch_seeds_[manifold.pcm_result_index];
+        if(gpu_dy_contact_prep_slot(source)!=prep_slot ||
+           prep_slot!=manifold.pcm_result_index ||
+           !(seed.counts&255u) || seed.source_begin>=gpu_dy_prewitness_contact_rows_)
             throw std::logic_error("PCM manager lacks pre-witness row capacity");
-        manifold.solver_offset=manager.source_begin;
+        manifold.solver_offset=seed.source_begin;
     }
     const float max_penetration_bias=numerical.max_penetration_bias;
     const float restitution=numerical.restitution;
@@ -11671,15 +11652,16 @@ void Scene::pack_gpu_dy_contact_descriptor(
         resident_pcm?0xffffffffu:narrow(m.solver_offset),
         resident_pcm?0u:narrow(numerical_count),
         prep_index,narrow(m.solver_offset)};
-    if(!gpu_dy_manager_seeds_.empty()) {
-        if(!early_device_admission || resident_pcm ||
-           !gpu_dy_manager_seeds_[source].empty())
+    if(!gpu_dy_pcm_patch_seeds_.empty()) {
+        const auto pcm_count=gpu_dy_pcm_patch_seeds_.size();
+        if(!early_device_admission || resident_pcm || prep_index<pcm_count ||
+           gpu_dy_contact_prep_indices_[source]!=prep_index)
             throw std::logic_error("CPU Gu manager aliases a resident source");
-        if(gpu_dy_gu_managers_.size()>=GpuDyManagerSeed::gu_bit-1u)
-            throw std::overflow_error("Resident Gu manager source index overflow");
-        gpu_dy_manager_seeds_[source]={
-            GpuDyManagerSeed::gu_bit|narrow(gpu_dy_gu_managers_.size()),0u};
-        gpu_dy_gu_managers_.push_back(manager);
+        gpu_dy_gu_managers_.resize(gpu_dy_contact_prep_pairs_.size()-pcm_count);
+        auto& target=gpu_dy_gu_managers_[prep_index-pcm_count];
+        if(target.patch_count)
+            throw std::logic_error("CPU Gu manager has duplicate preparation");
+        target=manager;
     }else gpu_dy_manifolds_[source]=manager;
     std::size_t cursor=m.solver_offset;
     for(std::size_t i=m.friction_patch_offset;
@@ -11851,7 +11833,6 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
         gpu_dy_pcm_patch_seeds_.clear();
         gpu_dy_pcm_patch_reports_.clear();
         gpu_dy_patches_.resize(friction_patches_.size());
-        gpu_dy_manager_seeds_.clear();
         gpu_dy_gu_managers_.clear();
         gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
     }else if(!gpu_dy_patches_.empty() ||

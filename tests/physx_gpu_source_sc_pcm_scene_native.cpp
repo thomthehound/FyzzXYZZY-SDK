@@ -761,13 +761,19 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_resident_manager_sources(const Scene& scene) {
         if(!scene.gpu_dy_source_body_order_ || scene.gpu_pcm_pairs_.empty())return;
+        const auto resident=scene.gpu_dy_resident_managers();
         if(!scene.gpu_dy_manifolds_.empty() ||
-           scene.gpu_dy_manager_seeds_.size()!=scene.previous_pairs_.size())
-            throw std::runtime_error("Resident PCM retained dense host managers");
+           resident.source_indices.data()!=scene.gpu_dy_contact_prep_indices_.data() ||
+           resident.source_indices.size()!=scene.previous_pairs_.size())
+            throw std::runtime_error("Resident PCM does not borrow Sc preparation identity");
         std::size_t gu=0u;
-        for(const auto& seed:scene.gpu_dy_manager_seeds_)
-            if(seed.gu())++gu;
-        if(gu!=scene.gpu_dy_gu_managers_.size())
+        for(std::size_t i=0u;i<resident.source_indices.size();++i) {
+            const auto manager=scene.gpu_dy_contact_managers()[i];
+            if(manager.patch_count && manager.prep_index>=resident.pcm.size())++gu;
+        }
+        const auto gu_records=std::count_if(resident.gu.begin(),resident.gu.end(),
+            [](const auto& manager) {return manager.patch_count!=0u;});
+        if(gu!=static_cast<std::size_t>(gu_records))
             throw std::runtime_error("Resident PCM Gu manager source ownership differs");
         if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.gpu_pcm_pairs_.size() ||
            scene.gpu_dy_pcm_patch_reports_.size()!=scene.gpu_pcm_pairs_.size())
@@ -1526,15 +1532,15 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& request=scene.gpu_pcm_pairs_[i];
             const auto& material=scene.gpu_dy_candidate_sources_.at(i).material;
             const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(i);
-            const auto& manager=scene.gpu_dy_manager_seeds_.at(request.candidate_ordinal);
+            const auto manager=scene.gpu_dy_contact_managers()[request.candidate_ordinal];
             if(material.max_contact_impulse==0.f) {
-                if(seed.counts!=0u || !manager.empty())
+                if(seed.counts!=0u || manager.patch_count!=0u)
                     throw std::runtime_error("Zero-response PCM acquired numerical rows");
                 continue;
             }
             const auto capacity=request.candidate_capacity==1u?1u:4u;
-            if(manager.source!=i ||
-               manager.source_begin!=expected_normal || (seed.counts&255u)!=capacity ||
+            if(manager.prep_index!=i ||
+               manager.source_order_offset!=expected_normal || (seed.counts&255u)!=capacity ||
                seed.row_offset!=expected_friction)
                 throw std::runtime_error("PCM source windows are not contiguous");
             expected_normal+=capacity;
@@ -1628,10 +1634,10 @@ struct GpuPcmFrictionAnchorFixture {
                         "GPU Dy PCM capacity disagrees with published Gu contacts");
                 pcm_count+=manager.count;
                 if(scene.gpu_dy_source_body_order_) {
-                    const auto& numerical=scene.gpu_dy_manager_seeds_.at(manager.candidate_ordinal);
+                    const auto numerical=scene.gpu_dy_contact_managers()[manager.candidate_ordinal];
                     const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(manager.pcm_result_index);
-                    if(numerical.source!=manager.pcm_result_index ||
-                       manager.solver_offset!=numerical.source_begin ||
+                    if(numerical.prep_index!=manager.pcm_result_index ||
+                       manager.solver_offset!=numerical.source_order_offset ||
                        manager.solver_offset>scene.gpu_dy_prewitness_contact_rows_ ||
                        capacity>scene.gpu_dy_prewitness_contact_rows_-manager.solver_offset)
                         throw std::runtime_error(
@@ -7257,7 +7263,7 @@ void verify_sparse_large_device_response_graph(
             schedule.pcm_history_rechecks==0u &&
             schedule.omitted_contact_result_bytes>=inactive*4u &&
             schedule.contact_result_download_spans<=6u &&
-            schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
+            schedule.device_manager_seed_bytes==0u &&
             schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
             schedule.device_manager_authored_count==2u &&
             schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
@@ -7298,8 +7304,9 @@ void verify_sparse_large_device_response_graph(
             device->dy_launch_stats().contact_material_table_reused,
         "Stable sparse PCM sources rebuilt their numerical preparation");
     native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
-    // Once the transient packet settles, its immutable manager suffix is retained.
-    bool reused_manager_seeds=device->dy_launch_stats().retained_manager_seed_bytes!=0u;
+    // Complete PCM membership needs no separate numerical manager map.
+    require(device->dy_launch_stats().device_manager_seed_bytes==0u,
+        "Complete PCM schedule uploaded redundant manager indices");
     bool reused_manager_layout=device->dy_launch_stats().manager_source_visits==0u;
     bool retained_complete_schedule=
         native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;
@@ -7315,8 +7322,9 @@ void verify_sparse_large_device_response_graph(
         reused_manager_layout|=stable.manager_source_visits==0u;
         retained_complete_schedule|=
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;
-        reused_manager_seeds|=stable.retained_manager_seed_bytes==stable.device_manager_seed_bytes &&
-            stable.retained_manager_seed_bytes!=0u;
+        require(stable.device_manager_seed_bytes==0u &&
+                stable.retained_manager_seed_bytes==0u,
+            "Complete PCM schedule retained a redundant manager map");
         retained_patch_bytes=std::max(retained_patch_bytes,stable.retained_patch_seed_bytes);
         reused_seed_pairs=std::max(reused_seed_pairs,
             native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu));
@@ -7331,7 +7339,6 @@ void verify_sparse_large_device_response_graph(
             "Retained PCM manager suffix fragmented numerical transfer accounting");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
-    require(reused_manager_seeds,"Stable PCM graph reuploaded its immutable manager table");
     require(reused_manager_layout,"Stable PCM graph rebuilt its numerical manager layout");
     require(retained_complete_schedule,"Stable awake PCM graph rescanned its candidate membership");
     require(retained_patch_bytes>=inactive*sizeof(physx_gpu::SourceDyPcmPatchSeedNative),
@@ -7420,7 +7427,7 @@ void verify_low_degree_resident_schedule(
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u,
         "Low-degree resident island reserved excess partition launches");
-    require(schedule.device_manager_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyManagerSeedNative) &&
+    require(schedule.device_manager_seed_bytes==0u &&
             schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
             schedule.device_manager_authored_count==count &&
             schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&

@@ -767,7 +767,7 @@ inline constexpr std::uint32_t gpu_dy_pcm_extent_count_mask=7u;
 struct GpuDyPcmPatchSeed {
     std::uint32_t row_offset=0u,counts=0u,flags=0u;
     float static_friction=0.0f,dynamic_friction=0.0f;
-    std::uint32_t retained=0u;
+    std::uint32_t retained=0u,source_begin=0u;
 
     GpuDyContactPatch source() const noexcept {
         return {row_offset,counts&255u,counts>>8u,flags,
@@ -786,9 +786,10 @@ struct GpuDyPcmPatchSeed {
         return patch;
     }
 };
-static_assert(sizeof(GpuDyPcmPatchSeed)==24u &&
+static_assert(sizeof(GpuDyPcmPatchSeed)==28u &&
               offsetof(GpuDyPcmPatchSeed,static_friction)==12u &&
-              offsetof(GpuDyPcmPatchSeed,retained)==20u);
+              offsetof(GpuDyPcmPatchSeed,retained)==20u &&
+              offsetof(GpuDyPcmPatchSeed,source_begin)==24u);
 
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
@@ -833,19 +834,11 @@ struct GpuDyContactManifold {
 };
 static_assert(sizeof(GpuDyContactManifold)==24u);
 
-// Resident PCM managers carry only device expansion and publication addresses.
-struct GpuDyManagerSeed {
-    // PCM preparation ordinal, or the tagged index of a CPU Gu manager.
-    std::uint32_t source=0xffffffffu,source_begin=0xffffffffu;
-    static constexpr std::uint32_t gu_bit=0x80000000u;
-    bool empty() const noexcept {return source==0xffffffffu;}
-    bool gu() const noexcept {return !empty() && (source&gu_bit)!=0u;}
-    std::uint32_t index() const noexcept {return source&~gu_bit;}
-};
-static_assert(sizeof(GpuDyManagerSeed)==8u);
-
+// Sc's existing candidate-to-preparation map selects resident sources.
 struct GpuDyResidentManagerSources {
-    std::span<const GpuDyManagerSeed> seeds{};
+    std::span<const std::uint32_t> source_indices{};
+    std::span<const GpuDyPcmPatchSeed> pcm{};
+    // CPU Gu records use the preparation suffix after the PCM prefix.
     std::span<const GpuDyContactManifold> gu{};
 };
 
@@ -854,21 +847,26 @@ struct GpuDyContactManagerView {
     GpuDyResidentManagerSources resident{};
 
     std::size_t size() const noexcept {
-        return resident.seeds.empty()?dense.size():resident.seeds.size();
+        return resident.source_indices.empty()?dense.size():resident.source_indices.size();
     }
     bool empty() const noexcept {return size()==0u;}
     std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactManifold);}
     GpuDyContactManifold operator[](std::size_t index) const {
-        if(resident.seeds.empty())return dense[index];
-        const auto& seed=resident.seeds[index];
-        if(seed.empty())return {};
-        if(seed.gu()) {
-            if(seed.index()>=resident.gu.size())
-                throw std::logic_error("Resident Dy Gu manager source index invalid");
-            return resident.gu[seed.index()];
+        if(resident.source_indices.empty())return dense[index];
+        const auto slot=resident.source_indices[index];
+        if(slot==0xffffffffu)return {};
+        const auto prep=slot&0x7fffffffu;
+        if(prep<resident.pcm.size()) {
+            const auto& patch=resident.pcm[prep];
+            if((patch.counts&255u)==0u)return {};
+            return {prep,1u,0xffffffffu,0u,prep,patch.source_begin};
         }
-        // Direct Sc PCM preparation slots follow the producer's patch order.
-        return {seed.source,1u,0xffffffffu,0u,seed.source,seed.source_begin};
+        if(slot&0x80000000u)return {};
+        const auto gu=prep-resident.pcm.size();
+        if(gu>=resident.gu.size() || resident.gu[gu].prep_index!=prep ||
+           !resident.gu[gu].patch_count)
+            throw std::logic_error("Resident Dy Gu manager lost its preparation slot");
+        return resident.gu[gu];
     }
 };
 
@@ -2959,10 +2957,10 @@ private:
             :gpu_dy_patches_[i-gpu_dy_pcm_patch_seeds_.size()];
     }
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
-    std::vector<GpuDyManagerSeed> gpu_dy_manager_seeds_;
     std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
     GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
-        return {gpu_dy_manager_seeds_,gpu_dy_gu_managers_};
+        if(gpu_dy_pcm_patch_seeds_.empty())return {};
+        return {gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_};
     }
     GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
         return {gpu_dy_manifolds_,gpu_dy_resident_managers()};
