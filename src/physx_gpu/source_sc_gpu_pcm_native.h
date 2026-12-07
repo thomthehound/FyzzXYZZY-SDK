@@ -881,9 +881,16 @@ public:
                     (word&source_sc_device_island_contact_task_bit)!=0u &&
                     (word&source_sc_device_island_nonresponding_bit)==0u;
             }
-            for(const auto group:node_flags.subspan(node_count))
-                if(group!=invalid && group>=node_count)
+            const auto groups=node_flags.subspan(node_count);
+            for(std::size_t i=0u;i<groups.size();++i) {
+                const auto label=groups[i];
+                if(label==invalid)continue;
+                const auto group=label&~native::gpu_dy_speculative_wake_seed;
+                if(group>=node_count ||
+                   (groups[group]&~native::gpu_dy_speculative_wake_seed)!=group ||
+                   ((label&native::gpu_dy_speculative_wake_seed)!=0u && group!=i))
                     throw std::invalid_argument("Device Sc wake group ordinal invalid");
+            }
             island_node_singleton_=singleton_nodes;
             island_node_revision_=sources.node_revision;
             island_node_words_=node_flags.size();
