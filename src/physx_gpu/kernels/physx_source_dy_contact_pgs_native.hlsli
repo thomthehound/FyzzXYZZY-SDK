@@ -52,6 +52,15 @@ static const uint sourceDyFrictionImpulseOffset=36u;
 bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
     physical=0u;
     const uint rows=patch.z*2u;
+    if(sourceDyDeviceAnchorPublication()) {
+        if(patch.z>2u)return false;
+        if(rows==0u)return true;
+        physical=patch.x;
+        if(physical==sourceDyLocalFrictionRow)return true;
+        const uint capacity=arena.Load(p.integrationBias+84u);
+        const uint bytes=sourceDyFrictionBasisBytes+rows*sourceDyFrictionPayloadBytes;
+        return (physical&3u)==0u && physical<=capacity && bytes<=capacity-physical;
+    }
     if(patch.x>p.frictionCount || patch.z>2u ||
        rows>p.frictionCount-patch.x || (patch.x&1u)!=0u)return false;
     if(rows==0u)return true;
@@ -1269,9 +1278,29 @@ bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
         patch=arena.Load4(p.patchBias+patchIndex*32u);
     }
     if(patch.z==0u)return false;
-    if(patch.y==0u || !sourceDyContactOrderValid(orderOffset,patch.y) ||
-       !sourceDyFrictionStorage(patch,frictionBase) ||
-       (dyPointContact && frictionBase!=sourceDyLocalFrictionRow) ||
+    if(patch.y==0u || patch.z>2u || !sourceDyContactOrderValid(orderOffset,patch.y)) {
+        sourceDyTaskErrorOr(errorAddress,16384u);
+        return false;
+    }
+    if(sourceDyDeviceAnchorPublication()) {
+        if(exclusive) {
+            frictionBase=sourceDyLocalFrictionRow;
+        }else {
+            const uint bytes=sourceDyFrictionBasisBytes+patch.z*2u*sourceDyFrictionPayloadBytes;
+            arena.InterlockedAdd(p.integrationBias+80u,bytes,frictionBase);
+            const uint capacity=arena.Load(p.integrationBias+84u);
+            if(frictionBase>capacity || bytes>capacity-frictionBase) {
+                sourceDyTaskErrorOr(errorAddress,16384u);
+                return false;
+            }
+        }
+        // The expanded patch owns the numerical address after correlation.
+        arena.Store(p.patchBias+patchIndex*32u,frictionBase);
+    }else if(!sourceDyFrictionStorage(patch,frictionBase)) {
+        sourceDyTaskErrorOr(errorAddress,16384u);
+        return false;
+    }
+    if((dyPointContact && frictionBase!=sourceDyLocalFrictionRow) ||
        (frictionBase==sourceDyLocalFrictionRow &&
         (!exclusive || (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u)))) {
         sourceDyTaskErrorOr(errorAddress,16384u);

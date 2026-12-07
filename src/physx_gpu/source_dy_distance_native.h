@@ -1894,6 +1894,7 @@ public:
         const bool device_manager_sources=source_indexed_integration &&
             source_descriptors && prep_count!=0u && !manifolds.empty();
         const bool direct_manager_sources=!resident_managers.source_indices.empty();
+        const bool device_anchor_publication=direct_manager_sources && compact_friction;
         if(direct_manager_sources &&
            (!device_manager_sources || !device_admission ||
             (!contact_forces.empty() && contact_forces.has_host_rows())))
@@ -1958,6 +1959,10 @@ public:
             if(patch.row_offset%2u || patch.row_offset>=friction_count ||
                capacity>friction_count-patch.row_offset)
                 throw std::logic_error("Exclusive Dy friction source range invalid");
+            if(device_anchor_publication) {
+                local_friction_rows+=capacity;
+                return;
+            }
             scattered_local_friction|=patch.row_offset!=local_friction_rows;
             if(!friction_row_map_.empty() || scattered_local_friction ||
                shared_friction_anchors) {
@@ -2122,7 +2127,9 @@ public:
                     const auto second=std::size_t(patch.row_offset)/2u+1u;
                     if(second>=anchor_count)
                         throw std::logic_error("Dy two-anchor patch exceeds source capacity");
-                    if(friction_row_map_.empty() && !local_friction_rows &&
+                    if(device_anchor_publication) {
+                        ++shared_friction_anchors;
+                    }else if(friction_row_map_.empty() && !local_friction_rows &&
                        patch.row_offset==shared_friction_anchors*4u) {
                         ++shared_friction_anchors;
                     }else if(!friction_row_map_.empty() ||
@@ -2309,7 +2316,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=80u;
+        constexpr std::size_t integration_header_bytes=88u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -2452,6 +2459,8 @@ public:
         // Resident admission already reserved its local friction in source order.
         for(const auto i:local_normal_managers_)
             reserve_local_friction(patches[manifolds[i].patch_offset]);
+        if(local_friction_rows>friction_count)
+            throw std::logic_error("Dy private friction exceeds source capacity");
         const auto materialized_friction_rows=friction_count-local_friction_rows;
         if(materialized_friction_rows>
            std::numeric_limits<std::uint32_t>::max()/sizeof(native::GpuDyFrictionRow))
@@ -2461,6 +2470,13 @@ public:
         if(reuse_pcm_layout) {
             friction_bytes=prior_pcm_layout.friction_bytes;
             last_schedule_.shared_friction_basis_bytes=prior_pcm_layout.shared_basis_bytes;
+        }else if(device_anchor_publication) {
+            // Source extents bound the arena; correlation assigns its addresses.
+            if(shared_friction_anchors>materialized_friction_rows/4u)
+                throw std::logic_error("Dy shared friction exceeds source capacity");
+            const auto saved=shared_friction_anchors*friction_basis_bytes;
+            friction_bytes-=saved;
+            last_schedule_.shared_friction_basis_bytes=saved;
         }else if(shared_friction_anchors && friction_row_map_.empty() &&
            !local_friction_rows && shared_friction_anchors*4u==friction_count) {
             // Uniform two-anchor storage requires no rank table.
@@ -2717,7 +2733,6 @@ public:
         // standalone conformance may return complete tangent/force rows.
         constexpr std::array<std::size_t,6> output_inputs{
             0u,5u,6u,7u,8u,12u};
-        const bool device_anchor_publication=direct_manager_sources && compact_friction;
         if(device_anchor_publication && anchor_impulses.has_host_rows())
             throw std::logic_error("Resident Dy anchors require device publication");
         last_schedule_.device_anchor_publication=device_anchor_publication;
@@ -3405,7 +3420,7 @@ public:
             pcm_pair_count?pcm_witness_map.bytes():total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,20> integration_header{
+        std::array<std::uint32_t,22> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3419,7 +3434,7 @@ public:
                 (narrow(std::size_t(params[28])+offsets[16])|
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
-            narrow(patch_report_stride),0u};
+            narrow(patch_report_stride),0u,0u,narrow(friction_bytes)};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -3724,9 +3739,9 @@ public:
                 constexpr std::size_t allocator_offset=76u;
                 arena_region(offsets[12]-7u*sizeof(std::uint32_t),
                     7u*sizeof(std::uint32_t)+allocator_offset,A::Read);
-                arena_region(offsets[12]+allocator_offset,sizeof(std::uint32_t),A::ReadWrite);
-                arena_region(offsets[12]+integration_header_bytes,
-                    integration_read_bytes-integration_header_bytes,A::Read);
+                arena_region(offsets[12]+allocator_offset,2u*sizeof(std::uint32_t),A::ReadWrite);
+                arena_region(offsets[12]+allocator_offset+2u*sizeof(std::uint32_t),
+                    integration_read_bytes-allocator_offset-2u*sizeof(std::uint32_t),A::Read);
             }else arena_region(offsets[12]-7u*sizeof(std::uint32_t),
                 7u*sizeof(std::uint32_t)+integration_read_bytes,A::Read);
             if(integration_record_bytes)
@@ -3858,7 +3873,8 @@ public:
                         result_offsets[3]-result_offsets[2],A::Write);
                 if(contact_phase && prepares && device_admission && compact_friction)
                     arena_region(result_offsets[3],result_offsets[4]-result_offsets[3],A::Write);
-                if(contact_phase && (admits_extents || (prepares && pcm_pair_count)))
+                if(contact_phase && (admits_extents ||
+                    (prepares && (pcm_pair_count || device_anchor_publication))))
                     arena_region(result_offsets[4],
                         result_offsets[5]-result_offsets[4],A::ReadWrite);
             }

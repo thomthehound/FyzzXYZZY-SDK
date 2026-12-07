@@ -7261,6 +7261,7 @@ void verify_sparse_large_device_response_graph(
             schedule.device_admitted_descriptors==2u &&
             schedule.pcm_history_rechecks==0u &&
             schedule.device_anchor_publication &&
+            schedule.friction_row_map_bytes==0u &&
             schedule.anchor_position_result_bytes!=0u &&
             schedule.omitted_contact_result_bytes>=inactive*4u &&
             schedule.contact_result_download_spans<=6u &&
@@ -7443,8 +7444,9 @@ void verify_low_degree_resident_schedule(
         "Resident contact managers did not share exact numerical materials");
     require(schedule.shared_friction_basis_bytes==count*24u &&
             schedule.friction_numerical_bytes==count*184u &&
-            schedule.friction_row_map_bytes==2u*sizeof(std::uint32_t),
-        "Connected PCM patches duplicated their tangent basis");
+            schedule.device_anchor_publication &&
+            schedule.friction_row_map_bytes==0u,
+        "Connected PCM patches retained host friction addressing");
     require(gpu.contacts().size()==count && cpu.contacts().size()==count,
         "Low-degree resident island changed contact membership");
     for(std::uint32_t i=0u;i<count;++i)
@@ -10214,7 +10216,8 @@ void verify_exclusive_resident_normals(
                 schedule.local_friction_rows==count*4u &&
                 schedule.local_friction_source_visits==count &&
                 schedule.friction_numerical_bytes==0u &&
-                schedule.friction_row_map_bytes==sizeof(std::uint32_t) &&
+                schedule.friction_row_map_bytes==
+                    (schedule.device_anchor_publication?0u:sizeof(std::uint32_t)) &&
                 cpu.contacts().size()==count && gpu.contacts().size()==count,
             "Exclusive resident normal solve allocated global numerical rows");
         const auto cpu_friction=cpu.solved_friction_patches();
@@ -12180,7 +12183,10 @@ void verify_host_lane_packed_islands(
                             sizeof(native::GpuDyFrictionRow),
                 "Packed single-patch contacts retained global numerical storage");
             const auto anchor_capacity=producer->dy_friction_prepared_rows()/2u;
-            if(schedule.local_friction_rows && schedule.friction_numerical_bytes)
+            if(schedule.device_anchor_publication)
+                require(schedule.friction_row_map_bytes==0u,
+                    "Resident friction retained host addressing");
+            else if(schedule.local_friction_rows && schedule.friction_numerical_bytes)
                 require(schedule.friction_row_map_bytes>=2u*sizeof(std::uint32_t) &&
                         schedule.friction_row_map_bytes<=
                             (2u+3u*((anchor_capacity+31u)/32u))*sizeof(std::uint32_t),
