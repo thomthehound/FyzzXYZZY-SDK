@@ -281,10 +281,11 @@ public:
         dy_distance_->enqueue_retained_friction_sources(candidates);
     }
     void enqueue_gpu_dy_joint_sources(
-        std::span<const native::GpuDyJointInput> inputs) override {
+        std::span<const native::GpuDyJointInput> inputs,
+        bool authored_updates=false) override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy joint stage is unavailable");
-        dy_distance_->enqueue_joint_sources(inputs);
+        dy_distance_->enqueue_joint_sources(inputs,authored_updates);
     }
     native::GpuDyActorMetadataView gpu_dy_actor_metadata() const noexcept override {
         return dy_distance_?dy_distance_->actor_metadata():native::GpuDyActorMetadataView{};

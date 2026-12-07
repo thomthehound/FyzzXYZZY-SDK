@@ -369,6 +369,7 @@ public:
         history_relocation_pending_=false;
         friction_history_capacity_=friction_history_live_slots_;
         history_result_ready_=false;
+        prewitness_joint_authored_updates_=false;
         prewitness_joint_source_slots_.clear();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
@@ -399,9 +400,10 @@ public:
     }
 
     void enqueue_joint_sources(
-        std::span<const native::GpuDyJointInput> inputs) {
+        std::span<const native::GpuDyJointInput> inputs,bool authored_updates=false) {
         if(pending_solve_)
             throw std::logic_error("Dy joint source overlaps a numerical epoch");
+        prewitness_joint_authored_updates_=authored_updates;
         prewitness_joint_source_slots_.clear();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
@@ -467,12 +469,21 @@ public:
                 std::size_t(prewitness_joint_source_slots_.back())+1u);
     }
 
+    void accept_staged_joint_updates() noexcept {
+        // The ordered stream owns authored uploads even without a numerical consumer.
+        if(prewitness_joint_authored_updates_)
+            for(const auto slot:prewitness_joint_source_slots_)
+                joint_source_valid_[slot]=1u;
+        prewitness_joint_authored_updates_=false;
+        prewitness_joint_source_slots_.clear();
+    }
+
     // Only accepted frames age idle numerical storage. Resident actor,
     // joint and friction history are independent of the frame arena.
     void commit_step() {
         discard_unconsumed_actor_sources();
         discard_unconsumed_retained_friction_sources();
-        prewitness_joint_source_slots_.clear();
+        accept_staged_joint_updates();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
         const bool solved=std::exchange(solved_since_commit_,false);
@@ -1649,8 +1660,11 @@ public:
             const bool staged=!valid &&
                 std::binary_search(prewitness_joint_source_slots_.begin(),
                                    prewitness_joint_source_slots_.end(),slot);
+            if(prewitness_joint_authored_updates_ && !valid && !staged)
+                throw std::logic_error("Authored joint source was not staged");
             const bool unchanged=(valid || staged) &&
-                std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))==0;
+                (prewitness_joint_authored_updates_ ||
+                 std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))==0);
             if(valid && unchanged) {
                 ++last_schedule_.device_joint_metadata_reuses;
                 continue;
@@ -3523,7 +3537,7 @@ public:
                 std::size_t(joint_source_dirty_.back())+1u);
         for(const auto id:prewitness_actor_slots_)
             actor_state_[id]&=~actor_prewitness_mask;
-        prewitness_joint_source_slots_.clear();
+        accept_staged_joint_updates();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
         prewitness_actor_local_upload_bytes_=0u;
@@ -5945,6 +5959,7 @@ private:
                                friction_row_map_;
     std::vector<std::uint32_t> joint_source_late_upload_slots_;
     std::vector<std::uint32_t> prewitness_joint_source_slots_;
+    bool prewitness_joint_authored_updates_=false;
     std::vector<std::uint32_t> prewitness_actor_slots_;
     std::size_t prewitness_actor_local_upload_bytes_=0u;
     std::size_t prewitness_actor_local_upload_spans_=0u;

@@ -992,7 +992,7 @@ public:
         throw std::logic_error("Source GPU Dy retained friction input is unavailable");
     }
     virtual void enqueue_gpu_dy_joint_sources(
-        std::span<const GpuDyJointInput>) {
+        std::span<const GpuDyJointInput>,bool /*authored_updates*/=false) {
         throw std::logic_error("Source GPU Dy joint source is unavailable");
     }
     virtual GpuDyActorMetadataView gpu_dy_actor_metadata() const noexcept {return {};}
@@ -2130,6 +2130,8 @@ private:
     using EdgeIndex=std::uint32_t;
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
     void prepare_gpu_dy_joint_order();
+    void invalidate_gpu_dy_joint_actor(BodyId id);
+    void stage_gpu_dy_joint_sources();
     void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                                    bool source_order,bool staged_sources);
     bool gpu_dy_actor_source_selected(BodyId id) const;
@@ -2841,7 +2843,11 @@ private:
     bool gpu_dy_source_body_order_=false;
     std::vector<GpuDyJointSource> gpu_dy_joint_sources_;
     std::size_t gpu_dy_joint_row_count_=0u;
-    std::vector<GpuDyJointInput> gpu_dy_joint_inputs_;
+    std::span<const GpuDyJointInput> gpu_dy_joint_inputs_{};
+    std::vector<GpuDyJointInput> gpu_dy_joint_snapshot_,gpu_dy_late_joint_inputs_;
+    std::vector<GpuDyJointInput> gpu_dy_joint_updates_;
+    std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
+    bool gpu_dy_joint_snapshot_valid_=false;
     std::vector<std::uint32_t> gpu_dy_joint_source_slots_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
