@@ -4962,8 +4962,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                    speculative.active_island_seen[owner]!=speculative_wake_stamp &&
                    speculative.active_island_seen[owner]!=possible_wake_stamp) {
                     speculative.active_island_seen[owner]=possible_wake_stamp;
-                    if(speculative.islands[owner].count>1u)
-                        projected_wake_groups.push_back(owner);
+                    projected_wake_groups.push_back(owner);
                 }
             }
         }
@@ -5210,6 +5209,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Projected groups may need additional integration-only nodes.
         if(reuse_graph)for(const auto owner:projected_wake_groups) {
             const auto& group=speculative.islands[owner];
+            if(group.count<=1u)continue;
             for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
                 const auto& actor=actors_[id];
                 if(actor.alive && actor.motion==Motion::Dynamic &&
@@ -5415,6 +5415,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // not as artificial accurate contact or joint edges.
                 for(const auto owner:projected_wake_groups) {
                     const auto& group=speculative.islands[owner];
+                    if(group.count<=1u)continue;
                     for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
                         const auto& actor=actors_[id];
                         if(!actor.alive || actor.motion!=Motion::Dynamic ||
@@ -5499,22 +5500,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(early_wake_groups) {
                 const auto count=gpu_dy_early_actor_ids_.size();
                 gpu_dy_island_node_flags_.resize(count*2u,invalid);
-                std::vector<std::pair<IslandGraph::IslandId,std::uint32_t>> groups;
-                groups.reserve(count);
-                for(std::uint32_t i=0u;i<count;++i) {
-                    const auto id=gpu_dy_early_actor_ids_[i];
-                    if(possible_wake(id))
-                        groups.emplace_back(speculative.node_island[id],i);
-                }
-                std::sort(groups.begin(),groups.end());
-                auto owner=IslandGraph::invalid;
-                std::uint32_t representative=invalid;
-                for(const auto [group,index]:groups) {
-                    if(owner!=group) {
-                        owner=group;
-                        representative=index;
+                // Speculative components already own their membership chains.
+                for(const auto owner:projected_wake_groups) {
+                    if(speculative.active_island_seen[owner]!=possible_wake_stamp)
+                        continue;
+                    std::uint32_t representative=invalid;
+                    const auto& group=speculative.islands[owner];
+                    for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
+                        const auto index=gpu_dy_find_source_body_index(id);
+                        if(index>=count)continue;
+                        if(representative==invalid)
+                            representative=static_cast<std::uint32_t>(index);
+                        gpu_dy_island_node_flags_[count+index]=representative;
                     }
-                    gpu_dy_island_node_flags_[count+index]=representative;
                 }
             }
             if(nodes_changed || early_wake_groups) {
