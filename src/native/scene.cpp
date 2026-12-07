@@ -5632,8 +5632,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // the complete GPU witness batch after independent CPU Gu finishes.
     FYZZ_PROFILE_COUNTER("pcm.witness_deferred",
         gpu_results_pending?1u:0u);
+    // An omitted resident PCM manager already owns its committed
+    // physical touch. Only actual CPU Gu producers need the Gu pass.
+    const bool sparse_pcm_publication=gpu_dy_early_islands_ &&
+        !legacy_gu_present && gpu_pcm_pairs_.size()!=previous_pairs_.size();
     const bool direct_pcm_publication=defer_device_points && gpu_results_pending &&
-        gpu_pcm_pairs_.size()==previous_pairs_.size();
+        (gpu_pcm_pairs_.size()==previous_pairs_.size() || sparse_pcm_publication);
     FYZZ_PROFILE_COUNTER("pcm.direct_witness_publication",direct_pcm_publication?1u:0u);
     std::size_t gpu_pcm_index=0u;
     std::size_t gu_numerical_prepared=0u;
@@ -6425,14 +6429,57 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             else if(lost)next_lost_contacts_.push_back(manifold.pair);
         };
         if(direct_pcm_publication) {
-            // Direct PCM owns exact point windows; only arena growth requires rebasing.
+            // Merge the refreshed stream with retained physical manifolds.
+            // Omitted zero-touch candidates have no public geometry.
             bool rebase_points=false;
+            std::size_t retained_points=0u,prior_cursor=0u;
+            const auto publish_retained=[&](const ContactManifold& prior) {
+                const auto edge=prior.edge_handle;
+                if(edge>=island_edges_.size())
+                    throw std::logic_error("Retained PCM manifold lost its edge");
+                const auto& manager=island_edges_[edge];
+                if(manager.retiring || !manager.live)return;
+                const auto it=std::lower_bound(previous_pairs_.begin(),
+                    previous_pairs_.end(),prior.pair);
+                if(it==previous_pairs_.end() || !(*it==prior.pair))
+                    throw std::logic_error("Retained PCM manifold lost its candidate");
+                const auto source=static_cast<std::size_t>(it-previous_pairs_.begin());
+                const auto& graph=gpu_dy_island_edges_[gpu_dy_early_joint_edges_.size()+source];
+                if(active_edge_handles_[source]!=edge || graph.edge_index!=edge ||
+                   (graph.kind&gpu_dy_island_retained_contact_bit)==0u ||
+                   !manager.pcm_cache.initialized || !manager.pcm_cache.device_history ||
+                   !manager.connected || !prior.count || prior.points.size()!=prior.count)
+                    throw std::logic_error("Retained PCM publication has invalid ownership");
+                auto manifold=source_manifold(prior.pair,edge,source,&prior);
+                manifold.count=prior.count;
+                if(prior.count>next_contact_points_.max_size()-next_contact_points_.size())
+                    throw std::overflow_error("Retained PCM public point range overflow");
+                rebase_points|=!next_manifolds_.empty() &&
+                    next_contact_points_.size()+prior.count>next_contact_points_.capacity();
+                next_contact_points_.insert(next_contact_points_.end(),
+                    prior.points.begin(),prior.points.end());
+                retained_points+=prior.count;
+                manifold.points={next_contact_points_.data()+manifold.contact_offset,
+                                 manifold.count};
+                next_manifold_by_edge_[edge]={next_manifolds_.size(),new_lookup_generation};
+                next_manifolds_.push_back(manifold);
+            };
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
                 const auto& request=gpu_pcm_pairs_[index];
-                if(request.candidate_ordinal!=index ||
-                   request.edge!=active_edge_handles_[index])
+                const auto source=request.candidate_ordinal;
+                if(source>=previous_pairs_.size() ||
+                   (!sparse_pcm_publication && source!=index) ||
+                   request.edge!=active_edge_handles_[source])
                     throw std::logic_error("Direct PCM publication lost its candidate");
-                const auto pair=previous_pairs_[index];
+                const auto pair=previous_pairs_[source];
+                if(sparse_pcm_publication) {
+                    while(prior_cursor<manifolds_.size() &&
+                          manifolds_[prior_cursor].pair<pair)
+                        publish_retained(manifolds_[prior_cursor++]);
+                    if(prior_cursor<manifolds_.size() &&
+                       manifolds_[prior_cursor].pair==pair)
+                        ++prior_cursor;
+                }
                 const ContactManifold* prior=nullptr;
                 if(request.edge<manifold_by_edge_.size()) {
                     const auto& lookup=manifold_by_edge_[request.edge];
@@ -6464,9 +6511,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 manifold.count=request.candidate_capacity==1u?1u:4u;
                 publish_witness(manifold,index);
                 if(!manifold.count)continue;
+                if(resident_points>next_contact_points_.max_size()-retained_points)
+                    throw std::overflow_error("Sc direct PCM public arena overflow");
+                const auto point_end=resident_points+retained_points;
                 rebase_points|=!next_manifolds_.empty() &&
-                    resident_points>next_contact_points_.capacity();
-                next_contact_points_.resize(resident_points);
+                    point_end>next_contact_points_.capacity();
+                next_contact_points_.resize(point_end);
                 auto points=std::span<ContactPoint>{
                     next_contact_points_.data()+manifold.contact_offset,manifold.count};
                 if(request.host_generated) {
@@ -6480,10 +6530,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     next_manifolds_.size(),new_lookup_generation};
                 next_manifolds_.push_back(manifold);
             }
+            if(sparse_pcm_publication)
+                while(prior_cursor<manifolds_.size())
+                    publish_retained(manifolds_[prior_cursor++]);
             if(rebase_points)
                 for(auto& manifold:next_manifolds_)
                     manifold.points={next_contact_points_.data()+manifold.contact_offset,
                                      manifold.count};
+            if(next_contact_points_.size()!=resident_points+retained_points)
+                throw std::logic_error("Sc direct PCM point ranges are incomplete");
         }else {
             std::size_t manager_end=0u;
             for(std::size_t i=0u;i<next_manifolds_.size();++i) {
@@ -6501,10 +6556,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Sc holds only CPU Gu geometry until these contact managers are
         // published. Expand their exact point ranges backwards so Gu
         // geometry moves once without a provisional PCM point arena.
-        if(direct_pcm_publication) {
-            if(next_contact_points_.size()!=resident_points)
-                throw std::logic_error("Sc direct PCM point ranges are incomplete");
-        }else if(defer_device_points) {
+        if(!direct_pcm_publication && defer_device_points) {
             const auto cpu_points=next_contact_points_.size();
             if(resident_points>std::numeric_limits<std::size_t>::max()-
                                cpu_points)
@@ -6561,7 +6613,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(point_end!=0u)
                 throw std::logic_error("Sc public point ranges are incomplete");
-        }else {
+        }else if(!direct_pcm_publication) {
             std::size_t point_end=0u;
             for(std::size_t i=0u;i<next_manifolds_.size();++i) {
                 auto& manifold=next_manifolds_[i];
