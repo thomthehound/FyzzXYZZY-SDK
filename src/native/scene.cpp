@@ -4909,7 +4909,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                speculative.islands[owner].live &&
                speculative.active_island_seen[owner]!=speculative_wake_stamp) {
                 speculative.active_island_seen[owner]=speculative_wake_stamp;
-                if(may_have_dormant && speculative.islands[owner].count>1u)
+                if(may_have_dormant)
                     projected_wake_groups.push_back(owner);
             }
         };
@@ -5480,12 +5480,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(!actor.alive || actor.motion!=Motion::Dynamic ||
                    !dynamics.position_iterations)
                     throw std::logic_error("Sc retained node has invalid actor ownership");
-                const bool awake=(!actor.sleeping && !actor.ready_for_sleep) ||
-                    speculative_wake(id);
+                const bool awake=!actor.sleeping && !actor.ready_for_sleep;
                 const auto word=gpu_dy_candidate_node_word(dynamics,awake);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
-                early_wake_groups|=actor.sleeping && possible_wake(id);
+                early_wake_groups|=actor.sleeping &&
+                    (speculative_wake(id) || possible_wake(id));
                 early_actor_inputs_valid&=actor.angular_inertia_available;
                 if(!all_dynamic_available)
                     append_gpu_dy_actor_source(id,false,true);
@@ -5497,19 +5497,25 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(early_wake_groups) {
                 const auto count=gpu_dy_early_actor_ids_.size();
                 gpu_dy_island_node_flags_.resize(count*2u,invalid);
-                // Speculative components already own their membership chains.
+                // The group owner carries one wake seed; device Sc resolves the
+                // responding accurate roots from the same membership labels.
                 for(const auto owner:projected_wake_groups) {
-                    if(speculative.active_island_seen[owner]!=possible_wake_stamp)
-                        continue;
+                    const auto stamp=speculative.active_island_seen[owner];
+                    const bool seeded=stamp==speculative_wake_stamp;
+                    if(!seeded && stamp!=possible_wake_stamp)continue;
                     std::uint32_t representative=invalid;
                     const auto& group=speculative.islands[owner];
                     for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
+                        if(seeded && !actors_[id].sleeping)continue;
                         const auto index=gpu_dy_find_source_body_index(id);
                         if(index>=count)continue;
                         if(representative==invalid)
                             representative=static_cast<std::uint32_t>(index);
                         gpu_dy_island_node_flags_[count+index]=representative;
                     }
+                    if(seeded && representative!=invalid)
+                        gpu_dy_island_node_flags_[count+representative]|=
+                            gpu_dy_speculative_wake_seed;
                 }
             }
             if(nodes_changed || early_wake_groups) {

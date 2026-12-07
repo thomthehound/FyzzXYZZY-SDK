@@ -79,8 +79,6 @@ void verify(Context& context,const char* filename) {
                     ((1u+node%2u)<<8u)|
                     (node%4u==0u?source_sc_device_island_active_bit:0u);
         }
-        require(node_flags.size()==node_count,
-                "Device Sc test node metadata does not cover its graph");
         // Default fixture limits represent actual typed Dy source
         // tables; targeted tests can narrow one independently.
         SourceScDeviceIslandSources sources{};
@@ -94,6 +92,9 @@ void verify(Context& context,const char* filename) {
             count=std::max(count,edge.source_index+1u);
         }
         if(limits)sources=*limits;
+        require(node_flags.size()==std::size_t(node_count)*
+                    (sources.speculative_wake_groups?2u:1u),
+                "Device Sc test node metadata does not cover its graph");
         const auto responses=static_cast<std::uint32_t>(std::count_if(
             edges.begin(),edges.end(),[](const auto& edge) {
                 return (edge.kind&source_sc_device_island_no_response_bit)==0u;
@@ -1358,6 +1359,22 @@ void verify(Context& context,const char* filename) {
             header(dormant).responding_nodes==0u &&
             header(dormant).admitted_edges==0u,
             "Dormant source islands generated redundant GPU Dy tasks");
+
+    // One authored wake seed reaches two disjoint accurate roots.
+    const std::vector<SourceScDeviceIslandEdge> seeded_edges{
+        {71u,0u,1u,0u,1u},{72u,2u,3u,1u,1u},{73u,4u,5u,2u,1u}};
+    const SourceScDeviceIslandSources seeded_sources{0u,0u,3u,true};
+    const auto seeded=evaluate(6u,seeded_edges,{},
+        {4u,4u,4u,4u,4u,4u,
+         fyzz::native::gpu_dy_speculative_wake_seed,0u,0u,0u,invalid,invalid},
+        {},seeded_sources);
+    no_errors(seeded);
+    check_task_mapping(seeded);
+    require(header(seeded).runnable_components==2u &&
+            header(seeded).responding_nodes==4u &&
+            header(seeded).admitted_edges==2u &&
+            count(seeded,4u).active_seeds==0u,
+            "Speculative wake seed did not select its accurate components");
 
     // A physically new contact wakes an otherwise dormant dynamic
     // component before Sc has consumed its host Gu witness. A persistent

@@ -435,21 +435,30 @@ void inclusiveTaskScan(uint lane) {
     }
 }
 
-// Sort scratch holds speculative wake bits until task admission.
+// Sort scratch holds physical-touch seeds until task admission.
+static const uint speculativeWakeSeed=0x80000000u;
+uint speculativeGroup(uint node) {
+    const uint label=nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
+    if(label==invalid)return invalid;
+    const uint group=label&~speculativeWakeSeed;
+    if(group>=p.nodeCount){reject(16u);return invalid;}
+    return group;
+}
 void seedSpeculativeWake(uint node) {
     if(!respondingNode(node))return;
-    const uint group=nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
+    const uint group=speculativeGroup(node);
     if(group==invalid)return;
-    if(group>=p.nodeCount){reject(16u);return;}
     uint previous;
     work.InterlockedOr(p.responseBiasA+group*4u,1u,previous);
 }
 void propagateSpeculativeWake(uint node) {
     if(!respondingNode(node))return;
-    const uint group=nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
+    const uint group=speculativeGroup(node);
     if(group==invalid)return;
-    if(group>=p.nodeCount){reject(16u);return;}
-    if(work.Load(p.responseBiasA+group*4u)==0u)return;
+    const uint owner=nodeFlags.Load(p.nodeBias+(p.nodeCount+group)*4u);
+    if((owner&~speculativeWakeSeed)!=group){reject(16u);return;}
+    if((owner&speculativeWakeSeed)==0u &&
+       work.Load(p.responseBiasA+group*4u)==0u)return;
     const uint root=work.Load(p.rootBias+node*4u);
     if(root>=p.nodeCount){reject(4u);return;}
     uint previous;

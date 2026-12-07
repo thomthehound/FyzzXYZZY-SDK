@@ -611,6 +611,8 @@ struct GpuDyIslandSources {
     std::uint64_t edge_revision=0u;
     std::uint64_t node_revision=0u;
 };
+// The representative's group word carries the authored/SAP wake seed.
+inline constexpr std::uint32_t gpu_dy_speculative_wake_seed=0x80000000u;
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
 // Compact tasks never require host endpoint-degree analysis.
 inline constexpr std::uint32_t gpu_dy_wide_task_threshold=4u*128u;
