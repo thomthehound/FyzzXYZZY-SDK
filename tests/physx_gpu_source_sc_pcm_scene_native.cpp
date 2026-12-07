@@ -6210,46 +6210,78 @@ void verify_retained_dormant_contact_admission(
         {0.5f,0.5f,0.5f},{0.997f,0.f,0.f},1.f);
     const auto dormant_gpu=gpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{0.997f,0.f,0.f},1.f);
+    cpu.add_static_box({0.5f,0.5f,0.5f},{8.f,0.f,0.f});
+    gpu.add_static_box({0.5f,0.5f,0.5f},{8.f,0.f,0.f});
+    const auto awake_cpu=cpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{8.f,4.f,0.f},1.f);
+    const auto awake_gpu=gpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{8.f,4.f,0.f},1.f);
+    cpu.add_static_box({0.5f,0.5f,0.5f},{16.f,0.f,0.f});
+    gpu.add_static_box({0.5f,0.5f,0.5f},{16.f,0.f,0.f});
+    const auto tail_cpu=cpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{16.997f,0.f,0.f},1.f);
+    const auto tail_gpu=gpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{16.997f,0.f,0.f},1.f);
+    const Vec3 half{1.f,0.1f,0.1f};
+    const Vec3 miss{25.5f,0.7f,0.f};
+    const Quat turn{0.f,0.f,-0.382683432f,0.923879533f};
+    cpu.add_static_box(half,{24.f,0.f,0.f});
+    gpu.add_static_box(half,{24.f,0.f,0.f});
+    const auto empty_cpu=cpu.add_dynamic_box(half,miss,1.f);
+    const auto empty_gpu=gpu.add_dynamic_box(half,miss,1.f);
+    cpu.set_pose(empty_cpu,miss,turn);
+    gpu.set_pose(empty_gpu,miss,turn);
     RigidBodyDynamics dynamics{};
     dynamics.gravity_enabled=false;
-    cpu.set_dynamics(dormant_cpu,dynamics);
-    gpu.set_dynamics(dormant_gpu,dynamics);
+    for(const auto id:{dormant_cpu,awake_cpu,tail_cpu,empty_cpu})
+        cpu.set_dynamics(id,dynamics);
+    for(const auto id:{dormant_gpu,awake_gpu,tail_gpu,empty_gpu})
+        gpu.set_dynamics(id,dynamics);
     for(unsigned i=0u;i<12u &&
         (!cpu.body_is_sleeping(dormant_cpu) ||
-         !gpu.body_is_sleeping(dormant_gpu));++i) {
+         !gpu.body_is_sleeping(dormant_gpu) ||
+         !cpu.body_is_sleeping(tail_cpu) || !gpu.body_is_sleeping(tail_gpu) ||
+         !cpu.body_is_sleeping(empty_cpu) || !gpu.body_is_sleeping(empty_gpu));++i) {
         cpu.step(0.5f);
         gpu.step(0.5f);
     }
     require(cpu.body_is_sleeping(dormant_cpu) &&
             gpu.body_is_sleeping(dormant_gpu) &&
-            cpu.contacts().size()==1u && gpu.contacts().size()==1u,
-        "Dormant admission fixture requires a retained physical contact");
+            cpu.body_is_sleeping(tail_cpu) && gpu.body_is_sleeping(tail_gpu) &&
+            cpu.body_is_sleeping(empty_cpu) && gpu.body_is_sleeping(empty_gpu) &&
+            cpu.contacts().size()==2u && gpu.contacts().size()==2u &&
+            cpu.pairs().size()==3u && gpu.pairs().size()==3u,
+        "Sparse PCM fixture requires dormant touching and separated managers");
     const auto dormant_pose=gpu.body_state(dormant_gpu);
-    cpu.add_static_box({0.5f,0.5f,0.5f},{8.f,0.f,0.f});
-    gpu.add_static_box({0.5f,0.5f,0.5f},{8.f,0.f,0.f});
-    const auto awake_cpu=cpu.add_dynamic_box(
-        {0.5f,0.5f,0.5f},{8.f,0.83f,0.f},1.f);
-    const auto awake_gpu=gpu.add_dynamic_box(
-        {0.5f,0.5f,0.5f},{8.f,0.83f,0.f},1.f);
-    for(unsigned frame=0u;frame<3u;++frame) {
+    const auto tail_pose=gpu.body_state(tail_gpu);
+    const auto empty_pose=gpu.body_state(empty_gpu);
+    cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
+    gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
+    for(unsigned frame=0u;frame<4u;++frame) {
         if(frame==2u) {
             cpu.set_position(dormant_cpu,cpu.body_state(dormant_cpu).position);
             gpu.set_position(dormant_gpu,dormant_pose.position);
+        }
+        if(frame==3u) {
+            cpu.set_shape_simulation_enabled(tail_cpu,false);
+            gpu.set_shape_simulation_enabled(tail_gpu,false);
         }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto stats=producer->dy_launch_stats();
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
-        const auto active=frame==2u?2u:1u;
+        const auto active=frame>=2u?2u:1u;
+        const auto contacts=frame==3u?2u:3u;
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-                gpu.contacts().size()==2u && cpu.contacts().size()==2u &&
+                gpu.contacts().size()==contacts && cpu.contacts().size()==contacts &&
+                gpu.pairs().size()==contacts+1u && cpu.pairs().size()==contacts+1u &&
                 stats.device_admitted_tasks==active &&
                 stats.device_admitted_bodies==active &&
                 stats.device_admitted_descriptors==active &&
                 producer->dy_gpu_integrated_body_count()==active &&
                 producer->dy_cpu_gu_geometry_bytes()==0u &&
-                producer->pcm_early_gu_touch_bytes()==0u,
+                (frame==3u || producer->pcm_early_gu_touch_bytes()==0u),
             "Retained dormant contact changed current numerical admission");
         require(gpu.body_is_sleeping(dormant_gpu)==(frame<2u) &&
                 cpu.body_is_sleeping(dormant_cpu)==(frame<2u),
@@ -6264,6 +6296,24 @@ void verify_retained_dormant_contact_admission(
             test::compound_compare_state(gpu.body_state(dormant_gpu),
                 dormant_pose,0.000001f,
                 "Dormant contact acquired a motion result");
+        require(gpu.body_is_sleeping(empty_gpu) &&
+                gpu.body_is_sleeping(tail_gpu) &&
+                gpu.lost_contacts().size()==(frame==3u?1u:0u),
+            "Sparse PCM publication fabricated a wake or lost-touch event");
+        test::compound_compare_state(gpu.body_state(empty_gpu),empty_pose,
+            0.000001f,"Dormant separated PCM acquired motion");
+        test::compound_compare_state(gpu.body_state(tail_gpu),tail_pose,
+            0.000001f,"Dormant trailing PCM acquired motion");
+        const auto actual=gpu.contacts(),reference=cpu.contacts();
+        std::size_t offset=0u;
+        for(std::size_t i=0u;i<actual.size();++i) {
+            require(actual[i].pair==reference[i].pair &&
+                    actual[i].count==reference[i].count &&
+                    actual[i].contact_offset==offset &&
+                    actual[i].points.size()==actual[i].count,
+                "Sparse PCM publication lost canonical contact windows");
+            offset+=actual[i].count;
+        }
     }
 }
 
