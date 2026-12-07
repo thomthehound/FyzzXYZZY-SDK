@@ -189,7 +189,7 @@ struct SourceDyLaunchStats {
     std::size_t contact_material_bytes=0u;
     bool contact_material_table_reused=false;
     std::size_t retained_dynamic_contact_refs=0u;
-    std::size_t immovable_contact_fixups=0u,pcm_history_rechecks=0u;
+    std::size_t manager_source_visits=0u,pcm_history_rechecks=0u;
     std::size_t device_friction_history_sources=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t omitted_pcm_anchor_reservation_bytes=0u;
@@ -339,9 +339,11 @@ public:
                 actor_velocity_valid,actor_prewitness_staged};
     }
     void invalidate_actor_metadata(BodyId id) noexcept {
+        resident_pcm_layout_={};
         if(id<actor_state_.size())actor_state_[id]&=~actor_metadata_valid;
     }
     void invalidate_actor_numerical(BodyId id) noexcept {
+        resident_pcm_layout_={};
         if(id<actor_numerical_valid_.size())actor_numerical_valid_[id]=0u;
     }
     void retire_rigid_actor(BodyId id) noexcept {
@@ -358,6 +360,7 @@ public:
         actor_numerical_committed_=false;
         packed_.clear();
         contact_materials_.clear();
+        resident_pcm_layout_={};
         pending_solve_.reset();
         deferred_result_downloads_.clear();
         result_download_ranges_.clear();
@@ -497,12 +500,13 @@ public:
         };
         observe(packed_,contact_prep_working_set_);
         observe(contact_materials_,contact_material_working_set_);
-        observe(immovable_contact_preps_,immovable_contact_working_set_);
         observe(host_anchor_inputs_,host_anchor_working_set_);
         observe(cpu_gu_managers_,cpu_gu_manager_working_set_);
         observe(manager_seeds_,manager_seed_working_set_);
         observe(gu_manager_sources_,gu_manager_source_working_set_);
         observe(friction_row_map_,friction_map_working_set_);
+        if(!solved || friction_row_map_.size()!=resident_pcm_layout_.map_words)
+            resident_pcm_layout_={};
         if(integration_working_set_.should_contract(
                solved?packed_integration_.size():0u,packed_integration_.capacity())) {
             std::vector<SourceDyPackedIntegrationNative>{}.swap(packed_integration_);
@@ -556,7 +560,6 @@ public:
                 partition_dispatch_capacity_,
                 packed_.capacity()*sizeof(SourceDyPackedContactPrepNative)+
                     contact_materials_.capacity()*sizeof(SourceDyContactMaterialNative)+
-                    immovable_contact_preps_.capacity()*sizeof(std::uint32_t)+
                     host_anchor_inputs_.capacity()*sizeof(HostAnchorInput)+
                     cpu_gu_managers_.capacity()*sizeof(std::uint32_t)+
                     manager_seeds_.capacity()*sizeof(SourceDyManagerSeedNative)+
@@ -797,6 +800,7 @@ public:
             resident_manager_seed_layout_,std::array<std::uint64_t,2>{});
         const auto prior_patch_seeds=std::exchange(
             resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
+        const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
         std::size_t pcm_patch_fixup_end=0u;
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
         last_schedule_={};
@@ -1729,8 +1733,8 @@ public:
                       InlineBodySlot{});
             inline_body_epoch_=1u;
         }
-        immovable_contact_preps_.clear();
         bool pending_device_contact_references=false;
+        std::size_t dynamic_contact_refs=0u;
         const bool deferred_contact_endpoints=device_admission &&
             device_world_motion && !device_admission->deferred_body_remap &&
             source_descriptors;
@@ -1779,13 +1783,14 @@ public:
                actor<actor_state_.size() &&
                (actor_state_[actor]&actor_metadata_valid) &&
                actor_local_host_[actor].inverse_mass==0.0f) {
-                if(actor>=invalid/4u)
+                const auto offset=std::uint64_t(actor)*sizeof(SourceDyActorLocalNative);
+                if(offset>invalid-sizeof(SourceDyActorLocalNative))
                     throw std::overflow_error(
                         "Resident contact actor source exceeds tagged address space");
                 ++last_schedule_.resident_immovable_contact_bodies;
                 first_immovable_slot=std::min(first_immovable_slot,std::size_t(actor));
                 immovable_slot_end=std::max(immovable_slot_end,std::size_t(actor)+1u);
-                return (actor<<2u)|3u;
+                return static_cast<std::uint32_t>(offset)|3u;
             }
             if(!inline_body)
                 throw std::logic_error(
@@ -1834,6 +1839,7 @@ public:
                 if(target.body0_source==0xfffffffdu && target.body1_source==0xfffffffdu) {
                     pending_device_contact_references=true;
                     ++last_schedule_.retained_dynamic_contact_refs;
+                    ++dynamic_contact_refs;
                     return;
                 }
             }else if(target.body0_source!=0xffffffffu || target.body1_source!=0xffffffffu)
@@ -1851,8 +1857,8 @@ public:
                 target.body1_source=ref_body(source.body1.inverse_mass,
                     source.body1.solver_ordinal,row1,source.source_body1,&source.body1);
             }
-            if((target.body0_source&3u)==3u || (target.body1_source&3u)==3u)
-                immovable_contact_preps_.push_back(manager.prep_index);
+            if(target.body0_source==0xfffffffdu && target.body1_source==0xfffffffdu)
+                ++dynamic_contact_refs;
         };
         // Validate source ownership and pack device-admitted contact inputs.
         std::size_t compact_anchor_count=0u;
@@ -1887,8 +1893,26 @@ public:
                 throw std::logic_error("Resident PCM patch prefix exceeds source capacity");
             if(!direct_manager_sources)manager_seeds_.reserve(manifolds.size());
         }
+        // Retained Sc reservations and candidate topology authorize the same numerical layout.
+        const bool resident_pcm_layout=device_manager_sources && direct_manager_sources &&
+            direct_pcm_patches && device_admission && device_partitions &&
+            defer_result_dma && device_initial_bodies && device_world_motion &&
+            source_indexed_integration &&
+            !device_admission->deferred_body_remap && pcm_pair_count!=0u &&
+            compact_contact_prep.size()==pcm_pair_count && resident_managers.gu.empty() &&
+            cpu_gu.empty() && patches.dense.empty() && anchors.empty() &&
+            retained_candidates.empty() && pcm_patches.sequence!=0u;
+        const bool reuse_pcm_layout=resident_pcm_layout && retain_endpoint_tags &&
+            device_admission->retained_edges && contact_sources.retained_pcm_reservation &&
+            pcm_patches.dirty_end==0u && prior_pcm_layout.sequence!=0u &&
+            pcm_patches.sequence-1u==prior_pcm_layout.sequence &&
+            prep_count==prior_pcm_layout.prep_count &&
+            manifolds.size()==prior_pcm_layout.manager_count &&
+            contact_forces.size()==prior_pcm_layout.contact_rows &&
+            friction_count==prior_pcm_layout.friction_rows &&
+            friction_row_map_.size()==prior_pcm_layout.map_words;
         // The anchor source window owns publication, not transient tangent rows.
-        friction_row_map_.clear();
+        if(!reuse_pcm_layout)friction_row_map_.clear();
         std::size_t local_friction_rows=0u,shared_friction_anchors=0u;
         bool scattered_local_friction=false;
         const auto friction_blocks=(anchor_count+31u)/32u;
@@ -1944,7 +1968,22 @@ public:
         };
         {
         FYZZ_PROFILE_SCOPE("dy.pack_contact_managers");
-        for(std::size_t manager_index=0u;manager_index<manifolds.size();++manager_index) {
+        if(reuse_pcm_layout) {
+            reused_pcm_rows=prior_pcm_layout.reused_rows;
+            pcm_numerical_bound=prior_pcm_layout.normal_bound;
+            exclusive_pcm_rows=prior_pcm_layout.exclusive_rows;
+            local_friction_rows=prior_pcm_layout.local_rows;
+            first_immovable_slot=prior_pcm_layout.first_immovable;
+            immovable_slot_end=prior_pcm_layout.immovable_end;
+            pending_device_contact_references=prior_pcm_layout.pending_refs;
+            dynamic_contact_refs=prior_pcm_layout.dynamic_refs;
+            single_point_managers=prior_pcm_layout.single_point;
+            last_schedule_.resident_immovable_contact_bodies=prior_pcm_layout.immovable_refs;
+            last_schedule_.retained_dynamic_contact_refs=dynamic_contact_refs;
+            last_schedule_.device_friction_history_sources=prior_pcm_layout.history_sources;
+            last_schedule_.single_anchor_pcm_patches=prior_pcm_layout.single_anchors;
+        }else for(std::size_t manager_index=0u;manager_index<manifolds.size();++manager_index) {
+            ++last_schedule_.manager_source_visits;
             const auto manager=manifolds[manager_index];
             if(!manager.patch_count) {
                 if(device_manager_sources && !direct_manager_sources)
@@ -2397,7 +2436,10 @@ public:
             throw std::overflow_error("Dy friction numerical allocation exceeds address space");
         constexpr std::size_t friction_anchor_bytes=104u,friction_basis_bytes=24u;
         std::size_t friction_bytes=materialized_friction_rows/2u*friction_anchor_bytes;
-        if(shared_friction_anchors && friction_row_map_.empty() &&
+        if(reuse_pcm_layout) {
+            friction_bytes=prior_pcm_layout.friction_bytes;
+            last_schedule_.shared_friction_basis_bytes=prior_pcm_layout.shared_basis_bytes;
+        }else if(shared_friction_anchors && friction_row_map_.empty() &&
            !local_friction_rows && shared_friction_anchors*4u==friction_count) {
             // Uniform two-anchor storage requires no rank table.
             const auto saved=shared_friction_anchors*friction_basis_bytes;
@@ -2448,6 +2490,25 @@ public:
                 throw std::logic_error("Dy friction map disagrees with numerical allocation");
             friction_row_map_.resize(1u+2u*friction_blocks);
             friction_row_map_[0]=narrow(materialized_friction_rows);
+        }
+        if(resident_pcm_layout && inline_bodies_.empty() && compact_anchor_count==0u &&
+           pcm_patch_fixup_end==0u && host_anchor_inputs_.empty() &&
+           retained_patch_inputs_.empty()) {
+            resident_pcm_layout_={
+                .sequence=pcm_patches.sequence,.prep_count=prep_count,
+                .manager_count=manifolds.size(),.contact_rows=contact_forces.size(),
+                .friction_rows=friction_count,.map_words=friction_row_map_.size(),
+                .reused_rows=reused_pcm_rows,.normal_bound=pcm_numerical_bound,
+                .exclusive_rows=exclusive_pcm_rows,.local_rows=local_friction_rows,
+                .friction_bytes=friction_bytes,
+                .shared_basis_bytes=last_schedule_.shared_friction_basis_bytes,
+                .first_immovable=first_immovable_slot,.immovable_end=immovable_slot_end,
+                .immovable_refs=last_schedule_.resident_immovable_contact_bodies,
+                .dynamic_refs=dynamic_contact_refs,
+                .history_sources=last_schedule_.device_friction_history_sources,
+                .single_anchors=last_schedule_.single_anchor_pcm_patches,
+                .pending_refs=pending_device_contact_references,
+                .single_point=single_point_managers};
         }
         last_schedule_.friction_row_map_bytes=friction_row_map_.size()*sizeof(std::uint32_t);
         const auto device_friction_map_bytes=device_manager_sources
@@ -3359,30 +3420,9 @@ public:
                 ?actor_slot_end*sizeof(SourceDyActorLocalNative):total,
             alignment_,5u,compute::BufferAccess::Read,
             actor_local_bias,max_view_));
-        // Packed immovable body sources are stable actor IDs until the
-        // binding's byte offset is known. Resolve them in the final
-        // upload packet; no inline pose or velocity payload is needed.
-        const auto resolve_contact_body=[&](std::uint32_t& source) {
-            if((source&3u)!=3u)return;
-            const auto actor=source>>2u;
-            if(actor>=actor_state_.size() ||
-               !(actor_state_[actor]&actor_metadata_valid) ||
-               actor_local_host_[actor].inverse_mass!=0.0f)
-                throw std::logic_error(
-                    "Source Dy immovable actor has no resident input");
-            const std::uint64_t address=
-                std::uint64_t(actor_local_bias)+
-                std::uint64_t(actor)*sizeof(SourceDyActorLocalNative);
-            if(address>std::numeric_limits<std::uint32_t>::max()-144u)
-                throw std::overflow_error(
-                    "Dy immovable actor-local reference exceeds 32-bit view");
-            source=static_cast<std::uint32_t>(address)|3u;
-        };
-        last_schedule_.immovable_contact_fixups=immovable_contact_preps_.size();
-        for(const auto i:immovable_contact_preps_) {
-            resolve_contact_body(packed_[i].body0_source);
-            resolve_contact_body(packed_[i].body1_source);
-        }
+        if(actor_slot_end && std::uint64_t(actor_local_bias)+
+            last_schedule_.actor_view_bytes>std::numeric_limits<std::uint32_t>::max())
+            throw std::overflow_error("Dy actor-local view exceeds address space");
         if(prep_bytes)
             write_input(offsets[11]+source_dy_contact_frame_bytes,
                         packed_.data(),
@@ -5911,7 +5951,6 @@ private:
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
-                    immovable_contact_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
                     manager_seed_working_set_,gu_manager_source_working_set_,
                     friction_map_working_set_,integration_working_set_,
@@ -5991,7 +6030,17 @@ private:
     std::vector<native::GpuDyContactPrepBody> inline_bodies_;
     std::vector<InlineBodySlot> inline_body_slots_;
     std::uint32_t inline_body_epoch_=0u;
-    std::vector<std::uint32_t> immovable_contact_preps_;
+    struct PcmManagerLayout {
+        std::uint64_t sequence=0u;
+        std::size_t prep_count=0u,manager_count=0u,contact_rows=0u,friction_rows=0u,
+                    map_words=0u;
+        std::size_t reused_rows=0u,normal_bound=0u,exclusive_rows=0u,local_rows=0u,
+                    friction_bytes=0u,shared_basis_bytes=0u;
+        std::size_t first_immovable=0u,immovable_end=0u,immovable_refs=0u,
+                    dynamic_refs=0u,history_sources=0u,single_anchors=0u;
+        bool pending_refs=false,single_point=false;
+    };
+    PcmManagerLayout resident_pcm_layout_{};
     std::vector<std::uint32_t> wide_tasks_;
     std::vector<std::uint32_t> degree_dynamic_,degree_static_,color_bounds_;
     std::vector<std::uint32_t> partition_endpoint_counts_;

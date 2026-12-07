@@ -390,7 +390,8 @@ public:
                                         pcm_->device_island_joint_source_count(),
                                         pcm_->device_island_body_remap(),
                                         pcm_->device_island_exclusive_contacts(),
-                                        pcm_->device_island_singleton_contact_topology()}}
+                                        pcm_->device_island_singleton_contact_topology(),
+                                        pcm_->device_island_edges_reused()}}
                                 :std::nullopt,
                             deferred_points,readback_device_task_records,
                             compact_contact_admission,compact_contact_prep,
@@ -449,7 +450,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.upload_batches",schedule.device_upload_batches);
         FYZZ_PROFILE_COUNTER("dy.mapped_input_bytes",schedule.mapped_input_bytes);
         FYZZ_PROFILE_COUNTER("dy.contact_material_bytes",schedule.contact_material_bytes);
-        FYZZ_PROFILE_COUNTER("dy.immovable_contact_fixups",schedule.immovable_contact_fixups);
+        FYZZ_PROFILE_COUNTER("dy.manager_source_visits",schedule.manager_source_visits);
         FYZZ_PROFILE_COUNTER("dy.pcm_history_rechecks",schedule.pcm_history_rechecks);
         FYZZ_PROFILE_COUNTER("dy.local_friction_source_visits",schedule.local_friction_source_visits);
         FYZZ_PROFILE_COUNTER("dy.host_anchor_input_patches",schedule.host_anchor_input_patches);

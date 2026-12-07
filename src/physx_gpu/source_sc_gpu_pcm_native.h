@@ -828,6 +828,7 @@ public:
                     edges.size()==island_edge_snapshot_.size() &&
                     (edges.empty() || std::memcmp(edges.data(),
                         island_edge_snapshot_.data(),edges.size_bytes())==0));
+        island_edges_reused_=same_edges;
         std::uint32_t response_capacity=island_response_capacity_;
         bool singleton_contacts=island_edge_singleton_;
         if(!same_edges) {
@@ -1038,6 +1039,9 @@ public:
     }
     bool device_island_singleton_contact_topology() const noexcept {
         return island_work_ready_ && island_singleton_contact_topology_;
+    }
+    bool device_island_edges_reused() const noexcept {
+        return island_work_ready_ && island_edges_reused_;
     }
     std::span<const std::uint8_t> device_island_exclusive_contacts() const noexcept {
         return island_work_ready_?std::span<const std::uint8_t>{island_exclusive_contacts_}:
@@ -1462,6 +1466,7 @@ private:
     std::size_t island_node_words_=0u;
     std::uint32_t island_source_history_capacity_=0u;
     bool island_edge_singleton_=false,island_node_singleton_=false;
+    bool island_edges_reused_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;

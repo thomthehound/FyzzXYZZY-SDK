@@ -577,7 +577,7 @@ float3 prepSlop(float3 value,float slop) {
                   abs(value.z)<slop?0.0f:value.z);
 }
 // Packed body references distinguish inline standalone data (00),
-// integrated solver rows (01), and resident immovable actors (11).
+// integrated solver rows (01), and actor-local relative offsets (11).
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     position=0.0f;orientation=0.0f;
     const uint tag=source&3u;
@@ -585,7 +585,7 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     if(source==invalidBody || tag==2u)return false;
     [branch]
     if(tag==3u) {
-        const uint local=source&~3u;
+        const uint local=arena.Load(p.integrationBias+48u)+(source&~3u);
         const float3 actorPosition=asfloat(
             scActorLocals.Load3(local+116u));
         const float4 actorAxes=asfloat(
@@ -646,7 +646,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
         body.inertia2=inertia.c2;
     }else if(body.immovable) {
         if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
-        const uint local=source&~3u;
+        const uint local=arena.Load(p.integrationBias+48u)+(source&~3u);
         body.velocity=asfloat(scActorLocals.Load3(local+64u));
         body.angular=asfloat(scActorLocals.Load3(local+76u));
         body.mass=0.0f;
