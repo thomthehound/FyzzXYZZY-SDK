@@ -6190,6 +6190,83 @@ void verify_single_pcm_joint_island_admission(
                 0.03f,"Joint-only island diverged from CPU PGS");
     }
 }
+void verify_retained_dormant_contact_admission(
+    fyzz::compute::Backend backend,const char* sap,
+    const char* pcm,const char* dy_shader) {
+    using namespace fyzz;
+    native::Scene cpu,gpu;
+    auto owner=std::make_unique<
+        physx_gpu::SourceScOwnedGpuBroadphaseNative>(
+        backend,load_native_gpu_sap_shaders(backend,sap),
+        128u,128u,std::nullopt,
+        load_native_gpu_pcm_shaders(backend,pcm),
+        load_native_gpu_dy_shaders(backend,dy_shader));
+    auto* producer=owner.get();
+    gpu.set_gpu_broadphase(std::move(owner));
+    gpu.set_gpu_dy_device_admission_enabled(true);
+    cpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
+    gpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
+    const auto dormant_cpu=cpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{0.997f,0.f,0.f},1.f);
+    const auto dormant_gpu=gpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{0.997f,0.f,0.f},1.f);
+    RigidBodyDynamics dynamics{};
+    dynamics.gravity_enabled=false;
+    cpu.set_dynamics(dormant_cpu,dynamics);
+    gpu.set_dynamics(dormant_gpu,dynamics);
+    for(unsigned i=0u;i<12u &&
+        (!cpu.body_is_sleeping(dormant_cpu) ||
+         !gpu.body_is_sleeping(dormant_gpu));++i) {
+        cpu.step(0.5f);
+        gpu.step(0.5f);
+    }
+    require(cpu.body_is_sleeping(dormant_cpu) &&
+            gpu.body_is_sleeping(dormant_gpu) &&
+            cpu.contacts().size()==1u && gpu.contacts().size()==1u,
+        "Dormant admission fixture requires a retained physical contact");
+    const auto dormant_pose=gpu.body_state(dormant_gpu);
+    cpu.add_static_box({0.5f,0.5f,0.5f},{8.f,0.f,0.f});
+    gpu.add_static_box({0.5f,0.5f,0.5f},{8.f,0.f,0.f});
+    const auto awake_cpu=cpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{8.f,0.83f,0.f},1.f);
+    const auto awake_gpu=gpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{8.f,0.83f,0.f},1.f);
+    for(unsigned frame=0u;frame<3u;++frame) {
+        if(frame==2u) {
+            cpu.set_position(dormant_cpu,cpu.body_state(dormant_cpu).position);
+            gpu.set_position(dormant_gpu,dormant_pose.position);
+        }
+        cpu.step(1.f/120.f);
+        gpu.step(1.f/120.f);
+        const auto stats=producer->dy_launch_stats();
+        native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+        const auto active=frame==2u?2u:1u;
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                gpu.contacts().size()==2u && cpu.contacts().size()==2u &&
+                stats.device_admitted_tasks==active &&
+                stats.device_admitted_bodies==active &&
+                stats.device_admitted_descriptors==active &&
+                producer->dy_gpu_integrated_body_count()==active &&
+                producer->dy_cpu_gu_geometry_bytes()==0u &&
+                producer->pcm_early_gu_touch_bytes()==0u,
+            "Retained dormant contact changed current numerical admission");
+        require(gpu.body_is_sleeping(dormant_gpu)==(frame<2u) &&
+                cpu.body_is_sleeping(dormant_cpu)==(frame<2u),
+            "Retained contact changed independent island activation");
+        test::compound_compare_state(gpu.body_state(awake_gpu),
+            cpu.body_state(awake_cpu),0.03f,
+            "Independent active PCM diverged beside a retained contact");
+        test::compound_compare_state(gpu.body_state(dormant_gpu),
+            cpu.body_state(dormant_cpu),0.03f,
+            "Retained or reactivated contact motion diverged");
+        if(frame<2u)
+            test::compound_compare_state(gpu.body_state(dormant_gpu),
+                dormant_pose,0.000001f,
+                "Dormant contact acquired a motion result");
+    }
+}
+
 // A newly touching GPU PCM pair can wake a sleeping solver body without
 // requiring Sc to authorize a speculative contact before device admission.
 void verify_sleeping_new_touch_device_admission(
@@ -12079,6 +12156,8 @@ int main(int argc,char** argv) {
                     verify_connected_pre_witness_island_admission(
                         backend,argv[1],argv[2],argv[3]);
                     verify_single_body_pre_witness_contact(
+                        backend,argv[1],argv[2],argv[3]);
+                    verify_retained_dormant_contact_admission(
                         backend,argv[1],argv[2],argv[3]);
                     verify_sleeping_new_touch_device_admission(
                         backend,argv[1],argv[2],argv[3]);
