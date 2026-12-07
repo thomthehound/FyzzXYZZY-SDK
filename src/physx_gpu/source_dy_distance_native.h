@@ -766,10 +766,10 @@ public:
            (resident_managers.seeds.empty() && !resident_managers.gu.empty()))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
-        if(pending_solve_ || motion_result_lease_ || history_result_ready_ ||
-           history_relocation_pending_)
+        if(pending_solve_ || motion_result_lease_ || history_relocation_pending_)
             throw std::logic_error("Source Dy numerical epoch already owned");
         if(previous_friction_history_.getSize())previous_friction_history_.deallocate();
+        history_result_ready_=false;
         // Every attempt targets the bank opposite the committed epoch, including retries.
         const auto advance=((history_epoch_^completed_history_epoch_)&1u)!=0u?2u:1u;
         if(history_epoch_>((std::uint64_t{1}<<61u)-1u)-advance)
@@ -4893,6 +4893,8 @@ public:
             last_reused_pcm_contact_rows_*sizeof(native::GpuDyContactPoint);
         last_cpu_gu_geometry_bytes_=pending.cpu_gu_bytes;
         last_friction_anchor_upload_bytes_=compact_anchor_bytes;
+        // The completed copy preserves the committed bank in the current allocation.
+        history_relocation_pending_=false;
         history_result_ready_=true;
         last_friction_prepared_rows_=friction_count;
         // The device accepted each changed joint only after all source
