@@ -988,23 +988,29 @@ struct GpuPcmFrictionAnchorFixture {
             if(source_body_order) {
                 const auto free=std::find(scene.gpu_dy_free_ids_.begin(),
                     scene.gpu_dy_free_ids_.end(),id);
-                const bool active=expected!=0xffffffffu ||
+                const bool published=expected!=0xffffffffu ||
                     free!=scene.gpu_dy_free_ids_.end();
-                if(i>=scene.gpu_dy_integration_sources_.size() ||
-                   ((sources[i].active&1u)!=0u)!=active ||
-                   (active && sources[i].source_actor!=id) ||
+                const bool candidate=scene.gpu_dy_prewitness_solve_ || published;
+                if(i>=sources.size() ||
+                   ((sources[i].active&1u)!=0u)!=candidate ||
+                   (candidate && sources[i].source_actor!=id) ||
                    (free!=scene.gpu_dy_free_ids_.end() &&
                     scene.gpu_dy_free_result_ordinal(free-scene.gpu_dy_free_ids_.begin())!=i))
                     throw std::runtime_error(
                         "Device Sc source ordinal does not own its numerical body");
-                if(active && (scene.actors_[id].last_ccd_generation!=
-                     scene.rigid_integration_generation_ ||
-                    std::count_if(sources.begin(),sources.end(),
+                // Conditional candidates own a source without necessarily integrating.
+                if(candidate && !published &&
+                   !(sources[i].active&gpu_dy_conditional_integration))
+                    throw std::runtime_error(
+                        "Unpublished device candidate lacks conditional integration");
+                if((scene.actors_[id].last_ccd_generation==
+                       scene.rigid_integration_generation_)!=published ||
+                   (candidate && std::count_if(sources.begin(),sources.end(),
                         [id](const auto& input) {
                             return (input.active&1u) && input.source_actor==id;
                         })!=1))
                     throw std::runtime_error(
-                        "Device Sc candidate integrated more than once or lost its pose");
+                        "Device Sc candidate publication differs from its numerical ownership");
             }
         }
         if(source_body_order) {
@@ -6230,6 +6236,7 @@ void verify_sleeping_new_touch_device_admission(
 
     native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(
         gpu,producer->dy_launch_stats());
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_untouched_edges(gpu);
     const auto dormant_graph_revision=
         native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
