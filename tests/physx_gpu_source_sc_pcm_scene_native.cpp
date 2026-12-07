@@ -517,6 +517,23 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t concurrent_contact_publications(const Scene& scene) noexcept {
         return scene.concurrent_contact_publications_;
     }
+    static void verify_device_publication_sources(const Scene& scene,
+            std::size_t history_bytes,std::size_t body_bytes) {
+        const auto bodies=scene.gpu_broadphase_->gpu_dy_admitted_body_sources();
+        if(bodies.size()!=(scene.gpu_dy_early_actor_ids_.size()+31u)/32u ||
+           body_bytes!=bodies.size_bytes() ||
+           history_bytes!=scene.gpu_dy_friction_impulse_count_*
+               (sizeof(GpuDyFrictionAnchorResult)-sizeof(GpuDyFrictionAnchorImpulse)))
+            throw std::runtime_error("Device publication source extent is inconsistent");
+        for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
+            const auto id=scene.gpu_dy_early_actor_ids_[i];
+            const bool admitted=(bodies[i/32u]&(1u<<(i&31u)))!=0u;
+            const bool published=std::find(scene.solver_active_ids_.begin(),
+                scene.solver_active_ids_.end(),id)!=scene.solver_active_ids_.end();
+            if(!scene.actors_[id].sleeping && admitted!=published)
+                throw std::runtime_error("Sc motion publication changed device body participation");
+        }
+    }
     static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
         return scene.gpu_dy_skipped_pcm_preps_;
     }
@@ -6618,6 +6635,9 @@ void verify_early_pcm_island_pipeline(
             verify_early_pcm_numerical_materials(gpu);
         const auto responding=with_sphere?3u:2u;
         if(!enhanced_determinism) {
+            native::GpuPcmFrictionAnchorFixture::verify_device_publication_sources(
+                gpu,schedule.device_friction_history_result_bytes,
+                schedule.device_body_admission_readback_bytes);
             const auto source_capacity=responding+
                 (identity_order?0u:1u);
             require(schedule.device_colored_tasks==source_capacity &&
@@ -6747,6 +6767,9 @@ void verify_sparse_large_device_response_graph(
     native::GpuPcmFrictionAnchorFixture::
         verify_device_numerical_response_ownership(gpu);
     const auto schedule=device->dy_launch_stats();
+    native::GpuPcmFrictionAnchorFixture::verify_device_publication_sources(
+        gpu,schedule.device_friction_history_result_bytes,
+        schedule.device_body_admission_readback_bytes);
     require(gpu.pairs().size()==inactive+2u &&
             gpu.contacts().size()==2u &&
             cpu.contacts().size()==gpu.contacts().size() &&
