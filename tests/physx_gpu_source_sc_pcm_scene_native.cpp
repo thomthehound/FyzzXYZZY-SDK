@@ -1248,8 +1248,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& joint=scene.constraint_records_[edge.constraint_id];
             const auto& source=scene.gpu_dy_joint_sources_[i];
             if(source.source_index>=scene.gpu_dy_joint_inputs_.size() ||
-               (scene.gpu_dy_source_body_order_ &&
-                source.source_index!=edges.size()-1u-i))
+               source.source_index!=(scene.gpu_dy_source_body_order_?edges.size()-1u-i:i))
                 throw std::runtime_error("GPU joint source index differs from authored inputs");
             const auto& input=scene.gpu_dy_joint_inputs_[source.source_index];
             const auto count=joint.kind==Scene::JointKind::Distance?1u:

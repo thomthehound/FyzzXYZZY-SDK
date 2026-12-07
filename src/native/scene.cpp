@@ -9705,19 +9705,29 @@ void Scene::stage_gpu_dy_joint_sources() {
     }else {
         gpu_dy_joint_updates_.reserve(slots.size());
         for(const auto slot:slots) {
-            const auto found=std::lower_bound(gpu_dy_joint_snapshot_.begin(),
-                gpu_dy_joint_snapshot_.end(),slot,
-                [](const GpuDyJointInput& input,std::uint32_t key) {
-                    return input.source_slot<key;
-                });
-            if(found==gpu_dy_joint_snapshot_.end() || found->source_slot!=slot ||
+            if(slot>=gpu_dy_joint_snapshot_indices_.size() ||
                slot>=constraint_records_.size() || !constraint_records_[slot].live)
                 throw std::logic_error("Authored joint update lost its source slot");
-            *found=pack_gpu_dy_joint_input(constraint_records_[slot].edge);
-            gpu_dy_joint_updates_.push_back(*found);
+            const auto index=gpu_dy_joint_snapshot_indices_[slot].index;
+            if(index>=gpu_dy_joint_snapshot_.size() ||
+               gpu_dy_joint_snapshot_[index].source_slot!=slot ||
+               gpu_dy_joint_snapshot_[index].source_generation!=constraint_records_[slot].generation)
+                throw std::logic_error("Authored joint update lost its source identity");
+            auto& input=gpu_dy_joint_snapshot_[index];
+            input=pack_gpu_dy_joint_input(constraint_records_[slot].edge);
+            gpu_dy_joint_updates_.push_back(input);
         }
         gpu_dy_joint_prepared_count_=gpu_dy_joint_updates_.size();
         gpu_broadphase_->enqueue_gpu_dy_joint_sources(gpu_dy_joint_updates_,true);
+    }
+    if(!gpu_dy_joint_snapshot_valid_ || gpu_dy_joint_snapshot_topology_dirty_) {
+        gpu_dy_joint_snapshot_indices_.resize(constraint_records_.size());
+        for(std::size_t i=0u;i<gpu_dy_joint_snapshot_.size();++i) {
+            if(i>=std::numeric_limits<std::uint32_t>::max())
+                throw std::overflow_error("Sc joint snapshot exceeds source index range");
+            const auto slot=gpu_dy_joint_snapshot_[i].source_slot;
+            gpu_dy_joint_snapshot_indices_[slot].index=static_cast<std::uint32_t>(i);
+        }
     }
     FYZZ_PROFILE_COUNTER("sc.joint_geometry_prepared",gpu_dy_joint_prepared_count_);
     gpu_dy_joint_snapshot_valid_=true;
@@ -9735,8 +9745,20 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
     sources.reserve(edges.size());
     if(source_order && staged_sources && edges.size()!=gpu_dy_joint_inputs_.size())
         throw std::logic_error("Canonical Dy joint order differs from staged inputs");
+    if(!source_order) {
+        gpu_dy_late_joint_inputs_.clear();
+        gpu_dy_late_joint_inputs_.reserve(edges.size());
+        if(staged_sources && ++gpu_dy_joint_admission_epoch_==0u) {
+            for(auto& entry:gpu_dy_joint_snapshot_indices_)entry.admission_epoch=0u;
+            gpu_dy_joint_admission_epoch_=1u;
+        }
+    }
     for(std::size_t index=0u;index<edges.size();++index) {
         const EdgeIndex edge_id=edges[index];
+        if(edge_id>=island_edges_.size() ||
+           island_edges_[edge_id].type!=IslandEdgeType::Constraint ||
+           island_edges_[edge_id].constraint_id>=constraint_records_.size())
+            throw std::logic_error("Dy indexed an invalid joint source");
         const auto& edge=island_edges_[edge_id];
         const auto& joint=constraint_records_[edge.constraint_id];
         if(!joint.live || joint.edge!=edge_id)
@@ -9746,32 +9768,34 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
         const auto& body0=actors_[id0];
         const auto& body1=actors_[id1];
         std::uint32_t source_index=0u;
-        if(staged_sources) {
-            const auto found=source_order
-                ?gpu_dy_joint_inputs_.end()-1u-index
-                :std::lower_bound(
-                    gpu_dy_joint_inputs_.begin(),gpu_dy_joint_inputs_.end(),
-                    edge.constraint_id,
-                    [](const GpuDyJointInput& input,std::uint32_t slot) {
-                        return input.source_slot<slot;
-                    });
-            if(found==gpu_dy_joint_inputs_.end() ||
-               found->source_slot!=edge.constraint_id ||
-               found->source_generation!=joint.generation)
-                throw std::logic_error(
-                    "Pre-witness joint source changed before Dy admission");
-            source_index=static_cast<std::uint32_t>(
-                found-gpu_dy_joint_inputs_.begin());
+        if(index>=std::numeric_limits<std::uint32_t>::max())
+            throw std::overflow_error("Native GPU joint admission count overflow");
+        if(source_order) {
+            if(!staged_sources)
+                throw std::logic_error("Canonical joint admission lacks staged inputs");
+            source_index=static_cast<std::uint32_t>(edges.size()-1u-index);
+            const auto& input=gpu_dy_joint_inputs_[source_index];
+            if(input.source_slot!=edge.constraint_id || input.source_generation!=joint.generation)
+                throw std::logic_error("Pre-witness joint source changed before Dy admission");
         }else {
-            if(gpu_dy_joint_inputs_.size()>=
-               std::numeric_limits<std::uint32_t>::max())
-                throw std::overflow_error(
-                    "Native GPU joint admission count overflow");
-            source_index=static_cast<std::uint32_t>(
-                gpu_dy_joint_inputs_.size());
-            gpu_dy_late_joint_inputs_.push_back(
-                pack_gpu_dy_joint_input(edge_id));
-            gpu_dy_joint_inputs_=gpu_dy_late_joint_inputs_;
+            source_index=static_cast<std::uint32_t>(index);
+            if(staged_sources) {
+                const auto slot=edge.constraint_id;
+                if(slot>=gpu_dy_joint_snapshot_indices_.size())
+                    throw std::logic_error("Pre-witness joint snapshot omitted a responding source");
+                auto& entry=gpu_dy_joint_snapshot_indices_[slot];
+                if(entry.admission_epoch==gpu_dy_joint_admission_epoch_)
+                    throw std::logic_error("Dy indexed one joint source twice");
+                if(entry.index>=gpu_dy_joint_snapshot_.size())
+                    throw std::logic_error("Pre-witness joint snapshot omitted a responding source");
+                const auto& input=gpu_dy_joint_snapshot_[entry.index];
+                if(input.source_slot!=slot || input.source_generation!=joint.generation)
+                    throw std::logic_error("Pre-witness joint source changed before Dy admission");
+                entry.admission_epoch=gpu_dy_joint_admission_epoch_;
+                gpu_dy_late_joint_inputs_.push_back(input);
+            }else {
+                gpu_dy_late_joint_inputs_.push_back(pack_gpu_dy_joint_input(edge_id));
+            }
         }
         const auto count=joint.kind==JointKind::Distance?1u:
             joint.kind==JointKind::Spherical?3u:
@@ -9805,6 +9829,7 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
             source_index,mass0,mass1});
         gpu_dy_joint_row_count_+=count;
     }
+    if(!source_order)gpu_dy_joint_inputs_=gpu_dy_late_joint_inputs_;
     gpu_dy_joint_sources_=sources;
     gpu_dy_joint_admission_prepared_count_+=sources.size();
 }
@@ -10718,40 +10743,7 @@ void Scene::prepare_constraints(float seconds) {
         if(gpu_dy_early_joint_edges_.size()<indexed_joints_.size() ||
            gpu_dy_joint_inputs_.size()!=gpu_dy_early_joint_edges_.size())
             throw std::logic_error("Early Sc joint admission changed before Dy");
-    }else if(prewitness_joint_sources) {
-        // Keep only responding joints. The staged authored records remain
-        // ordered by their stable source slot, independent of Dy task order.
-        gpu_dy_joint_source_slots_.clear();
-        gpu_dy_joint_source_slots_.reserve(indexed_joints_.size());
-        for(const EdgeIndex edge:indexed_joints_) {
-            if(edge>=island_edges_.size() ||
-               island_edges_[edge].type!=IslandEdgeType::Constraint)
-                throw std::logic_error("Dy indexed an invalid joint source");
-            gpu_dy_joint_source_slots_.push_back(
-                island_edges_[edge].constraint_id);
-        }
-        std::sort(gpu_dy_joint_source_slots_.begin(),
-                  gpu_dy_joint_source_slots_.end());
-        if(std::adjacent_find(gpu_dy_joint_source_slots_.begin(),
-                             gpu_dy_joint_source_slots_.end())!=
-           gpu_dy_joint_source_slots_.end())
-            throw std::logic_error("Dy indexed one joint source twice");
-        // Both source streams are sorted by stable joint slot.
-        std::size_t read=0u;
-        gpu_dy_late_joint_inputs_.clear();
-        gpu_dy_late_joint_inputs_.reserve(gpu_dy_joint_source_slots_.size());
-        for(const auto slot:gpu_dy_joint_source_slots_) {
-            while(read<gpu_dy_joint_inputs_.size() &&
-                  gpu_dy_joint_inputs_[read].source_slot<slot)
-                ++read;
-            if(read==gpu_dy_joint_inputs_.size() ||
-               gpu_dy_joint_inputs_[read].source_slot!=slot)
-                throw std::logic_error(
-                    "Pre-witness joint snapshot omitted a responding source");
-            gpu_dy_late_joint_inputs_.push_back(gpu_dy_joint_inputs_[read++]);
-        }
-        gpu_dy_joint_inputs_=gpu_dy_late_joint_inputs_;
-    }else {
+    }else if(!prewitness_joint_sources) {
         gpu_dy_joint_inputs_={};
         gpu_dy_late_joint_inputs_.clear();
     }
@@ -14480,7 +14472,6 @@ void Scene::advance_collision_internal(
         gpu_dy_joint_admission_prepared_count_=0u;
         gpu_dy_joint_sources_={};
         gpu_dy_joint_row_count_=0u;
-        gpu_dy_joint_source_slots_.clear();
         if(!gpu_dy_early_graph_valid_) {
             gpu_dy_joint_kinematic_ids_.clear();
             gpu_dy_early_actor_ids_.clear();
