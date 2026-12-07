@@ -372,10 +372,7 @@ public:
         prewitness_retained_source_data_=nullptr;
         prewitness_retained_source_count_=0u;
         retained_source_address_=0u;
-        if(++history_epoch_==0u) {
-            std::fill(history_epochs_.begin(),history_epochs_.end(),0u);
-            history_epoch_=1u;
-        }
+        completed_history_epoch_=0u;
     }
 
     void discard_unconsumed_retained_friction_sources() noexcept {
@@ -483,7 +480,6 @@ public:
         observe(packed_,contact_prep_working_set_);
         observe(contact_materials_,contact_material_working_set_);
         observe(immovable_contact_preps_,immovable_contact_working_set_);
-        observe(prior_pcm_history_candidates_,prior_pcm_history_working_set_);
         observe(host_anchor_inputs_,host_anchor_working_set_);
         observe(cpu_gu_managers_,cpu_gu_manager_working_set_);
         observe(manager_seeds_,manager_seed_working_set_);
@@ -534,7 +530,6 @@ public:
                 packed_.capacity()*sizeof(SourceDyPackedContactPrepNative)+
                     contact_materials_.capacity()*sizeof(SourceDyContactMaterialNative)+
                     immovable_contact_preps_.capacity()*sizeof(std::uint32_t)+
-                    prior_pcm_history_candidates_.capacity()*sizeof(std::pair<std::uint32_t,std::uint32_t>)+
                     host_anchor_inputs_.capacity()*sizeof(HostAnchorInput)+
                     cpu_gu_managers_.capacity()*sizeof(std::uint32_t)+
                     manager_seeds_.capacity()*sizeof(SourceDyManagerSeedNative)+
@@ -758,6 +753,9 @@ public:
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
         if(pending_solve_ || motion_result_lease_)
             throw std::logic_error("Source Dy numerical epoch already owned");
+        if(history_epoch_==((std::uint64_t{1}<<61u)-1u))
+            throw std::overflow_error("Dy friction history epoch exhausted");
+        ++history_epoch_;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
@@ -801,7 +799,7 @@ public:
         std::uint32_t last_material=0u;
         std::size_t prep_index=0u;
         std::array<float,4> contact_frame{};
-        bool first_contact_source=true,has_pcm_sources=false;
+        bool first_contact_source=true;
         std::size_t next_history_capacity_=friction_history_capacity_;
         const auto accept_frame=[&](const auto& source) {
             const std::array<float,4> coefficients{
@@ -848,7 +846,6 @@ public:
             packed_[prep_index++]={0xffffffffu,0xffffffffu,last_material,source.pcm_pair_index,
                                     source.pcm_edge,source.cpu_gu_offset};
             if(source.pcm_pair_index==0xffffffffu)return;
-            has_pcm_sources=true;
             if(!pcm_contacts || source.pcm_pair_index>=pcm_pair_count ||
                source.pcm_edge==0xffffffffu)
                 throw std::logic_error(
@@ -877,7 +874,6 @@ public:
                         packed.body0_source=0xffffffffu;
                         packed.body1_source=0xffffffffu;
                     }
-                has_pcm_sources=true;
                 live_materials=contact_materials_.size();
             }else for(std::size_t i=0u;i<compact_contact_prep.size();++i) {
                 const auto& material=contact_sources.candidates[i].material;
@@ -1655,7 +1651,6 @@ public:
         if(std::adjacent_find(joint_source_dirty_.begin(),
                               joint_source_dirty_.end())!=joint_source_dirty_.end())
             throw std::logic_error("Native Dy joint slot admitted more than once");
-        history_epochs_.resize(next_history_capacity_,0u);
         const std::size_t material_begin=prep_count
             ?source_dy_contact_frame_bytes+prep_count*sizeof(SourceDyPackedContactPrepNative):0u;
         const auto material_bytes=contact_materials_.size()*sizeof(SourceDyContactMaterialNative);
@@ -1812,7 +1807,6 @@ public:
                 "Pre-witness retained friction source changed before Dy admission");
         retained_patch_inputs_.clear();
         packed_retained_candidates_.clear();
-        prior_pcm_history_candidates_.clear();
         std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
         bool single_patch_managers=true,single_point_managers=true;
         host_anchor_inputs_.clear();
@@ -1965,22 +1959,19 @@ public:
                     }
                 }
             }
-            const bool retained_history=pcm && history_epochs_[pair.pcm_edge]==history_epoch_;
-            if(retained_history && compact_contact_admission)
-                prior_pcm_history_candidates_.emplace_back(
-                    narrow(manager_index),pair.pcm_edge);
             for(std::size_t i=manager.patch_offset;
                 i<manager.patch_offset+manager.patch_count;++i) {
                 auto patch=i==manager.patch_offset?first_patch:patches[i];
                 if((patch.broken&native::gpu_dy_pcm_resident_history)!=0u) {
-                    if(!retained_history || (patch.broken&0x80000000u)==0u ||
+                    if(!pcm || completed_history_epoch_==0u ||
+                       (patch.broken&0x80000000u)==0u ||
                        (patch.broken&0x78000000u)!=0u ||
                        patch.anchor_count!=0u)
-                        throw std::logic_error("PCM resident history has no committed device record");
+                        throw std::logic_error("Invalid resident PCM history source");
                     ++last_schedule_.device_friction_history_sources;
                 }
                 if(pcm && (patch.broken&0x80000000u)!=0u &&
-                   patch.anchor_count!=0u && !retained_history) {
+                   patch.anchor_count!=0u) {
                     patch.broken|=0x40000000u;
                     patches.set_flags(i,patch.broken);
                     pcm_patch_fixup_end=std::max(pcm_patch_fixup_end,i+1u);
@@ -2724,7 +2715,7 @@ public:
             if((local_solver_bodies && i==0u) ||
                (!needs_colors && (i==2u || i==3u)))continue;
             if(i==1u && compact_joint_rows && !bytes[i])continue;
-            const auto prefix=i==12u?3u*sizeof(std::uint32_t):0u;
+            const auto prefix=i==12u?7u*sizeof(std::uint32_t):0u;
             const auto view_bytes=std::max<std::size_t>(bytes[i],4u)+prefix;
             if(total>std::numeric_limits<std::uint32_t>::max()-table_alignment ||
                view_bytes>std::numeric_limits<std::uint32_t>::max()-total)
@@ -3317,7 +3308,6 @@ public:
             source=static_cast<std::uint32_t>(address)|3u;
         };
         last_schedule_.immovable_contact_fixups=immovable_contact_preps_.size();
-        last_schedule_.pcm_history_rechecks=prior_pcm_history_candidates_.size();
         for(const auto i:immovable_contact_preps_) {
             resolve_contact_body(packed_[i].body0_source);
             resolve_contact_body(packed_[i].body1_source);
@@ -3426,7 +3416,11 @@ public:
         const auto joint_table=offsets[12]+joint_table_begin;
         const auto joint_table_bias=compact_joint_rows
             ?narrow(std::size_t(params[28])+joint_table):0u;
-        const std::array<std::uint32_t,3> source_header{
+        const std::array<std::uint32_t,7> source_header{
+            static_cast<std::uint32_t>(history_epoch_),
+            static_cast<std::uint32_t>(history_epoch_>>32u),
+            static_cast<std::uint32_t>(completed_history_epoch_),
+            static_cast<std::uint32_t>(completed_history_epoch_>>32u),
             history_bias,joint_source_bias,joint_table_bias};
         write_input(offsets[12]-sizeof(source_header),
                     source_header.data(),sizeof(source_header));
@@ -3594,8 +3588,8 @@ public:
                 (!free && phase!=Launch::InitializeBodies);
             const bool task_writes=task_access &&
                 phase!=Launch::PublishErrors && !terminal;
-            arena_region(offsets[12]-3u*sizeof(std::uint32_t),
-                3u*sizeof(std::uint32_t)+(initializes || prepares || solves || integrates
+            arena_region(offsets[12]-7u*sizeof(std::uint32_t),
+                7u*sizeof(std::uint32_t)+(initializes || prepares || solves || integrates
                     ?bytes[12]:integration_header_bytes),A::Read);
             if(integration_record_bytes)
                 region(0u,actor_numerical_prefix,integration_record_bytes,A::Read);
@@ -3693,11 +3687,9 @@ public:
                     table(11u,expands && pending_device_contact_references
                         ?A::ReadWrite:A::Read);
                 }
-                if(prepares) {
-                    table(13u,A::Read);
-                    if(pcm_pair_count && history_bytes)
-                        region(history_slot,0u,history_bytes,A::ReadWrite);
-                }
+                if(prepares)table(13u,A::Read);
+                if((prepares || solves) && pcm_pair_count && history_bytes)
+                    region(history_slot,0u,history_bytes,A::ReadWrite);
             }
             if(initializes)table(16u,
                 prepares || integrates?A::ReadWrite:A::Write);
@@ -4243,7 +4235,6 @@ public:
             .readback_device_task_records=readback_device_task_records,
             .readback_body_ordinals=readback_body_ordinals,
             .source_descriptors=source_descriptors,
-            .has_pcm_sources=has_pcm_sources,
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
             .friction_count=friction_count,
@@ -4532,11 +4523,6 @@ public:
         // The GPU task stream defines body writeback ownership; its
         // descriptor ordinals need not match the CPU's public Gu index
         // permutation. Source-manager identity owns contact/patch output.
-        const auto accept_pcm_history=[&](std::uint32_t edge) {
-            history_epochs_[edge]=history_epoch_;
-            friction_history_live_slots_=std::max(friction_history_live_slots_,
-                std::size_t(edge)+1u);
-        };
         const auto publish_descriptor=[&](const native::GpuDyDistanceDescriptor& desc) {
             // Joint impulses remain local to the GPU PGS row.
             // No Sc task consumes a host copy after solve.
@@ -4667,8 +4653,6 @@ public:
             if(written!=exact_contacts)
                 throw std::logic_error(
                     "Source Dy contact writeback omitted Gu rows");
-            if(resident && pending.compact_contact_admission)
-                accept_pcm_history(origin.pcm_edge);
         };
         {
         FYZZ_PROFILE_SCOPE("dy.contact_result_decode");
@@ -4878,20 +4862,8 @@ public:
             last_reused_pcm_contact_rows_*sizeof(native::GpuDyContactPoint);
         last_cpu_gu_geometry_bytes_=pending.cpu_gu_bytes;
         last_friction_anchor_upload_bytes_=compact_anchor_bytes;
-        if(pending.compact_contact_admission) {
-            // Admitted descriptors already publish their history ownership.
-            // Only previously valid, now unadmitted sources need invalidation.
-            for(const auto& [candidate,edge]:prior_pcm_history_candidates_)
-                if((admitted_contact_sources()[candidate/32u]&(1u<<(candidate&31u)))==0u)
-                    history_epochs_[edge]=0u;
-        }else if(pending.has_pcm_sources)
-            for(std::size_t i=0u;i<manifolds.size();++i) {
-                const auto manager=manifolds[i];
-                if(!manager.patch_count || manager.prep_index>=prep_count)continue;
-                const auto& pair=packed_.at(manager.prep_index);
-                if(pair.pcm_pair_index!=0xffffffffu)
-                    accept_pcm_history(pair.pcm_edge);
-            }
+        completed_history_epoch_=history_epoch_;
+        friction_history_live_slots_=friction_history_capacity_;
         last_friction_prepared_rows_=friction_count;
         // The device accepted each changed joint only after all source
         // task results and their lifetime checks were published.
@@ -5185,7 +5157,6 @@ private:
         bool readback_device_task_records=true;
         bool readback_body_ordinals=true;
         bool source_descriptors=false;
-        bool has_pcm_sources=false;
         std::size_t device_header_offset=0u,device_error_offset=0u;
         std::size_t friction_count=0u;
         std::size_t uploaded_bytes=0u,download_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;
@@ -5856,7 +5827,7 @@ private:
     FrameWorkingSet retained_sources_working_set_;
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
-                    immovable_contact_working_set_,prior_pcm_history_working_set_,
+                    immovable_contact_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
                     manager_seed_working_set_,gu_manager_source_working_set_,
                     friction_map_working_set_,integration_working_set_,
@@ -5934,7 +5905,6 @@ private:
     std::vector<InlineBodySlot> inline_body_slots_;
     std::uint32_t inline_body_epoch_=0u;
     std::vector<std::uint32_t> immovable_contact_preps_;
-    std::vector<std::pair<std::uint32_t,std::uint32_t>> prior_pcm_history_candidates_;
     std::vector<std::uint32_t> wide_tasks_;
     std::vector<std::uint32_t> degree_dynamic_,degree_static_,color_bounds_;
     std::vector<std::uint32_t> partition_endpoint_counts_;
@@ -5966,8 +5936,7 @@ private:
     std::size_t last_upload_spans_=0u;
     std::size_t last_friction_anchor_upload_bytes_=0u;
     std::size_t friction_history_capacity_=0u,friction_history_live_slots_=0u;
-    std::vector<std::uint32_t> history_epochs_;
-    std::uint32_t history_epoch_=1u;
+    std::uint64_t history_epoch_=0u,completed_history_epoch_=0u;
     std::size_t last_friction_prepared_rows_=0u;
     std::int64_t last_contact_prep_upload_saving_=0;
 };

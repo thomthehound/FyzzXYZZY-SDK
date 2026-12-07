@@ -112,8 +112,18 @@ bool sourceDyDeviceAdmission() {
 static const uint sourceDyPcmResidentHistory=0x01000000u;
 static const uint sourceDyPcmHistoryOwnedReport=0x400u;
 static const uint sourceDyPcmHistoryRetainedReport=0x800u;
+// The two header words encode anchor count, broken state and solve epoch.
+static const uint sourceDyHistoryCountMask=3u;
+static const uint sourceDyHistoryBroken=4u;
 uint sourceDyHistoryAddress(uint edge) {
     return arena.Load(p.integrationBias-12u)+edge*80u;
+}
+uint2 sourceDyHistoryState(uint count) {
+    const uint2 epoch=arena.Load2(p.integrationBias-28u);
+    return uint2((epoch.y<<3u)|count,epoch.x);
+}
+uint2 sourceDyCompletedHistoryEpoch() {
+    return arena.Load2(p.integrationBias-20u);
 }
 uint sourceDyJointTable() {
     return arena.Load(p.integrationBias-4u);

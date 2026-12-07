@@ -532,6 +532,13 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                 sourceDyDeviceAdmission())
                 ?arena.Load(reportAddress):0u;
             arena.Store(reportAddress,(report&~1u)|(broken?1u:0u));
+            if(gpuGrowth && broken) {
+                const uint prep=arena.Load(p.manifoldBias+descriptor.x*24u+16u);
+                const uint edge=arena.Load(sourceDyPrepAddress(prep)+16u);
+                const uint history=sourceDyHistoryAddress(edge);
+                frictionHistory.Store(history,
+                    frictionHistory.Load(history)|sourceDyHistoryBroken);
+            }
         }
     }
     if(!singlePatch && contactCursor!=manager.w) {
@@ -887,10 +894,8 @@ SourceDyFrictionRow prepareFrictionRow(uint address,float3 tangent,float3 r0,flo
     return row;
 }
 
-// GPU PCM supplies exactly one Gu normal/contact patch for each active
-// box pair. DyFrictionCorrelation's retained anchors remain Sc-owned;
-// this device pass chooses replacements directly from the original PCM
-// contact stream, before constructing the same source tangent rows.
+// Each PCM edge owns its persistent friction history. This pass correlates
+// its anchors against the current witnesses before preparing tangent rows.
 // Source output: broken bit 0, resulting count bits 1-2, and changed
 // Gu contact indices (+1) in bits 3-5 and 6-8. Zero means retained.
 void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
@@ -926,7 +931,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     // A reserved contact manager can resolve to no physical touch.
     // Discard its previous anchors before any friction-row preparation.
     if(patch.y==0u) {
-        frictionHistory.Store(history,0u);
+        frictionHistory.Store2(history,sourceDyHistoryState(0u));
         arena.Store(po+8u,0u);
         const uint report=p.writebackBias+p.resultPatchOffset+
             patchIndex*4u;
@@ -955,44 +960,55 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     bool normalChanged=false;
     bool residentAccepted=false;
     if(residentHistory) {
-        count=frictionHistory.Load(history);
-        if(count==0u || count>capacity ||
-           !sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a) ||
-           !sourceDyEnsurePatchPose(body1,2u,poseMask,frame.b)) {
+        const uint2 state=frictionHistory.Load2(history);
+        const uint2 epoch=uint2(state.y,state.x>>3u);
+        if(any(epoch!=sourceDyCompletedHistoryEpoch()) ||
+           all(epoch==0u) || (state.x&sourceDyHistoryCountMask)>capacity) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }
-        const float4 qa=frame.a.orientation,qb=frame.b.orientation;
-        const float4 invA=float4(-qa.xyz,qa.w);
-        const float3 localA=asfloat(frictionHistory.Load3(history+56u));
-        const float3 localB=asfloat(frictionHistory.Load3(history+68u));
-        const float3 worldA=sourceRigidRotate(qa,localA);
-        const float3 worldB=sourceRigidRotate(qb,localB);
-        const float3 normalBInA=sourceRigidRotate(invA,worldB);
-        if(!all(isfinite(localA)) || !all(isfinite(normalBInA)) ||
-           !all(isfinite(worldA)) || !all(isfinite(current))) {
-            sourceDyTaskErrorOr(errorAddress,262144u);
-            return;
-        }
-        bool valid=sourceDyDot3(localA,normalBInA)>0.999f &&
-                   sourceDyDot3(worldA,current)>=0.999f;
-        [loop]
-        for(uint k=0u;k<count && valid;++k) {
-            const float3 a=asfloat(frictionHistory.Load3(history+8u+k*24u));
-            const float3 b=asfloat(frictionHistory.Load3(history+20u+k*24u));
-            const float3 world=sourceRigidRotate(qb,b)+frame.b.position;
-            const float3 inA=sourceRigidRotate(invA,world-frame.a.position);
-            const float separation=sourceDyDot3(a-inA,localA);
-            if(!isfinite(separation)) {
+        count=state.x&sourceDyHistoryCountMask;
+        if((state.x&sourceDyHistoryBroken)!=0u || count==0u) {
+            normalChanged=true;
+            count=0u;
+        } else {
+            if(!sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a) ||
+               !sourceDyEnsurePatchPose(body1,2u,poseMask,frame.b)) {
                 sourceDyTaskErrorOr(errorAddress,262144u);
                 return;
             }
-            valid=abs(separation)<0.025f;
+            const float4 qa=frame.a.orientation,qb=frame.b.orientation;
+            const float4 invA=float4(-qa.xyz,qa.w);
+            const float3 localA=asfloat(frictionHistory.Load3(history+56u));
+            const float3 localB=asfloat(frictionHistory.Load3(history+68u));
+            const float3 worldA=sourceRigidRotate(qa,localA);
+            const float3 worldB=sourceRigidRotate(qb,localB);
+            const float3 normalBInA=sourceRigidRotate(invA,worldB);
+            if(!all(isfinite(localA)) || !all(isfinite(normalBInA)) ||
+               !all(isfinite(worldA)) || !all(isfinite(current))) {
+                sourceDyTaskErrorOr(errorAddress,262144u);
+                return;
+            }
+            bool valid=sourceDyDot3(localA,normalBInA)>0.999f &&
+                       sourceDyDot3(worldA,current)>=0.999f;
+            [loop]
+            for(uint k=0u;k<count && valid;++k) {
+                const float3 a=asfloat(frictionHistory.Load3(history+8u+k*24u));
+                const float3 b=asfloat(frictionHistory.Load3(history+20u+k*24u));
+                const float3 world=sourceRigidRotate(qb,b)+frame.b.position;
+                const float3 inA=sourceRigidRotate(invA,world-frame.a.position);
+                const float separation=sourceDyDot3(a-inA,localA);
+                if(!isfinite(separation)) {
+                    sourceDyTaskErrorOr(errorAddress,262144u);
+                    return;
+                }
+                valid=abs(separation)<0.025f;
+            }
+            normalOwned=valid;
+            residentAccepted=valid;
+            normalChanged=!valid;
+            if(!valid)count=0u;
         }
-        normalOwned=valid;
-        residentAccepted=valid;
-        normalChanged=!valid;
-        if(!valid)count=0u;
     }
     // Host-owned history imports retain their source order. The selected
     // record becomes the resident edge history, including both local normals.
@@ -1089,7 +1105,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
                 frictionHistory.Store3(history+20u+k*24u,
                              arena.Load3(source+k*24u+12u));
             }
-        }else if(frictionHistory.Load(history)!=count) {
+        }else if((frictionHistory.Load(history)&sourceDyHistoryCountMask)!=count) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }
@@ -1190,7 +1206,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
             asuint(sourceRigidRotate(float4(-qb.xyz,qb.w),current)));
         normalOwned=true;
     }
-    frictionHistory.Store(history,count);
+    frictionHistory.Store2(history,sourceDyHistoryState(count));
     arena.Store(po+8u,count);
     uint report=(count<<1u) |
         (normalOwned && count!=0u?sourceDyPcmHistoryOwnedReport:0u) |
@@ -1271,7 +1287,7 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
     const bool residentAnchors=arena.Load(pair+12u)!=invalidBody;
     if(residentAnchors) {
         uint history=sourceDyHistoryAddress(arena.Load(pair+16u));
-        if(frictionHistory.Load(history)<patch.z) {
+        if((frictionHistory.Load(history)&sourceDyHistoryCountMask)<patch.z) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }

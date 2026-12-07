@@ -4386,8 +4386,7 @@ static std::uint32_t pcm_friction_row_capacity(
     const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
     if(source.material.disable_friction)return 0u;
     return pair.candidate_capacity==1u &&
-           source.retained_count==0u &&
-           source.retained_single_patch==0xffffffffu?2u:4u;
+           source.material.disable_strong_friction?2u:4u;
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
@@ -4660,11 +4659,6 @@ void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     if(history.count>32u)
         throw std::logic_error(
             "Source friction history exceeds patch correlation limit");
-    if(history.count==1u) {
-        const auto& old=friction_patches_[history.offset];
-        if(old.broken || old.disable_strong_friction || old.anchor_count==0u)
-            return;
-    }
     const GpuDyPairMaterial empty{};
     const auto& material=i<gpu_dy_candidate_sources_.size()
         ?gpu_dy_candidate_sources_[i].material:empty;
@@ -4699,7 +4693,7 @@ void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     // single patch. Only a host-owned history import requires the CPU tests.
     if(history.count==1u && i<gpu_dy_candidate_sources_.size()) {
         const auto& old=friction_patches_[history.offset];
-        if(old.device_normal_history && compatible(old)) {
+        if(old.device_normal_history && !old.disable_strong_friction && compatible(old)) {
             if(history.offset>=std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error("Retained PCM patch exceeds numerical source range");
             gpu_dy_candidate_sources_[i].retained_single_patch=

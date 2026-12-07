@@ -1401,8 +1401,7 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& source=scene.gpu_dy_candidate_sources_.at(pcm);
         if(source.material.disable_friction)return 0u;
         return request.candidate_capacity==1u &&
-            source.retained_count==0u &&
-            source.retained_single_patch==0xffffffffu?2u:4u;
+            source.material.disable_strong_friction?2u:4u;
     }
     static void verify_pre_witness_pcm_capacity(const Scene& scene,
                                                 std::size_t expected_contacts) {
@@ -3979,6 +3978,35 @@ void verify_device_sc_dy_task_admission(
             " integrated=" + std::to_string(poses[0].valid) +
             " position_x=" + std::to_string(poses[0].position[0]));
     producer->commit_gpu_step();
+
+    // A completed solve without this edge invalidates its numerical history.
+    contact_prep[0].pcm_edge=edge;
+    cached_patches[0]={0u,contact_capacity,0u,
+        0x80000000u|native::gpu_dy_pcm_resident_history,
+        0.5f,0.5f,0x80000000u,0u};
+    body={};
+    body[0].inverse_mass=1.f;
+    contact_tasks={{{0u,1u,0u,1u,0u,1u,4u,1u,0u}}};
+    poses={};
+    sleep={};
+    witness={};
+    producer->enqueue_gpu_pcm_box_contacts(requests,witness);
+    producer->enqueue_gpu_dy_distance(
+        body,{},contact_desc,{},ordinals,contact_tasks,
+        capacity_forces,{},{},cached_anchors,cached_patches,
+        capacity_managers,{},contact_prep,inputs,poses,true,
+        cached_impulses,true,true,true,sleep);
+    bool stale_history_rejected=false;
+    try {
+        producer->finish_gpu_dy_distance();
+    }catch(const std::overflow_error&) {
+        stale_history_rejected=true;
+    }
+    require(stale_history_rejected && (contact_tasks[0].error&262144u)!=0u &&
+            poses[0].valid==0u,
+        "Resident Dy accepted a friction record from an obsolete solve epoch");
+    producer->finish_gpu_pcm_box_contacts();
+    producer->invalidate_after_rollback();
 
     bad_joint[0].constant=std::numeric_limits<float>::quiet_NaN();
     body={};
@@ -9545,14 +9573,14 @@ void verify_sphere_gpu_solver(
             require(cpu.contacts().size()==3u,
                 "Source sphere impact fixtures lost a contact manager");
             const auto& schedule=producer->dy_launch_stats();
-            require(schedule.single_anchor_pcm_patches>=pcm_rows &&
-                    schedule.single_anchor_pcm_patches<=pcm_managers &&
-                    producer->dy_friction_prepared_rows()==
-                        schedule.single_anchor_pcm_patches*2u &&
+            const auto reserved=producer->dy_friction_prepared_rows()/4u;
+            require(schedule.single_anchor_pcm_patches==0u &&
+                    reserved>=pcm_rows && reserved<=pcm_managers &&
+                    producer->dy_friction_prepared_rows()==reserved*4u &&
                     schedule.normal_numerical_bytes+schedule.local_normal_rows*44u==
-                        schedule.single_anchor_pcm_patches*44u &&
+                        reserved*44u &&
                     schedule.local_normal_rows>0u,
-                "Fresh single-point PCM reserved redundant numerical rows");
+                "Single-point strong friction lost its fixed source capacity");
             for(std::size_t j=0;j<cpu.contacts().size();++j) {
                 const auto& source=cpu.contacts()[j];
                 const auto& device=gpu.contacts()[j];
@@ -9729,7 +9757,7 @@ void verify_exclusive_resident_normals(
             "Exclusive point contacts selected the wrong numerical program");
         require(schedule.local_normal_rows==count &&
                 schedule.normal_numerical_bytes==0u &&
-                schedule.local_friction_rows==count*2u &&
+                schedule.local_friction_rows==count*4u &&
                 schedule.local_friction_source_visits==count &&
                 schedule.friction_numerical_bytes==0u &&
                 schedule.friction_row_map_bytes==sizeof(std::uint32_t) &&
@@ -9790,6 +9818,8 @@ void verify_exclusive_resident_normals(
                     grown.friction_history_bytes==schedule.friction_history_bytes &&
                     grown.friction_history_capacity==schedule.friction_history_capacity &&
                     grown.friction_history_copy_bytes==0u &&
+                    producer->dy_friction_prepared_rows()==4u &&
+                    grown.pcm_history_rechecks==0u &&
                     cpu.contacts().size()==1u && gpu.contacts().size()==1u,
                 "Transient Dy growth replaced resident anchor history");
             test::compound_compare_state(gpu.body_state(actual[0]),
