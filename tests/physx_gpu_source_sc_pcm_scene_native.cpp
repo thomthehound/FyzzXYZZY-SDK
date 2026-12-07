@@ -1203,6 +1203,28 @@ struct GpuPcmFrictionAnchorFixture {
            gpu_dy_reuse_actor_velocity)
             throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
+    static std::size_t prepared_joint_geometry(const Scene& scene) noexcept {
+        return scene.gpu_dy_joint_prepared_count_;
+    }
+    static void verify_untouched_edges(const Scene& scene) {
+        if(!scene.gpu_dy_untouched_edges_valid_)
+            throw std::runtime_error("Sc dormant wake source index is not resident");
+        std::size_t expected=0u;
+        for(const auto edge:scene.active_edge_handles_) {
+            const bool present=edge<scene.gpu_dy_untouched_edge_indices_.size() &&
+                scene.gpu_dy_untouched_edge_indices_[edge]!=Scene::invalid_edge;
+            if(present==scene.island_edges_[edge].connected)
+                throw std::runtime_error("Sc wake source index differs from physical touch");
+            expected+=present;
+        }
+        if(expected!=scene.gpu_dy_untouched_edges_.size())
+            throw std::runtime_error("Sc wake source index retains retired managers");
+        for(std::size_t i=0u;i<expected;++i) {
+            const auto edge=scene.gpu_dy_untouched_edges_[i];
+            if(scene.gpu_dy_untouched_edge_indices_[edge]!=i)
+                throw std::runtime_error("Sc wake source reverse index is inconsistent");
+        }
+    }
     static void verify_resident_joint_rows(const Scene& scene) {
         const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
             ?scene.gpu_dy_early_joint_edges_
@@ -6109,6 +6131,8 @@ void verify_single_pcm_joint_island_admission(
                 stats.device_joint_metadata_upload_bytes==
                     stats.prewitness_joint_source_upload_bytes &&
                 stats.device_joint_geometry_count==2u &&
+                native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
+                    (frame==0u?2u:0u) &&
                 stats.joint_row_input_bytes==0u &&
                 stats.compact_joint_source_bytes==
                     2u*32u+stats.device_joint_input_rows*4u &&
@@ -6199,6 +6223,7 @@ void verify_sleeping_new_touch_device_admission(
 
     native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(
         gpu,producer->dy_launch_stats());
+    native::GpuPcmFrictionAnchorFixture::verify_untouched_edges(gpu);
     const auto dormant_graph_revision=
         native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
     const Vec3 contact_pose{0.f,2.1f,0.f};
@@ -6229,6 +6254,7 @@ void verify_sleeping_new_touch_device_admission(
         "New physical touch did not wake an early device-admitted island");
     native::GpuPcmFrictionAnchorFixture::
         verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_untouched_edges(gpu);
     require(dormant_graph_revision!=0u &&
             native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu)==
                 dormant_graph_revision &&
@@ -6254,6 +6280,7 @@ void verify_sleeping_new_touch_device_admission(
             native::GpuPcmFrictionAnchorFixture::
                 actor_has_selected_source(gpu,moving_gpu),
         "Retired Gu endpoint consumed an actor-local staging slot");
+    native::GpuPcmFrictionAnchorFixture::verify_untouched_edges(gpu);
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
         "Retired contact changed free-flight motion");

@@ -2415,7 +2415,10 @@ void Scene::set_gpu_dy_device_admission_enabled(bool enabled) {
                    !gpu_broadphase_->has_gpu_dy_distance()))
         throw std::logic_error(
             "Resident Sc island admission requires the GPU PCM and Dy producer");
-    if(gpu_dy_device_admission_enabled_!=enabled)gpu_dy_early_graph_valid_=false;
+    if(gpu_dy_device_admission_enabled_!=enabled) {
+        gpu_dy_early_graph_valid_=false;
+        gpu_dy_untouched_edges_valid_=false;
+    }
     gpu_dy_device_admission_enabled_=enabled;
 }
 
@@ -3446,6 +3449,44 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
     island_topology_dirty_=true;
     dirty_=true;
 }
+void Scene::update_gpu_dy_untouched_edge(EdgeIndex edge,bool present) {
+    if(!gpu_dy_untouched_edges_valid_)return;
+    if(edge>=gpu_dy_untouched_edge_indices_.size()) {
+        if(!present)return;
+        gpu_dy_untouched_edge_indices_.resize(std::size_t(edge)+1u,invalid_edge);
+    }
+    auto& index=gpu_dy_untouched_edge_indices_[edge];
+    if(present) {
+        if(index!=invalid_edge)return;
+        if(gpu_dy_untouched_edges_.size()>=invalid_edge)
+            throw std::overflow_error("Sc untouched-edge extent exceeds handle range");
+        gpu_dy_untouched_edges_.push_back(edge);
+        index=static_cast<std::uint32_t>(gpu_dy_untouched_edges_.size()-1u);
+    }else if(index!=invalid_edge) {
+        if(index>=gpu_dy_untouched_edges_.size() || gpu_dy_untouched_edges_[index]!=edge)
+            throw std::logic_error("Sc untouched-edge index lost its owner");
+        const auto tail=gpu_dy_untouched_edges_.back();
+        gpu_dy_untouched_edges_[index]=tail;
+        gpu_dy_untouched_edge_indices_[tail]=index;
+        gpu_dy_untouched_edges_.pop_back();
+        index=invalid_edge;
+    }
+}
+
+void Scene::prepare_gpu_dy_untouched_edges() {
+    if(gpu_dy_untouched_edges_valid_)return;
+    gpu_dy_untouched_edges_.clear();
+    gpu_dy_untouched_edge_indices_.assign(island_edges_.size(),invalid_edge);
+    gpu_dy_untouched_edges_valid_=true;
+    try {
+        for(const auto edge:active_edge_handles_)
+            if(!island_edges_[edge].connected)update_gpu_dy_untouched_edge(edge,true);
+    }catch(...) {
+        gpu_dy_untouched_edges_valid_=false;
+        throw;
+    }
+}
+
 void Scene::publish_pairs() {
     FYZZ_PROFILE_SCOPE("sc.publish_pairs");
     // Graph node heads must grow on actor admission even with no BP delta.
@@ -3478,6 +3519,7 @@ void Scene::publish_pairs() {
             previous_pairs_[old_index]<pending_pairs_[new_index])) {
             step_checkpoint_.save_handle_lists(*this);
             const EdgeIndex id=active_edge_handles_[old_index];
+            update_gpu_dy_untouched_edge(id,false);
             unlink_contact_edge(id,true);
             unlink_contact_edge(id,false);
             change_counted_interactions(island_edges_[id].pair,false);
@@ -3506,6 +3548,7 @@ void Scene::publish_pairs() {
                 (both_rigid && (a==Motion::Kinematic ||
                     (shapes_[pair.a].body<shapes_[pair.b].body && b==Motion::Dynamic)));
             link_contact_edge(id,false);
+            update_gpu_dy_untouched_edge(id,true);
             next_edge_handles_.push_back(id);
             next_found_.push_back(pair);
         } else {
@@ -4906,11 +4949,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     // Only refreshed, previously non-touching pairs can seed a wake.
     if(may_have_dormant && possible_wake_stamp) {
-        for(std::size_t i=0u;i<previous_pairs_.size();++i) {
-            const auto pair=previous_pairs_[i];
-            const auto edge=active_edge_handles_[i];
-            if(island_edges_[edge].connected || retained_pcm(pair,edge))
-                continue;
+        prepare_gpu_dy_untouched_edges();
+        FYZZ_PROFILE_COUNTER("sc.wake_candidate_visits",gpu_dy_untouched_edges_.size());
+        for(const auto edge:gpu_dy_untouched_edges_) {
+            const auto pair=island_edges_[edge].shapes;
+            if(retained_pcm(pair,edge))continue;
             for(BodyId id:{shapes_[pair.a].body,shapes_[pair.b].body}) {
                 if(actors_[id].motion!=Motion::Dynamic ||
                    id>=speculative.node_island.size())continue;
@@ -6521,6 +6564,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             link_contact_edge(id,true);
             step_checkpoint_.save_edge(*this,id);
             island_edges_[id].connected=true;
+            update_gpu_dy_untouched_edge(id,false);
         }
     }
     for(Pair pair:next_lost_contacts_) {
@@ -6529,6 +6573,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             unlink_contact_edge(id,true);
             step_checkpoint_.save_edge(*this,id);
             island_edges_[id].connected=false;
+            update_gpu_dy_untouched_edge(id,true);
         }
     }
     manifolds_.swap(next_manifolds_);
@@ -9641,9 +9686,9 @@ void Scene::stage_gpu_dy_joint_sources() {
         }
         gpu_broadphase_->enqueue_gpu_dy_joint_sources(gpu_dy_joint_updates_,true);
     }
-    FYZZ_PROFILE_COUNTER("sc.joint_geometry_prepared",
-        gpu_dy_joint_snapshot_valid_?gpu_dy_joint_updates_.size():
-                                    gpu_dy_joint_snapshot_.size());
+    gpu_dy_joint_prepared_count_=gpu_dy_joint_snapshot_valid_
+        ?gpu_dy_joint_updates_.size():gpu_dy_joint_snapshot_.size();
+    FYZZ_PROFILE_COUNTER("sc.joint_geometry_prepared",gpu_dy_joint_prepared_count_);
     gpu_dy_joint_snapshot_valid_=true;
     gpu_dy_joint_dirty_slots_.clear();
     gpu_dy_joint_inputs_=gpu_dy_joint_snapshot_;
@@ -13498,6 +13543,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_materials_valid_=false;
     scene.gpu_dy_early_graph_valid_=false;
     scene.gpu_dy_joint_snapshot_valid_=false;
+    scene.gpu_dy_untouched_edges_valid_=false;
     scene.gpu_dy_wide_bounds_cache_.valid=false;
     scene.gpu_dy_actor_metadata_view_={};
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
@@ -14392,6 +14438,7 @@ void Scene::advance_collision_internal(
     const auto prepare_sc_publication=[&] {
         gpu_dy_joint_inputs_={};
         gpu_dy_late_joint_inputs_.clear();
+        gpu_dy_joint_prepared_count_=0u;
         gpu_dy_joint_sources_.clear();
         gpu_dy_joint_row_count_=0u;
         gpu_dy_joint_source_slots_.clear();

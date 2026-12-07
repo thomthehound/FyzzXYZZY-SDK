@@ -1994,6 +1994,8 @@ private:
     void update_gpu_pairs(bool force_update,
                           const std::function<void()>& independent_sc_work);
     void publish_pairs();
+    void update_gpu_dy_untouched_edge(std::uint32_t edge,bool present);
+    void prepare_gpu_dy_untouched_edges();
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
                                              ShapeId second) const;
     void update_contacts(bool defer_device_points=false,
@@ -2848,6 +2850,7 @@ private:
     std::vector<GpuDyJointInput> gpu_dy_joint_updates_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
     bool gpu_dy_joint_snapshot_valid_=false;
+    std::size_t gpu_dy_joint_prepared_count_=0u;
     std::vector<std::uint32_t> gpu_dy_joint_source_slots_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
@@ -2858,6 +2861,9 @@ private:
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     bool gpu_dy_early_graph_valid_=false;
+    std::vector<EdgeIndex> gpu_dy_untouched_edges_;
+    std::vector<std::uint32_t> gpu_dy_untouched_edge_indices_;
+    bool gpu_dy_untouched_edges_valid_=false;
     struct GpuDyWideBoundsCache {
         std::array<std::uint64_t,3> revisions{};
         GpuDyWideScheduleBounds bounds{};
