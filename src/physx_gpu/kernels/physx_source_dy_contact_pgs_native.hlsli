@@ -513,8 +513,9 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                         sourceDyTaskErrorOr(errorAddress,2048u);
                         return false;
                     }
+                    const uint stride=sourceDyDeviceAdmission()?48u:12u;
                     arena.Store3(p.writebackBias+p.resultFrictionOffset+
-                        ((k-1u)/2u)*12u,asuint(impulse));
+                        ((k-1u)/2u)*stride,asuint(impulse));
                 }
             } else if(finalPass) {
                 const uint target=p.writebackBias+p.resultFrictionOffset+k*16u;
@@ -1241,7 +1242,15 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
             ?frictionHistory.Load3(address+12u):arena.Load3(address+12u));
         const float3 r0=sourceRigidRotate(a.orientation,localA);
         const float3 r1=sourceRigidRotate(b.orientation,localB);
-        const float3 error=prepSlop((r0+a.position)-(r1+b.position),slop);
+        const float3 worldA=r0+a.position;
+        if(sourceDyDeviceAdmission() && (p.launchControl&0x20000000u)!=0u) {
+            const uint result=p.writebackBias+p.resultFrictionOffset+
+                (patch.x/2u+anchor)*48u;
+            arena.Store3(result+12u,asuint(localA));
+            arena.Store3(result+24u,asuint(localB));
+            arena.Store3(result+36u,asuint(worldA));
+        }
+        const float3 error=prepSlop(worldA-(r1+b.position),slop);
         const uint row=local?0u:p.frictionBias+frictionBase+
             sourceDyFrictionBasisBytes+anchor*2u*sourceDyFrictionPayloadBytes;
         [loop]

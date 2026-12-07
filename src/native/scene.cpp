@@ -11803,8 +11803,10 @@ void Scene::validate_submitted_gpu_integration(std::size_t integrated) {
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         std::size_t patch_index,std::size_t patch_begin,const Actor& a,const Actor& b,
-        FrictionCorrelationFrame& frame) {
+        FrictionCorrelationFrame& frame,std::size_t anchor_stride,
+        std::span<const std::uint8_t>& anchor_results) {
     auto& patch=friction_patches_[patch_index];
+    const bool device_history=anchor_stride==sizeof(GpuDyFrictionAnchorResult);
     const auto local_point=[](Quat q,Vec3 p,Vec3 world) {
         return rotate_inverse(q,{world.x-p.x,world.y-p.y,world.z-p.z});
     };
@@ -11854,7 +11856,7 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         ((count>0u && (report&0x38u)!=0u) ||
          (count>1u && (report&0x1c0u)!=0u));
     Quat q0{},q1{};
-    if(update_normal || update_anchors) {
+    if(update_normal || (update_anchors && !device_history)) {
         q0=frame.first.orientation(*this,a);
         q1=frame.second.orientation(*this,b);
     }
@@ -11869,19 +11871,36 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
     }
     if(patch.disable_friction)return;
     Vec3 p0{},p1{};
-    if(update_anchors) {
+    if(device_history && count) {
+        if((patch.row_offset&1u)!=0u ||
+           patch.row_offset/2u>gpu_dy_friction_impulse_count_ ||
+           count>gpu_dy_friction_impulse_count_-patch.row_offset/2u)
+            throw std::logic_error("Source GPU friction history exceeds its result range");
+        anchor_results=gpu_broadphase_->gpu_dy_anchor_results(patch.row_offset/2u,count);
+    }else if(update_anchors) {
         p0=frame.first.position(*this,a);
         p1=frame.second.position(*this,b);
     }
     for(std::uint32_t k=0u;k<count;++k) {
         const std::uint32_t source=(report>>(3u+3u*k))&7u;
-        if(!source)continue;
-        const auto j=source-1u;
-        if(j>=m.count)throw std::logic_error(
-            "Source GPU friction selected an invalid Gu witness");
-        patch.contact_ids[k]=static_cast<std::uint16_t>(j);
-        patch.body0_anchors[k]=local_point(q0,p0,m.points[j].position);
-        patch.body1_anchors[k]=local_point(q1,p1,m.points[j].position);
+        if(source) {
+            const auto j=source-1u;
+            if(j>=m.count)throw std::logic_error(
+                "Source GPU friction selected an invalid Gu witness");
+            patch.contact_ids[k]=static_cast<std::uint16_t>(j);
+            if(!device_history) {
+                patch.body0_anchors[k]=local_point(q0,p0,m.points[j].position);
+                patch.body1_anchors[k]=local_point(q1,p1,m.points[j].position);
+            }
+        }
+        if(device_history) {
+            GpuDyFrictionAnchorResult result{};
+            std::memcpy(&result,anchor_results.data()+k*anchor_stride,sizeof(result));
+            if(!finite(result.local_a) || !finite(result.local_b))
+                throw std::overflow_error("Source GPU friction history is not finite");
+            patch.body0_anchors[k]=result.local_a;
+            patch.body1_anchors[k]=result.local_b;
+        }
     }
     if(count==0u) {
         patch.body0_anchors[0]={};
@@ -12356,6 +12375,9 @@ Scene::ContactPublication Scene::publish_contact_range(
     const auto admitted=gpu_dy_pose_ready_ && gpu_broadphase_
         ?gpu_broadphase_->gpu_dy_admitted_contact_sources()
         :std::span<const std::uint32_t>{};
+    const auto anchor_stride=gpu_dy_pose_ready_
+        ?gpu_broadphase_->gpu_dy_anchor_result_stride():sizeof(GpuDyFrictionAnchorImpulse);
+    const bool device_history=anchor_stride==sizeof(GpuDyFrictionAnchorResult);
     const auto publish=[&](const ContactManifold& manifold,bool admitted_here) {
         if(!admitted_here) {
             if(manifold.friction_patch_offset>friction_impulse_writeback_.size() ||
@@ -12421,8 +12443,10 @@ Scene::ContactPublication Scene::publish_contact_range(
         for (std::size_t p=manifold.friction_patch_offset;
              p<manifold.friction_patch_offset+
                  manifold.friction_patch_count; ++p) {
+            std::span<const std::uint8_t> anchor_results;
             if(gpu_dy_pose_ready_)
-                publish_gpu_friction_patch(manifold,p,patch_begin,actor0,actor1,frame);
+                publish_gpu_friction_patch(manifold,p,patch_begin,actor0,actor1,frame,
+                                           anchor_stride,anchor_results);
             const auto& source=friction_patches_[p];
             if (!(source.pair==manifold.pair) || source.anchor_count>2 ||
                 source.row_offset>friction_rows ||
@@ -12437,10 +12461,7 @@ Scene::ContactPublication Scene::publish_contact_range(
             // DyFrictionCorrelation stores body0 anchors in Sc's
             // source-ordered frame, not the canonical Gu report pair.
             if(!source.anchor_count)continue;
-            const auto& orientation=frame.first.orientation(*this,actor0);
-            const auto& center=frame.first.position(*this,actor0);
-            std::span<const std::uint8_t> anchor_results;
-            if(gpu_dy_pose_ready_) {
+            if(gpu_dy_pose_ready_ && anchor_results.empty()) {
                 if((source.row_offset&1u)!=0u ||
                    source.row_offset/2u>gpu_dy_friction_impulse_count_ ||
                    source.anchor_count>gpu_dy_friction_impulse_count_-source.row_offset/2u)
@@ -12449,15 +12470,22 @@ Scene::ContactPublication Scene::publish_contact_range(
                     source.row_offset/2u,source.anchor_count);
             }
             for (std::size_t k=0;k<source.anchor_count;++k) {
-                const Vec3 local=source.body0_anchors[k];
-                const Vec3 rotated=rotate(orientation,local);
-                result.anchor_positions[k]={center.x+rotated.x,center.y+rotated.y,center.z+rotated.z};
+                if(device_history) {
+                    std::memcpy(&result.anchor_positions[k],
+                        anchor_results.data()+k*anchor_stride+
+                            offsetof(GpuDyFrictionAnchorResult,position),sizeof(Vec3));
+                }else {
+                    const auto& orientation=frame.first.orientation(*this,actor0);
+                    const auto& center=frame.first.position(*this,actor0);
+                    const Vec3 rotated=rotate(orientation,source.body0_anchors[k]);
+                    result.anchor_positions[k]={center.x+rotated.x,center.y+rotated.y,center.z+rotated.z};
+                }
                 // DyContactPrep.cpp::writeBackContactFriction reconstructs
                 // world impulse by summing both tangent vectors scaled
                 // by each source SolverContactFriction::appliedForce.
                 if(gpu_dy_pose_ready_) {
                     GpuDyFrictionAnchorImpulse impulse{};
-                    std::memcpy(&impulse,anchor_results.data()+k*sizeof(impulse),sizeof(impulse));
+                    std::memcpy(&impulse,anchor_results.data()+k*anchor_stride,sizeof(impulse));
                     result.anchor_impulses[k]={
                         impulse.world[0],impulse.world[1],impulse.world[2]};
                 }else {

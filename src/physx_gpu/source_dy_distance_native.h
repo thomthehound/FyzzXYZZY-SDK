@@ -162,6 +162,7 @@ struct SourceDyLaunchStats {
     std::size_t device_epoch_error_readback_bytes=0u;
     std::size_t device_contact_admission_readback_bytes=0u;
     std::size_t device_body_admission_readback_bytes=0u;
+    std::size_t device_friction_history_result_bytes=0u;
     std::size_t omitted_contact_result_bytes=0u,contact_result_download_spans=0u;
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
@@ -1574,6 +1575,11 @@ public:
             throw std::overflow_error("Source Dy friction anchor count overflow");
         const auto anchor_count=contact_sources.prefix_count+anchors.size();
         const bool compact_friction=!anchor_impulses.empty();
+        const auto anchor_result_stride=device_admission && compact_friction
+            ?sizeof(native::GpuDyFrictionAnchorResult)
+            :sizeof(native::GpuDyFrictionAnchorImpulse);
+        last_schedule_.device_friction_history_result_bytes=compact_friction
+            ?anchor_impulses.size()*(anchor_result_stride-sizeof(native::GpuDyFrictionAnchorImpulse)):0u;
         if(compact_friction && !friction.empty())
             throw std::invalid_argument(
                 "Source Dy friction cannot return rows and anchors together");
@@ -2571,7 +2577,7 @@ public:
             0u,5u,6u,7u,8u,12u};
         const std::array<std::size_t,6> output_strides{
             device_unconstrained_preparation?52u:48u,
-            4u,4u,compact_friction?12u:16u,4u,32u};
+            4u,4u,compact_friction?anchor_result_stride:16u,4u,32u};
         static_assert(offsetof(native::GpuDyJointRow,applied_force)==60u &&
                       offsetof(native::GpuDyDistanceTask,error)==32u &&
                       offsetof(native::GpuDyContactPoint,applied_force)==52u &&
@@ -3709,8 +3715,9 @@ public:
             // Solver impulse and integration results occupy disjoint
             // streams. Free flight never accesses numerical solver rows.
             if(prepare_partition) {
-                // Initial wide execution prepares patch reports but cannot
-                // publish final normal or tangent impulses.
+                // Initial wide execution publishes history and patch reports.
+                if(device_admission && compact_friction)
+                    arena_region(result_offsets[3],result_offsets[4]-result_offsets[3],A::Write);
                 arena_region(result_offsets[4],
                     result_offsets[5]-result_offsets[4],A::ReadWrite);
             }else if(solves && contact_phase)
@@ -3720,6 +3727,8 @@ public:
                 if(admits_extents)
                     arena_region(result_offsets[2],
                         result_offsets[3]-result_offsets[2],A::Write);
+                if(contact_phase && prepares && device_admission && compact_friction)
+                    arena_region(result_offsets[3],result_offsets[4]-result_offsets[3],A::Write);
                 if(contact_phase && (admits_extents || (prepares && pcm_pair_count)))
                     arena_region(result_offsets[4],
                         result_offsets[5]-result_offsets[4],A::ReadWrite);
@@ -4247,6 +4256,7 @@ public:
             .compact_anchor_bytes=compact_anchor_bytes,
             .prep_bytes=prep_bytes,.inline_body_bytes=inline_body_bytes,
             .compact_friction=compact_friction,
+            .anchor_result_stride=anchor_result_stride,
             .device_unconstrained_preparation=device_unconstrained_preparation,
             .device_world_motion=device_world_motion});
         if(defer_result_dma) {
@@ -4346,13 +4356,13 @@ public:
                     offsets[2]+(std::size_t(manager.source_begin)+count)*4u);
                 if((seed.flags&0x80000000u)!=0u) {
                     const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
-                    const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*12u;
-                    add_range(1u,first,first+anchors*12u);
+                    const auto first=offsets[3]+std::size_t(seed.row_offset/2u)*pending.anchor_result_stride;
+                    add_range(1u,first,first+anchors*pending.anchor_result_stride);
                 }
                 add_range(2u,offsets[4]+i*4u,offsets[4]+(i+1u)*4u);
             }
             add_range(0u,offsets[2]+pcm_contact_end*4u,offsets[3]);
-            add_range(1u,offsets[3]+pending.pcm_anchor_prefix*12u,offsets[4]);
+            add_range(1u,offsets[3]+pending.pcm_anchor_prefix*pending.anchor_result_stride,offsets[4]);
             add_range(2u,offsets[4]+seeds.size()*4u,offsets[5]);
             if(offsets[2])result_download_ranges_.push_back({0u,offsets[2]});
             for(std::size_t section=0u;section<sections.size();++section)
@@ -4612,10 +4622,8 @@ public:
                     patch.contact_count=static_cast<std::uint32_t>(count);
                 written+=count;
                 const bool pcm_growth=(patch.broken&0x80000000u)!=0u;
-                // The GPU selects new PCM anchors before source PGS.
-                // One original four-byte patch report conveys its
-                // resulting count and changed Gu indices, without
-                // transferring a second device anchor array.
+                // The report retains extent and source witness identity;
+                // device-admitted anchor results carry the physical history.
                 std::uint32_t report=extent_report;
                 if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
@@ -4634,11 +4642,12 @@ public:
                             "Source Dy friction anchor range is misaligned");
                     if(anchor_count && anchor_impulses.has_host_rows()) {
                         const auto first=patch.row_offset/2u;
-                        std::memcpy(anchor_impulses.data()+first,
-                            result_at(3u,result_offsets[3]+
-                                first*sizeof(native::GpuDyFrictionAnchorImpulse),
-                                anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse)),
-                            anchor_count*sizeof(native::GpuDyFrictionAnchorImpulse));
+                        const auto stride=pending.anchor_result_stride;
+                        const auto* records=result_at(3u,result_offsets[3]+first*stride,
+                            anchor_count*stride);
+                        for(std::size_t i=0u;i<anchor_count;++i)
+                            std::memcpy(anchor_impulses.data()+first+i,records+i*stride,
+                                sizeof(native::GpuDyFrictionAnchorImpulse));
                     }
                 }else {
                     for(std::size_t k=patch.row_offset;
@@ -4905,6 +4914,7 @@ public:
             motion_result_rows_=(result_offsets[1]-result_offsets[0])/52u;
             motion_result_source_indexed_=pending.source_indexed_integration;
             mapped_result_offsets_=result_offsets;
+            mapped_anchor_result_stride_=pending.anchor_result_stride;
             mapped_result_dense_=dense_result;
             mapped_contact_ranges_={range_cache[2],range_cache[3]};
             motion_result_lease_.emplace(std::move(result));
@@ -4938,6 +4948,9 @@ public:
         auto cursor=mapped_contact_ranges_[section-2u];
         return result_window(mapped_result_dense_,cursor,
                              begin+first*stride,count*stride);
+    }
+    std::size_t anchor_result_stride() const noexcept {
+        return mapped_anchor_result_stride_;
     }
     void release_motion_results() noexcept {
         result_download_ranges_.clear();
@@ -5180,6 +5193,7 @@ private:
         std::size_t compact_anchor_bytes=0u,prep_bytes=0u;
         std::size_t inline_body_bytes=0u;
         bool compact_friction=false;
+        std::size_t anchor_result_stride=sizeof(native::GpuDyFrictionAnchorImpulse);
         bool device_unconstrained_preparation=false;
         bool device_world_motion=false;
     };
@@ -5191,6 +5205,7 @@ private:
     std::size_t motion_result_rows_=0u;
     bool motion_result_source_indexed_=false;
     std::array<std::size_t,6> mapped_result_offsets_{};
+    std::size_t mapped_anchor_result_stride_=sizeof(native::GpuDyFrictionAnchorImpulse);
     std::span<const std::uint8_t> mapped_result_dense_{};
     // Immutable range hints shared by the contact publication readers.
     std::array<std::size_t,2> mapped_contact_ranges_{};

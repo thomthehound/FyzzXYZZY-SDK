@@ -721,6 +721,13 @@ struct GpuDyFrictionAnchorImpulse {
     float world[3]{};
 };
 static_assert(sizeof(GpuDyFrictionAnchorImpulse)==12u);
+struct GpuDyFrictionAnchorResult {
+    GpuDyFrictionAnchorImpulse impulse;
+    Vec3 local_a{},local_b{},position{};
+};
+static_assert(sizeof(GpuDyFrictionAnchorResult)==48u &&
+              offsetof(GpuDyFrictionAnchorResult,local_a)==12u &&
+              offsetof(GpuDyFrictionAnchorResult,position)==36u);
 // The GPU friction row retains source PxReal coefficients and impulses.
 struct GpuDyFrictionRow {
     float tangent[3]{},angular_a[3]{},angular_b[3]{};
@@ -1053,6 +1060,9 @@ public:
     }
     virtual std::span<const std::uint8_t> gpu_dy_anchor_results(std::size_t,std::size_t) const {
         throw std::logic_error("Source GPU Dy anchor results are unavailable");
+    }
+    virtual std::size_t gpu_dy_anchor_result_stride() const noexcept {
+        return sizeof(GpuDyFrictionAnchorImpulse);
     }
     virtual void release_gpu_dy_motion_results() noexcept {}
     virtual std::span<const std::uint32_t> gpu_dy_admitted_response_tokens() const {
@@ -2090,7 +2100,8 @@ private:
     bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
     void publish_gpu_friction_patch(const ContactManifold& manifold,
         std::size_t patch_index,std::size_t patch_begin,const Actor& a,const Actor& b,
-        FrictionCorrelationFrame& frame);
+        FrictionCorrelationFrame& frame,std::size_t anchor_stride,
+        std::span<const std::uint8_t>& anchor_results);
     struct ContactPublication {
         std::size_t patches=0u,admitted=0u;
     };
