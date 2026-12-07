@@ -765,12 +765,12 @@ inline constexpr std::uint32_t gpu_dy_pcm_extent_count_mask=7u;
 // PCM patch inputs match the device expansion layout. Results carry only
 // the existing packed extent and anchor report, independent of the input.
 struct GpuDyPcmPatchSeed {
-    std::uint32_t row_offset=0u,counts=0u,flags=0u;
+    std::uint32_t counts=0u,flags=0u;
     float static_friction=0.0f,dynamic_friction=0.0f;
     std::uint32_t retained=0u;
 
     GpuDyContactPatch source() const noexcept {
-        return {row_offset,counts&255u,counts>>8u,flags,
+        return {0u,counts&255u,counts>>8u,flags,
             static_friction,dynamic_friction,0u,retained};
     }
     GpuDyContactPatch published(std::uint32_t report) const noexcept {
@@ -786,9 +786,9 @@ struct GpuDyPcmPatchSeed {
         return patch;
     }
 };
-static_assert(sizeof(GpuDyPcmPatchSeed)==24u &&
-              offsetof(GpuDyPcmPatchSeed,static_friction)==12u &&
-              offsetof(GpuDyPcmPatchSeed,retained)==20u);
+static_assert(sizeof(GpuDyPcmPatchSeed)==20u &&
+              offsetof(GpuDyPcmPatchSeed,static_friction)==8u &&
+              offsetof(GpuDyPcmPatchSeed,retained)==16u);
 
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
@@ -3108,6 +3108,7 @@ private:
     std::vector<BodyId> gpu_dy_pcm_immovable_sources_;
     bool gpu_dy_pcm_sparse_reservation_=false;
     std::size_t gpu_dy_pcm_normal_capacity_=0u;
+    std::size_t gpu_dy_pcm_friction_capacity_=0u;
     std::vector<Pair> pending_pairs_;
     std::vector<Pair> gpu_plane_pair_candidates_;
     // Sc's ordered contact-manager stream borrows these GPU per-frame

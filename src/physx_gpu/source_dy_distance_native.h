@@ -66,7 +66,12 @@ inline constexpr std::size_t source_dy_contact_frame_bytes=48u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
-static_assert(sizeof(SourceDyPcmPatchSeedNative)==24u);
+static_assert(sizeof(SourceDyPcmPatchSeedNative)==20u);
+struct SourceDyExplicitPcmPatchNative {
+    std::uint32_t row_offset;
+    SourceDyPcmPatchSeedNative patch;
+};
+static_assert(sizeof(SourceDyExplicitPcmPatchNative)==24u);
 using SourceDyManagerSeedNative=std::uint32_t;
 
 // Numerical properties follow the actor slot, not solver ordering.
@@ -1900,8 +1905,10 @@ public:
             (!contact_forces.empty() && contact_forces.has_host_rows())))
             throw std::logic_error("Resident manager sources require device publication");
         const bool direct_pcm_patches=!pcm_patches.seeds.empty();
-        if(direct_pcm_patches && !device_manager_sources)
-            throw std::logic_error("Resident PCM patch sources require device expansion");
+        if(direct_pcm_patches && (!device_manager_sources || !direct_manager_sources))
+            throw std::logic_error("Resident PCM patch sources require resident manager identity");
+        if(direct_manager_sources && pcm_pair_count && !direct_pcm_patches)
+            throw std::logic_error("Resident PCM manager lacks patch sources");
         manager_seeds_.clear();
         explicit_manager_sources_.clear();
         if(device_manager_sources) {
@@ -1956,13 +1963,13 @@ public:
                 ?((patch.broken&native::gpu_dy_pcm_single_anchor)!=0u?2u:4u)
                 :patch.anchor_count*2u;
             if(capacity!=2u && capacity!=4u)return;
-            if(patch.row_offset%2u || patch.row_offset>=friction_count ||
-               capacity>friction_count-patch.row_offset)
-                throw std::logic_error("Exclusive Dy friction source range invalid");
             if(device_anchor_publication) {
                 local_friction_rows+=capacity;
                 return;
             }
+            if(patch.row_offset%2u || patch.row_offset>=friction_count ||
+               capacity>friction_count-patch.row_offset)
+                throw std::logic_error("Exclusive Dy friction source range invalid");
             scattered_local_friction|=patch.row_offset!=local_friction_rows;
             if(!friction_row_map_.empty() || scattered_local_friction ||
                shared_friction_anchors) {
@@ -2100,14 +2107,15 @@ public:
                     if(!pcm || (patch.broken&0x80000000u)==0u ||
                        (patch.broken&(0x30000000u|native::gpu_dy_pcm_resident_history))!=0u ||
                        patch.contact_count!=1u || patch.anchor_count!=0u ||
-                       patch.row_offset>friction_count ||
-                       2u>friction_count-patch.row_offset)
+                       (!direct_pcm_patches && (patch.row_offset>friction_count ||
+                        2u>friction_count-patch.row_offset)))
                         throw std::logic_error("Source PCM single-anchor capacity invalid");
                     ++last_schedule_.single_anchor_pcm_patches;
                 }
-                if(patch.anchor_count>2u || patch.row_offset%2u ||
-                   patch.row_offset/2u>anchor_count ||
-                   patch.anchor_count>anchor_count-patch.row_offset/2u)
+                if(patch.anchor_count>2u ||
+                   (!(direct_pcm_patches && pcm) && (patch.row_offset%2u ||
+                    patch.row_offset/2u>anchor_count ||
+                    patch.anchor_count>anchor_count-patch.row_offset/2u)))
                     throw std::logic_error(
                         "Source GPU friction patch has invalid anchor rows");
                 if(!pcm || (patch.broken&0x40000000u)!=0u) {
@@ -2125,7 +2133,7 @@ public:
                         patch.anchor_count==2u) {
                     // A continuation anchor shares its patch's tangent basis.
                     const auto second=std::size_t(patch.row_offset)/2u+1u;
-                    if(second>=anchor_count)
+                    if(!device_anchor_publication && second>=anchor_count)
                         throw std::logic_error("Dy two-anchor patch exceeds source capacity");
                     if(device_anchor_publication) {
                         ++shared_friction_anchors;
@@ -2251,7 +2259,8 @@ public:
         const auto gu_base=direct_manager_sources?pcm_pair_count:0u;
         const std::size_t manager_header_bytes=device_manager_sources?8u:0u;
         const auto pcm_patch_seed_bytes=device_manager_sources
-            ?pcm_pair_count*sizeof(SourceDyPcmPatchSeedNative):0u;
+            ?pcm_pair_count*(direct_pcm_patches?sizeof(SourceDyPcmPatchSeedNative):
+                sizeof(SourceDyExplicitPcmPatchNative)):0u;
         const auto gu_patch_seed_bytes=device_manager_sources
             ?(patches.size()-pcm_pair_count)*sizeof(native::GpuDyContactPatch):0u;
         const auto patch_seed_bytes=pcm_patch_seed_bytes+gu_patch_seed_bytes;
@@ -3025,9 +3034,9 @@ public:
                 if(patch.contact_count>4u || patch.anchor_count>2u ||
                    patch.order_offset!=0u)
                     throw std::logic_error("Resident PCM patch has invalid source extent");
-                const SourceDyPcmPatchSeedNative seed{
-                    patch.row_offset,patch.contact_count|(patch.anchor_count<<8u),
-                    patch.broken,patch.static_friction,patch.dynamic_friction,patch.reserved};
+                const SourceDyExplicitPcmPatchNative seed{
+                    patch.row_offset,{patch.contact_count|(patch.anchor_count<<8u),
+                    patch.broken,patch.static_friction,patch.dynamic_friction,patch.reserved}};
                 write_input(seed_base+i*sizeof(seed),&seed,sizeof(seed));
             }
             if(gu_patch_seed_bytes)
@@ -3527,7 +3536,12 @@ public:
                 const auto target=device_manager_sources
                     ?offsets[11]+patch_seed_begin+
                         (input.patch<pcm_pair_count
-                            ?input.patch*sizeof(SourceDyPcmPatchSeedNative)+20u
+                            ?(direct_pcm_patches
+                                 ?input.patch*sizeof(SourceDyPcmPatchSeedNative)+
+                                     offsetof(SourceDyPcmPatchSeedNative,retained)
+                                 :input.patch*sizeof(SourceDyExplicitPcmPatchNative)+
+                                     offsetof(SourceDyExplicitPcmPatchNative,patch)+
+                                     offsetof(SourceDyPcmPatchSeedNative,retained))
                             :pcm_patch_seed_bytes+(input.patch-pcm_pair_count)*
                                 sizeof(native::GpuDyContactPatch)+offsetof(native::GpuDyContactPatch,reserved))
                     :offsets[8]+input.patch*sizeof(native::GpuDyContactPatch)+
@@ -4783,8 +4797,9 @@ public:
                     patch.anchor_count;
                 const auto anchor_capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
                     ?1u:2u;
-                if(anchor_count>anchor_capacity || patch.row_offset>friction_count ||
-                   anchor_count*2u>friction_count-patch.row_offset)
+                if(anchor_count>anchor_capacity ||
+                   (patch_report_stride!=12u && (patch.row_offset>friction_count ||
+                    anchor_count*2u>friction_count-patch.row_offset)))
                     throw std::logic_error(
                         "Source Dy friction writeback range invalid");
                 if(compact_friction) {

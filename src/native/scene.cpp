@@ -4553,15 +4553,15 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(collect_immovable)begin_gpu_dy_actor_staging();
     const auto prior_manager_count=gpu_dy_contact_prep_indices_.size();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
-    std::size_t friction=0u;
     const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
     const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
         prior_sparse_reservation && reusable_count==gpu_pcm_pairs_.size() &&
         prior_patch_count==gpu_pcm_pairs_.size() &&
         prior_manager_count==previous_pairs_.size() &&
         gpu_dy_gu_managers_.empty();
-    // Normal output needs only a retained aggregate capacity.
+    // Retained patch extents contribute only to aggregate capacity.
     std::size_t contacts=sparse?gpu_dy_pcm_normal_capacity_:0u;
+    std::size_t friction=sparse?gpu_dy_pcm_friction_capacity_:0u;
     if(!sparse)gpu_dy_pcm_immovable_sources_.clear();
     else if(collect_immovable)
         for(const auto id:gpu_dy_pcm_immovable_sources_)
@@ -4597,14 +4597,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                   gpu_dy_pcm_recheck_[recheck]<pcm)++recheck;
             const auto end=recheck<gpu_dy_pcm_recheck_.size()
                 ?std::size_t(gpu_dy_pcm_recheck_[recheck]):gpu_pcm_pairs_.size();
-            // Only the remaining anchor reservation constrains a skipped range.
-            if(pcm<end && (gpu_dy_pcm_patch_seeds_[pcm].counts&255u)!=0u &&
-               gpu_dy_pcm_patch_seeds_[pcm].row_offset==friction) {
+            if(pcm<end) {
                 const auto last_source=gpu_pcm_pairs_[end-1u].candidate_ordinal;
-                const auto& last_patch=gpu_dy_pcm_patch_seeds_[end-1u];
-                friction=std::size_t(last_patch.row_offset)+
-                    ((last_patch.flags&0x80000000u)==0u?0u:
-                        (last_patch.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u);
                 gpu_dy_reused_contact_preps_+=end-pcm;
                 gpu_dy_reused_pcm_seed_pairs_+=end-pcm;
                 gpu_dy_skipped_pcm_preps_+=end-pcm;
@@ -4673,9 +4667,12 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
             if(sparse) {
                 const auto prior_capacity=seed.counts&255u;
-                if(prior_capacity>contacts)
-                    throw std::logic_error("PCM aggregate normal capacity underflow");
+                const auto prior_friction=(seed.flags&0x80000000u)==0u?0u:
+                    (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u;
+                if(prior_capacity>contacts || prior_friction>friction)
+                    throw std::logic_error("PCM aggregate capacity underflow");
                 contacts-=prior_capacity;
+                friction-=prior_friction;
             }
             if(material.max_contact_impulse==0.f) {
                 if(stable_source && seed.counts==0u)
@@ -4686,7 +4683,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
                 if(contacts>=0x80000000u-capacity || friction>=0x80000000u-4u)
                     throw std::overflow_error("Source PCM numerical capacity exceeds row range");
-                const auto friction_begin=static_cast<std::uint32_t>(friction);
                 contacts+=capacity;
                 friction+=friction_capacity;
                 const bool grow=!material.disable_friction;
@@ -4701,14 +4697,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     (candidate.probe_history?gpu_dy_pcm_probe_history:0u);
                 if(stable_source && !select && seed.counts==capacity &&
                    seed.flags==stable_flags && seed.retained==0u) {
-                    if(seed.row_offset!=friction_begin) {
-                        seed.row_offset=friction_begin;
-                        gpu_dy_pcm_patch_dirty_end_=
-                            std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
-                    }else ++gpu_dy_reused_pcm_seed_pairs_;
+                    ++gpu_dy_reused_pcm_seed_pairs_;
                 }else {
                     author_patch(pcm,{
-                        friction_begin,capacity,
+                        capacity,
                         stable_flags|
                             (select?0x10000000u|(candidate.retained_count<<8u)|
                                 (candidate.retained_full?0x04000000u:0u):0u),
@@ -4738,6 +4730,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(reserve_pcm_rows) {
         gpu_dy_pcm_anchor_prefix_=friction/2u;
         gpu_dy_pcm_normal_capacity_=contacts;
+        gpu_dy_pcm_friction_capacity_=friction;
         gpu_dy_prewitness_contact_rows_=contacts;
         gpu_dy_prewitness_friction_rows_=friction;
         gpu_dy_pcm_sparse_reservation_=collect_immovable && !gpu_pcm_pairs_.empty();
@@ -10069,13 +10062,11 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
         (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u;
     if(manifold.count==0u || manifold.count>capacity ||
        capacity>gpu_dy_prewitness_contact_rows_ ||
-       seed.row_offset>gpu_dy_prewitness_friction_rows_ ||
-       friction_capacity>gpu_dy_prewitness_friction_rows_-seed.row_offset)
+       friction_capacity>gpu_dy_prewitness_friction_rows_)
         throw std::logic_error("Submitted PCM publication exceeds source rows");
     manifold.solver_offset=0u;
     append_gpu_pcm_public_patch(manifold,pcm,true,next_cache_epoch);
-    auto& patch=next_friction_patches_.back();
-    patch.row_offset=seed.row_offset;
+    next_friction_patches_.back().row_offset=0u;
 }
 
 void Scene::prepare_contact_constraints(
@@ -10692,8 +10683,7 @@ void Scene::prepare_contact_constraints(
         if (patch.disable_friction) {
             patch.anchor_count=0;
             patch.row_offset=source_body_order && resident_pcm
-                ?gpu_dy_pcm_patch_seeds_[manifold.pcm_result_index].row_offset
-                :prepared_friction_rows_;
+                ?0u:prepared_friction_rows_;
             continue;
         }
         if(gpu_normal_prep && manifold.pcm_result_index!=
@@ -10711,10 +10701,9 @@ void Scene::prepare_contact_constraints(
             const auto row_capacity=pcm_friction_row_capacity(
                 source,gpu_dy_candidate_sources_[prep_slot]);
             if(source_body_order) {
-                patch.row_offset=gpu_dy_pcm_patch_seeds_[manifold.pcm_result_index].row_offset;
-                if(patch.row_offset>gpu_dy_prewitness_friction_rows_ ||
-                   row_capacity>gpu_dy_prewitness_friction_rows_-patch.row_offset)
-                    throw std::logic_error("PCM friction exceeds pre-witness row range");
+                patch.row_offset=0u;
+                if(row_capacity>gpu_dy_prewitness_friction_rows_)
+                    throw std::logic_error("PCM friction exceeds aggregate capacity");
             }else {
                 patch.row_offset=prepared_friction_rows_;
                 gpu_dy_friction_anchors_.resize(
@@ -12712,6 +12701,8 @@ Scene::ContactPublication Scene::publish_contact_range(
                 "Native Dy friction writeback exceeds correlated patches");
         const std::size_t friction_rows=gpu_dy_pose_ready_
             ?prepared_friction_rows_:solver_friction_rows_.size();
+        const bool resident_pcm=gpu_dy_pose_ready_ && gpu_dy_source_body_order_ &&
+            manifold.pcm_result_index!=0xffffffffu;
         const Actor* actor0=nullptr;
         if(!gpu_dy_pose_ready_) {
             const auto& owner=island_edges_[manifold.edge_handle];
@@ -12724,8 +12715,8 @@ Scene::ContactPublication Scene::publish_contact_range(
             if(gpu_dy_pose_ready_)publish_gpu_friction_patch(manifold,p,patch_begin);
             const auto& source=friction_patches_[p];
             if (!(source.pair==manifold.pair) || source.anchor_count>2 ||
-                source.row_offset>friction_rows ||
-                source.anchor_count*2>friction_rows-source.row_offset)
+                (!resident_pcm && (source.row_offset>friction_rows ||
+                 source.anchor_count*2>friction_rows-source.row_offset)))
                 throw std::logic_error(
                     "Native Dy friction writeback patch ownership invalid");
             FrictionPatchWriteback& result=friction_impulse_writeback_[p];
@@ -12737,9 +12728,9 @@ Scene::ContactPublication Scene::publish_contact_range(
             std::span<const std::uint8_t> anchor_results;
             if(gpu_dy_pose_ready_) {
                 if(anchor_stride!=sizeof(GpuDyFrictionAnchorResult) ||
-                   (source.row_offset&1u)!=0u ||
-                   source.row_offset/2u>gpu_dy_friction_impulse_count_ ||
-                   source.anchor_count>gpu_dy_friction_impulse_count_-source.row_offset/2u)
+                   (!resident_pcm && ((source.row_offset&1u)!=0u ||
+                    source.row_offset/2u>gpu_dy_friction_impulse_count_ ||
+                    source.anchor_count>gpu_dy_friction_impulse_count_-source.row_offset/2u)))
                     throw std::logic_error("Source GPU friction anchor writeback range invalid");
                 anchor_results=gpu_broadphase_->gpu_dy_anchor_results(
                     patch_begin+p-manifold.friction_patch_offset,

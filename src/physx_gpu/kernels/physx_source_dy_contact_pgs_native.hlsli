@@ -939,8 +939,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
        (residentHistory && (patch.z!=0u || (patch.w&0x78000000u)!=0u)) ||
        (singleAnchor && (patch.y>1u || patch.z!=0u ||
                          (patch.w&0x30000000u)!=0u)) ||
-       (patch.x&1u)!=0u || patch.x>p.frictionCount ||
-       capacity*2u>p.frictionCount-patch.x) {
+       (!sourceDyDeviceAnchorPublication() && ((patch.x&1u)!=0u ||
+        patch.x>p.frictionCount || capacity*2u>p.frictionCount-patch.x))) {
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }

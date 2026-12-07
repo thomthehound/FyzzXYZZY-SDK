@@ -919,7 +919,9 @@ bool sourceDyAuthorGuPatches(uint first,uint count,uint errorAddress) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
-    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+pcmCount*24u;
+    const uint managers=p.prepBias+arena.Load(p.prepBias+20u);
+    const uint pcmStride=arena.Load(managers)!=0u?20u:24u;
+    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+pcmCount*pcmStride;
     const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
     for(uint i=first;i<first+count;++i) {
         const uint dst=p.patchBias+i*32u;
@@ -1092,10 +1094,13 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint seed=p.prepBias+arena.Load(p.prepBias+24u)+patch*24u;
-                const uint4 head=arena.Load4(seed);
-                const uint2 tail=arena.Load2(seed+16u);
-                const uint capacity=head.y&255u,anchors=head.y>>8u;
+                const bool residentSeed=gu.x!=0u;
+                const uint seed=p.prepBias+arena.Load(p.prepBias+24u)+
+                    patch*(residentSeed?20u:24u);
+                const uint fields=seed+(residentSeed?0u:4u);
+                const uint4 head=arena.Load4(fields);
+                const uint retained=arena.Load(fields+16u);
+                const uint capacity=head.x&255u,anchors=head.x>>8u;
                 // Resident PCM uses a patch-local coordinate; explicit callers retain their output window.
                 uint begin=0u;
                 if(gu.x==0u) {
@@ -1120,8 +1125,9 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 }
                 const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
                 const uint dst=p.patchBias+patch*32u;
-                arena.Store4(dst,uint4(head.x,capacity,anchors,head.z|mapped));
-                arena.Store4(dst+16u,uint4(head.w,tail.x,0u,tail.y));
+                arena.Store4(dst,uint4(residentSeed?0u:arena.Load(seed),
+                    capacity,anchors,head.y|mapped));
+                arena.Store4(dst+16u,uint4(head.z,head.w,0u,retained));
                 arena.Store4(manager,uint4(patch,1u,invalidBody,0u));
                 arena.Store2(manager+16u,uint2(prepIndex,begin));
             }
@@ -2389,8 +2395,8 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
         bool hasFriction=false;
         if((patchIndex-manager.x)%lanes==lane) {
             patch=arena.Load4(po);
-            if(patch.x>p.frictionCount || patch.z>2u ||
-               patch.z*2u>p.frictionCount-patch.x)
+            if(patch.z>2u || (!sourceDyDeviceAnchorPublication() &&
+               (patch.x>p.frictionCount || patch.z*2u>p.frictionCount-patch.x)))
                 sourceDyTaskErrorOr(endError,16384u);
             else
                 hasFriction=sourceDyAdmitFrictionPatch(patchIndex,pairIndex,order,

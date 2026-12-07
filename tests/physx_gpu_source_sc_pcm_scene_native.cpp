@@ -1544,8 +1544,11 @@ struct GpuPcmFrictionAnchorFixture {
             const auto capacity=request.candidate_capacity==1u?1u:4u;
             if(manager.prep_index!=i ||
                manager.source_order_offset!=0u || (seed.counts&255u)!=capacity ||
-               seed.row_offset!=expected_friction)
-                throw std::runtime_error("PCM acquired a host normal address or invalid anchor range");
+               seed.source().row_offset!=0u ||
+               ((seed.flags&0x80000000u)==0u?0u:
+                (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u)!=
+                    expected_pcm_friction_rows(scene,i))
+                throw std::runtime_error("PCM seed changed its extent or acquired a host address");
             expected_normal+=capacity;
             expected_friction+=expected_pcm_friction_rows(scene,i);
         }
@@ -1635,7 +1638,6 @@ struct GpuPcmFrictionAnchorFixture {
                 pcm_count+=manager.count;
                 if(scene.gpu_dy_source_body_order_) {
                     const auto numerical=scene.gpu_dy_contact_managers()[manager.candidate_ordinal];
-                    const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(manager.pcm_result_index);
                     if(numerical.prep_index!=manager.pcm_result_index ||
                        numerical.source_order_offset!=0u || manager.solver_offset!=0u ||
                        capacity>scene.gpu_dy_prewitness_contact_rows_)
@@ -1643,13 +1645,11 @@ struct GpuPcmFrictionAnchorFixture {
                             "PCM manager acquired a host normal reservation");
                     const auto& patch=scene.friction_patches_[
                         manager.friction_patch_offset];
-                    if(!patch.disable_friction &&
-                       (patch.row_offset!=seed.row_offset ||
-                        patch.row_offset>scene.gpu_dy_prewitness_friction_rows_ ||
-                        expected_pcm_friction_rows(scene,manager.pcm_result_index)>
-                            scene.gpu_dy_prewitness_friction_rows_-patch.row_offset))
+                    if(patch.row_offset!=0u ||
+                       expected_pcm_friction_rows(scene,manager.pcm_result_index)>
+                           scene.gpu_dy_prewitness_friction_rows_)
                         throw std::runtime_error(
-                            "PCM friction lost its pre-witness numerical range");
+                            "PCM friction acquired a host address or exceeded capacity");
                 }else numerical_end+=manager.count;
                 const auto patchIndex=scene.gpu_dy_contact_managers()[
                     manager.candidate_ordinal].patch_offset;
