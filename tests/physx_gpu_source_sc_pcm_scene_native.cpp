@@ -799,6 +799,9 @@ struct GpuPcmFrictionAnchorFixture {
     static std::uint64_t early_node_revision(const Scene& scene) noexcept {
         return scene.gpu_dy_early_node_revision_;
     }
+    static bool cached_node_preparation(const Scene& scene) noexcept {
+        return scene.gpu_dy_cached_node_preparation_;
+    }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
@@ -1345,6 +1348,21 @@ struct GpuPcmFrictionAnchorFixture {
             if(scene.gpu_dy_admits_contact(manager)!=expected)
                 throw std::runtime_error(
                     "Sc contact writeback did not consume candidate admission");
+        }
+        if(scene.gpu_dy_prewitness_solve_) {
+            std::size_t patches=0u;
+            for(const auto index:scene.indexed_managers_) {
+                const auto& manager=scene.manifolds_[index];
+                const auto candidate=manager.candidate_ordinal;
+                const bool responds=(admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u;
+                if((manager.friction_patch_count!=0u)!=responds ||
+                   manager.friction_patch_offset!=patches)
+                    throw std::runtime_error("Sc public patch order differs from device response admission");
+                patches+=manager.friction_patch_count;
+            }
+            if(patches!=scene.friction_patches_.size() ||
+               patches!=scene.solved_friction_patches().size())
+                throw std::runtime_error("Sc public patch extent differs from device response admission");
         }
     }
     static void verify_active_reverse_indices(const Scene& scene) {
@@ -6069,7 +6087,8 @@ void verify_single_pcm_joint_island_admission(
             frame==1u?edge_bytes+node_bytes:edge_bytes;
         const bool canonical=native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu);
         if(!canonical || revision==0u || (frame!=0u && revision!=graph_revision) ||
-           retained!=expected_retained)
+           retained!=expected_retained ||
+           native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu)!=(frame!=0u))
             throw std::runtime_error(
                 "Sc candidate graph retention: frame="+std::to_string(frame)+
                 " canonical="+std::to_string(canonical)+

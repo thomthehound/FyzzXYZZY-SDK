@@ -5128,8 +5128,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::uint32_t early_joint_rows=0u;
     if(early_device_graph) {
         constexpr std::uint32_t invalid=0xffffffffu;
-        constexpr std::uint32_t require_contact=1u<<18u;
-        constexpr std::uint32_t active=1u<<16u;
         constexpr std::uint32_t kinematic_awake=32u;
         const auto kinematic_veto=[&](BodyId a,BodyId b) {
             const auto awake=[&](BodyId id) {
@@ -5420,11 +5418,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(admitted) {
             // Only extra projected members alter canonical endpoint membership.
             gpu_dy_early_graph_valid_=!projected_members_added;
-            bool nodes_changed=!reuse_graph ||
+            const bool staged_nodes=reuse_graph && all_dynamic_available &&
+                gpu_dy_staged_node_count_==gpu_dy_early_actor_ids_.size() &&
+                gpu_dy_island_node_flags_.size()==gpu_dy_early_actor_ids_.size();
+            gpu_dy_cached_node_preparation_=staged_nodes;
+            bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_ ||
                 gpu_dy_island_node_flags_.size()!=gpu_dy_early_actor_ids_.size();
             gpu_dy_island_node_flags_.resize(gpu_dy_early_actor_ids_.size());
+            if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
-            for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
+            if(!staged_nodes)for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
                 const auto id=gpu_dy_early_actor_ids_[i];
                 const auto& actor=actors_[id];
                 const auto& dynamics=actor.dynamics;
@@ -5433,9 +5436,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::logic_error("Sc retained node has invalid actor ownership");
                 const bool awake=(!actor.sleeping && !actor.ready_for_sleep) ||
                     speculative_wake(id);
-                const auto word=(awake?active:0u)|require_contact|
-                    dynamics.position_iterations|
-                    (std::uint32_t(dynamics.velocity_iterations)<<8u);
+                const auto word=gpu_dy_candidate_node_word(dynamics,awake);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
                 early_wake_groups|=actor.sleeping && possible_wake(id);
@@ -5444,6 +5445,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     append_gpu_dy_actor_source(id,false,true);
             }
             if(!all_dynamic_available)submit_gpu_dy_actor_staging();
+            FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
+                staged_nodes?gpu_dy_early_actor_ids_.size():0u);
             // Label potentially waking groups independently of accurate roots.
             if(early_wake_groups) {
                 const auto count=gpu_dy_early_actor_ids_.size();
@@ -8961,10 +8964,8 @@ void Scene::prepare_solver_tasks() {
         if(friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("Native friction cache epoch exhausted");
         prepared_contact_rows_=gpu_dy_contact_force_count_;
-        next_friction_by_edge_.resize(island_edges_.size());
         solver_kinematic_participant_=false;
     }
-    const auto next_cache_epoch=friction_cache_epoch_+1u;
     const bool device_sc_grouping=gpu_integration &&
         gpu_dy_device_admission_enabled_ &&
         gpu_broadphase_->has_gpu_pcm_box() &&
@@ -10949,8 +10950,13 @@ void Scene::begin_gpu_dy_actor_staging() {
     gpu_dy_actor_stage_count_=0u;
     gpu_dy_actor_stage_slot_end_=0u;
 }
+std::uint32_t Scene::gpu_dy_candidate_node_word(
+        const RigidBodyDynamics& dynamics,bool awake) noexcept {
+    return (awake?(1u<<16u):0u)|(1u<<18u)|dynamics.position_iterations|
+        (std::uint32_t(dynamics.velocity_iterations)<<8u);
+}
 void Scene::append_gpu_dy_actor_source(
-    BodyId id,bool immovable,bool include_dormant) {
+    BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {
     if(id>=actors_.size())
         throw std::logic_error("Sc GPU actor source references an absent actor");
     if(gpu_dy_actor_source_selected(id))return;
@@ -10965,6 +10971,19 @@ void Scene::append_gpu_dy_actor_source(
         id,actor.gpu_dy_motion_dirty)&gpu_dy_reuse_actor_pose;
     gpu_dy_actor_selection_epochs_[id]=gpu_dy_actor_selection_epoch_;
     ++gpu_dy_selected_actor_count_;
+    if(collect_cached_nodes && id<gpu_dy_source_ordinals_.size()) {
+        const auto ordinal=gpu_dy_source_ordinals_[id];
+        if(ordinal<gpu_dy_early_actor_ids_.size() &&
+           gpu_dy_early_actor_ids_[ordinal]==id) {
+            const auto word=gpu_dy_candidate_node_word(actor.dynamics,
+                !actor.sleeping && !actor.ready_for_sleep);
+            auto& cached=gpu_dy_island_node_flags_[ordinal];
+            gpu_dy_staged_nodes_changed_|=cached!=word;
+            cached=word;
+            gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
+            ++gpu_dy_staged_node_count_;
+        }
+    }
     // Resident responding actors need no pre-witness metadata or pose upload.
     // Velocity, sleep and force edits belong to numerical integration.
     if(!immovable && resident && pose) {
@@ -14318,6 +14337,10 @@ void Scene::advance_collision_internal(
         gpu_dy_prewitness_solve_=false;
         gpu_dy_selected_actor_count_=0u;
         gpu_dy_actor_staging_bypasses_=0u;
+        gpu_dy_staged_node_count_=0u;
+        gpu_dy_staged_nodes_changed_=false;
+        gpu_dy_staged_node_inertia_valid_=true;
+        gpu_dy_cached_node_preparation_=false;
         if(++gpu_dy_actor_selection_epoch_==0u) {
             std::fill(gpu_dy_actor_selection_epochs_.begin(),
                       gpu_dy_actor_selection_epochs_.end(),0u);
@@ -14339,10 +14362,12 @@ void Scene::advance_collision_internal(
             // Sc activity streams own early rigid inputs. Current
             // PCM/Gu sources stage their immovable endpoints after SAP.
             begin_gpu_dy_actor_staging();
+            const bool collect_cached_nodes=gpu_dy_early_graph_valid_ &&
+                gpu_dy_island_node_flags_.size()==gpu_dy_early_actor_ids_.size();
             for(const auto id:accurate_islands_.active_nodes)
-                append_gpu_dy_actor_source(id);
+                append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
             for(const auto id:speculative_islands_.activating_nodes)
-                append_gpu_dy_actor_source(id);
+                append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
             submit_gpu_dy_actor_staging();
         }
         // Authored joint sources are independent of SAP and Gu results.

@@ -2154,8 +2154,11 @@ private:
     void load_gpu_dy_integration_input(const GpuDyIntegrationSource& source,
         float seconds,bool staging,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
+    static std::uint32_t gpu_dy_candidate_node_word(
+        const RigidBodyDynamics& dynamics,bool awake) noexcept;
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
-                                    bool include_dormant=false);
+                                    bool include_dormant=false,
+                                    bool collect_cached_nodes=false);
     void submit_gpu_dy_actor_staging();
     static constexpr EdgeIndex invalid_edge=std::numeric_limits<EdgeIndex>::max();
     static constexpr std::size_t invalid_instance=
@@ -2873,6 +2876,10 @@ private:
     std::size_t gpu_dy_actor_stage_slot_end_=0u;
     std::size_t gpu_dy_selected_actor_count_=0u;
     std::size_t gpu_dy_actor_staging_bypasses_=0u;
+    std::size_t gpu_dy_staged_node_count_=0u;
+    bool gpu_dy_staged_nodes_changed_=false;
+    bool gpu_dy_staged_node_inertia_valid_=true;
+    bool gpu_dy_cached_node_preparation_=false;
     // One canonical joint index serves ascending uploads and descending Dy rows.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;
     std::span<const EdgeIndex> gpu_dy_early_joint_edges_{};
