@@ -367,7 +367,7 @@ public:
             std::uint64_t(node_count)+layout.response_capacity);
         args[24]=offset(layout.response_order,args[3]);
         args[19]=sources.contact_managers;
-        args[25]=sources.joint_rows;
+        args[25]=sources.joint_sources;
         args[26]=sources.full_descriptors;
         args[27]=layout.block_tiles
             ?offset(layout.block_tiles,args[3]):args[8];

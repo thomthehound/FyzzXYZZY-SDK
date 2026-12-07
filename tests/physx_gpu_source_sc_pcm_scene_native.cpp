@@ -937,7 +937,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& edge=scene.gpu_dy_island_edges_[i];
             if(i<joints) {
                 if(edge.edge_index!=scene.gpu_dy_early_joint_edges_[i] ||
-                   edge.source_index!=joint_row || (edge.kind&~veto)!=17u)
+                   edge.source_index!=i || (edge.kind&~veto)!=17u)
                     throw std::runtime_error(
                         "Early device Sc graph lost its typed joint row");
                 const auto& joint=scene.constraint_records_[
@@ -1259,7 +1259,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto count=joint.kind==Scene::JointKind::Distance?1u:
                 joint.kind==Scene::JointKind::Spherical?3u:
                 joint.kind==Scene::JointKind::Fixed?6u:5u;
-            if(source.descriptor.index!=expected_rows ||
+            if(source.descriptor.index!=i ||
                (source.descriptor.row_count&255u)!=count ||
                input.source_slot!=edge.constraint_id ||
                input.source_generation!=joint.generation)
@@ -1310,7 +1310,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(admitted)++descriptor;
                 if(entry.edge_index!=id ||
                    entry.kind!=(admitted?17u:3u) ||
-                   (admitted && entry.source_index!=joint_row))
+                   (admitted && entry.source_index!=joint))
                     throw std::runtime_error(
                         "Source Dy partition reordered typed joint identities");
                 joint_row+=rows;
@@ -6147,7 +6147,7 @@ void verify_single_pcm_joint_island_admission(
                     (frame==0u?2u:0u) &&
                 stats.joint_row_input_bytes==0u &&
                 stats.compact_joint_source_bytes==
-                    2u*24u+stats.device_joint_input_rows*4u &&
+                    2u*24u &&
                 (frame!=0u ||
                     (stats.prewitness_actor_local_upload_bytes>=
                         offsetof(physx_gpu::SourceDyActorLocalNative,
@@ -9334,7 +9334,7 @@ void verify_gpu_distance_solver(
                 producer->dy_launch_stats().device_joint_geometry_count==3u &&
                 native::GpuPcmFrictionAnchorFixture::uses_canonical_joint_geometry(gpu) &&
                 producer->dy_launch_stats().joint_row_input_bytes==0u &&
-                producer->dy_launch_stats().compact_joint_source_bytes==84u &&
+                producer->dy_launch_stats().compact_joint_source_bytes==72u &&
                 (frame==0?producer->dy_launch_stats().device_joint_metadata_upload_bytes==
                     3u*sizeof(native::GpuDyJointInput)
                     :producer->dy_launch_stats().device_joint_metadata_upload_bytes==0u) &&
@@ -10843,8 +10843,7 @@ void verify_gpu_wide_island_solver(
                 schedule.device_joint_geometry_count>=connected_bodies/2u &&
                 schedule.joint_row_input_bytes==0u &&
                 schedule.compact_joint_source_bytes==
-                    schedule.device_joint_geometry_count*24u+
-                    schedule.device_joint_input_rows*4u &&
+                    schedule.device_joint_geometry_count*24u &&
                 schedule.joint_numerical_bytes==schedule.device_joint_input_rows*52u,
             "Wide Dy task lost compact device joint preparation or coloring");
         // Once the assembly moves, individual supports can lose touch.

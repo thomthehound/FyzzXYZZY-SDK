@@ -90,7 +90,7 @@ void verify(Context& context,const char* filename) {
             auto& count=(edge.kind&source_sc_device_island_joint_bit)==0u
                 ?sources.contact_managers:
                 (edge.kind&source_sc_device_island_device_joint_bit)!=0u
-                    ?sources.joint_rows:sources.full_descriptors;
+                    ?sources.joint_sources:sources.full_descriptors;
             count=std::max(count,edge.source_index+1u);
         }
         if(limits)sources=*limits;

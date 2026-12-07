@@ -135,7 +135,12 @@ uint sourceDyJointTable() {
     return arena.Load(p.integrationBias-4u);
 }
 uint sourceDyJointSource(uint index,uint table) {
-    return arena.Load(table+index*4u);
+    return index<p.rowCount?table+index*24u:invalidBody;
+}
+bool sourceDyJointExtentValid(uint index,uint count) {
+    if(index>=p.rowCount || count==0u)return false;
+    if((p.distanceBias&1u)!=0u)return count<=6u;
+    return count<=p.rowCount-index;
 }
 struct SourceDyWorldInertia {
     float3 c0,c1,c2;
@@ -326,7 +331,7 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
         (FYZZXYZZY_DY_STAGE!=7 && !dySinglePatchContact && desc.w!=0u);
     if((desc.y!=invalidBody && desc.y>=p.bodyCount) ||
        (desc.z!=invalidBody && desc.z>=p.bodyCount) ||
-       (joint && (desc.x>=p.rowCount || desc.w>p.rowCount-desc.x)) ||
+       (joint && !sourceDyJointExtentValid(desc.x,desc.w)) ||
        (!joint && desc.x>=p.manifoldCount)) {
         sourceDyTaskErrorOr(errorAddress,joint?1u:32u);
         return false;
@@ -1488,7 +1493,7 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
         }
         const uint rowCount=desc.w&255u;
         if(rowCount!=0u) {
-            if(desc.x>=p.rowCount || rowCount>p.rowCount-desc.x) {
+            if(!sourceDyJointExtentValid(desc.x,rowCount)) {
                 sourceDyTaskErrorOr(errorAddress,1u);
                 continue;
             }
@@ -2177,7 +2182,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
 void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
                       bool retainSingle,SourceDyLaneBodies owned,
                       inout SourceDyPreparedJoint prepared) {
-    if(desc.x>=p.rowCount || desc.w>p.rowCount-desc.x ||
+    if(!sourceDyJointExtentValid(desc.x,desc.w) ||
        (desc.y!=invalidBody && desc.y>=p.bodyCount) ||
        (desc.z!=invalidBody && desc.z>=p.bodyCount)) {
         sourceDyTaskErrorOr(endError,4096u);

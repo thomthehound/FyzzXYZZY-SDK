@@ -566,7 +566,8 @@ static_assert(sizeof(GpuDyJointInput)==152u &&
               offsetof(GpuDyJointInput,source_slot)==144u &&
               offsetof(GpuDyJointInput,source_generation)==148u);
 // Scene GPU contact indices address Sc candidates; CPU PGS contact
-// indices address published Gu manifolds. Joint indices address Dy rows.
+// indices address Gu manifolds. GPU joint indices address compact sources;
+// CPU and explicit numerical joint indices address row ranges.
 struct GpuDyDistanceDescriptor {
     std::uint32_t index=0,row0=0,row1=0,row_count=0;
 };
@@ -600,7 +601,7 @@ struct GpuGuTouchRecord {
 static_assert(sizeof(GpuGuTouchRecord)==8u);
 struct GpuDyIslandSources {
     std::uint32_t contact_managers=0u;
-    std::uint32_t joint_rows=0u;
+    std::uint32_t joint_sources=0u;
     std::uint32_t full_descriptors=0u;
     bool speculative_wake_groups=false;
     // Nonzero revisions identify immutable Sc-owned edge records.

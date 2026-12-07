@@ -1547,6 +1547,7 @@ public:
             }
             if(joint_row_source_seen_.size()<joint_inputs.size())
                 joint_row_source_seen_.resize(joint_inputs.size(),0u);
+            std::size_t joint_index=0u;
             for(const auto& record:joint_records) {
                 const auto& desc=record.descriptor;
                 if(record.source_index>=joint_inputs.size() ||
@@ -1572,7 +1573,7 @@ public:
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
                 if(kind>4u || (desc.row_count&255u)!=count ||
                    (desc.row_count&~0x3ffu)!=0u ||
-                   desc.index!=logical_joint_rows ||
+                   desc.index!=joint_index++ ||
                    logical_joint_rows>std::numeric_limits<std::uint32_t>::max()-count)
                     throw std::logic_error("Source Dy joint kind and row extent disagree");
                 logical_joint_rows+=count;
@@ -1613,10 +1614,16 @@ public:
                 }
             }
             if(!count)continue;
+            if(compact_joint_rows) {
+                if(descriptor.index>=joint_records.size() ||
+                   (joint_records[descriptor.index].descriptor.row_count&255u)!=count)
+                    throw std::logic_error("Source Dy descriptor exceeds joint source storage");
+                continue;
+            }
             if(descriptor.index>=logical_joint_rows ||
                count>logical_joint_rows-descriptor.index)
                 throw std::logic_error("Source Dy joint descriptor exceeds row storage");
-            if(!compact_joint_rows && rows[descriptor.index].reserved==2u)
+            if(rows[descriptor.index].reserved==2u)
                 throw std::logic_error("Source Dy native joint requires a compact source");
         }
         if(contact_sources.prefix_count &&
@@ -2271,10 +2278,9 @@ public:
         const std::size_t mass_bytes=upload_body_masses
             ? bodies.size()*sizeof(float):0u;
         const std::size_t joint_table_begin=mass_offset+mass_bytes;
-        // One logical-row index word and six source words per joint.
+        // Compact joint tokens address six-word source records directly.
         const std::uint64_t joint_table_bytes=compact_joint_rows
-            ?std::uint64_t(logical_joint_rows)*4u+
-                std::uint64_t(joint_records.size())*24u:0u;
+            ?std::uint64_t(joint_records.size())*24u:0u;
         if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-
                                 joint_table_begin)
             throw std::overflow_error("Source Dy joint table exceeds address space");
@@ -2326,8 +2332,7 @@ public:
                 const auto joint_count=desc.row_count&255u;
                 if(joint_count!=0u) {
                     if(!compact_joint_rows)continue;
-                    if(joint_count>6u || desc.index>=logical_joint_rows ||
-                       joint_count>logical_joint_rows-desc.index ||
+                    if(joint_count>6u || desc.index>=joint_records.size() ||
                        joint_count>logical_joint_rows-local_joint_row_count)
                         throw std::logic_error("Packed Dy joint row extent exceeds native capacity");
                     local_joint_rows_.push_back(desc.index);
@@ -2603,7 +2608,8 @@ public:
             static_cast<std::size_t>(partition_input_bytes),inertia_bytes,
             dedicated_workspace_bytes};
         const std::array<std::size_t,count> elements{
-            bodies.size(),logical_joint_rows,descriptor_capacity,partition_count,
+            bodies.size(),compact_joint_rows?joint_records.size():logical_joint_rows,
+            descriptor_capacity,partition_count,
             ordinal_capacity,task_capacity,materialized_normal_rows,friction_count,
             patches.size(),manifolds.size(),contact_order.size(),
             prep_count,integration.size(),compact_anchor_count,
@@ -3500,16 +3506,10 @@ public:
                 ++local_cursor;
                 local_row_count+=count;
             }else physical_row+=count;
-            const auto record_offset=joint_table+logical_joint_rows*4u+i*24u;
-            const auto record_address=narrow(std::size_t(params[28])+record_offset);
+            const auto record_offset=joint_table+i*24u;
             const std::array<std::uint32_t,6> record{
                 desc.row0,desc.row1,desc.row_count,address,
                 input.source_slot,input.source_generation};
-            const auto entry_offset=joint_table+desc.index*4u;
-            write_input(entry_offset,&record_address,sizeof(record_address));
-            if(count>1u)
-                std::memset(input_map.data+entry_offset+4u-upload_begin,0xff,
-                            (count-1u)*sizeof(std::uint32_t));
             write_input(record_offset,record.data(),sizeof(record));
         }
         if(local_cursor!=local_joint_rows_.size() ||

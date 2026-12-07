@@ -903,7 +903,7 @@ public:
         island_edge_count_=edge_count;
         island_response_capacity_=response_capacity;
         island_contact_count_=sources.contact_managers;
-        island_joint_count_=early?sources.joint_rows:0u;
+        island_joint_count_=early?sources.joint_sources:0u;
         // Replacement starts a fresh graph; stable layouts retain their
         // connectivity until sustained lower demand warrants contraction.
         if(update_transient(island_work_,island_working_set_,island_layout_.bytes))

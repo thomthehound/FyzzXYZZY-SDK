@@ -5291,7 +5291,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             };
             gpu_dy_island_edges_.reserve(
                 previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
-            // Authored joint kinds determine exact numerical row ranges before Gu.
+            // Joint tokens address compact source records, independently of row counts.
             for(std::size_t i=0u;i<gpu_dy_early_joint_edges_.size();++i) {
                 const EdgeIndex edge=gpu_dy_early_joint_edges_[i];
                 if(edge>=island_edges_.size() ||
@@ -5327,10 +5327,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const std::uint32_t rows=joint.kind==JointKind::Distance?1u:
                     joint.kind==JointKind::Spherical?3u:
                     joint.kind==JointKind::Fixed?6u:5u;
-                if(early_joint_rows>=0x40000000u-rows)
-                    throw std::overflow_error("Early Sc joint rows exceed token range");
+                if(i>=0x40000000u ||
+                   early_joint_rows>std::numeric_limits<std::uint32_t>::max()-rows)
+                    throw std::overflow_error("Early Sc joint source extent exceeds address space");
                 gpu_dy_island_edges_.push_back({
-                    edge,nodes[0],nodes[1],early_joint_rows,
+                    edge,nodes[0],nodes[1],static_cast<std::uint32_t>(i),
                     17u|kinematic_veto(endpoints.a,endpoints.b)});
                 early_joint_rows+=rows;
             }
@@ -5528,7 +5529,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_broadphase_->enqueue_gpu_dy_island_admission(
                     gpu_dy_island_edges_,gpu_dy_island_node_flags_,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
-                     early_joint_rows,0u,early_wake_groups,
+                     static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_wake_groups,
                      gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_},
                     true);
                 gpu_dy_early_islands_=true;
@@ -6064,7 +6065,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_broadphase_->enqueue_gpu_dy_island_admission(
             gpu_dy_island_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
-             early_joint_rows,0u,early_wake_groups,
+             static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_wake_groups,
              gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_},
             true);
         gpu_dy_early_islands_=true;
@@ -9374,10 +9375,10 @@ void Scene::prepare_solver_tasks() {
             const auto a=joint.swapped?edge.pair.b:edge.pair.a;
             const auto b=joint.swapped?edge.pair.a:edge.pair.b;
             const bool admitted=admit(
-                narrow_index(joint_row_begin),a,b,count);
+                narrow_index(gpu_integration?j:joint_row_begin),a,b,count);
             if(prepare_device_graph) {
                 const auto source=admitted
-                    ?narrow_index(joint_row_begin):0u;
+                    ?narrow_index(j):0u;
                 constexpr std::uint32_t joint_bit=1u;
                 constexpr std::uint32_t no_response=2u;
                 constexpr std::uint32_t device_joint=16u;
@@ -9813,7 +9814,7 @@ void Scene::prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
         if(gpu_dy_joint_row_count_>std::numeric_limits<std::uint32_t>::max()-count)
             throw std::overflow_error("Native GPU joint row count overflow");
         sources.push_back({
-            {static_cast<std::uint32_t>(gpu_dy_joint_row_count_),row0,row1,flags},
+            {static_cast<std::uint32_t>(index),row0,row1,flags},
             source_index});
         gpu_dy_joint_row_count_+=count;
     }
@@ -11064,11 +11065,11 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
                 "Sc device island source index exceeds 32 bits");
         return static_cast<std::uint32_t>(n);
     };
-    // Joint rows and contact candidates already carry their typed
-    // source indices in Dy task order; device touch selects response.
+    // Joint sources and contact candidates carry their typed indices
+    // in Dy task order; device touch selects response.
     gpu_broadphase_->enqueue_gpu_dy_island_admission(
         gpu_dy_island_edges_,gpu_dy_island_node_flags_,
-        {narrow(gpu_dy_contact_managers().size()),narrow(gpu_dy_joint_row_count_),0u});
+        {narrow(gpu_dy_contact_managers().size()),narrow(gpu_dy_joint_sources_.size()),0u});
 }
 bool Scene::gpu_dy_actor_source_selected(BodyId id) const {
     return gpu_dy_actor_selection_epoch_!=0u &&
