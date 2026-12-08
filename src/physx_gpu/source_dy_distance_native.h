@@ -181,6 +181,7 @@ struct SourceDyLaunchStats {
     std::size_t free_candidate_scan_rows=0u,free_candidate_ordinal_bytes=0u;
     std::size_t mapped_input_bytes=0u;
     std::size_t contact_material_bytes=0u;
+    std::size_t retained_contact_prep_bytes=0u,retained_contact_material_bytes=0u;
     bool contact_material_table_reused=false;
     std::size_t retained_dynamic_contact_refs=0u;
     std::size_t manager_source_visits=0u,pcm_history_rechecks=0u;
@@ -351,6 +352,8 @@ public:
         resident_schedule_committed_=false;
         resident_manager_seed_layout_={};
         resident_patch_seed_layout_={};
+        resident_pcm_prep_storage_={};
+        resident_pcm_material_storage_={};
         solved_since_commit_=false;
         committed_integration_count_=0u;
         actor_numerical_committed_=false;
@@ -520,6 +523,8 @@ public:
         resident_schedule_committed_=false;
         resident_manager_seed_layout_={};
         resident_patch_seed_layout_={};
+        resident_pcm_prep_storage_={};
+        resident_pcm_material_storage_={};
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
             arena_.deallocateDeferred();
@@ -811,6 +816,10 @@ public:
             resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
         const auto prior_pcm_material_revision=std::exchange(resident_pcm_material_revision_,0u);
+        const auto prior_pcm_prep_storage=std::exchange(
+            resident_pcm_prep_storage_,std::array<std::uint64_t,3>{});
+        const auto prior_pcm_material_storage=std::exchange(
+            resident_pcm_material_storage_,std::array<std::uint64_t,3>{});
         frame_packed_={};
         std::size_t pcm_patch_fixup_end=0u;
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
@@ -839,7 +848,7 @@ public:
             !pcm_stream.preps.empty();
         if(authored_pcm &&
            (pcm_stream.preps.size()!=prep_count || pcm_stream.materials.empty() ||
-            pcm_stream.material_revision==0u ||
+            pcm_stream.material_revision==0u || pcm_stream.prep_revision==0u ||
             pcm_stream.bounds.history_end>pcm_witness_map.edge_capacity))
             throw std::logic_error("Sc PCM numerical input stream has invalid extent");
         last_schedule_.sc_pcm_preps=authored_pcm;
@@ -3180,7 +3189,6 @@ public:
                 device_manager_sources?narrow(pcm_pair_count):0u,
                 pcm_witness_map.offset,pcm_witness_map.edge_capacity,pcm_pair_count};
             write_input(offsets[11]+20u,source_views.data(),sizeof(source_views));
-            write_input(offsets[11]+material_begin,frame_materials.data(),material_bytes);
         }
         if(!cpu_gu.empty())
             write_input(offsets[11]+prep_bytes,
@@ -3440,7 +3448,35 @@ public:
             if(immutable_pcm_managers && gu_patch_seed_bytes==0u)
                 resident_patch_seed_layout_=patch_layout;
         }
-        last_schedule_.mapped_input_bytes=transfer_bytes;
+        const auto prep_offset=offsets[11]+source_dy_contact_frame_bytes;
+        const auto material_offset=offsets[11]+material_begin;
+        const auto packed_bytes=frame_packed_.size_bytes();
+        const std::array<std::uint64_t,3> prep_storage{
+            address+prep_offset,packed_bytes,pcm_stream.prep_revision};
+        const std::array<std::uint64_t,3> material_storage{
+            address+material_offset,material_bytes,pcm_stream.material_revision};
+        const bool retain_preps=authored_pcm && prior_actor_numerical && !arena_replaced &&
+            prep_storage==prior_pcm_prep_storage;
+        const bool retain_materials=authored_pcm && prior_actor_numerical && !arena_replaced &&
+            material_storage==prior_pcm_material_storage;
+        if(authored_pcm) {
+            resident_pcm_prep_storage_=prep_storage;
+            resident_pcm_material_storage_=material_storage;
+        }
+        if(!retain_preps)write_input(prep_offset,frame_packed_.data(),packed_bytes);
+        if(!retain_materials)write_input(material_offset,frame_materials.data(),material_bytes);
+        last_schedule_.retained_contact_prep_bytes=retain_preps?packed_bytes:0u;
+        last_schedule_.retained_contact_material_bytes=retain_materials?material_bytes:0u;
+        // The immutable records and materials are adjacent; omit their common
+        // interval from the mapped packet without another submission.
+        const auto retained_numerical_bytes=last_schedule_.retained_contact_prep_bytes+
+            last_schedule_.retained_contact_material_bytes;
+        const auto retained_begin=retain_preps?prep_offset:material_offset;
+        const auto transfer_end=upload_begin+transfer_bytes;
+        if(retained_numerical_bytes && (retained_begin<upload_begin || retained_begin>transfer_end ||
+           retained_numerical_bytes>transfer_end-retained_begin))
+            throw std::logic_error("Retained PCM records exceed the input packet");
+        last_schedule_.mapped_input_bytes=transfer_bytes-retained_numerical_bytes;
         if(partition_dispatch_count_ &&
            ((device_admission && !resident_wide) ||
             partition_dispatch_count_>max_view_/16u ||
@@ -3561,9 +3597,6 @@ public:
         if(actor_slot_end && std::uint64_t(actor_local_bias)+
             last_schedule_.actor_view_bytes>std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Dy actor-local view exceeds address space");
-        if(prep_bytes)
-            write_input(offsets[11]+source_dy_contact_frame_bytes,
-                        frame_packed_.data(),frame_packed_.size_bytes());
         // Hull integration has a reserved slot in every Dy pipeline layout.
         dispatch.buffers.push_back(source_native_view(
             addresses_,convex_vertex_count?convex_vertices:address,
@@ -3724,10 +3757,21 @@ public:
         uploads.insert(uploads.end(),integration_record_uploads_.begin(),
                        integration_record_uploads_.end());
         input_map.close();
-        const auto target=addresses_.resolve(address+upload_begin,transfer_bytes);
-        const compute::CopyCommand staged{input_upload_buffer_,0u,
-            target.buffer,target.offset,transfer_bytes};
-        stream_.queue_uploads(uploads,std::span(&staged,1u));
+        std::array<compute::CopyCommand,2> staged{};
+        std::size_t staged_count=0u;
+        const auto stage_copy=[&](std::size_t begin,std::size_t end) {
+            if(begin==end)return;
+            const auto size=end-begin;
+            const auto target=addresses_.resolve(address+begin,size);
+            staged[staged_count++]={input_upload_buffer_,begin-upload_begin,
+                target.buffer,target.offset,size};
+        };
+        if(retained_numerical_bytes) {
+            stage_copy(upload_begin,retained_begin);
+            stage_copy(retained_begin+retained_numerical_bytes,transfer_end);
+        }else stage_copy(upload_begin,transfer_end);
+        transfer_bytes-=retained_numerical_bytes;
+        stream_.queue_uploads(uploads,std::span(staged.data(),staged_count));
         actor_local_live_slots_=std::max(actor_local_live_slots_,needed_actor_slots);
         if(!joint_source_dirty_.empty())
             joint_source_live_slots_=std::max(joint_source_live_slots_,
@@ -3933,8 +3977,7 @@ public:
                             last_schedule_.friction_row_map_bytes,A::Read);
                     table(9u,admits_extents?A::ReadWrite:A::Read);
                     table(10u,expands && device_admission?A::ReadWrite:A::Read);
-                    table(11u,(expands && pending_device_contact_references) ||
-                        (admits_extents && pcm_pair_count)?A::ReadWrite:A::Read);
+                    table(11u,A::Read);
                 }
                 if(prepares)table(13u,A::Read);
                 if((prepares || solves) && pcm_pair_count && history_bytes)
@@ -6259,6 +6302,7 @@ private:
     std::array<std::uint64_t,3> resident_manager_seed_layout_{};
     // Address, extent, producer sequence and device-relative fixup prefix.
     std::array<std::uint64_t,4> resident_patch_seed_layout_{};
+    std::array<std::uint64_t,3> resident_pcm_prep_storage_{},resident_pcm_material_storage_{};
     bool resident_schedule_committed_=false,solved_since_commit_=false;
     std::array<bool,255> position_ends_{};
     std::uint32_t wide_iterations_=0u;

@@ -4550,7 +4550,13 @@ void Scene::release_gpu_dy_pcm_material(std::uint32_t slot) {
     if(--gpu_dy_pcm_material_refs_[slot]==0u)
         gpu_dy_pcm_retiring_materials_.push_back(slot);
 }
+void Scene::advance_gpu_dy_pcm_prep_revision() {
+    if(gpu_dy_pcm_prep_revision_==std::numeric_limits<std::uint64_t>::max())
+        throw std::overflow_error("Sc PCM prep revision exhausted");
+    ++gpu_dy_pcm_prep_revision_;
+}
 void Scene::resize_gpu_dy_pcm_preps(std::size_t count) {
+    if(count!=gpu_dy_pcm_preps_.size())advance_gpu_dy_pcm_prep_revision();
     for(std::size_t i=count;i<gpu_dy_pcm_preps_.size();++i)
         release_gpu_dy_pcm_material(gpu_dy_pcm_preps_[i].material);
     gpu_dy_pcm_preps_.resize(count);
@@ -4622,7 +4628,11 @@ void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep
         ?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
     if(count_endpoints && a==gpu_dy_pending_contact_body && b==gpu_dy_pending_contact_body)
         ++bounds.dynamic_pairs;
-    target={a,b,slot,prep.pcm_pair_index,prep.pcm_edge,invalid};
+    const GpuDyPackedContactPrep record{a,b,slot,prep.pcm_pair_index,prep.pcm_edge,invalid};
+    if(target!=record) {
+        target=record;
+        advance_gpu_dy_pcm_prep_revision();
+    }
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
