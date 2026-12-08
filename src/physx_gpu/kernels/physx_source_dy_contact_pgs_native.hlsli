@@ -1058,7 +1058,9 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
     if((patch.w&0x10000000u)!=0u) {
         const uint candidates=(patch.w>>8u)&63u;
         const uint first=arena.Load(po+28u);
-        if(candidates==0u || candidates>32u ||
+        const uint2 imported=arena.Load2(p.prepBias+56u);
+        if(candidates==0u || candidates>32u || first>imported.y ||
+           candidates>imported.y-first ||
            !sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a)) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
@@ -1069,7 +1071,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
         }
         [loop]
         for(uint j=0u;j<candidates;++j) {
-            const uint src=first+j*80u;
+            const uint src=imported.x+(first+j)*80u;
             const float3 local=asfloat(retainedSources.Load3(src));
             const float3 localB=asfloat(retainedSources.Load3(src+68u));
             const float3 previous=sourceRigidRotate(frame.a.orientation,local);

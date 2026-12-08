@@ -50,7 +50,7 @@ using SourceDyPackedContactPrepNative=native::GpuDyPackedContactPrep;
 using SourceDyContactMaterialNative=native::GpuDyNumericalMaterial;
 using SourceDyContactMaterialHash=native::GpuDyNumericalMaterialHash;
 static_assert(sizeof(SourceDyContactMaterialNative)==28u);
-inline constexpr std::size_t source_dy_contact_frame_bytes=56u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=64u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
@@ -849,7 +849,6 @@ public:
         const bool authored_pcm=resident_pcm_sources && defer_result_dma &&
             device_admission->pcm_capacity.sources!=0u &&
             cpu_gu.empty() && dense_patches.empty() && anchors.empty() &&
-            retained_candidates.empty() &&
             (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
             !pcm_stream.preps.empty();
         if(authored_pcm &&
@@ -1929,9 +1928,8 @@ public:
             retained_candidates.size()!=prewitness_retained_source_count_))
             throw std::logic_error(
                 "Pre-witness retained friction source changed before Dy admission");
-        retained_patch_inputs_.clear();
-        packed_retained_candidates_.clear();
-        std::size_t selected_retained=0u,exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
+        std::size_t selected_retained=authored_pcm?retained_candidates.size():0u;
+        std::size_t exclusive_pcm_rows=0u,exclusive_gu_rows=0u;
         bool single_patch_managers=true,single_point_managers=true;
         host_anchor_inputs_.clear();
         cpu_gu_managers_.clear();
@@ -2245,8 +2243,6 @@ public:
                        count>retained_candidates.size()-first)
                         throw std::logic_error(
                             "Device PCM retained candidates have invalid bounds");
-                    const auto packed_first=early_retained
-                        ?std::size_t(first):packed_retained_candidates_.size();
                     std::uint32_t prior=0xffffffffu;
                     for(std::size_t j=first;j<first+count;++j) {
                         const auto& candidate=retained_candidates[j];
@@ -2258,12 +2254,8 @@ public:
                             throw std::logic_error(
                                 "Device PCM retained candidate is invalid");
                         prior=candidate.source_ordinal;
-                        if(!early_retained)
-                            packed_retained_candidates_.push_back(candidate);
                     }
                     selected_retained+=count;
-                    retained_patch_inputs_.push_back({i,narrow(packed_first)});
-                    if(pcm)pcm_patch_fixup_end=std::max(pcm_patch_fixup_end,i+1u);
                 }
             }
         }
@@ -2322,10 +2314,9 @@ public:
             throw std::overflow_error("Dy friction source offset exceeds address space");
         const auto stride=sizeof(native::GpuDyRetainedFrictionCandidate);
         const std::size_t retained_bytes=selected_retained*stride;
-        const std::size_t retained_source_count=early_retained
-            ?prewitness_retained_source_count_:packed_retained_candidates_.size();
+        const auto retained_source_count=retained_candidates.size();
         if(!early_retained)
-            upload_retained_friction_sources(packed_retained_candidates_);
+            upload_retained_friction_sources(retained_candidates);
         const bool direct=retained_frame_input_.direct();
         last_schedule_.retained_friction_source_capacity=direct
             ?retained_frame_input_.capacity():retained_sources_.getSize();
@@ -2335,9 +2326,9 @@ public:
         last_schedule_.prewitness_retained_friction_direct_bytes=
             early_retained && direct?prewitness_retained_source_count_*stride:0u;
         last_schedule_.late_retained_friction_upload_bytes=
-            !early_retained && !direct?packed_retained_candidates_.size()*stride:0u;
+            !early_retained && !direct?retained_source_count*stride:0u;
         last_schedule_.late_retained_friction_direct_bytes=
-            !early_retained && direct?packed_retained_candidates_.size()*stride:0u;
+            !early_retained && direct?retained_source_count*stride:0u;
         // A complete ordered PCM schedule is the candidate-to-preparation map.
         const bool implicit_pcm_managers=direct_manager_sources && direct_pcm_patches &&
             resident_managers.gu.empty() && pcm_pair_count==manifolds.size();
@@ -2633,8 +2624,7 @@ public:
             friction_row_map_[0]=narrow(materialized_friction_rows);
         }
         if(resident_pcm_layout && inline_bodies_.empty() && compact_anchor_count==0u &&
-           pcm_patch_fixup_end==0u && host_anchor_inputs_.empty() &&
-           retained_patch_inputs_.empty()) {
+           pcm_patch_fixup_end==0u && host_anchor_inputs_.empty()) {
             resident_pcm_layout_={
                 .sequence=pcm_patches.sequence,.prep_count=prep_count,
                 .manager_count=manifolds.size(),.contact_rows=contact_forces.size(),
@@ -3660,32 +3650,6 @@ public:
                 alignment_,9u,
                 compute::BufferAccess::Read,retained_bias,max_view_);
             dispatch.buffers.push_back(retained_view);
-            for(const auto& input:retained_patch_inputs_) {
-                const auto index=std::size_t(input.candidate);
-                if(index>=retained_source_count ||
-                   std::size_t(retained_bias)+index*
-                       sizeof(native::GpuDyRetainedFrictionCandidate)>
-                       std::numeric_limits<std::uint32_t>::max())
-                    throw std::out_of_range(
-                        "Retained friction device source offset is invalid");
-                const auto offset=static_cast<std::uint32_t>(
-                    std::size_t(retained_bias)+index*
-                        sizeof(native::GpuDyRetainedFrictionCandidate));
-                const auto target=device_manager_sources
-                    ?offsets[11]+patch_seed_begin+
-                        (input.patch<pcm_pair_count
-                            ?(direct_pcm_patches
-                                 ?input.patch*sizeof(SourceDyPcmPatchSeedNative)+
-                                     offsetof(SourceDyPcmPatchSeedNative,retained)
-                                 :input.patch*sizeof(SourceDyExplicitPcmPatchNative)+
-                                     offsetof(SourceDyExplicitPcmPatchNative,patch)+
-                                     offsetof(SourceDyPcmPatchSeedNative,retained))
-                            :pcm_patch_seed_bytes+(input.patch-pcm_pair_count)*
-                                sizeof(native::GpuDyContactPatch)+offsetof(native::GpuDyContactPatch,reserved))
-                    :offsets[8]+input.patch*sizeof(native::GpuDyContactPatch)+
-                        offsetof(native::GpuDyContactPatch,reserved);
-                write_input(target,&offset,sizeof(offset));
-            }
         }else {
             std::uint32_t dummy_bias=0u;
             dispatch.buffers.push_back(source_native_view(
@@ -3699,7 +3663,8 @@ public:
             addresses_,history_bytes?friction_history_.getDevicePtr():address,
             history_bytes?history_bytes:total,alignment_,history_slot,
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
-        std::array<std::uint32_t,2> contact_source_biases{};
+        std::array<std::uint32_t,4> contact_source_biases{
+            0u,0u,retained_bias,narrow(retained_source_count)};
         dispatch.buffers.push_back(source_native_view(addresses_,
             packed_bytes?contact_prep_sources_.getDevicePtr():address,
             packed_bytes?packed_bytes:total,alignment_,11u,compute::BufferAccess::Read,
@@ -6236,11 +6201,6 @@ private:
     std::uint64_t resident_pcm_material_revision_=0u;
     std::vector<SourceDyPackedContactPrepNative> packed_;
     std::vector<SourceDyContactMaterialNative> contact_materials_;
-    struct RetainedPatchInput {
-        std::size_t patch;
-        std::uint32_t candidate;
-    };
-    std::vector<RetainedPatchInput> retained_patch_inputs_;
     struct HostAnchorInput {
         std::uint32_t patch,prep;
     };
@@ -6248,7 +6208,6 @@ private:
     std::vector<std::uint32_t> cpu_gu_managers_;
     std::vector<SourceDyManagerSeedNative> manager_seeds_;
     std::vector<native::GpuDyContactManifold> explicit_manager_sources_;
-    std::vector<native::GpuDyRetainedFrictionCandidate> packed_retained_candidates_;
     const native::GpuDyRetainedFrictionCandidate* prewitness_retained_source_data_=nullptr;
     std::size_t prewitness_retained_source_count_=0u;
     CudaDeviceAddressMap::Address retained_source_address_=0u;
