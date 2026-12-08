@@ -452,6 +452,7 @@ public:
         FYZZ_PROFILE_COUNTER("dy.mapped_input_bytes",schedule.mapped_input_bytes);
         FYZZ_PROFILE_COUNTER("dy.contact_material_bytes",schedule.contact_material_bytes);
         FYZZ_PROFILE_COUNTER("dy.manager_source_visits",schedule.manager_source_visits);
+        FYZZ_PROFILE_COUNTER("dy.fused_pcm_source_visits",schedule.fused_pcm_source_visits);
         FYZZ_PROFILE_COUNTER("dy.pcm_history_rechecks",schedule.pcm_history_rechecks);
         FYZZ_PROFILE_COUNTER("dy.local_friction_source_visits",schedule.local_friction_source_visits);
         FYZZ_PROFILE_COUNTER("dy.host_anchor_input_patches",schedule.host_anchor_input_patches);

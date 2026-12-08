@@ -7320,7 +7320,8 @@ void verify_sparse_large_device_response_graph(
         "Complete PCM schedule uploaded redundant manager indices");
     native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
         gpu,device->dy_launch_stats().device_friction_history_sources);
-    bool reused_manager_layout=device->dy_launch_stats().manager_source_visits==0u;
+    bool reused_manager_layout=device->dy_launch_stats().manager_source_visits==0u &&
+        device->dy_launch_stats().fused_pcm_source_visits==0u;
     bool retained_complete_schedule=
         native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;
     std::size_t retained_patch_bytes=device->dy_launch_stats().retained_patch_seed_bytes;
@@ -7334,7 +7335,8 @@ void verify_sparse_large_device_response_graph(
         const auto stable=device->dy_launch_stats();
         native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
             gpu,stable.device_friction_history_sources);
-        reused_manager_layout|=stable.manager_source_visits==0u;
+        reused_manager_layout|=stable.manager_source_visits==0u &&
+            stable.fused_pcm_source_visits==0u;
         retained_complete_schedule|=
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;
         require(stable.device_manager_seed_bytes==0u &&
@@ -7374,7 +7376,8 @@ void verify_sparse_large_device_response_graph(
             native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu)==0u &&
             native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==0u &&
             !device->dy_launch_stats().contact_material_table_reused &&
-            device->dy_launch_stats().manager_source_visits==gpu.pairs().size() &&
+            device->dy_launch_stats().manager_source_visits==0u &&
+            device->dy_launch_stats().fused_pcm_source_visits==gpu.pairs().size() &&
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==gpu.pairs().size() &&
             device->dy_launch_stats().retained_manager_seed_bytes==0u &&
             device->dy_launch_stats().retained_patch_seed_bytes==0u,
