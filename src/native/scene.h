@@ -2985,6 +2985,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_integration_dirty_ordinals_;
     bool gpu_dy_staged_nodes_changed_=false;
     bool gpu_dy_staged_node_inertia_valid_=true;
+    bool gpu_dy_staged_free_sources_ready_=true;
     bool gpu_dy_cached_node_preparation_=false;
     // One canonical joint index serves ascending uploads and descending Dy rows.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;

@@ -7512,6 +7512,23 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(
             gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),0.003f,
             "Retained free-flight source lost authored or integrated motion");
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+        "Stable free-flight mutation lost pre-witness numerical ownership");
+    // Retiring a middle source changes the dense suffix order.
+    cpu.remove(free_cpu[1]);
+    gpu.remove(free_gpu[1]);
+    for(unsigned frame=0u;frame<2u;++frame) {
+        cpu.step(dt);
+        gpu.step(dt);
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+            "Free-flight retirement lost pre-witness numerical ownership");
+        for(std::size_t i=0u;i<free_gpu.size();++i) {
+            if(i==1u)continue;
+            test::compound_compare_state(
+                gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),0.003f,
+                "Free-flight retirement changed surviving actor motion");
+        }
+    }
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks

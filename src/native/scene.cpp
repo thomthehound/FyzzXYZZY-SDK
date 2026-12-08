@@ -6587,17 +6587,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(gpu_dy_early_actor_ids_.size()>live_dynamic_count_ ||
                gpu_dy_free_ids_.size()!=live_dynamic_count_-gpu_dy_early_actor_ids_.size())
                 throw std::logic_error("Sc staged free-flight membership is incomplete");
-            if(body_count>=invalid_solver_row ||
-               gpu_dy_free_ids_.size()>invalid_solver_row-body_count)
-                throw std::overflow_error("Sc free-flight source ordinal overflow");
-            for(std::size_t i=0u;i<gpu_dy_free_ids_.size();++i) {
-                const auto id=gpu_dy_free_ids_[i];
-                if(!awake_source(id)) {
-                    prewitness_ready=false;
-                    break;
-                }
-                gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(body_count+i);
-            }
+            prewitness_ready=gpu_dy_staged_free_sources_ready_;
         }else {
             const auto append_free=[&](BodyId id) {
                 const auto& actor=actors_[id];
@@ -11578,7 +11568,12 @@ void Scene::append_gpu_dy_actor_source(
             gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
         }else {
             ordinal=nodes+gpu_dy_joint_kinematic_ids_.size()+gpu_dy_free_ids_.size();
+            if(ordinal>=invalid_solver_row)
+                throw std::overflow_error("Sc free-flight source ordinal overflow");
+            gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ordinal);
             gpu_dy_free_ids_.push_back(id);
+            gpu_dy_staged_free_sources_ready_&=
+                !actor.ready_for_sleep && actor.angular_inertia_available;
         }
         // Without kinematic rows the entire scheduled integration stream
         // is dense. The activity pass owns its free-flight order.
@@ -14988,6 +14983,7 @@ void Scene::advance_collision_internal(
         gpu_dy_free_ids_.clear();
         gpu_dy_staged_nodes_changed_=false;
         gpu_dy_staged_node_inertia_valid_=true;
+        gpu_dy_staged_free_sources_ready_=true;
         gpu_dy_cached_node_preparation_=false;
         if(++gpu_dy_actor_selection_epoch_==0u) {
             std::fill(gpu_dy_actor_selection_epochs_.begin(),
@@ -15012,8 +15008,11 @@ void Scene::advance_collision_internal(
             begin_gpu_dy_actor_staging();
             const bool collect_cached_nodes=gpu_dy_early_graph_valid_ &&
                 gpu_dy_island_node_flags_.size()==gpu_dy_early_actor_ids_.size();
-            if(collect_cached_nodes)
+            if(collect_cached_nodes) {
                 gpu_dy_staged_integration_prefix_.graph_revision=gpu_dy_early_graph_revision_;
+                if(gpu_dy_source_ordinals_.size()<actors_.size())
+                    gpu_dy_source_ordinals_.resize(actors_.size());
+            }
             for(const auto id:accurate_islands_.active_nodes)
                 append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
             for(const auto id:speculative_islands_.activating_nodes)
