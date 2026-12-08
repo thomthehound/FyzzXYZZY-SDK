@@ -913,6 +913,9 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
         if(scene.gpu_dy_prewitness_solve_) {
+            if(scene.solver_tasks_.size()!=
+               (scene.active_accurate_island_batches_.empty()?0u:1u))
+                throw std::runtime_error("Submitted Dy retained host numerical task grouping");
             if(!scene.indexed_joints_.empty())
                 throw std::runtime_error("Submitted Dy retained a host joint index stream");
             std::size_t solved=0u,free=0u;

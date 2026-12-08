@@ -9535,15 +9535,13 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     std::uint8_t task_pos_iters=0, task_vel_iters=0;
     const auto emit_task=[&](std::size_t batch_end) {
         const auto bodies=prepared_solver_bodies-prior_task_bodies;
-        if(!gpu_dy_prewitness_solve_) {
-            responding_task_count+=bodies!=0u;
-            wide_source_task|=bodies>=gpu_dy_wide_task_threshold &&
-                task_constraint_count>=gpu_dy_wide_task_threshold;
-            wide_responding_task|=bodies>=gpu_dy_wide_task_threshold &&
-                task_responding_constraints>=gpu_dy_wide_task_threshold;
-            prior_task_bodies=prepared_solver_bodies;
-            sort_constraints();
-        }
+        responding_task_count+=bodies!=0u;
+        wide_source_task|=bodies>=gpu_dy_wide_task_threshold &&
+            task_constraint_count>=gpu_dy_wide_task_threshold;
+        wide_responding_task|=bodies>=gpu_dy_wide_task_threshold &&
+            task_responding_constraints>=gpu_dy_wide_task_threshold;
+        prior_task_bodies=prepared_solver_bodies;
+        sort_constraints();
         solver_tasks_.push_back({task_first_batch,batch_end,
             indexed_managers_.size(),0,0,prepared_solver_bodies,
             task_pos_iters,task_vel_iters,
@@ -9608,65 +9606,61 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
         if(visited!=island.contact_count)
             throw std::logic_error(
                 "PhysX active contact-manager chain is truncated");
-        // Submitted Dy owns the joint stream; Sc needs only the island's
-        // authoritative count to group body and contact publication.
+        // Submitted Dy owns numerical scheduling. Sc publishes the
+        // existing island order in one serial range.
         if(gpu_dy_prewitness_solve_) {
             submitted_joint_count+=island.constraint_count;
-        }else {
-            visited=0;
-            for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
-                edge=island_edges_[edge].island_next) {
-                if(++visited>island.constraint_count)
-                    throw std::logic_error("Source 1D constraint island list cycle");
-                const auto& joint=island_edges_[edge];
-                if(!joint.live || !joint.connected ||
-                   joint.constraint_id==invalid_edge)
-                    throw std::logic_error("Source 1D constraint is not admitted");
-                indexed_joints_.push_back(edge);
-                count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
-                for(BodyId id:{joint.pair.a,joint.pair.b}) {
-                    prepare_kinematic(id,true);
-                    admit_dynamic(id,true);
-                }
-            }
-            if(visited!=island.constraint_count)
-                throw std::logic_error("Source 1D constraint island list truncated");
+            continue;
         }
+        visited=0;
+        for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
+            edge=island_edges_[edge].island_next) {
+            if(++visited>island.constraint_count)
+                throw std::logic_error("Source 1D constraint island list cycle");
+            const auto& joint=island_edges_[edge];
+            if(!joint.live || !joint.connected ||
+               joint.constraint_id==invalid_edge)
+                throw std::logic_error("Source 1D constraint is not admitted");
+            indexed_joints_.push_back(edge);
+            count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
+            for(BodyId id:{joint.pair.a,joint.pair.b}) {
+                prepare_kinematic(id,true);
+                admit_dynamic(id,true);
+            }
+        }
+        if(visited!=island.constraint_count)
+            throw std::logic_error("Source 1D constraint island list truncated");
         task_body_count+=island.count;
         task_constraint_count+=island.contact_count+island.constraint_count;
-        // Submitted device tasks require only the island publication ranges.
-        // Their body streams are collected while committing motion results.
-        if(!gpu_dy_prewitness_solve_) {
-            const auto prepared_before_island=prepared_solver_bodies;
-            for(std::size_t node=accurate_island_offsets_[batch];
-                node<accurate_island_offsets_[batch+1];++node) {
-                const BodyId id=accurate_island_nodes_[node];
-                const auto& d=actors_[id].dynamics;
-                task_pos_iters=std::max(task_pos_iters,d.position_iterations);
-                task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
-                if(prepare_solver_body(id,gpu_integration,
-                                       gpu_integration && !joined_sources)) {
-                    ++prepared_solver_bodies;
-                    if(joined_sources)own_joined_prefix(id,false);
-                }else if(gpu_integration && !actors_[id].sleeping) {
-                    if(joined_sources) {
-                        const auto ordinal=gpu_dy_find_source_body_index(id);
-                        if(ordinal<gpu_dy_early_actor_ids_.size()) {
-                            own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
-                        }else {
-                            if(joined_source_end>=invalid_solver_row)
-                                throw std::overflow_error("Sc free-flight source ordinal overflow");
-                            gpu_dy_source_ordinals_[id]=
-                                static_cast<std::uint32_t>(joined_source_end++);
-                            gpu_dy_joined_free_ids_.push_back(id);
-                        }
+        const auto prepared_before_island=prepared_solver_bodies;
+        for(std::size_t node=accurate_island_offsets_[batch];
+            node<accurate_island_offsets_[batch+1];++node) {
+            const BodyId id=accurate_island_nodes_[node];
+            const auto& d=actors_[id].dynamics;
+            task_pos_iters=std::max(task_pos_iters,d.position_iterations);
+            task_vel_iters=std::max(task_vel_iters,d.velocity_iterations);
+            if(prepare_solver_body(id,gpu_integration,
+                                   gpu_integration && !joined_sources)) {
+                ++prepared_solver_bodies;
+                if(joined_sources)own_joined_prefix(id,false);
+            }else if(gpu_integration && !actors_[id].sleeping) {
+                if(joined_sources) {
+                    const auto ordinal=gpu_dy_find_source_body_index(id);
+                    if(ordinal<gpu_dy_early_actor_ids_.size()) {
+                        own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
+                    }else {
+                        if(joined_source_end>=invalid_solver_row)
+                            throw std::overflow_error("Sc free-flight source ordinal overflow");
+                        gpu_dy_source_ordinals_[id]=
+                            static_cast<std::uint32_t>(joined_source_end++);
+                        gpu_dy_joined_free_ids_.push_back(id);
                     }
-                    gpu_dy_free_ids_.push_back(id);
                 }
+                gpu_dy_free_ids_.push_back(id);
             }
-            if(prepared_solver_bodies!=prepared_before_island)
-                ++gpu_dy_responding_island_count_;
         }
+        if(prepared_solver_bodies!=prepared_before_island)
+            ++gpu_dy_responding_island_count_;
         // Device Sc admits individual compact islands from the grouped
         // source range. Other GPU tasks retain CPU's island boundaries.
         if(enhanced_determinism_ ||
@@ -9677,7 +9671,11 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
             emit_task(batch_index+1);
         }
     }
-    if(task_body_count)
+    if(gpu_dy_prewitness_solve_) {
+        if(!active_accurate_island_batches_.empty())
+            solver_tasks_.push_back({0u,active_accurate_island_batches_.size(),
+                                     indexed_managers_.size()});
+    }else if(task_body_count)
         emit_task(active_accurate_island_batches_.size());
     }
     if(submitted_joint_count>gpu_dy_early_joint_edges_.size())
