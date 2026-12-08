@@ -60,6 +60,10 @@ RWByteAddressBuffer contactPreps : register(u11,space0);
 [[vk::binding(12,0)]]
 #endif
 RWByteAddressBuffer contactMaterials : register(u12,space0);
+#ifdef __spirv__
+[[vk::binding(13,0)]]
+#endif
+RWByteAddressBuffer pcmPatchSeeds : register(u13,space0);
 
 struct Parameters {
     uint bodyBias, distanceBias, descriptorBias, partitionBias;
@@ -928,8 +932,8 @@ bool sourceDyAuthorGuPatches(uint first,uint count,uint errorAddress) {
         return false;
     }
     const uint managers=p.prepBias+arena.Load(p.prepBias+20u);
-    const uint pcmStride=arena.Load(managers)!=0u?20u:24u;
-    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+pcmCount*pcmStride;
+    const uint explicitBytes=arena.Load(managers)!=0u?0u:pcmCount*24u;
+    const uint base=p.prepBias+arena.Load(p.prepBias+24u)+explicitBytes;
     const uint mapped=arena.Load(p.prepBias+28u)!=0u?0x02000000u:0u;
     for(uint i=first;i<first+count;++i) {
         const uint dst=p.patchBias+i*32u;
@@ -1102,11 +1106,10 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     return false;
                 }
                 const bool residentSeed=gu.x!=0u;
-                const uint seed=p.prepBias+arena.Load(p.prepBias+24u)+
-                    patch*(residentSeed?20u:24u);
-                const uint fields=seed+(residentSeed?0u:4u);
-                const uint4 head=arena.Load4(fields);
-                const uint retained=arena.Load(fields+16u);
+                const uint seed=residentSeed?arena.Load(p.prepBias+64u)+patch*20u:
+                    p.prepBias+arena.Load(p.prepBias+24u)+patch*24u;
+                const uint4 head=residentSeed?pcmPatchSeeds.Load4(seed):arena.Load4(seed+4u);
+                const uint retained=residentSeed?pcmPatchSeeds.Load(seed+16u):arena.Load(seed+20u);
                 const uint capacity=head.x&255u,anchors=head.x>>8u;
                 // Resident PCM uses a patch-local coordinate; explicit callers retain their output window.
                 uint begin=0u;

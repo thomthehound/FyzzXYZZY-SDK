@@ -7374,7 +7374,8 @@ void verify_sparse_large_device_response_graph(
                 device->dy_upload_span_count()==1u &&
                 stable.mapped_input_bytes+stable.integration_record_upload_bytes+
                     stable.actor_numerical_upload_bytes+stable.contact_prep_upload_bytes+
-                    stable.contact_material_upload_bytes==device->dy_distance_transfer_bytes().first,
+                    stable.contact_material_upload_bytes+stable.pcm_patch_seed_upload_bytes==
+                        device->dy_distance_transfer_bytes().first,
             "Retained PCM manager suffix fragmented numerical transfer accounting");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
@@ -7581,7 +7582,7 @@ void verify_resident_wide_device_response(
         "Resident Dy allocated host task or ordinal records");
     require(schedule.mapped_input_bytes+schedule.integration_record_upload_bytes+
                 schedule.actor_numerical_upload_bytes+schedule.contact_prep_upload_bytes+
-                schedule.contact_material_upload_bytes==uploaded &&
+                schedule.contact_material_upload_bytes+schedule.pcm_patch_seed_upload_bytes==uploaded &&
             schedule.mapped_result_bytes!=0u &&
             schedule.mapped_result_bytes+
                 schedule.device_contact_admission_readback_bytes+

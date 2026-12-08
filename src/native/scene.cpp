@@ -4733,7 +4733,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_pcm_patch_dirty_end_=
             gpu_dy_pcm_patch_seeds_.size()==gpu_pcm_pairs_.size()
                 ?0u:gpu_pcm_pairs_.size();
+        if(gpu_dy_pcm_patch_sequence_==std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("Sc PCM patch sequence exhausted");
         ++gpu_dy_pcm_patch_sequence_;
+        gpu_dy_pcm_patch_dirty_slots_.clear();
         gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
         gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
         std::fill(gpu_dy_pcm_patch_reports_.begin(),gpu_dy_pcm_patch_reports_.end(),0u);
@@ -4750,6 +4753,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             (prior.flags&layout_flags)==(seed.flags&layout_flags);
         prior=seed;
         gpu_dy_pcm_patch_dirty_end_=std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
+        gpu_dy_pcm_patch_dirty_slots_.push_back(static_cast<std::uint32_t>(pcm));
     };
     std::uint32_t next_source=0u;
     [[maybe_unused]] std::size_t recomputed=0u,history_candidates=0u,resident_history_candidates=0u;

@@ -50,7 +50,7 @@ using SourceDyPackedContactPrepNative=native::GpuDyPackedContactPrep;
 using SourceDyContactMaterialNative=native::GpuDyNumericalMaterial;
 using SourceDyContactMaterialHash=native::GpuDyNumericalMaterialHash;
 static_assert(sizeof(SourceDyContactMaterialNative)==28u);
-inline constexpr std::size_t source_dy_contact_frame_bytes=64u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=72u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
@@ -198,7 +198,7 @@ struct SourceDyLaunchStats {
     std::size_t retained_manager_seed_bytes=0u;
     std::size_t device_manager_authored_count=0u;
     std::size_t device_patch_seed_bytes=0u,device_patch_storage_bytes=0u;
-    std::size_t retained_patch_seed_bytes=0u;
+    std::size_t retained_patch_seed_bytes=0u,pcm_patch_seed_upload_bytes=0u;
     std::size_t numerical_arena_capacity=0u;
     std::size_t numerical_arena_bytes=0u;
     std::size_t solver_body_numerical_bytes=0u;
@@ -293,6 +293,7 @@ public:
           retained_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           contact_prep_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           contact_material_sources_(allocator,physx::PxsHeapStats::eSOLVER),
+          pcm_patch_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_frame_input_(context,addresses,stream) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -337,6 +338,7 @@ public:
         retained_sources_.deallocate();
         contact_prep_sources_.deallocate();
         contact_material_sources_.deallocate();
+        pcm_patch_sources_.deallocate();
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
         return {actor_state_,actor_metadata_valid,actor_pose_valid,
@@ -538,10 +540,11 @@ public:
             solved && !frame_packed_.empty());
         retire_idle(contact_material_sources_,resident_pcm_material_storage_,contact_material_device_working_set_,
             solved && last_schedule_.contact_material_bytes!=0u);
+        retire_idle(pcm_patch_sources_,resident_patch_seed_layout_,pcm_patch_device_working_set_,
+            solved && last_schedule_.device_patch_seed_bytes!=0u);
         if(solved)return;
         resident_schedule_committed_=false;
         resident_manager_seed_layout_={};
-        resident_patch_seed_layout_={};
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
             arena_.deallocateDeferred();
@@ -830,7 +833,7 @@ public:
         const auto prior_manager_seeds=std::exchange(
             resident_manager_seed_layout_,std::array<std::uint64_t,3>{});
         const auto prior_patch_seeds=std::exchange(
-            resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
+            resident_patch_seed_layout_,std::array<std::uint64_t,2>{});
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
         const auto prior_pcm_material_revision=std::exchange(resident_pcm_material_revision_,0u);
         const bool prior_contact_tables=std::exchange(contact_tables_committed_,false);
@@ -2371,8 +2374,9 @@ public:
                 sizeof(SourceDyExplicitPcmPatchNative)):0u;
         const auto gu_patch_seed_bytes=device_manager_sources
             ?(patches.size()-pcm_pair_count)*sizeof(native::GpuDyContactPatch):0u;
-        const auto patch_seed_bytes=pcm_patch_seed_bytes+gu_patch_seed_bytes;
-        last_schedule_.device_patch_seed_bytes=patch_seed_bytes;
+        const auto inline_pcm_patch_bytes=direct_pcm_patches?0u:pcm_patch_seed_bytes;
+        const auto patch_seed_bytes=inline_pcm_patch_bytes+gu_patch_seed_bytes;
+        last_schedule_.device_patch_seed_bytes=pcm_patch_seed_bytes+gu_patch_seed_bytes;
         last_schedule_.device_patch_storage_bytes=device_manager_sources
             ?patches.size_bytes():0u;
         last_schedule_.device_manager_seed_bytes=manager_seed_bytes+gu_manager_bytes;
@@ -3146,7 +3150,7 @@ public:
                 write_input(seed_base+i*sizeof(seed),&seed,sizeof(seed));
             }
             if(gu_patch_seed_bytes)
-                write_input(seed_base+pcm_patch_seed_bytes,
+                write_input(seed_base+inline_pcm_patch_bytes,
                             patches.dense.data()+(direct_pcm_patches?0u:pcm_pair_count),
                             gu_patch_seed_bytes);
             write_input(offsets[11]+friction_map_begin,friction_row_map_.data(),
@@ -3414,7 +3418,7 @@ public:
         const bool immutable_pcm_managers=implicit_pcm_managers;
         const std::array<std::uint64_t,3> manager_layout{
             address+manager_offset,manager_header_bytes+manager_seed_bytes,gu_base};
-        // The implicit manager header follows the retained PCM patch prefix.
+        // The implicit manager header ends the transient source packet.
         const bool retain_managers=immutable_pcm_managers &&
             (authored_pcm || reuse_retained_pcm) &&
             prior_actor_numerical && !arena_replaced &&
@@ -3438,35 +3442,10 @@ public:
                         gu_manager_view.data(),gu_manager_bytes);
         }
         if(immutable_pcm_managers)resident_manager_seed_layout_=manager_layout;
-        if(direct_pcm_patches) {
-            const auto patch_offset=offsets[11]+patch_seed_begin;
-            const std::array<std::uint64_t,4> patch_layout{
-                address+patch_offset,pcm_patch_seed_bytes,
-                pcm_patches.sequence,pcm_patch_fixup_end};
-            std::size_t patch_upload_bytes=pcm_patch_seed_bytes;
-            if(retain_managers && gu_patch_seed_bytes==0u &&
-               pcm_patches.sequence!=0u &&
-               prior_patch_seeds[2]==pcm_patches.sequence-1u &&
-               prior_patch_seeds[0]==patch_layout[0] &&
-               prior_patch_seeds[1]==patch_layout[1] &&
-               patch_offset+pcm_patch_seed_bytes==manager_offset) {
-                // A prior device-relative fixup must be restored even if Sc's seed is unchanged.
-                const auto dirty_end=std::min<std::size_t>(pcm_pair_count,std::max({
-                    pcm_patches.dirty_end,pcm_patch_fixup_end,
-                    static_cast<std::size_t>(prior_patch_seeds[3])}));
-                patch_upload_bytes=dirty_end*sizeof(SourceDyPcmPatchSeedNative);
-                transfer_bytes=patch_offset+patch_upload_bytes-upload_begin;
-                last_schedule_.retained_patch_seed_bytes=
-                    pcm_patch_seed_bytes-patch_upload_bytes;
-            }
-            write_input(patch_offset,pcm_patches.seeds.data(),patch_upload_bytes);
-            if(immutable_pcm_managers && gu_patch_seed_bytes==0u)
-                resident_patch_seed_layout_=patch_layout;
-        }
         const auto packed_bytes=frame_packed_.size_bytes();
         contact_source_uploads_.clear();
         const auto stage_contact_table=[&](auto records,auto& storage,FrameWorkingSet& working_set,
-                const std::array<std::uint64_t,2>& prior,auto& next,
+                const std::array<std::uint64_t,2>& prior,auto& next,bool retainable,
                 std::uint64_t revision,std::uint64_t base_revision,
                 std::span<const std::uint32_t> dirty,std::size_t& upload_bytes) {
             if(records.empty())return;
@@ -3474,7 +3453,7 @@ public:
             const auto bytes=records.size_bytes();
             if(bytes>max_view_ || bytes>std::numeric_limits<std::uint32_t>::max()-127u)
                 throw std::overflow_error("Dy contact source exceeds device view");
-            const bool valid=authored_pcm && prior_contact_tables && prior[0]!=0u &&
+            const bool valid=retainable && prior_contact_tables && prior[0]!=0u &&
                 (prior[0]==revision || prior[0]==base_revision);
             const auto retained=valid?std::min<std::size_t>(prior[1],records.size()):0u;
             const auto required=bytes+127u,previous=storage.getSize();
@@ -3508,19 +3487,28 @@ public:
                 merge(retained,records.size());
                 add(first,end);
             }
-            if(authored_pcm)next={revision,records.size()};
+            if(retainable)next={revision,records.size()};
         };
         stage_contact_table(frame_packed_,contact_prep_sources_,contact_prep_device_working_set_,
             prior_pcm_prep_storage,
-            resident_pcm_prep_storage_,pcm_stream.prep_revision,pcm_stream.prep_base_revision,
+            resident_pcm_prep_storage_,authored_pcm,pcm_stream.prep_revision,pcm_stream.prep_base_revision,
             pcm_stream.dirty_preps,last_schedule_.contact_prep_upload_bytes);
         stage_contact_table(frame_materials,contact_material_sources_,contact_material_device_working_set_,
             prior_pcm_material_storage,
-            resident_pcm_material_storage_,pcm_stream.material_revision,pcm_stream.material_base_revision,
+            resident_pcm_material_storage_,authored_pcm,pcm_stream.material_revision,pcm_stream.material_base_revision,
             pcm_stream.dirty_materials,last_schedule_.contact_material_upload_bytes);
         last_schedule_.retained_contact_prep_bytes=packed_bytes-last_schedule_.contact_prep_upload_bytes;
         last_schedule_.retained_contact_material_bytes=material_bytes-last_schedule_.contact_material_upload_bytes;
         last_schedule_.contact_source_upload_spans=contact_source_uploads_.size();
+        if(direct_pcm_patches) {
+            stage_contact_table(std::span<const SourceDyPcmPatchSeedNative>{pcm_patches.seeds},
+                pcm_patch_sources_,pcm_patch_device_working_set_,prior_patch_seeds,
+                resident_patch_seed_layout_,authored_pcm && pcm_patches.sequence!=0u,
+                pcm_patches.sequence,pcm_patches.sequence?pcm_patches.sequence-1u:0u,
+                pcm_patches.dirty_slots,last_schedule_.pcm_patch_seed_upload_bytes);
+            last_schedule_.retained_patch_seed_bytes=
+                pcm_patch_seed_bytes-last_schedule_.pcm_patch_seed_upload_bytes;
+        }
         last_schedule_.contact_prep_storage_capacity=contact_prep_sources_.getSize();
         last_schedule_.contact_material_storage_capacity=contact_material_sources_.getSize();
         last_schedule_.mapped_input_bytes=transfer_bytes;
@@ -3697,8 +3685,8 @@ public:
             addresses_,history_bytes?friction_history_.getDevicePtr():address,
             history_bytes?history_bytes:total,alignment_,history_slot,
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
-        std::array<std::uint32_t,4> contact_source_biases{
-            0u,0u,retained_bias,narrow(retained_source_count)};
+        std::array<std::uint32_t,6> contact_source_biases{
+            0u,0u,retained_bias,narrow(retained_source_count),0u,0u};
         dispatch.buffers.push_back(source_native_view(addresses_,
             packed_bytes?contact_prep_sources_.getDevicePtr():address,
             packed_bytes?packed_bytes:total,alignment_,11u,compute::BufferAccess::Read,
@@ -3707,6 +3695,10 @@ public:
             material_bytes?contact_material_sources_.getDevicePtr():address,
             material_bytes?material_bytes:total,alignment_,12u,compute::BufferAccess::Read,
             contact_source_biases[1],max_view_));
+        dispatch.buffers.push_back(source_native_view(addresses_,
+            direct_pcm_patches?pcm_patch_sources_.getDevicePtr():address,
+            direct_pcm_patches?pcm_patch_seed_bytes:total,alignment_,13u,compute::BufferAccess::Read,
+            contact_source_biases[4],max_view_));
         if(prep_bytes)write_input(offsets[11]+48u,contact_source_biases.data(),sizeof(contact_source_biases));
         const auto integration_base=std::size_t(params[28])+offsets[12];
         const auto velocity_base=integration_base+packed_input_bytes;
@@ -4004,6 +3996,7 @@ public:
                     table(11u,A::Read);
                     if(packed_bytes)binding(11u,A::Read);
                     if(material_bytes)binding(12u,A::Read);
+                    if(direct_pcm_patches && expands)binding(13u,A::Read);
                 }
                 if(prepares)table(13u,A::Read);
                 if((prepares || solves) && pcm_pair_count && history_bytes)
@@ -4559,7 +4552,8 @@ public:
             .friction_count=friction_count,
             .uploaded_bytes=transfer_bytes+last_schedule_.integration_record_upload_bytes+
                 last_schedule_.actor_numerical_upload_bytes+
-                last_schedule_.contact_prep_upload_bytes+last_schedule_.contact_material_upload_bytes,
+                last_schedule_.contact_prep_upload_bytes+last_schedule_.contact_material_upload_bytes+
+                last_schedule_.pcm_patch_seed_upload_bytes,
             .download_bytes=download_bytes,
             .cpu_gu_bytes=cpu_gu.size_bytes(),
             .reused_pcm_rows=reused_pcm_rows,
@@ -6148,7 +6142,7 @@ private:
     physx::PxgCudaBuffer actor_locals_;
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
-    physx::PxgCudaBuffer contact_prep_sources_,contact_material_sources_;
+    physx::PxgCudaBuffer contact_prep_sources_,contact_material_sources_,pcm_patch_sources_;
     SourceFrameInputArenaNative retained_frame_input_;
     NativeGpuDyShaders shaders_{};
     std::optional<NativeGpuDyShaders> convex_shaders_;
@@ -6187,7 +6181,7 @@ private:
             "dy.convex.independent.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
-        desc.storage_buffer_binding_count=13u;
+        desc.storage_buffer_binding_count=14u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=128u;
@@ -6223,7 +6217,8 @@ private:
     std::size_t input_upload_capacity_=0u;
     FrameWorkingSet input_working_set_,arena_working_set_;
     FrameWorkingSet retained_sources_working_set_;
-    FrameWorkingSet contact_prep_device_working_set_,contact_material_device_working_set_;
+    FrameWorkingSet contact_prep_device_working_set_,contact_material_device_working_set_,
+                    pcm_patch_device_working_set_;
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
@@ -6324,8 +6319,7 @@ private:
     FrameWorkingSet partition_dispatch_working_set_;
     std::array<std::uint64_t,16> resident_schedule_layout_{};
     std::array<std::uint64_t,3> resident_manager_seed_layout_{};
-    // Address, extent, producer sequence and device-relative fixup prefix.
-    std::array<std::uint64_t,4> resident_patch_seed_layout_{};
+    std::array<std::uint64_t,2> resident_patch_seed_layout_{};
     std::array<std::uint64_t,2> resident_pcm_prep_storage_{},resident_pcm_material_storage_{};
     bool contact_tables_committed_=false;
     std::vector<SourceSapUpload> contact_source_uploads_;
