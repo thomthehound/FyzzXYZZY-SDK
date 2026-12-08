@@ -232,12 +232,6 @@ float sourceDyBodyMass(uint ordinal) {
     if(sourceDyLocalBodies())return asfloat(sourceDyResidentMassBits(ordinal));
     return asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
 }
-float sourceDyJointEndpointMass(uint ordinal,uint flags,uint dynamicBit) {
-    [branch]
-    if((flags&dynamicBit)==0u)return 0.0f;
-    if(ordinal>=p.bodyCount)return asfloat(0x7fc00000u);
-    return asfloat(sourceDyResidentMassBits(ordinal));
-}
 static const uint sourceDyPcmExtentValid = 1u<<30u;
 static const uint sourceDyPcmExtentShift = 16u;
 static const uint sourceDyPcmCompacted = 1u<<28u;
@@ -2051,34 +2045,36 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
 // Active rigid endpoints read the same BodyId-resident actor state as PCM
 // contact preparation and integrateCore. Dy constructs every 1D Jacobian
 // before source-order PGS, with no host world-frame joint row dependency.
-bool sourceDyJointActorFrame(uint ordinal,uint fallback,uint centerFallback,
-                             out float3 actorPosition,out float4 actorAxes,
-                             out float3 massCenter) {
+bool sourceDyJointEndpoint(uint ordinal,bool responding,uint authoredFrame,uint authoredCenter,
+                           out float3 actorPosition,out float4 actorAxes,
+                           out float3 massCenter,out float mass) {
+    actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;mass=0.0f;
     [branch]
     if(ordinal!=invalidBody) {
-        if(ordinal>=p.bodyCount) {
-            actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;
-            return false;
-        }
+        if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
+        const bool residentPose=(integrationRecords.Load(input+4u)&128u)!=0u;
         [branch]
-        if((integrationRecords.Load(input+4u)&128u)!=0u) {
+        if(responding || residentPose) {
             const uint local=sourceDyIntegrationLocal(input);
-            if(local==invalidBody) {
-                actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;
-                return false;
+            if(local==invalidBody)return false;
+            if(responding) {
+                mass=asfloat(scActorLocals.Load(local+28u));
+                if(!(mass>0.0f) || !isfinite(mass))return false;
             }
-            actorPosition=asfloat(scActorLocals.Load3(local+116u));
-            actorAxes=asfloat(scActorLocals.Load4(local+128u));
-            const float3 localCenter=asfloat(scActorLocals.Load3(local));
-            massCenter=actorPosition+sourceRigidRotate(actorAxes,localCenter);
-            return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
-                   all(isfinite(massCenter));
+            if(residentPose) {
+                actorPosition=asfloat(scActorLocals.Load3(local+116u));
+                actorAxes=asfloat(scActorLocals.Load4(local+128u));
+                const float3 localCenter=asfloat(scActorLocals.Load3(local));
+                massCenter=actorPosition+sourceRigidRotate(actorAxes,localCenter);
+                return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
+                       all(isfinite(massCenter));
+            }
         }
-    }
-    actorPosition=asfloat(jointSources.Load3(fallback));
-    actorAxes=asfloat(jointSources.Load4(fallback+12u));
-    massCenter=asfloat(jointSources.Load3(centerFallback));
+    }else if(responding)return false;
+    actorPosition=asfloat(jointSources.Load3(authoredFrame));
+    actorAxes=asfloat(jointSources.Load4(authoredFrame+12u));
+    massCenter=asfloat(jointSources.Load3(authoredCenter));
     return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
            all(isfinite(massCenter));
 }
@@ -2113,12 +2109,14 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float4 localQA=asfloat(jointSources.Load4(source+12u));
     const float3 localB=asfloat(jointSources.Load3(source+28u));
     const float4 localQB=asfloat(jointSources.Load4(source+40u));
-    // Fallback actor frames and mass centers are borrowed authored state.
-    // Dynamic endpoints consume the resident actor frame instead.
+    const uint flags=arena.Load(record+8u);
     float3 pA,pB,cA,cB;
     float4 qA,qB;
-    if(!sourceDyJointActorFrame(desc.y,source+56u,source+112u,pA,qA,cA) ||
-       !sourceDyJointActorFrame(desc.z,source+84u,source+124u,pB,qB,cB)) {
+    float mass0,mass1;
+    if(!sourceDyJointEndpoint(desc.y,(flags&0x100u)!=0u,
+                              source+56u,source+112u,pA,qA,cA,mass0) ||
+       !sourceDyJointEndpoint(desc.z,(flags&0x200u)!=0u,
+                              source+84u,source+124u,pB,qB,cB,mass1)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
     }
@@ -2134,14 +2132,6 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float d=qa.w*qb.w-sourceDyDot3(va,vb);
     const float overlap=qa.w*qb.w+sourceDyDot3(va,vb);
     const float3 c=qa.w*vb+qb.w*va;
-    const uint flags=arena.Load(record+8u);
-    const float mass0=sourceDyJointEndpointMass(desc.y,flags,0x100u);
-    const float mass1=sourceDyJointEndpointMass(desc.z,flags,0x200u);
-    if(((flags&0x100u)!=0u && (!(mass0>0.0f) || !isfinite(mass0))) ||
-       ((flags&0x200u)!=0u && (!(mass1>0.0f) || !isfinite(mass1)))) {
-        sourceDyTaskErrorOr(endError,8192u);
-        return false;
-    }
     const uint dtOrdinal=mass0>0.0f?desc.y:desc.z;
     [branch]
     if(dtOrdinal>=p.bodyCount) {
