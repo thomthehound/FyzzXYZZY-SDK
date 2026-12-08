@@ -3511,11 +3511,11 @@ public:
             if(authored_pcm)next={revision,records.size()};
         };
         stage_contact_table(frame_packed_,contact_prep_sources_,contact_prep_device_working_set_,
-            prior_pcm_prep_storage_,
+            prior_pcm_prep_storage,
             resident_pcm_prep_storage_,pcm_stream.prep_revision,pcm_stream.prep_base_revision,
             pcm_stream.dirty_preps,last_schedule_.contact_prep_upload_bytes);
         stage_contact_table(frame_materials,contact_material_sources_,contact_material_device_working_set_,
-            prior_pcm_material_storage_,
+            prior_pcm_material_storage,
             resident_pcm_material_storage_,pcm_stream.material_revision,pcm_stream.material_base_revision,
             pcm_stream.dirty_materials,last_schedule_.contact_material_upload_bytes);
         last_schedule_.retained_contact_prep_bytes=packed_bytes-last_schedule_.contact_prep_upload_bytes;
