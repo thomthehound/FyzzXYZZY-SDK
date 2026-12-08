@@ -5970,8 +5970,9 @@ void verify_connected_pre_witness_island_admission(
     };
     const auto bridge_cpu=add_bridge(cpu),bridge_gpu=add_bridge(gpu);
     std::array<BodyId,2> free_cpu{},free_gpu{};
-    for(std::uint32_t frame=0u;frame<3u;++frame) {
-        if(frame) {
+    for(std::uint32_t frame=0u;frame<5u;++frame) {
+        const auto free_count=std::min<std::size_t>(frame,free_gpu.size());
+        if(frame && frame<=free_gpu.size()) {
             const auto i=frame-1u;
             const Vec3 position{20.f+5.f*float(i),5.f,0.f};
             free_cpu[i]=cpu.add_dynamic_box({0.25f,0.25f,0.25f},position,1.f);
@@ -6004,7 +6005,7 @@ void verify_connected_pre_witness_island_admission(
            stats.device_admitted_tasks!=1u ||
            stats.device_admitted_bodies!=4u ||
            stats.device_admitted_descriptors!=4u ||
-           producer->dy_gpu_integrated_body_count()!=4u+frame ||
+           producer->dy_gpu_integrated_body_count()!=4u+free_count ||
            root!=gpu.accurate_island_id(gpu_ids[1]) ||
            root!=gpu.accurate_island_id(bridge_gpu[0]) ||
            root!=gpu.accurate_island_id(bridge_gpu[1]))
@@ -6021,7 +6022,7 @@ void verify_connected_pre_witness_island_admission(
                     std::to_string(gpu.accurate_island_id(gpu_ids[1]))+","+
                     std::to_string(gpu.accurate_island_id(bridge_gpu[0]))+","+
                     std::to_string(gpu.accurate_island_id(bridge_gpu[1])));
-        for(std::size_t i=0u;i<frame;++i)
+        for(std::size_t i=0u;i<free_count;++i)
             test::compound_compare_state(
                 gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),0.003f,
                 "Independent free-flight source diverged during early solve");
