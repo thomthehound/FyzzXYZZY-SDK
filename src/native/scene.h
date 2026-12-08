@@ -2161,7 +2161,7 @@ private:
     void synchronize_active_island_nodes(
         bool capture_speculative_order=false) noexcept;
     void synchronize_active_island_nodes_for_graph(
-        bool accurate,bool capture_speculative_order=false) noexcept;
+        bool accurate,bool capture_speculative_order,bool reconcile_membership) noexcept;
     void prepare_active_accurate_island_batches();
     // IslandSim::wakeIslands lowering, shared by collision-only and
     // full-frame source publications. No duplicated activation owner.

@@ -7100,6 +7100,7 @@ void verify_sleeping_new_touch_device_admission(
         }
     }
     require(mixed_ready,"Joint component never reached mixed sleep readiness");
+    const auto publication=native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
     ready_cpu.set_velocity(ready_c[0],{});
     ready_gpu.set_velocity(ready_g[0],{});
     ready_cpu.step(seconds);
@@ -7107,6 +7108,11 @@ void verify_sleeping_new_touch_device_admission(
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
             ready_producer->dy_gpu_integrated_body_count()==3u,
         "Mixed-readiness component waited for Sc integration authorization");
+    const auto published=native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
+    require(std::get<0>(publication)==std::get<0>(published) &&
+            std::get<2>(publication)==std::get<2>(published) &&
+            std::get<3>(publication)==std::get<3>(published),
+        "Unchanged mixed-readiness component repeated accurate activity or publication preparation");
     for(unsigned i=0u;i<3u;++i)
         test::compound_compare_state(
             ready_gpu.body_state(ready_g[i]),ready_cpu.body_state(ready_c[i]),

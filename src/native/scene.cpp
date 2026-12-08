@@ -5100,9 +5100,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool all_dynamic_available=defer_device_points &&
         gpu_dy_selected_actor_count_==live_dynamic_count_;
     const bool may_have_dormant=project_wakes && !all_dynamic_available;
-    if(project_wakes &&
-       (may_have_dormant || authored_activation_pending_ ||
-        std::any_of(found_.begin(),found_.end(),sap_wake_seed))) {
+    if(may_have_dormant) {
         if(island_topology_dirty_ || !found_.empty() || !lost_.empty())
             update_island_connectivity(true);
         if(speculative.active_island_visit_stamp>=0xfffffffeu) {
@@ -5119,8 +5117,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                speculative.islands[owner].live &&
                speculative.active_island_seen[owner]!=speculative_wake_stamp) {
                 speculative.active_island_seen[owner]=speculative_wake_stamp;
-                if(may_have_dormant)
-                    projected_wake_groups.push_back(owner);
+                projected_wake_groups.push_back(owner);
             }
         };
         for(BodyId id:speculative.activating_nodes)mark(id);
@@ -8761,7 +8758,12 @@ bool Scene::process_third_pass_island_task(bool accurate) {
     // route repair, active-node reconciliation, and sleep decision in
     // that order. Neither task waits for the OTHER graph's result.
     const bool split=repair_lost_island_graph(accurate);
-    synchronize_active_island_nodes_for_graph(accurate,!accurate);
+    const auto& graph=accurate?accurate_islands_:speculative_islands_;
+    // Merge already maintains active handle ownership. Without a split,
+    // actor-lifecycle change or wake, existing active indices remain valid.
+    const bool reconcile_membership=!gpu_dy_prewitness_solve_ || split ||
+        step_checkpoint_.topology_dirty || !graph.activating_nodes.empty();
+    synchronize_active_island_nodes_for_graph(accurate,!accurate,reconcile_membership);
     if(accurate) {
         if(gpu_dy_prewitness_solve_) {
             accurate_islands_.nodes_to_deactivate.clear();
@@ -8951,8 +8953,6 @@ void Scene::deactivate_ready_speculative_islands() noexcept {
     speculative_islands_.nodes_to_deactivate.clear();
     speculative_islands_.deactivating_edges.clear();
     speculative_islands_.deactivating_constraint_edges.clear();
-    const auto speculative_kinematic_awake_stamp=
-        mark_kinematic_awake(speculative_islands_,false);
     // A target that just settled may release a speculative SAP-only
     // island even when accurate IslandSim had already slept its rigid
     // members on an earlier frame. Its still-live source EdgeInstance
@@ -9016,6 +9016,8 @@ void Scene::deactivate_ready_speculative_islands() noexcept {
         }
     }
     if(speculative_sleep_order_.empty())return;
+    const auto speculative_kinematic_awake_stamp=
+        mark_kinematic_awake(speculative_islands_,false);
     std::sort(speculative_sleep_order_.begin(),
               speculative_sleep_order_.end(),
         [&](const SpeculativeSleepCandidate& a,
@@ -9163,11 +9165,11 @@ void Scene::consume_deactivated_contact_interactions() noexcept {
 // island is retained, with reusable allocation across frames.
 void Scene::synchronize_active_island_nodes(
     bool capture_speculative_order) noexcept {
-    synchronize_active_island_nodes_for_graph(false,capture_speculative_order);
-    synchronize_active_island_nodes_for_graph(true,false);
+    synchronize_active_island_nodes_for_graph(false,capture_speculative_order,true);
+    synchronize_active_island_nodes_for_graph(true,false,true);
 }
 void Scene::synchronize_active_island_nodes_for_graph(
-    bool accurate,bool capture_speculative_order) noexcept {
+    bool accurate,bool capture_speculative_order,bool reconcile_membership) noexcept {
     // Unmoved handles retain their pre-retirement index. Record only
     // the displaced slots needed by the speculative sleep ordering.
     if(capture_speculative_order && ++speculative_pre_retirement_generation_==0) {
@@ -9175,6 +9177,7 @@ void Scene::synchronize_active_island_nodes_for_graph(
             record.generation=0;
         speculative_pre_retirement_generation_=1;
     }
+    if(!reconcile_membership)return;
     const auto preserve_order=[&](IslandGraph::IslandId handle,std::size_t index) {
         if(!capture_speculative_order)return;
         auto& record=speculative_pre_retirement_index_[handle];
@@ -14708,6 +14711,8 @@ void Scene::step(float seconds) {
         accurate_islands_.active_nodes.size();
     speculative_islands_.initial_active_node_count=
         speculative_islands_.active_nodes.size();
+    const bool prior_submitted_publication=gpu_dy_prewitness_solve_ &&
+        solved_result_frame_==frame_index_;
     advance_collision_internal(false,true,true,seconds);
     // The source first/second-pass wakeIslands handoffs precede
     // third-pass processLostEdges, preserving old-island wake reach.
@@ -14749,6 +14754,15 @@ void Scene::step(float seconds) {
                           !accurate_dirty_nodes_.empty();
     bool speculative_split=false,accurate_split=false;
     bool dy_prepared=false;
+    // Readiness changes alone do not change the active island permutation
+    // or canonical Gu manager indices. Retain the publication view until
+    // an actual membership, actor-lifecycle or physical-contact change.
+    const auto retain_accurate_publication=[&] {
+        return prior_submitted_publication && gpu_dy_prewitness_solve_ &&
+            !step_checkpoint_.topology_dirty && !accurate_split &&
+            !step_checkpoint_.active_islands_saved[true] &&
+            found_contacts_.empty() && lost_contacts_.empty();
+    };
     std::size_t integrated=0u;
     const auto join_submitted_motion=[&] {
         FYZZ_PROFILE_SCOPE("dy.result_join");
@@ -14762,7 +14776,7 @@ void Scene::step(float seconds) {
         }
         join.finish_accurate_third_pass();
         if(!accurate_islands_.nodes_to_deactivate.empty())
-            synchronize_active_island_nodes_for_graph(true);
+            synchronize_active_island_nodes_for_graph(true,false,true);
     };
     // Route-only work over short independent components loses time to
     // the wake/complete handoff even with a persistent worker. Keep
@@ -14788,11 +14802,13 @@ void Scene::step(float seconds) {
         try {
             complete_accurate();
             ++concurrent_third_pass_dispatches_;
-            // Dy preIntegration is safe after accurate third-pass
-            // completion while speculative IslandSim remains active.
-            prepare_unconstrained_velocities(seconds);
-            dy_prepared=true;
-            ++overlapped_dy_preintegration_dispatches_;
+            // Only changed publication ranges require preparation;
+            // that work can overlap the independent speculative repair.
+            if(!retain_accurate_publication()) {
+                prepare_unconstrained_velocities(seconds);
+                dy_prepared=true;
+                ++overlapped_dy_preintegration_dispatches_;
+            }
         } catch(...) {
             // The worker outlives the stack frame. Rollback cannot
             // run while its speculative graph mutation is outstanding.
@@ -14818,9 +14834,8 @@ void Scene::step(float seconds) {
     // checkpointed until the whole frame succeeds.
     retire_destroyed_contact_edges();
     join.finish_lost_contacts();
-    if(!dy_prepared)prepare_unconstrained_velocities(seconds);
-    const bool retain_publication=retained_island_activity &&
-        found_contacts_.empty() && lost_contacts_.empty();
+    const bool retain_publication=retain_accurate_publication();
+    if(!dy_prepared && !retain_publication)prepare_unconstrained_velocities(seconds);
     prepare_solver_tasks(retain_publication);
     // Dispatch is over the ACTUAL Dy::updatePostKinematic task-group
     // descriptors, including groups without contact rows. No task
@@ -15093,7 +15108,7 @@ void Scene::advance_collision(bool force_update) {
     deactivate_ready_islands();
     consume_deactivated_contact_interactions();
     if(!accurate_islands_.nodes_to_deactivate.empty())
-        synchronize_active_island_nodes_for_graph(true);
+        synchronize_active_island_nodes_for_graph(true,false,true);
 }
 void Scene::advance_collision_internal(
     bool force_update,bool checkpointed,bool defer_device_points,
