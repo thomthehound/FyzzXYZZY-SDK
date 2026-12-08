@@ -554,6 +554,11 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Sc motion publication changed device body participation");
         }
     }
+    static std::size_t invalidated_contact_materials(const Scene& scene) {
+        return static_cast<std::size_t>(std::count_if(
+            scene.gpu_dy_candidate_sources_.begin(),scene.gpu_dy_candidate_sources_.end(),
+            [](const auto& source) {return !source.material.prepared;}));
+    }
     static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
         return scene.gpu_dy_skipped_pcm_preps_;
     }
@@ -7381,20 +7386,23 @@ void verify_sparse_large_device_response_graph(
     changed.restitution=0.5f;
     cpu.set_material(cpu_candidates[0],changed);
     gpu.set_material(gpu_candidates[0],changed);
+    require(native::GpuPcmFrictionAnchorFixture::invalidated_contact_materials(gpu)==1u,
+        "Authored material edit invalidated unrelated PCM sources");
     cpu.step(dt);
     gpu.step(dt);
-    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==0u &&
-            native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu)==0u &&
-            native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==0u &&
+    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)>=inactive-1u &&
+            native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu)>=inactive-1u &&
+            native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive-1u &&
             !device->dy_launch_stats().contact_material_table_reused &&
             device->dy_launch_stats().manager_source_visits==0u &&
             device->dy_launch_stats().sc_pcm_capacity &&
             device->dy_launch_stats().sc_pcm_preps &&
             device->dy_launch_stats().fused_pcm_source_visits==0u &&
-            native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==gpu.pairs().size() &&
+            native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u &&
             device->dy_launch_stats().retained_manager_seed_bytes==0u &&
-            device->dy_launch_stats().retained_patch_seed_bytes==0u,
-        "Authored material edit retained obsolete numerical records");
+            device->dy_launch_stats().retained_patch_seed_bytes>=
+                (inactive-1u)*sizeof(physx_gpu::SourceDyPcmPatchSeedNative),
+        "Authored material edit rebuilt unrelated numerical records");
     native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(

@@ -2061,6 +2061,7 @@ private:
     void nominate_gpu_dy_wake_edge(std::uint32_t edge,bool present);
     void reset_pcm_cache(std::uint32_t edge);
     void prepare_gpu_dy_wake_candidates();
+    void invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope);
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
                                              ShapeId second) const;
     void update_contacts(bool defer_device_points=false,

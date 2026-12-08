@@ -1193,7 +1193,7 @@ void Scene::set_attached_shape_offsets(ShapeId id, float contact_offset,
             if(edge.shapes.a==id || edge.shapes.b==id)
                 reset_pcm_cache(edge_id);
         }
-    if(actor.rest_offset!=rest_offset)gpu_dy_materials_valid_=false;
+    if(actor.rest_offset!=rest_offset)invalidate_gpu_dy_contact_materials(id,false);
     actor.contact_offset=contact_offset;
     actor.rest_offset=rest_offset;
     actor.cached_bounds_current=false;
@@ -1218,7 +1218,7 @@ void Scene::set_attached_shape_material(ShapeId id, Material material) {
         throw std::invalid_argument(
             "Native PhysX contact material coefficients/modes invalid");
     require_shape(id).material=material;
-    gpu_dy_materials_valid_=false;
+    invalidate_gpu_dy_contact_materials(id,false);
 }
 void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
     auto& actor=require(id);
@@ -1249,7 +1249,7 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
     if(actor.dynamics.contact_slop_coefficient!=d.contact_slop_coefficient ||
        actor.dynamics.max_contact_impulse!=d.max_contact_impulse ||
        actor.dynamics.max_depenetration_velocity!=d.max_depenetration_velocity)
-        gpu_dy_materials_valid_=false;
+        invalidate_gpu_dy_contact_materials(id,true);
     if(gpu_broadphase_ &&
        (actor.dynamics.linear_damping!=d.linear_damping ||
         actor.dynamics.angular_damping!=d.angular_damping ||
@@ -1258,8 +1258,10 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         actor.dynamics.gravity_enabled!=d.gravity_enabled ||
         actor.dynamics.gyroscopic_forces_enabled!=d.gyroscopic_forces_enabled))
         gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
-    if((actor.dynamics.max_contact_impulse==0.f)!=(d.max_contact_impulse==0.f))
+    if((actor.dynamics.max_contact_impulse==0.f)!=(d.max_contact_impulse==0.f)) {
         gpu_dy_early_graph_valid_=false;
+        gpu_dy_pcm_sparse_reservation_=false;
+    }
     if(actor.dynamics.position_iterations!=d.position_iterations ||
        actor.dynamics.velocity_iterations!=d.velocity_iterations)
         gpu_dy_wide_bounds_cache_.valid=false;
@@ -4355,6 +4357,30 @@ bool Scene::cached_friction_patch_valid(
     return true;
 }
 
+void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope) {
+    if(!gpu_dy_materials_valid_)return;
+    const bool complete=gpu_dy_pcm_complete_schedule_valid_ &&
+        !gpu_dy_candidate_sources_compacted_ &&
+        gpu_dy_candidate_sources_.size()==gpu_pcm_pairs_.size();
+    const auto matches=[&](ShapeId shape) {
+        return body_scope?shapes_[shape].body==id:shape==id;
+    };
+    auto& changed=gpu_dy_pcm_recheck_;
+    const auto prior_count=changed.size();
+    for(std::size_t i=0u;i<gpu_dy_candidate_sources_.size();++i) {
+        auto& source=gpu_dy_candidate_sources_[i];
+        if(!source.material.prepared ||
+           (!matches(source.material_shapes.a) && !matches(source.material_shapes.b)))
+            continue;
+        source.material.prepared=false;
+        if(complete)changed.push_back(static_cast<std::uint32_t>(i));
+    }
+    if(changed.size()!=prior_count) {
+        std::sort(changed.begin(),changed.end());
+        changed.erase(std::unique(changed.begin(),changed.end()),changed.end());
+    }
+}
+
 GpuDyPairMaterial Scene::prepare_contact_material(
     ShapeId first,ShapeId second) const {
     const auto& shape0=shapes_[first];
@@ -5176,6 +5202,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         request.routing_retained=true;
         const bool special=prior_special<gpu_dy_pcm_special_sources_.size() &&
             gpu_dy_pcm_special_sources_[prior_special]==pcm;
+        if(pcm<gpu_dy_candidate_sources_.size() &&
+           !gpu_dy_candidate_sources_[pcm].material.prepared)return true;
         const bool probe=pcm<gpu_dy_candidate_sources_.size() &&
             gpu_dy_candidate_sources_[pcm].probe_history;
         if(probe && reuse_submitted_sources && gpu_dy_materials_valid_ &&
