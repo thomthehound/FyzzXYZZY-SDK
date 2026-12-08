@@ -23,6 +23,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  DXC_RELEASE: v1.10.2611
+
 # Godot version and bindings revision live in godot/dependency.json.
 # Cache identity follows that manifest, cmake/GodotDependency.cmake and
 # the compiler toolchain; unrelated SDK CMake edits do not rebuild bindings.
@@ -74,11 +77,12 @@ jobs:
         shell: bash
         run: &install_linux_dxc |
           curl -fsSL --retry 3 \
-            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/linux_dxc_2026_02_20.x86_64.tar.gz" \
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/${DXC_RELEASE}/linux_dxc_2026_11_25.x86_x64.tar.gz" \
             -o "${RUNNER_TEMP}/linux-dxc.tar.gz"
           mkdir -p "${RUNNER_TEMP}/dxc"
           tar -xzf "${RUNNER_TEMP}/linux-dxc.tar.gz" -C "${RUNNER_TEMP}/dxc"
           test -x "${RUNNER_TEMP}/dxc/bin/dxc"
+          LD_LIBRARY_PATH="${RUNNER_TEMP}/dxc/lib" "${RUNNER_TEMP}/dxc/bin/dxc" --version
           echo "${RUNNER_TEMP}/dxc/bin" >> "${GITHUB_PATH}"
           echo "LD_LIBRARY_PATH=${RUNNER_TEMP}/dxc/lib" >> "${GITHUB_ENV}"
       - name: Record compiler for compiled dependency cache
@@ -205,15 +209,18 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
-      - name: Find Windows SDK DXC
+      - name: Install DXC
         shell: pwsh
-        run: |
-          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $candidates = @(Get-ChildItem -Path $sdkBin -Filter dxc.exe -File -Recurse |
-              Where-Object { $_.FullName -match '[\\/]x64[\\/]' } |
-              Sort-Object FullName -Descending)
-          if ($candidates.Count -eq 0) { throw 'Windows SDK DXC compiler not found' }
-          "FYZZXYZZY_DXC=$($candidates[0].FullName)" >> $env:GITHUB_ENV
+        run: &install_windows_dxc |
+          $archive = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          $directory = Join-Path $env:RUNNER_TEMP 'dxc'
+          Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$env:DXC_RELEASE/dxc_2026_11_26.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $dxc = Join-Path $directory 'bin\x64\dxc.exe'
+          if (-not (Test-Path -LiteralPath $dxc -PathType Leaf)) { throw 'DXC compiler not found' }
+          & $dxc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "FYZZXYZZY_DXC=$dxc" >> $env:GITHUB_ENV
       - name: Record compiler for compiled dependency cache
         id: cache_toolchain
         shell: pwsh
@@ -304,7 +311,7 @@ jobs:
         run: ctest --test-dir build -C Release -R '^fyzzxyzzy_native_scene_smoke_' --repeat until-fail:32 --output-on-failure
       - name: Preserve native scene crash dumps
         if: failure()
-        uses: &upload_diagnostics actions/upload-artifact@v4
+        uses: &upload_diagnostics actions/upload-artifact@v7
         with:
           name: fyzzxyzzy-native-scene-crash-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fyzzxyzzy-native-scene-dumps/*.dmp
@@ -534,15 +541,9 @@ jobs:
         suite: [source, aabb, profile]
     steps:
       - uses: actions/checkout@v7
-      - name: Locate Windows SDK DXC for reference-free source GPU conformance
+      - name: Install DXC for reference-free source GPU conformance
         shell: pwsh
-        run: |
-          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $dxc = @(Get-ChildItem -Path $sdkBin -Filter dxc.exe -File -Recurse |
-            Where-Object { $_.FullName -match '[\\/]x64[\\/]' } |
-            Sort-Object FullName -Descending | Select-Object -First 1)
-          if (-not $dxc) { throw 'Windows SDK DXC is required for source GPU conformance' }
-          "FYZZXYZZY_DXC=$($dxc[0].FullName)" >> $env:GITHUB_ENV
+        run: *install_windows_dxc
       - name: Validate hardware qualification script syntax
         if: matrix.suite == 'profile'
         shell: pwsh

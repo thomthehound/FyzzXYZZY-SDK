@@ -80,6 +80,7 @@ done
 mesa_version=$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)
 require_mesa_version "$mesa_version"
 echo "Mesa Vulkan package: $mesa_version"
+dpkg-query -W -f='${Package} ${Version}\n' "${packages[@]}"
 test -f /usr/include/vulkan/vulkan.h
 command -v glslangValidator >/dev/null
 
