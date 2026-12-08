@@ -1130,7 +1130,8 @@ public:
         pending_actor_locals_.clear();
         prepared_velocity_components_.clear();
         force_mod_components_.clear();
-        conditional_motion_rows_.clear();
+        conditional_motion_sources_.clear();
+        awake_sleep_candidates_=false;
         std::size_t compact_result_rows=0u;
         native::GpuDyBodyIntegrationInput authored{};
         last_schedule_.integration_packing_visits=0u;
@@ -1294,8 +1295,10 @@ public:
                     ?ordinal-(ordinal>=bodies.size()?scheduled_prefix.kinematic_count:0u)
                     :compact_result_rows);
                 ++compact_result_rows;
-                if(mapped_motion && (active&source_dy_conditional_integration_flag))
-                    conditional_motion_rows_.push_back(result_pose);
+                if(mapped_motion && (active&source_dy_conditional_integration_flag)) {
+                    conditional_motion_sources_.push_back(narrow(ordinal));
+                    awake_sleep_candidates_|=(active&source_dy_wake_integration_flag)==0u;
+                }
             }
 
             // Sc authorizes the complete resident actor state. Only the
@@ -5234,16 +5237,23 @@ public:
                 // Unconditional sources must publish a result through Sc.
                 // Only conditional candidates can reduce the declared extent.
                 last_integrated_body_count_=pending.active_body_count;
-                last_schedule_.mapped_motion_admission_visits=conditional_motion_rows_.size();
-                for(const auto row:conditional_motion_rows_) {
+                last_schedule_.mapped_motion_admission_visits=conditional_motion_sources_.size();
+                std::size_t deactivated=0u;
+                for(const auto ordinal:conditional_motion_sources_) {
+                    const auto& source=packed_integration_[ordinal];
+                    const auto row=source.pose_index;
                     std::uint32_t valid=0u;
                     std::memcpy(&valid,pose_data+row*sizeof(native::GpuDyIntegratedPose)+
                         offsetof(native::GpuDyIntegratedPose,valid),sizeof(valid));
-                    if(valid==native::gpu_dy_integration_inactive)
+                    if(valid==native::gpu_dy_integration_inactive) {
                         --last_integrated_body_count_;
-                    else if(valid!=1u)
+                        // Already dormant candidates have no new sleep event.
+                        if(!(source.active&source_dy_wake_integration_flag))
+                            conditional_motion_sources_[deactivated++]=ordinal;
+                    }else if(valid!=1u)
                         throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
                 }
+                conditional_motion_sources_.resize(deactivated);
             }else {
                 each_body_source([&](std::size_t index) {publish_body(index,false);});
                 for(std::size_t index=bodies.size();index<integration.size();++index)
@@ -5413,6 +5423,12 @@ public:
     }
     std::size_t last_host_pose_upload_bytes() const noexcept {
         return last_host_pose_upload_bytes_;
+    }
+    bool has_awake_sleep_candidates() const noexcept {
+        return awake_sleep_candidates_;
+    }
+    std::span<const std::uint32_t> deactivated_motion_sources() const noexcept {
+        return conditional_motion_sources_;
     }
     std::size_t last_integrated_body_count() const noexcept {
         return last_integrated_body_count_;
@@ -6336,7 +6352,8 @@ private:
     std::vector<std::uint64_t> integration_ownership_;
     std::array<std::uint64_t,3> resident_integration_prefix_{};
     std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_,
-        conditional_motion_rows_;
+        conditional_motion_sources_;
+    bool awake_sleep_candidates_=false;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
     std::size_t committed_integration_count_=0u;

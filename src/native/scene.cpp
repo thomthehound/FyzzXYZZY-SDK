@@ -8762,8 +8762,13 @@ bool Scene::process_third_pass_island_task(bool accurate) {
     // that order. Neither task waits for the OTHER graph's result.
     const bool split=repair_lost_island_graph(accurate);
     synchronize_active_island_nodes_for_graph(accurate,!accurate);
-    if(accurate)deactivate_ready_accurate_islands();
-    else deactivate_ready_speculative_islands();
+    if(accurate) {
+        if(gpu_dy_prewitness_solve_) {
+            accurate_islands_.nodes_to_deactivate.clear();
+            accurate_islands_.deactivating_edges.clear();
+            accurate_islands_.deactivating_constraint_edges.clear();
+        }else deactivate_ready_accurate_islands();
+    }else deactivate_ready_speculative_islands();
     return split;
 }
 void Scene::third_pass_island_gen() {
@@ -8853,50 +8858,90 @@ void Scene::deactivate_ready_accurate_islands() noexcept {
             }
             has_active_node |= !actor.sleeping;
         }
-        if(!ready || !has_active_node)continue;
-        for(BodyId node=island.root;node!=invalid;
-            node=accurate_islands_.node_next[node]) {
-            Actor& actor=actors_[node];
-            if(actor.sleeping)continue;
-            step_checkpoint_.save_motion(*this,node);
-            accurate_islands_.nodes_to_deactivate.push_back(node);
-            // ScBodySim::deactivate clears velocities and pending motion.
-            // The surviving Gu contact managers are not retired here.
-            actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
-                gpu_dy_velocity_components;
-            actor.gpu_dy_force_mask=0u;
-            actor.sleeping=true;
-            actor.wake_counter=0.0f;
-            actor.velocity={};
-            actor.angular_velocity={};
-            // ScBodySim::deactivate::setForcesToDefaults and
-            // BodySim::putToSleep::simStateClearVelMod retire BOTH the
-            // per-step velocity changes and per-second accelerations.
-            // Leaving an old linear or angular force on an inactive
-            // body would replay it after IslandSim wakes that body.
-            actor.pending_linear_velocity_delta={};
-            actor.pending_angular_velocity_delta={};
-            actor.pending_linear_acceleration={};
-            actor.pending_angular_acceleration={};
-            actor.sleep_linear_acc={};
-            actor.sleep_angular_acc={};
-            // Accurate IslandSim::deactivateNodeInternal visits only
-            // this newly inactive rigid node. Emit its manager when
-            // the second endpoint is already inactive or the world.
-            for(std::size_t i=accurate_node_first_[node];
-                i!=invalid_instance;) {
-                const auto& edge=island_edges_[i/2];
-                const auto& link=edge.accurate[i&1];
-                const BodyId other=(i&1)?edge.pair.a:edge.pair.b;
-                const EdgeIndex edge_id=static_cast<EdgeIndex>(i/2);
-                i=link.next;
-                if(edge.live && !edge.retiring && edge.connected &&
-                   (actors_[other].motion!=Motion::Dynamic ||
-                    actors_[other].sleeping))
-                    deactivate_contact_edge(edge_id,true,true);
-            }
+        if(ready && has_active_node)deactivate_accurate_island(handle);
+    }
+}
+void Scene::deactivate_accurate_island(std::uint32_t handle) noexcept {
+    constexpr BodyId invalid=std::numeric_limits<BodyId>::max();
+    const auto& island=accurate_islands_.islands[handle];
+    for(BodyId node=island.root;node!=invalid;
+        node=accurate_islands_.node_next[node]) {
+        Actor& actor=actors_[node];
+        if(actor.sleeping)continue;
+        step_checkpoint_.save_motion(*this,node);
+        accurate_islands_.nodes_to_deactivate.push_back(node);
+        // ScBodySim::deactivate clears velocities and pending motion.
+        // The surviving Gu contact managers are not retired here.
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
+            gpu_dy_velocity_components;
+        actor.gpu_dy_force_mask=0u;
+        actor.sleeping=true;
+        actor.wake_counter=0.0f;
+        actor.velocity={};
+        actor.angular_velocity={};
+        // ScBodySim::deactivate::setForcesToDefaults and
+        // BodySim::putToSleep::simStateClearVelMod retire BOTH the
+        // per-step velocity changes and per-second accelerations.
+        // Leaving an old linear or angular force on an inactive
+        // body would replay it after IslandSim wakes that body.
+        actor.pending_linear_velocity_delta={};
+        actor.pending_angular_velocity_delta={};
+        actor.pending_linear_acceleration={};
+        actor.pending_angular_acceleration={};
+        actor.sleep_linear_acc={};
+        actor.sleep_angular_acc={};
+        // Accurate IslandSim::deactivateNodeInternal visits only
+        // this newly inactive rigid node. Emit its manager when
+        // the second endpoint is already inactive or the world.
+        for(std::size_t i=accurate_node_first_[node];
+            i!=invalid_instance;) {
+            const auto& edge=island_edges_[i/2];
+            const auto& link=edge.accurate[i&1];
+            const BodyId other=(i&1)?edge.pair.a:edge.pair.b;
+            const EdgeIndex edge_id=static_cast<EdgeIndex>(i/2);
+            i=link.next;
+            if(edge.live && !edge.retiring && edge.connected &&
+               (actors_[other].motion!=Motion::Dynamic ||
+                actors_[other].sleeping))
+                deactivate_contact_edge(edge_id,true,true);
         }
     }
+}
+
+void Scene::publish_device_accurate_deactivations() {
+    FYZZ_PROFILE_SCOPE("sc.device_sleep_publication");
+    const auto deactivated=gpu_broadphase_->gpu_dy_deactivated_motion_sources();
+    if(deactivated.empty())return;
+    auto& graph=accurate_islands_;
+    if(++graph.active_island_visit_stamp==0) {
+        std::fill(graph.active_island_seen.begin(),graph.active_island_seen.end(),0u);
+        graph.active_island_visit_stamp=1u;
+    }
+    const auto stamp=graph.active_island_visit_stamp;
+    auto& order=accurate_device_sleep_order_;
+    order.clear();
+    for(const auto ordinal:deactivated) {
+        if(ordinal>=gpu_dy_early_actor_ids_.size())
+            throw std::logic_error("Device sleep result has no dynamic source");
+        const auto id=gpu_dy_early_actor_ids_[ordinal];
+        const auto& actor=actors_[id];
+        const auto owner=graph.node_island[id];
+        if(actor.sleeping || !actor.ready_for_sleep || owner>=graph.islands.size() ||
+           !graph.islands[owner].live ||
+           graph.islands[owner].active_index==invalid_instance)
+            throw std::logic_error("Device sleep result disagrees with published actor state");
+        if(graph.active_island_seen[owner]==stamp)continue;
+        graph.active_island_seen[owner]=stamp;
+        order.push_back(owner);
+    }
+    // Publish only device-selected components in active-island retirement
+    // order. The host graph supplies public handles, not readiness.
+    std::sort(order.begin(),order.end(),[&](auto a,auto b) {
+        return graph.islands[a].active_index>graph.islands[b].active_index;
+    });
+    for(const auto handle:order)deactivate_accurate_island(handle);
+    if(graph.nodes_to_deactivate.size()!=deactivated.size())
+        throw std::logic_error("Device sleep result omitted members of a physical component");
 }
 void Scene::deactivate_ready_speculative_islands() noexcept {
     constexpr BodyId invalid=std::numeric_limits<BodyId>::max();
@@ -12088,7 +12133,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
         throw std::logic_error("GPU Dy source patch contact stream truncated");
 }
 
-std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
+std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t integrated) {
     FYZZ_PROFILE_SCOPE("dy.gpu_enqueue_join");
     // Source Dy owns task, body and 1D row order; the device receives
     // transient packed views of those exact prepared source inputs.
@@ -12293,8 +12338,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
     begin_normal_contact_writeback();
     if(!gpu_dy_prewitness_solve_)begin_friction_contact_writeback();
     dirty_|=!solver_active_ids_.empty() || !gpu_dy_free_ids_.empty();
-    std::size_t integrated;
-    {
+    if(!gpu_dy_prewitness_solve_) {
         FYZZ_PROFILE_SCOPE("dy.result_join");
         integrated=gpu_broadphase_->finish_gpu_dy_distance();
     }
@@ -14677,8 +14721,10 @@ void Scene::step(float seconds) {
     // The prior committed device motion established that every live
     // dynamic is awake and not sleep-ready. With unchanged topology and
     // no activity events, neither graph has a new arbitration decision.
+    const bool device_sleep_candidates=gpu_dy_prewitness_solve_ &&
+        gpu_broadphase_->gpu_dy_has_awake_sleep_candidates();
     const bool retained_island_activity=gpu_dy_activity_reused_ &&
-        gpu_dy_prewitness_solve_ &&
+        gpu_dy_prewitness_solve_ && !device_sleep_candidates &&
         island_topology_revision_==step_checkpoint_.topology_revision &&
         accurate_dirty_nodes_.empty() && speculative_dirty_nodes_.empty() &&
         accurate_islands_.activating_nodes.empty() &&
@@ -14703,6 +14749,21 @@ void Scene::step(float seconds) {
                           !accurate_dirty_nodes_.empty();
     bool speculative_split=false,accurate_split=false;
     bool dy_prepared=false;
+    std::size_t integrated=0u;
+    const auto join_submitted_motion=[&] {
+        FYZZ_PROFILE_SCOPE("dy.result_join");
+        integrated=gpu_broadphase_->finish_gpu_dy_distance();
+    };
+    const auto complete_accurate=[&] {
+        accurate_split=process_third_pass_island_task(true);
+        if(device_sleep_candidates) {
+            join_submitted_motion();
+            publish_device_accurate_deactivations();
+        }
+        join.finish_accurate_third_pass();
+        if(!accurate_islands_.nodes_to_deactivate.empty())
+            synchronize_active_island_nodes_for_graph(true);
+    };
     // Route-only work over short independent components loses time to
     // the wake/complete handoff even with a persistent worker. Keep
     // source-order serial execution below the measured work floor.
@@ -14725,11 +14786,8 @@ void Scene::step(float seconds) {
        (independent_sleep_work || worthwhile_parallel_route_work())) {
         dispatch_third_pass_worker(false);
         try {
-            accurate_split=process_third_pass_island_task(true);
-            join.finish_accurate_third_pass();
+            complete_accurate();
             ++concurrent_third_pass_dispatches_;
-            if(!accurate_islands_.nodes_to_deactivate.empty())
-                synchronize_active_island_nodes_for_graph(true);
             // Dy preIntegration is safe after accurate third-pass
             // completion while speculative IslandSim remains active.
             prepare_unconstrained_velocities(seconds);
@@ -14746,11 +14804,8 @@ void Scene::step(float seconds) {
         if(both_dirty)++concurrent_lost_route_dispatches_;
     } else {
         speculative_split=process_third_pass_island_task(false);
-        accurate_split=process_third_pass_island_task(true);
         join.finish_speculative_third_pass();
-        join.finish_accurate_third_pass();
-        if(!accurate_islands_.nodes_to_deactivate.empty())
-            synchronize_active_island_nodes_for_graph(true);
+        complete_accurate();
     }
     if(speculative_split || accurate_split)++island_topology_revision_;
     // PxsSimpleIslandManager::PostThirdPassTask may consume deactivations
@@ -14781,8 +14836,9 @@ void Scene::step(float seconds) {
     prepare_constraints(seconds);
     const bool gpu_dy_distance=gpu_dy_active();
     gpu_dy_pose_ready_=false;
-    std::size_t integrated=0u;
-    if(gpu_dy_distance)integrated=solve_gpu_distance_constraints(seconds);
+    if(gpu_dy_prewitness_solve_ && !device_sleep_candidates)
+        join_submitted_motion();
+    if(gpu_dy_distance)integrated=solve_gpu_distance_constraints(seconds,integrated);
     else begin_contact_writeback();
     // Each source Dy group owns independent accurate islands and disjoint
     // contact, friction, distance and solver-body rows. Admit complete

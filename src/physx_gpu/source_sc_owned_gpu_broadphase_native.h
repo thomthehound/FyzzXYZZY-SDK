@@ -506,6 +506,16 @@ public:
         if(pcm_)pcm_->finish_deferred_points(true);
         return dy_distance_->last_integrated_body_count();
     }
+    bool gpu_dy_has_awake_sleep_candidates() const override {
+        if(!dy_distance_)
+            throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->has_awake_sleep_candidates();
+    }
+    std::span<const std::uint32_t> gpu_dy_deactivated_motion_sources() const override {
+        if(!dy_distance_)
+            throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->deactivated_motion_sources();
+    }
     native::GpuDyMotionResult gpu_dy_motion_result(std::size_t index) const override {
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy shader is not installed");

@@ -7130,6 +7130,12 @@ void verify_sleeping_new_touch_device_admission(
                     ready_producer->dy_gpu_integrated_body_count()==0u &&
                     ready_producer->dy_launch_stats().device_admitted_tasks==0u,
                 "Inactive accurate component executed numerical integration");
+            const auto sources=ready_producer->gpu_dy_deactivated_motion_sources();
+            const auto deactivated=ready_gpu.deactivating_accurate_nodes();
+            const auto cpu_deactivated=ready_cpu.deactivating_accurate_nodes();
+            require(sources.size()==3u && deactivated.size()==3u &&
+                    std::ranges::equal(deactivated,cpu_deactivated),
+                "Device sleep admission did not publish the complete component in source order");
             slept=true;
             break;
         }

@@ -1137,6 +1137,15 @@ public:
     virtual std::size_t finish_gpu_dy_distance() {
         throw std::logic_error("Source GPU Dy result is not available");
     }
+    // Before the join, only previously awake conditional sources can
+    // require new deactivation publication. After it, the source ordinals
+    // rejected by device activity admission identify those deactivations.
+    virtual bool gpu_dy_has_awake_sleep_candidates() const {
+        throw std::logic_error("Source GPU Dy sleep admission is unavailable");
+    }
+    virtual std::span<const std::uint32_t> gpu_dy_deactivated_motion_sources() const {
+        throw std::logic_error("Source GPU Dy deactivated motion sources are unavailable");
+    }
     virtual GpuDyMotionResult gpu_dy_motion_result(std::size_t) const {
         throw std::logic_error("Source GPU Dy motion result is unavailable");
     }
@@ -2135,6 +2144,8 @@ private:
     void third_pass_island_gen();
     void deactivate_ready_islands() noexcept;
     void deactivate_ready_accurate_islands() noexcept;
+    void deactivate_accurate_island(std::uint32_t handle) noexcept;
+    void publish_device_accurate_deactivations();
     void deactivate_ready_speculative_islands() noexcept;
     // Serial ScPipeline::activateEdgesInternal/postThirdPassIslandGen
     // consumption for rigid eCONTACT_MANAGER, using source edge outputs.
@@ -2181,7 +2192,7 @@ private:
         std::span<const Pair> lost_pairs,
         std::span<const ContactManifold> previous_manifolds);
     void prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacity);
-    std::size_t solve_gpu_distance_constraints(float seconds);
+    std::size_t solve_gpu_distance_constraints(float seconds,std::size_t integrated);
     void validate_gpu_integration(std::size_t integrated);
     std::size_t gpu_dy_body_index(BodyId id) const;
     std::size_t gpu_dy_source_body_index(BodyId id) const;
@@ -2510,6 +2521,7 @@ private:
         std::size_t discovery;
     };
     std::vector<SpeculativeSleepCandidate> speculative_sleep_order_;
+    std::vector<IslandGraph::IslandId> accurate_device_sleep_order_;
     // Saved at the wake/third-pass boundary, BEFORE the active-node
     // reconciliation can swap-last and retire speculative split handles.
     // This is generation-stamped scratch, not another island owner.
