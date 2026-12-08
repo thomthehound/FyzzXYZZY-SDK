@@ -9415,7 +9415,6 @@ void Scene::prepare_solver_tasks() {
     }
     // Shared kinematic endpoints own one nonresponding row per frame.
     const auto prepare_kinematic=[&](BodyId id,bool joint_endpoint=false) {
-        if(gpu_dy_prewitness_solve_)return;
         auto& body=actors_[id];
         if(body.motion!=Motion::Kinematic || !body.alive)return;
         if(gpu_integration) {
@@ -9477,12 +9476,6 @@ void Scene::prepare_solver_tasks() {
     gpu_dy_free_ids_.clear();
     gpu_dy_source_body_order_=gpu_dy_prewitness_solve_;
     gpu_dy_responding_island_count_=0u;
-    if(gpu_dy_prewitness_solve_) {
-        if(friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("Native friction cache epoch exhausted");
-        prepared_contact_rows_=gpu_dy_contact_force_count_;
-        solver_kinematic_participant_=false;
-    }
     const bool device_sc_grouping=gpu_integration &&
         gpu_dy_device_admission_enabled_ &&
         gpu_broadphase_->has_gpu_pcm_box() &&
@@ -9504,6 +9497,7 @@ void Scene::prepare_solver_tasks() {
     };
     std::size_t task_body_count=0;
     std::size_t task_constraint_count=0;
+    std::size_t submitted_joint_count=0u;
     std::size_t task_first_batch=0;
     std::size_t prepared_solver_bodies=0,prior_task_bodies=0;
     std::size_t responding_task_count=0;
@@ -9530,8 +9524,8 @@ void Scene::prepare_solver_tasks() {
             wide_responding_task|=bodies>=gpu_dy_wide_task_threshold &&
                 task_responding_constraints>=gpu_dy_wide_task_threshold;
             prior_task_bodies=prepared_solver_bodies;
+            sort_constraints();
         }
-        if(!gpu_dy_prewitness_solve_)sort_constraints();
         solver_tasks_.push_back({task_first_batch,batch_end,
             indexed_managers_.size(),0,0,prepared_solver_bodies,
             task_pos_iters,task_vel_iters,
@@ -9596,27 +9590,30 @@ void Scene::prepare_solver_tasks() {
         if(visited!=island.contact_count)
             throw std::logic_error(
                 "PhysX active contact-manager chain is truncated");
-        // Joint-only participants also require solver rows.
-        visited=0;
-        for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
-            edge=island_edges_[edge].island_next) {
-            if(++visited>island.constraint_count)
-                throw std::logic_error("Source 1D constraint island list cycle");
-            const auto& joint=island_edges_[edge];
-            if(!joint.live || !joint.connected ||
-               joint.constraint_id==invalid_edge)
-                throw std::logic_error("Source 1D constraint is not admitted");
-            indexed_joints_.push_back(edge);
-            if(!gpu_dy_prewitness_solve_) {
+        // Submitted Dy owns the joint stream; Sc needs only the island's
+        // authoritative count to group body and contact publication.
+        if(gpu_dy_prewitness_solve_) {
+            submitted_joint_count+=island.constraint_count;
+        }else {
+            visited=0;
+            for(EdgeIndex edge=island.first_constraint;edge!=invalid_edge;
+                edge=island_edges_[edge].island_next) {
+                if(++visited>island.constraint_count)
+                    throw std::logic_error("Source 1D constraint island list cycle");
+                const auto& joint=island_edges_[edge];
+                if(!joint.live || !joint.connected ||
+                   joint.constraint_id==invalid_edge)
+                    throw std::logic_error("Source 1D constraint is not admitted");
+                indexed_joints_.push_back(edge);
                 count_responding_constraint(actors_[joint.pair.a],actors_[joint.pair.b]);
                 for(BodyId id:{joint.pair.a,joint.pair.b}) {
                     prepare_kinematic(id,true);
                     admit_dynamic(id,true);
                 }
             }
+            if(visited!=island.constraint_count)
+                throw std::logic_error("Source 1D constraint island list truncated");
         }
-        if(visited!=island.constraint_count)
-            throw std::logic_error("Source 1D constraint island list truncated");
         task_body_count+=island.count;
         task_constraint_count+=island.contact_count+island.constraint_count;
         // Submitted device tasks require only the island publication ranges.
@@ -9665,6 +9662,8 @@ void Scene::prepare_solver_tasks() {
     if(task_body_count)
         emit_task(active_accurate_island_batches_.size());
     }
+    if(submitted_joint_count>gpu_dy_early_joint_edges_.size())
+        throw std::logic_error("Early Sc joint admission changed before Dy publication");
     // Wide responding tasks own device coloring without compact island admission.
     const bool prepare_device_graph=late_graph_candidate &&
         !wide_responding_task &&
@@ -11186,7 +11185,8 @@ void Scene::prepare_constraints(float seconds) {
     const bool prewitness_joint_sources=
         gpu_normal_prep && !gpu_dy_joint_inputs_.empty();
     if(gpu_dy_source_body_order_) {
-        if(gpu_dy_early_joint_edges_.size()<indexed_joints_.size() ||
+        if((!gpu_dy_prewitness_solve_ &&
+            gpu_dy_early_joint_edges_.size()<indexed_joints_.size()) ||
            gpu_dy_joint_inputs_.size()!=gpu_dy_early_joint_edges_.size())
             throw std::logic_error("Early Sc joint admission changed before Dy");
     }else if(!prewitness_joint_sources) {
@@ -11210,7 +11210,14 @@ void Scene::prepare_constraints(float seconds) {
         gpu_dy_candidate_sources_.clear();
         gpu_dy_candidate_sources_compacted_=false;
     }
-    if(!gpu_dy_prewitness_solve_)solver_kinematic_participant_=false;
+    solver_kinematic_participant_=false;
+    if(gpu_dy_prewitness_solve_) {
+        solver_friction_rows_.clear();
+        prepared_friction_rows_=gpu_dy_anchor_count()*2u;
+        if(friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("Native friction cache epoch exhausted");
+        return;
+    }
     if(gpu_normal_prep && !gpu_dy_source_body_order_)
         prepare_gpu_dy_joint_sources(indexed_joints_,false,prewitness_joint_sources);
     if(!gpu_normal_prep)for(EdgeIndex edge_id:indexed_joints_) {
@@ -11378,14 +11385,13 @@ void Scene::prepare_constraints(float seconds) {
         }
     }
     solver_friction_rows_.clear();
-    prepared_friction_rows_=gpu_dy_prewitness_solve_
-        ?gpu_dy_anchor_count()*2u:gpu_dy_source_body_order_
-            ?gpu_dy_prewitness_friction_rows_:0u;
+    prepared_friction_rows_=gpu_dy_source_body_order_
+        ?gpu_dy_prewitness_friction_rows_:0u;
     if(!gpu_dy_source_body_order_) {
         gpu_dy_friction_anchors_.clear();
         gpu_dy_pcm_anchor_prefix_=0u;
     }
-    if(!gpu_dy_prewitness_solve_)next_friction_patches_.clear();
+    next_friction_patches_.clear();
     // PXC_SAME_NORMAL and DyCorrelationBuffer::MAX_FRICTION_PATCHES.
     // Source DyContactPrep consumes each active island task's indexed
     // contact managers. Gu storage and its original point offsets remain
@@ -11394,7 +11400,7 @@ void Scene::prepare_constraints(float seconds) {
     if(friction_cache_epoch_==std::numeric_limits<std::uint64_t>::max())
         throw std::overflow_error("Native friction cache epoch exhausted");
     const auto next_cache_epoch=friction_cache_epoch_+1;
-    if(!gpu_dy_prewitness_solve_) {
+    {
         FYZZ_PROFILE_SCOPE("dy.contact_constraint_prepare");
         next_friction_by_edge_.resize(island_edges_.size());
         for(std::size_t manager_index:indexed_managers_) {
@@ -11404,8 +11410,6 @@ void Scene::prepare_constraints(float seconds) {
                 gpu_dy_source_body_order_,false,next_cache_epoch);
         }
     }
-    // Submitted numerical admission owns the final public patch selection.
-    if(gpu_dy_prewitness_solve_)return;
     if(gpu_normal_prep && !gpu_dy_source_body_order_) {
         // Host numerical tasks retain only their prepared managers.
         std::size_t packed=0u;
@@ -14376,8 +14380,8 @@ void Scene::integrate_solver_task(
                 if(result.pose.valid!=1u)
                     throw std::logic_error("Source GPU Dy integrateCore result missing");
                 const auto& v=result.velocity;
-                Vec3 velocity{v.linear_velocity[0],v.linear_velocity[1],v.linear_velocity[2]};
-                Vec3 angular_velocity{v.angular_velocity[0],v.angular_velocity[1],
+                const Vec3 velocity{v.linear_velocity[0],v.linear_velocity[1],v.linear_velocity[2]};
+                const Vec3 angular_velocity{v.angular_velocity[0],v.angular_velocity[1],
                     v.angular_velocity[2]};
                 if(!finite(velocity) || !finite(angular_velocity))
                     throw std::overflow_error("Native solver publication is not finite");
@@ -14408,7 +14412,6 @@ void Scene::integrate_solver_task(
                     actor.pending_linear_acceleration={};
                     actor.pending_angular_acceleration={};
                 }
-                lock_linear_axes(velocity,d.lock_flags);
                 actor.velocity=velocity;
                 actor.angular_velocity=angular_velocity;
                 actor.position=p;

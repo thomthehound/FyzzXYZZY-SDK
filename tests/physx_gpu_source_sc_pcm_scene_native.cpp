@@ -899,8 +899,12 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
         if(scene.gpu_dy_prewitness_solve_) {
+            if(!scene.indexed_joints_.empty())
+                throw std::runtime_error("Submitted Dy retained a host joint index stream");
             std::size_t solved=0u,free=0u;
             for(const auto& task:scene.solver_tasks_) {
+                if(task.joint_end!=0u)
+                    throw std::runtime_error("Submitted task retained a host joint range");
                 for(std::size_t batch=task.first_batch;batch<task.batch_end;++batch) {
                     const auto island=scene.active_accurate_island_batches_[batch];
                     for(std::size_t node=scene.accurate_island_offsets_[island];
@@ -10939,6 +10943,12 @@ void verify_gpu_free_integration(
         const auto speculative_islands=gpu.active_speculative_islands().data();
         cpu.step(1.f/30.f);
         gpu.step(1.f/30.f);
+        for(std::size_t i=1u;i<actual.size();++i)
+            require(gpu.body_state(actual[i]).velocity.z==0.0f,
+                "GPU Dy published a nonzero locked linear velocity");
+        if(frame>=3u)
+            require(gpu.body_state(actual[15]).velocity.y==0.0f,
+                "GPU Dy did not apply the authored linear lock mutation");
         if(frame)
             native::GpuPcmFrictionAnchorFixture::verify_integration_scratch_reused(gpu);
         if(frame==1u)
