@@ -440,8 +440,7 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Resident Dy result extent includes inactive source rows");
     }
     static bool actor_has_selected_source(const Scene& scene,BodyId id) {
-        return id<scene.gpu_dy_actor_selection_epochs_.size() &&
-            scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
+        return scene.gpu_dy_actor_source_selected(id);
     }
     static std::size_t prewitness_actor_bypasses(const Scene& scene) {
         return scene.gpu_dy_actor_staging_bypasses_;
@@ -937,10 +936,29 @@ struct GpuPcmFrictionAnchorFixture {
                free!=scene.gpu_dy_free_ids_.size())
                 throw std::runtime_error("Submitted task publication omitted body results");
         }
-        const auto stamped=std::count(
-            scene.gpu_dy_actor_selection_epochs_.begin(),
-            scene.gpu_dy_actor_selection_epochs_.end(),
-            scene.gpu_dy_actor_selection_epoch_);
+        std::size_t selected=0u;
+        for(BodyId id=0u;id<scene.actors_.size();++id) {
+            const auto& actor=scene.actors_[id];
+            const bool stamped=id<scene.gpu_dy_actor_selection_epochs_.size() &&
+                scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
+            if(scene.gpu_dy_activity_reused_ && actor.alive &&
+               actor.motion==Scene::Motion::Dynamic) {
+                if(id>=scene.gpu_dy_actor_selection_epochs_.size() ||
+                   !scene.gpu_dy_actor_selection_epochs_[id])
+                    throw std::runtime_error("Retained actor has no committed selection");
+                if(scene.gpu_dy_prewitness_solve_) {
+                    if(id>=scene.gpu_dy_source_ordinals_.size())
+                        throw std::runtime_error("Retained actor has no numerical ordinal");
+                    const auto ordinal=scene.gpu_dy_source_ordinals_[id];
+                    if(ordinal>=scene.gpu_dy_integration_sources_.size())
+                        throw std::runtime_error("Retained actor ordinal exceeds numerical extent");
+                    const auto source=scene.gpu_dy_integration_source(ordinal);
+                    if(source.source_actor!=id || !(source.active&1u))
+                        throw std::runtime_error("Retained actor lost its numerical identity");
+                }
+                ++selected;
+            }else if(stamped)++selected;
+        }
         const auto joints=scene.gpu_dy_early_joint_edges_.size();
         const bool source_body_order=scene.gpu_dy_source_body_order_;
         if(source_body_order && !scene.gpu_dy_prewitness_solve_) {
@@ -988,7 +1006,7 @@ struct GpuPcmFrictionAnchorFixture {
                 2u*scene.gpu_dy_early_actor_ids_.size()) ||
            !std::is_sorted(scene.gpu_dy_early_actor_ids_.begin(),
                            scene.gpu_dy_early_actor_ids_.end()) ||
-           stamped!=scene.gpu_dy_selected_actor_count_ ||
+           selected!=scene.gpu_dy_selected_actor_count_ ||
            std::any_of(scene.gpu_dy_early_actor_ids_.begin(),
                        scene.gpu_dy_early_actor_ids_.end(),[&](BodyId id) {
                return !actor_has_selected_source(scene,id);
