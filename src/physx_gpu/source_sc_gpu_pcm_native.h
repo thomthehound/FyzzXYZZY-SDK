@@ -948,7 +948,7 @@ public:
             }
             if(sources.speculative_wake) {
                 for(const auto flags:node_flags.subspan(node_count,node_count))
-                    if(flags&~(native::gpu_dy_speculative_wake_member |
+                    if(flags&~(native::gpu_dy_speculative_wake_sleeping |
                                native::gpu_dy_speculative_wake_seed))
                         throw std::invalid_argument("Device Sc wake flags invalid");
                 for(const auto node:node_flags.subspan(std::size_t(node_count)*2u))
