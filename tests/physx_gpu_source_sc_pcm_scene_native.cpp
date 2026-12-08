@@ -7335,6 +7335,16 @@ void verify_sparse_large_device_response_graph(
     };
     const auto cpu_candidates=add_candidates(cpu);
     const auto gpu_candidates=add_candidates(gpu);
+    constexpr std::size_t free_count=8u;
+    const auto add_free=[](native::Scene& scene) {
+        std::array<BodyId,free_count> ids{};
+        for(std::size_t i=0u;i<ids.size();++i) {
+            ids[i]=scene.add_dynamic_box({0.25f,0.25f,0.25f},
+                {5.f*float(i),10.f,0.f},1.f);
+        }
+        return ids;
+    };
+    const auto free_cpu=add_free(cpu),free_gpu=add_free(gpu);
     constexpr float dt=1.f/120.f;
     cpu.step(dt);
     gpu.step(dt);
@@ -7378,7 +7388,7 @@ void verify_sparse_large_device_response_graph(
             schedule.device_initialization_dispatches==0u &&
             schedule.wide_tasks==0u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-            device->dy_gpu_integrated_body_count()==inactive+2u,
+            device->dy_gpu_integrated_body_count()==inactive+2u+free_count,
         "Large independent PCM graph waited for host numerical admission");
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(
@@ -7450,8 +7460,8 @@ void verify_sparse_large_device_response_graph(
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
     require(retained_numerical_records,"Stable PCM graph reuploaded immutable numerical records");
-    require(retained_integration_records>=inactive,
-        "Stable PCM graph revisited unchanged integration sources");
+    require(retained_integration_records>=inactive+free_count,
+        "Stable PCM graph revisited unchanged free-flight integration sources");
     require(reused_manager_layout,"Stable PCM graph rebuilt its numerical manager layout");
     require(retained_complete_schedule,"Stable awake PCM graph rescanned its candidate membership");
     require(retained_patch_bytes>=inactive*sizeof(physx_gpu::SourceDyPcmPatchSeedNative),
@@ -7466,6 +7476,8 @@ void verify_sparse_large_device_response_graph(
     changed.restitution=0.5f;
     cpu.set_material(cpu_candidates[0],changed);
     gpu.set_material(gpu_candidates[0],changed);
+    cpu.set_velocity(free_cpu[0],{1.f,0.f,0.f});
+    gpu.set_velocity(free_gpu[0],{1.f,0.f,0.f});
     require(native::GpuPcmFrictionAnchorFixture::invalidated_contact_materials(gpu)==1u,
         "Authored material edit invalidated unrelated PCM sources");
     cpu.step(dt);
@@ -7494,6 +7506,12 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(
             gpu.body_state(gpu_candidates[i]),cpu.body_state(cpu_candidates[i]),
             0.003f,"Reused numerical preparation changed free-flight motion");
+    native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(
+        gpu,device->dy_launch_stats());
+    for(std::size_t i=0u;i<free_gpu.size();++i)
+        test::compound_compare_state(
+            gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),0.003f,
+            "Retained free-flight source lost authored or integrated motion");
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks

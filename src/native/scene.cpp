@@ -11563,10 +11563,11 @@ void Scene::append_gpu_dy_actor_source(
     gpu_dy_actor_selection_epochs_[id]=gpu_dy_actor_selection_epoch_;
     ++gpu_dy_selected_actor_count_;
     if(collect_cached_nodes) {
-        const auto ordinal=id<gpu_dy_source_ordinals_.size()
+        const auto nodes=gpu_dy_early_actor_ids_.size();
+        std::size_t ordinal=id<gpu_dy_source_ordinals_.size()
             ?gpu_dy_source_ordinals_[id]:invalid_solver_row;
-        if(ordinal<gpu_dy_early_actor_ids_.size() &&
-           gpu_dy_early_actor_ids_[ordinal]==id) {
+        const bool graph_node=ordinal<nodes && gpu_dy_early_actor_ids_[ordinal]==id;
+        if(graph_node) {
             const auto word=gpu_dy_candidate_node_word(actor.dynamics,
                 !actor.sleeping && !actor.ready_for_sleep);
             auto& cached=gpu_dy_island_node_flags_[ordinal];
@@ -11574,15 +11575,29 @@ void Scene::append_gpu_dy_actor_source(
             cached=word;
             gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
             ++gpu_dy_staged_node_count_;
+            gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
+        }else {
+            ordinal=nodes+gpu_dy_joint_kinematic_ids_.size()+gpu_dy_free_ids_.size();
+            gpu_dy_free_ids_.push_back(id);
+        }
+        // Without kinematic rows the entire scheduled integration stream
+        // is dense. The activity pass owns its free-flight order.
+        if(graph_node || gpu_dy_joint_kinematic_ids_.empty()) {
             auto& prefix=gpu_dy_staged_integration_prefix_;
             prefix.first_actor=std::min(prefix.first_actor,std::size_t(id));
             prefix.actor_end=std::max(prefix.actor_end,std::size_t(id)+1u);
             prefix.shape_targets|=actor.simulation_shape_count!=0u;
-            prefix.positive_mass&=actor.inverse_mass>0.0f;
-            if(!resident || !gpu_dy_actor_metadata_view_.numerical_contains(id) ||
-               reusable!=gpu_dy_actor_motion_mask || actor.gpu_dy_force_mask || actor.ready_for_sleep)
-                gpu_dy_integration_dirty_ordinals_.push_back(ordinal);
-        }else gpu_dy_free_ids_.push_back(id);
+            const bool changed_owner=!graph_node &&
+                (ordinal>=gpu_dy_integration_sources_.size() ||
+                 gpu_dy_integration_sources_[ordinal].source_actor!=id ||
+                 !(gpu_dy_integration_sources_[ordinal].active&1u));
+            if(changed_owner || !resident || !gpu_dy_actor_metadata_view_.numerical_contains(id) ||
+               reusable!=gpu_dy_actor_motion_mask || actor.gpu_dy_force_mask || actor.ready_for_sleep) {
+                if(ordinal>=invalid_solver_row)
+                    throw std::overflow_error("Sc scheduled integration ordinal overflow");
+                gpu_dy_integration_dirty_ordinals_.push_back(static_cast<std::uint32_t>(ordinal));
+            }
+        }
     }
     // Resident responding actors need no pre-witness metadata or pose upload.
     // Velocity, sleep and force edits belong to numerical integration.
@@ -11726,7 +11741,8 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
     GpuDyScheduledIntegrationPrefix prefix{};
     if(mode==GpuDySourceMode::Scheduled) {
         prefix=gpu_dy_staged_integration_prefix_;
-        prefix.count=gpu_dy_early_actor_ids_.size();
+        prefix.count=gpu_dy_joint_kinematic_ids_.empty()
+            ?sources.size():gpu_dy_early_actor_ids_.size();
         prefix.graph_revision=gpu_dy_early_graph_revision_;
         prefix.node_revision=gpu_dy_early_node_revision_;
         prefix.complete=gpu_dy_cached_node_preparation_ && gpu_dy_early_graph_valid_;

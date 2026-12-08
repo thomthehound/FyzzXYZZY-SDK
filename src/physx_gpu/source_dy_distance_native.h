@@ -1049,8 +1049,10 @@ public:
         const auto free_bodies=integration.size()-bodies.size();
         const bool source_indexed_integration=integration.source_indexed(bodies.size());
         const auto scheduled_prefix=integration.scheduled_prefix();
-        if(scheduled_prefix.count>bodies.size() || (scheduled_prefix.count && !source_indexed_integration))
-            throw std::logic_error("Scheduled Dy prefix exceeds its graph extent");
+        if(scheduled_prefix.count>integration.size() ||
+           (scheduled_prefix.count>bodies.size() && scheduled_prefix.count!=integration.size()) ||
+           (scheduled_prefix.count && !source_indexed_integration))
+            throw std::logic_error("Scheduled Dy prefix exceeds its dense source extent");
         const std::array<std::uint64_t,3> integration_prefix_identity{
             scheduled_prefix.graph_revision,scheduled_prefix.node_revision,scheduled_prefix.count};
         const bool retain_integration_prefix=scheduled_prefix.complete && scheduled_prefix.count!=0u &&
@@ -1555,8 +1557,11 @@ public:
                    scheduled_prefix.first_actor>=scheduled_prefix.actor_end)
                     throw std::logic_error("Retained Dy integration prefix has invalid extent");
                 const auto retained=scheduled_prefix.count-integration_recheck_.size();
-                active_bodies=active_prefix_count=compact_result_rows=retained;
-                active_prefix_end=scheduled_prefix.count;
+                active_bodies=compact_result_rows=retained;
+                active_prefix_end=std::min(scheduled_prefix.count,bodies.size());
+                const auto rechecked_bodies=std::lower_bound(integration_recheck_.begin(),
+                    integration_recheck_.end(),active_prefix_end)-integration_recheck_.begin();
+                active_prefix_count=active_prefix_end-static_cast<std::size_t>(rechecked_bodies);
                 first_actor_slot=scheduled_prefix.first_actor;
                 needed_actor_slots=scheduled_prefix.actor_end;
                 has_shape_targets=scheduled_prefix.shape_targets;
@@ -1568,7 +1573,7 @@ public:
                 last_schedule_.unchanged_integration_records=retained;
                 last_schedule_.reused_actor_local_poses=retained;
                 last_schedule_.resident_velocity_reuses=retained;
-                last_schedule_.device_world_inertia_bodies=retained;
+                last_schedule_.device_world_inertia_bodies=active_prefix_count;
                 for(const auto ordinal:integration_recheck_)visit_source(ordinal);
                 first=scheduled_prefix.count;
             }
