@@ -609,11 +609,11 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
     if(tag==3u) {
         const uint local=arena.Load(p.integrationBias+48u)+(source&~3u);
         const float3 actorPosition=asfloat(
-            scActorLocals.Load3(local+116u));
+            actorSources.Load3(local+116u));
         const float4 actorAxes=asfloat(
-            scActorLocals.Load4(local+128u));
-        const float3 massLocal=asfloat(scActorLocals.Load3(local));
-        const float4 massAxes=asfloat(scActorLocals.Load4(local+12u));
+            actorSources.Load4(local+128u));
+        const float3 massLocal=asfloat(actorSources.Load3(local));
+        const float4 massAxes=asfloat(actorSources.Load4(local+12u));
         position=actorPosition+sourceRigidRotate(actorAxes,massLocal);
         orientation=sourceRigidMultiply(actorAxes,massAxes);
     } else if(tag==0u) {
@@ -625,7 +625,7 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
         [branch]
         if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
-        const uint flags=integrationRecords.Load(input+4u);
+        const uint flags=actorSources.Load(input+4u);
         const uint local=sourceDyIntegrationLocal(input);
         if((flags&1u)==0u || local==invalidBody)return false;
         return sourceDyMassPose(input,flags,local,position,orientation);
@@ -651,7 +651,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
         [branch]
         if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
-        const uint flags=integrationRecords.Load(input+4u);
+        const uint flags=actorSources.Load(input+4u);
         const uint local=sourceDyIntegrationLocal(input);
         if((flags&1u)==0u || local==invalidBody)return false;
         if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
@@ -659,7 +659,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
         sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);
         [branch]
         if(sourceDyLocalBodies())
-            body.mass=asfloat(scActorLocals.Load(local+28u));
+            body.mass=asfloat(actorSources.Load(local+28u));
         else
             body.mass=asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
         const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
@@ -669,8 +669,8 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
     }else if(body.immovable) {
         if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
         const uint local=arena.Load(p.integrationBias+48u)+(source&~3u);
-        body.velocity=asfloat(scActorLocals.Load3(local+64u));
-        body.angular=asfloat(scActorLocals.Load3(local+76u));
+        body.velocity=asfloat(actorSources.Load3(local+64u));
+        body.angular=asfloat(actorSources.Load3(local+76u));
         body.mass=0.0f;
         body.inertia0=0.0f;
         body.inertia1=0.0f;

@@ -294,7 +294,6 @@ public:
           contact_prep_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           contact_material_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           pcm_patch_sources_(allocator,physx::PxsHeapStats::eSOLVER),
-          integration_records_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_frame_input_(context,addresses,stream) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -340,7 +339,6 @@ public:
         contact_prep_sources_.deallocate();
         contact_material_sources_.deallocate();
         pcm_patch_sources_.deallocate();
-        integration_records_.deallocate();
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
         return {actor_state_,actor_metadata_valid,actor_pose_valid,
@@ -524,7 +522,7 @@ public:
         else if(integration_working_set_.should_contract(0u,packed_integration_.capacity())) {
             std::vector<SourceDyPackedIntegrationNative>{}.swap(packed_integration_);
             std::vector<std::uint64_t>{}.swap(integration_ownership_);
-            integration_records_.deallocateDeferred();
+            reclaim_integration_storage_=true;
             committed_integration_count_=0u;
             integration_working_set_.reset();
             integration_device_working_set_.reset();
@@ -2446,10 +2444,12 @@ public:
         last_schedule_.device_manager_seed_bytes=manager_seed_bytes+gu_manager_bytes;
         last_schedule_.device_manager_storage_bytes=device_manager_sources
             ?manifolds.size_bytes():0u;
-        reserve_actor_local_slots(needed_actor_slots);
+        reserve_actor_source_slots(needed_actor_slots,integration.size(),
+            host_retained_integration_count,true);
         constexpr auto actor_numerical_stride=sizeof(SourceDyActorNumericalNative);
         const auto actor_numerical_bytes=needed_actor_slots*actor_numerical_stride;
         const auto actor_numerical_base=actor_numerical_offset();
+        const auto integration_record_base=integration_record_offset();
         last_schedule_.actor_numerical_bytes=actor_numerical_bytes;
         last_schedule_.actor_numerical_upload_bytes=0u;
         last_schedule_.actor_numerical_upload_spans=0u;
@@ -3399,20 +3399,6 @@ public:
                 write_input(offsets[12]+mass_offset+i*4u,
                             &bodies[i].inverse_mass,sizeof(float));
         const auto allocation_bytes=arena_bytes+127u;
-        const auto resize_source=[&](auto& buffer,FrameWorkingSet& working_set,
-                std::size_t bytes,std::size_t retained) {
-            if(!bytes)return;
-            if(bytes>max_view_ || bytes>std::numeric_limits<std::uint32_t>::max()-127u)
-                throw std::overflow_error("Dy numerical source exceeds device view");
-            const auto previous=buffer.getSize();
-            const auto required=bytes+127u;
-            const bool contract=working_set.should_contract(required,previous);
-            if(contract)buffer.resizeCopyPrefixAsync(required,retained,stream_,PX_FL);
-            else buffer.allocateCopyPrefixAsync(required,retained,stream_,PX_FL);
-            if(contract || buffer.getSize()!=previous)working_set.reset();
-        };
-        resize_source(integration_records_,integration_device_working_set_,integration_record_bytes,
-            host_retained_integration_count*integration_stride);
         const auto previous_capacity=arena_.getSize();
         const bool contract_arena=arena_working_set_.should_contract(
             allocation_bytes,previous_capacity);
@@ -3428,7 +3414,7 @@ public:
         for(auto& span:actor_numerical_uploads_)
             span.destination+=actor_locals_.getDevicePtr()+actor_numerical_base;
         for(auto& span:integration_record_uploads_)
-            span.destination+=integration_records_.getDevicePtr();
+            span.destination+=actor_locals_.getDevicePtr()+integration_record_base;
         last_schedule_.numerical_arena_capacity=arena_.getSize();
         last_schedule_.friction_history_bytes=history_bytes;
         if(history_bytes>max_view_)
@@ -3663,18 +3649,18 @@ public:
         dispatch.buffers.push_back(bind_shape(
             shape_geometry,64u,4u,compute::BufferAccess::Read,
             integration_header[2]));
-        // Stable BodyIds index one actor-local and world-motion state pool.
-        // The transient body stream carries only the per-actor byte offset.
+        // Stable actor IDs and integration ordinals address separate source planes.
         const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
         last_schedule_.actor_view_bytes=actor_slot_end*sizeof(SourceDyActorLocalNative);
         last_schedule_.joint_view_bytes=joint_slot_end*sizeof(native::GpuDyJointInput);
+        const auto actor_source_view_bytes=std::max({
+            last_schedule_.actor_view_bytes,
+            actor_numerical_bytes?actor_numerical_base+actor_numerical_bytes:0u,
+            integration_record_bytes?integration_record_base+integration_record_bytes:0u});
         std::uint32_t actor_local_bias=0u;
         dispatch.buffers.push_back(source_native_view(
-            addresses_,actor_slot_end
-                ?actor_locals_.getDevicePtr():address,
-            actor_slot_end
-                ?std::max(last_schedule_.actor_view_bytes,actor_numerical_bytes
-                    ?actor_numerical_base+actor_numerical_bytes:0u):total,
+            addresses_,actor_source_view_bytes?actor_locals_.getDevicePtr():address,
+            actor_source_view_bytes?actor_source_view_bytes:total,
             alignment_,5u,compute::BufferAccess::Read,
             actor_local_bias,max_view_));
         if(actor_slot_end && std::uint64_t(actor_local_bias)+
@@ -3752,10 +3738,8 @@ public:
         const auto velocity_base=integration_base+packed_input_bytes;
         const auto force_base=integration_base+force_begin;
         const auto pose_base=integration_base+host_pose_begin;
-        dispatch.buffers.push_back(source_native_view(addresses_,
-            integration_record_bytes?integration_records_.getDevicePtr():address,
-            integration_record_bytes?integration_record_bytes:total,alignment_,14u,
-            compute::BufferAccess::Read,integration_header[11],max_view_));
+        if(integration_record_bytes)
+            integration_header[11]=narrow(std::size_t(actor_local_bias)+integration_record_base);
         if(actor_numerical_bytes)
             integration_header[17]=narrow(std::size_t(actor_local_bias)+actor_numerical_base);
         integration_header[12]=actor_local_bias;
@@ -3953,7 +3937,8 @@ public:
                     integration_read_bytes-allocator_offset-2u*sizeof(std::uint32_t),A::Read);
             }else arena_region(offsets[12]-7u*sizeof(std::uint32_t),
                 7u*sizeof(std::uint32_t)+integration_read_bytes,A::Read);
-            if(integration_record_bytes)binding(14u,A::Read);
+            if(integration_record_bytes)
+                region(5u,integration_record_base,integration_record_bytes,A::Read);
             if(actor_numerical_bytes)region(5u,actor_numerical_base,actor_numerical_bytes,A::Read);
             if(colors && compact_joint_rows && !prepares)
                 arena_region(offsets[12]+joint_table_begin,
@@ -5559,33 +5544,74 @@ private:
     std::size_t actor_numerical_offset() const noexcept {
         return actor_local_capacity_*sizeof(SourceDyActorLocalNative);
     }
+    std::size_t integration_record_offset() const noexcept {
+        return actor_local_capacity_*
+            (sizeof(SourceDyActorLocalNative)+sizeof(SourceDyActorNumericalNative));
+    }
     void reserve_actor_local_slots(std::size_t needed_actor_slots) {
-        reserve_actor_local_host_slots(needed_actor_slots);
         if(needed_actor_slots<=actor_local_capacity_)return;
-        const auto capacity=actor_local_host_.size();
+        reserve_actor_source_slots(needed_actor_slots,committed_integration_count_,
+            committed_integration_count_,false);
+    }
+    void reserve_actor_source_slots(std::size_t needed_actor_slots,
+            std::size_t needed_records,std::size_t retained_records,bool observe_records) {
+        reserve_actor_local_host_slots(needed_actor_slots);
         constexpr auto local_stride=sizeof(SourceDyActorLocalNative);
         constexpr auto numerical_stride=sizeof(SourceDyActorNumericalNative);
-        const auto old_numerical_base=actor_numerical_offset();
-        const auto new_numerical_base=capacity*local_stride;
-        physx::PxgCudaBuffer next(allocator_,physx::PxsHeapStats::eSOLVER);
-        next.allocate(capacity*(local_stride+numerical_stride)+127u,PX_FL);
-        // Both actor-indexed planes retain their live device state on growth.
-        auto& commands=stream_.commands();
-        const auto begin=commands.size();
-        commands.reserve(begin+2u);
-        try {
-            stream_.queue_device_copy(next.getDevicePtr(),actor_locals_.getDevicePtr(),
-                actor_local_live_slots_*local_stride);
-            stream_.queue_device_copy(next.getDevicePtr()+new_numerical_base,
-                actor_locals_.getDevicePtr()+old_numerical_base,
-                actor_numerical_live_slots_*numerical_stride);
-        }catch(...) {
-            commands.erase(commands.begin()+begin,commands.end());
-            throw;
+        constexpr auto actor_stride=local_stride+numerical_stride;
+        constexpr auto record_stride=sizeof(SourceDyPackedIntegrationNative);
+        const auto limit=static_cast<std::size_t>(std::min<std::uint64_t>(
+            max_view_,std::numeric_limits<std::uint32_t>::max()-127u));
+        const auto minimum_actors=std::max(needed_actor_slots,actor_local_capacity_);
+        if(needed_records>limit/record_stride ||
+           minimum_actors>(limit-needed_records*record_stride)/actor_stride)
+            throw std::overflow_error("Source Dy actor and integration storage exceeds GPU view");
+        const auto actor_capacity=needed_actor_slots>actor_local_capacity_
+            ?std::min(actor_local_host_.size(),
+                (limit-needed_records*record_stride)/actor_stride)
+            :actor_local_capacity_;
+        const auto record_limit=(limit-actor_capacity*actor_stride)/record_stride;
+        auto record_capacity=std::min(integration_record_capacity_,record_limit);
+        if(needed_records>record_capacity)
+            record_capacity=std::min(record_limit,
+                std::max(needed_records,integration_record_capacity_*2u));
+        else if(observe_records && (reclaim_integration_storage_ ||
+            integration_device_working_set_.should_contract(needed_records,record_capacity)))
+            record_capacity=needed_records;
+        if(retained_records>std::min(integration_record_capacity_,record_capacity))
+            throw std::logic_error("Dy retained integration records exceed device capacity");
+        if(actor_capacity!=actor_local_capacity_ || record_capacity!=integration_record_capacity_) {
+            const auto old_numerical_base=actor_numerical_offset();
+            const auto old_record_base=integration_record_offset();
+            const auto new_numerical_base=actor_capacity*local_stride;
+            const auto new_record_base=actor_capacity*actor_stride;
+            physx::PxgCudaBuffer next(allocator_,physx::PxsHeapStats::eSOLVER);
+            next.allocate(new_record_base+record_capacity*record_stride+127u,PX_FL);
+            // Actor and ordinal planes preserve their independent live prefixes.
+            auto& commands=stream_.commands();
+            const auto begin=commands.size();
+            commands.reserve(begin+3u);
+            try {
+                stream_.queue_device_copy(next.getDevicePtr(),actor_locals_.getDevicePtr(),
+                    actor_local_live_slots_*local_stride);
+                stream_.queue_device_copy(next.getDevicePtr()+new_numerical_base,
+                    actor_locals_.getDevicePtr()+old_numerical_base,
+                    actor_numerical_live_slots_*numerical_stride);
+                stream_.queue_device_copy(next.getDevicePtr()+new_record_base,
+                    actor_locals_.getDevicePtr()+old_record_base,
+                    retained_records*record_stride);
+            }catch(...) {
+                commands.erase(commands.begin()+begin,commands.end());
+                throw;
+            }
+            physx::PxgCudaBuffer::swapBuffer(actor_locals_,next);
+            actor_local_capacity_=actor_capacity;
+            if(record_capacity!=integration_record_capacity_)
+                integration_device_working_set_.reset();
+            integration_record_capacity_=record_capacity;
+            next.deallocateDeferred();
         }
-        physx::PxgCudaBuffer::swapBuffer(actor_locals_,next);
-        actor_local_capacity_=capacity;
-        next.deallocateDeferred();
+        if(observe_records)reclaim_integration_storage_=false;
     }
     struct PendingSolve {
         native::GpuDyBodyView bodies{};
@@ -6214,7 +6240,6 @@ private:
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
     physx::PxgCudaBuffer contact_prep_sources_,contact_material_sources_,pcm_patch_sources_;
-    physx::PxgCudaBuffer integration_records_;
     SourceFrameInputArenaNative retained_frame_input_;
     NativeGpuDyShaders shaders_{};
     std::optional<NativeGpuDyShaders> convex_shaders_;
@@ -6253,10 +6278,9 @@ private:
             "dy.convex.independent.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
-        desc.storage_buffer_binding_count=15u;
+        desc.storage_buffer_binding_count=14u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
-        desc.storage_buffer_views[14]=compute::StorageBufferViewKind::RawRead;
         desc.push_constant_bytes=128u;
         desc.shader=std::move(shader);
         const bool metrics=std::getenv("FYZZXYZZY_PIPELINE_METRICS")!=nullptr;
@@ -6321,7 +6345,8 @@ private:
     std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
-    std::size_t committed_integration_count_=0u;
+    std::size_t committed_integration_count_=0u,integration_record_capacity_=0u;
+    bool reclaim_integration_storage_=false;
     FrameWorkingSet integration_device_working_set_,actor_numerical_working_set_;
     std::vector<SourceDyActorNumericalNative> actor_numerical_;
     std::vector<std::uint8_t> actor_numerical_valid_;

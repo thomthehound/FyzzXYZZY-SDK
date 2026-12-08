@@ -5063,39 +5063,48 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         "Rejected joined-PCM GPU Dy epoch corrupted its subsequent retry");
     producer->commit_gpu_step();
 
-    // Grow the actor pool while retaining the first actor and ordinal records.
-    const auto grown_count=physx_gpu::SourceScDeviceIslandFixture::
-        dy_actor_capacity(*producer)+1u;
-    std::vector<native::GpuDyBodyIntegrationInput> grown_inputs(grown_count,inputs[0]);
-    std::vector<native::GpuDyIntegratedPose> grown_poses(grown_count);
-    for(std::size_t i=0u;i<grown_count;++i) {
-        grown_inputs[i].source_actor=static_cast<BodyId>(i);
-        grown_inputs[i].position[0]+=static_cast<float>(i);
-        grown_inputs[i].actor_position[0]+=static_cast<float>(i);
-    }
-    for(unsigned pass=0u;pass<2u;++pass) {
-        std::array<native::GpuPcmBoxResult,1> growth_witness{};
-        producer->enqueue_gpu_pcm_box_contacts(request,growth_witness);
-        producer->enqueue_gpu_dy_distance(
-            {},{},{},{},{},{},{},{},{},{},{},{},{},{},
-            grown_inputs,grown_poses);
-        producer->finish_gpu_dy_distance();
-        producer->finish_gpu_pcm_box_contacts();
-        const auto stats=producer->dy_launch_stats();
-        require(stats.integration_record_upload_bytes==
-                    (pass==0u?(grown_count-1u)*sizeof(physx_gpu::SourceDyPackedIntegrationNative):0u) &&
-                stats.integration_record_upload_spans==(pass==0u?1u:0u),
-            "Dy actor pool growth retransferred retained ordinal records");
-        require(stats.actor_numerical_upload_bytes==
-                    (pass==0u?(grown_count-1u)*sizeof(physx_gpu::SourceDyActorNumericalNative):0u),
-            "Dy actor pool growth retransferred retained numerical properties");
-        for(std::size_t i=0u;i<grown_count;++i)
-            require(grown_poses[i].valid==1u &&
-                    std::abs(grown_poses[i].position[0]-
-                        (grown_inputs[i].position[0]+0.5f*seconds))<0.002f &&
-                    std::abs(grown_poses[i].position[1]-grown_inputs[i].position[1])<0.002f,
-                "Dy actor pool growth lost motion or lock properties");
-        producer->commit_gpu_step();
+    // Grow ordinal storage first, then grow both source planes.
+    const auto actor_capacity=physx_gpu::SourceScDeviceIslandFixture::
+        dy_actor_capacity(*producer);
+    require(actor_capacity>=2u,"Dy actor pool has no spare slot for ordinal growth");
+    std::size_t retained_count=1u;
+    for(const auto grown_count:{std::size_t(2u),actor_capacity+1u}) {
+        std::vector<native::GpuDyBodyIntegrationInput> grown_inputs(grown_count,inputs[0]);
+        std::vector<native::GpuDyIntegratedPose> grown_poses(grown_count);
+        for(std::size_t i=0u;i<grown_count;++i) {
+            grown_inputs[i].source_actor=static_cast<BodyId>(i);
+            grown_inputs[i].position[0]+=static_cast<float>(i);
+            grown_inputs[i].actor_position[0]+=static_cast<float>(i);
+        }
+        for(unsigned pass=0u;pass<2u;++pass) {
+            std::array<native::GpuPcmBoxResult,1> growth_witness{};
+            producer->enqueue_gpu_pcm_box_contacts(request,growth_witness);
+            producer->enqueue_gpu_dy_distance(
+                {},{},{},{},{},{},{},{},{},{},{},{},{},{},
+                grown_inputs,grown_poses);
+            producer->finish_gpu_dy_distance();
+            producer->finish_gpu_pcm_box_contacts();
+            const auto stats=producer->dy_launch_stats();
+            const auto added=pass==0u?grown_count-retained_count:0u;
+            require(stats.integration_record_upload_bytes==
+                        added*sizeof(physx_gpu::SourceDyPackedIntegrationNative) &&
+                    stats.integration_record_upload_spans==(added?1u:0u),
+                "Dy source pool growth retransferred retained ordinal records");
+            require(stats.actor_numerical_upload_bytes==
+                        added*sizeof(physx_gpu::SourceDyActorNumericalNative),
+                "Dy source pool growth retransferred retained numerical properties");
+            for(std::size_t i=0u;i<grown_count;++i)
+                require(grown_poses[i].valid==1u &&
+                        std::abs(grown_poses[i].position[0]-
+                            (grown_inputs[i].position[0]+0.5f*seconds))<0.002f &&
+                        std::abs(grown_poses[i].position[1]-grown_inputs[i].position[1])<0.002f,
+                    "Dy source pool growth lost motion or lock properties");
+            producer->commit_gpu_step();
+        }
+        if(grown_count==2u)
+            require(physx_gpu::SourceScDeviceIslandFixture::dy_actor_capacity(*producer)==
+                        actor_capacity,"Dy ordinal growth changed actor capacity");
+        retained_count=grown_count;
     }
 
     // Without a numerical consumer the same compact Sc header fetch
