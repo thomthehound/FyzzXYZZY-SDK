@@ -806,7 +806,7 @@ public:
             std::fill(actor_numerical_valid_.begin(),actor_numerical_valid_.end(),0u);
         const bool prior_schedule=std::exchange(resident_schedule_committed_,false);
         const auto prior_manager_seeds=std::exchange(
-            resident_manager_seed_layout_,std::array<std::uint64_t,2>{});
+            resident_manager_seed_layout_,std::array<std::uint64_t,3>{});
         const auto prior_patch_seeds=std::exchange(
             resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
@@ -3389,10 +3389,11 @@ public:
         const auto address=arena_address+integration_prefix;
         const auto manager_offset=offsets[11]+manager_seed_begin;
         const bool immutable_pcm_managers=implicit_pcm_managers;
-        const std::array<std::uint64_t,2> manager_layout{
-            address+manager_offset,manager_header_bytes+manager_seed_bytes};
+        const std::array<std::uint64_t,3> manager_layout{
+            address+manager_offset,manager_header_bytes+manager_seed_bytes,gu_base};
         // The implicit manager header follows the retained PCM patch prefix.
-        const bool retain_managers=immutable_pcm_managers && reuse_retained_pcm &&
+        const bool retain_managers=immutable_pcm_managers &&
+            (authored_pcm || reuse_retained_pcm) &&
             prior_actor_numerical && !arena_replaced &&
             manager_layout==prior_manager_seeds &&
             device_generated_inertia && compact_anchor_bytes==0u;
@@ -6255,7 +6256,7 @@ private:
     std::size_t partition_dispatch_capacity_=0u;
     FrameWorkingSet partition_dispatch_working_set_;
     std::array<std::uint64_t,16> resident_schedule_layout_{};
-    std::array<std::uint64_t,2> resident_manager_seed_layout_{};
+    std::array<std::uint64_t,3> resident_manager_seed_layout_{};
     // Address, extent, producer sequence and device-relative fixup prefix.
     std::array<std::uint64_t,4> resident_patch_seed_layout_{};
     bool resident_schedule_committed_=false,solved_since_commit_=false;

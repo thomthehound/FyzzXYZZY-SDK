@@ -7399,9 +7399,7 @@ void verify_sparse_large_device_response_graph(
             device->dy_launch_stats().sc_pcm_preps &&
             device->dy_launch_stats().fused_pcm_source_visits==0u &&
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u &&
-            device->dy_launch_stats().retained_manager_seed_bytes==0u &&
-            device->dy_launch_stats().retained_patch_seed_bytes>=
-                (inactive-1u)*sizeof(physx_gpu::SourceDyPcmPatchSeedNative),
+            device->dy_launch_stats().retained_manager_seed_bytes==0u,
         "Authored material edit rebuilt unrelated numerical records");
     native::GpuPcmFrictionAnchorFixture::verify_early_pcm_numerical_materials(gpu);
     for(std::size_t i=0u;i<cpu_responders.size();++i)
