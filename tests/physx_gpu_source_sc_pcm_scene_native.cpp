@@ -47,7 +47,8 @@ struct SourceScDeviceIslandFixture {
             throw std::runtime_error("Dy resident actor numerical properties differ from Sc ownership");
     }
     static void verify_contact_material(const SourceScOwnedGpuBroadphaseNative& owner,
-            std::size_t prep,const native::GpuDyPairMaterial& source) {
+            std::size_t prep,const native::GpuDyPairMaterial& source,
+            const native::GpuDyPcmContactStream& pcm_stream) {
         const auto& dy=*owner.dy_distance_;
         const SourceDyContactMaterialNative expected{
             std::bit_cast<std::uint32_t>(source.rest_distance),
@@ -57,9 +58,17 @@ struct SourceScDeviceIslandFixture {
             std::bit_cast<std::uint32_t>(source.max_penetration_bias),
             static_cast<std::uint32_t>(source.acceleration_spring),
             std::bit_cast<std::uint32_t>(source.max_contact_impulse)};
-        if(prep>=dy.packed_.size() ||
-           dy.packed_[prep].material>=dy.contact_materials_.size() ||
-           dy.contact_materials_[dy.packed_[prep].material]!=expected)
+        const bool authored=dy.last_schedule_.sc_pcm_preps;
+        const auto records=dy.frame_packed_;
+        const auto materials=authored?pcm_stream.materials:
+            std::span<const SourceDyContactMaterialNative>{dy.contact_materials_};
+        if(authored && (!dy.packed_.empty() || !dy.contact_materials_.empty() ||
+           records.data()!=pcm_stream.preps.data() ||
+           records.size()!=pcm_stream.preps.size() ||
+           dy.resident_pcm_material_revision_!=pcm_stream.material_revision))
+            throw std::runtime_error("Dy did not borrow the Sc PCM numerical stream");
+        if(prep>=records.size() || records[prep].material>=materials.size() ||
+           materials[records[prep].material]!=expected)
             throw std::runtime_error("Dy contact material differs from Sc ownership");
     }
     static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
@@ -708,7 +717,8 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Resident PCM numerical preparation lost its source");
             physx_gpu::SourceScDeviceIslandFixture::verify_contact_material(
                 static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
-                    *scene.gpu_broadphase_),prep_index,material);
+                    *scene.gpu_broadphase_),prep_index,material,
+                    scene.gpu_dy_contact_sources().pcm_stream);
         }
     }
     static void verify_cpu_dy_omits_device_materials(const Scene& scene) {
