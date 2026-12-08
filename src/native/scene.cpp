@@ -5781,22 +5781,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const auto word=gpu_dy_candidate_node_word(dynamics,awake);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
-                // PCM refresh selection supplies wake eligibility, not a
-                // component label. Device SAP connectivity owns propagation.
+                // Host projection gates the optional wake dispatch, not
+                // the numerical membership of its device-computed roots.
                 if(project_groups) {
-                    std::uint32_t flags=0u;
-                    if(id<speculative.node_island.size()) {
+                    const auto flags=actor.sleeping?gpu_dy_speculative_wake_sleeping:0u;
+                    if(!early_speculative_wake && actor.sleeping &&
+                       id<speculative.node_island.size()) {
                         const auto owner=speculative.node_island[id];
                         if(owner<speculative.active_island_seen.size() &&
                            owner<speculative.islands.size()) {
                             const auto stamp=speculative.active_island_seen[owner];
-                            const bool seeded=stamp==speculative_wake_stamp;
-                            const bool possible=stamp==possible_wake_stamp &&
-                                speculative.islands[owner].count>1u;
-                            if((seeded && actor.sleeping) || possible) {
-                                flags=gpu_dy_speculative_wake_member;
-                                early_speculative_wake|=actor.sleeping;
-                            }
+                            early_speculative_wake=stamp==speculative_wake_stamp ||
+                                (stamp==possible_wake_stamp &&
+                                 speculative.islands[owner].count>1u);
                         }
                     }
                     groups_changed|=gpu_dy_island_node_flags_[count+i]!=flags;

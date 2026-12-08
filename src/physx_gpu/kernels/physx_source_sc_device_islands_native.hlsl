@@ -446,8 +446,10 @@ void inclusiveTaskScan(uint lane) {
 
 // The transient speculative union occupies sort scratch before numerical
 // ordering. Only roots receive a wake bit after union has completed.
-static const uint speculativeRootWake=0x80000000u;
-static const uint speculativeWakeMember=1u,speculativeWakeSeed=2u;
+static const uint speculativeRootAuthored=0x80000000u;
+static const uint speculativeRootTouch=0x40000000u;
+static const uint speculativeRootWake=speculativeRootAuthored|speculativeRootTouch;
+static const uint speculativeWakeSleeping=1u,speculativeWakeSeed=2u;
 uint speculativeFlags(uint node) {
     return nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
 }
@@ -468,18 +470,22 @@ void connectSpeculative(uint item) {
         connectNodes(nodes.x,nodes.y,p.responseBiasA);
     }
 }
-void seedSpeculativeWake(uint node) {
-    if(!respondingNode(node) ||
-       (speculativeFlags(node)&(speculativeWakeMember|speculativeWakeSeed))==0u)return;
+void seedSpeculativeWake(uint node,uint reason) {
+    if(!respondingNode(node))return;
     const uint group=findRoot(node,p.responseBiasA,~speculativeRootWake);
     if(group==invalid)return;
     uint previous;
-    work.InterlockedOr(p.responseBiasA+group*4u,speculativeRootWake,previous);
+    work.InterlockedOr(p.responseBiasA+group*4u,reason,previous);
 }
 void propagateSpeculativeWake(uint node) {
-    if(!respondingNode(node) || (speculativeFlags(node)&speculativeWakeMember)==0u)return;
+    if(!respondingNode(node))return;
     const uint group=findRoot(node,p.responseBiasA,~speculativeRootWake);
-    if(group==invalid || (work.Load(p.responseBiasA+group*4u)&speculativeRootWake)==0u)return;
+    if(group==invalid)return;
+    const uint wake=work.Load(p.responseBiasA+group*4u)&speculativeRootWake;
+    // An authored/SAP wake reaches sleeping members. A conditional
+    // physical touch can also activate ready accurate roots.
+    if(wake==0u || ((wake&speculativeRootAuthored)!=0u &&
+       (speculativeFlags(node)&speculativeWakeSleeping)==0u))return;
     const uint root=work.Load(p.rootBias+node*4u);
     if(root>=p.nodeCount){reject(4u);return;}
     uint previous;
@@ -568,7 +574,7 @@ void admitCompact(uint lane,bool speculativeWake) {
 
     for(uint node=lane;node<p.nodeCount;node+=128u) {
         if(speculativeWake && (speculativeFlags(node)&speculativeWakeSeed)!=0u)
-            seedSpeculativeWake(node);
+            seedSpeculativeWake(node,speculativeRootAuthored);
         const uint root=compactTopologyChanged!=0u
             ?findRoot(node,p.rootBias,invalid):work.Load(p.rootBias+node*4u);
         if(root<p.nodeCount) {
@@ -614,8 +620,8 @@ void admitCompact(uint lane,bool speculativeWake) {
                        (edgeHistory.Load(p.touchBias+edge.x*240u+76u)&1u)==0u) {
                         work.InterlockedAdd(count+8u,1u,previous);
                         if(speculativeWake) {
-                            seedSpeculativeWake(edge.y);
-                            seedSpeculativeWake(edge.z);
+                            seedSpeculativeWake(edge.y,speculativeRootTouch);
+                            seedSpeculativeWake(edge.z,speculativeRootTouch);
                         }
                     }
                 }
@@ -1083,7 +1089,7 @@ void main(uint3 thread:SV_DispatchThreadID,
         const bool rebuild=work.Load(p.workBias+40u)!=0u;
         if(index<p.nodeCount) {
             if(p.phase==40u && (speculativeFlags(index)&speculativeWakeSeed)!=0u)
-                seedSpeculativeWake(index);
+                seedSpeculativeWake(index,speculativeRootAuthored);
             const uint root=rebuild?findRoot(index,unionParentBias(),invalid):
                 work.Load(p.rootBias+index*4u);
             if(root<p.nodeCount) {
@@ -1134,8 +1140,8 @@ void main(uint3 thread:SV_DispatchThreadID,
                             work.InterlockedAdd(p.countBias+owner*24u+8u,
                                                 1u,previous);
                             if(p.phase==40u) {
-                                seedSpeculativeWake(edge.y);
-                                seedSpeculativeWake(edge.z);
+                                seedSpeculativeWake(edge.y,speculativeRootTouch);
+                                seedSpeculativeWake(edge.z,speculativeRootTouch);
                             }
                         }
                     }

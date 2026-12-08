@@ -1374,7 +1374,7 @@ void verify(Context& context,const char* filename) {
     // bridge, both before and after that bridge leaves the candidate set.
     const std::vector<SourceScDeviceIslandEdge> seeded_edges{
         {71u,0u,1u,0u,1u},{72u,2u,3u,1u,1u},{73u,4u,5u,2u,1u}};
-    constexpr auto member=fyzz::native::gpu_dy_speculative_wake_member;
+    constexpr auto sleeping=fyzz::native::gpu_dy_speculative_wake_sleeping;
     constexpr auto seed=fyzz::native::gpu_dy_speculative_wake_seed;
     for(const auto nodes:{6u,257u}) {
         for(const bool retired:{false,true}) {
@@ -1383,8 +1383,9 @@ void verify(Context& context,const char* filename) {
             SourceScDeviceIslandSources seeded_sources{0u,0u,3u,true};
             std::vector<std::uint32_t> flags(nodes*2u,0u);
             std::fill_n(flags.begin(),nodes,4u);
+            // Sleep metadata includes unrelated components and nodes.
+            std::fill(flags.begin()+nodes,flags.end(),sleeping);
             flags[nodes]=seed;
-            std::fill_n(flags.begin()+nodes+1u,5u,member);
             if(retired) {
                 seeded_sources.speculative_bridge_count=1u;
                 flags.insert(flags.end(),{1u,2u});
@@ -1400,6 +1401,35 @@ void verify(Context& context,const char* filename) {
                     count(seeded,4u).active_seeds==0u &&
                     root(seeded,0u)!=root(seeded,2u),
                 "Device speculative union changed accurate connectivity or wake reach");
+        }
+    }
+
+    // A new physical touch propagates through the SAP component without
+    // a host wake-membership mask. Authored wake takes precedence and
+    // propagates only to sleeping members; disconnected roots stay dormant.
+    const std::vector<SourceScDeviceIslandEdge> conditional_edges{
+        {71u,0u,1u,0u,1u},{72u,2u,3u,1u,1u},
+        {73u,4u,5u,2u,1u},{74u,6u,7u,3u,1u},
+        {0u,1u,2u,0u,2u},{1u,3u,4u,1u,2u},{2u,0u,invalid,2u,2u}};
+    for(const auto nodes:{8u,257u}) {
+        for(const bool authored:{false,true}) {
+            std::vector<std::uint32_t> flags(nodes*2u,0u);
+            std::fill_n(flags.begin(),nodes,4u);
+            flags[nodes+2u]=flags[nodes+3u]=sleeping;
+            flags[nodes+6u]=flags[nodes+7u]=sleeping;
+            if(authored)flags[nodes]=seed;
+            const auto conditional=evaluate(nodes,conditional_edges,{0u,0u,1u},
+                std::move(flags),{0u,0u,0u},
+                SourceScDeviceIslandSources{0u,0u,4u,true});
+            no_errors(conditional);
+            check_task_mapping(conditional);
+            require(header(conditional).runnable_components==(authored?2u:3u) &&
+                    header(conditional).responding_nodes==(authored?4u:6u) &&
+                    header(conditional).admitted_edges==(authored?2u:3u) &&
+                    count(conditional,2u).active_seeds!=0u &&
+                    (count(conditional,4u).active_seeds!=0u)==!authored &&
+                    count(conditional,6u).active_seeds==0u,
+                "Device speculative wake lost source-specific reach");
         }
     }
 

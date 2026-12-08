@@ -620,9 +620,8 @@ struct GpuGuTouchRecord {
     std::uint32_t edge_index=0u,touch_bits=0u;
 };
 static_assert(sizeof(GpuGuTouchRecord)==8u);
-// Speculative wake candidates and authored/SAP seeds are independent
-// of the device-computed component root.
-inline constexpr std::uint32_t gpu_dy_speculative_wake_member=1u;
+// Actor-local sleep state and authored/SAP seeds; the device owns wake reach.
+inline constexpr std::uint32_t gpu_dy_speculative_wake_sleeping=1u;
 inline constexpr std::uint32_t gpu_dy_speculative_wake_seed=2u;
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
 // Compact tasks never require host endpoint-degree analysis.
