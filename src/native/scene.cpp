@@ -4570,7 +4570,8 @@ void Scene::resize_gpu_dy_pcm_preps(std::size_t count) {
     }
 }
 void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep& prep,
-                                   const GpuDyPairMaterial& material,bool count_endpoints) {
+                                   const GpuDyPairMaterial& material,bool count_endpoints,
+                                   bool response) {
     constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
     auto& target=gpu_dy_pcm_preps_[pcm];
     const GpuDyNumericalMaterial key{
@@ -4605,7 +4606,8 @@ void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep
         ++gpu_dy_pcm_material_refs_[slot];
     }
     auto& bounds=gpu_dy_pcm_endpoint_bounds_;
-    if(count_endpoints)bounds.history_end=std::max(bounds.history_end,std::size_t(prep.pcm_edge)+1u);
+    if(count_endpoints && prep.pcm_pair_index!=invalid)
+        bounds.history_end=std::max(bounds.history_end,std::size_t(prep.pcm_edge)+1u);
     const auto endpoint=[&](BodyId id,std::uint32_t ordinal,float mass) -> std::uint32_t {
         if(id==invalid || !std::isfinite(mass) || mass<0.f)
             throw std::logic_error("Sc PCM endpoint lacks its actor source");
@@ -4623,23 +4625,45 @@ void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep
         }
         return static_cast<std::uint32_t>(offset)|3u;
     };
-    const auto a=material.max_contact_impulse!=0.f
-        ?endpoint(prep.source_body0,prep.solver_ordinal0,prep.inverse_mass0):invalid;
-    const auto b=material.max_contact_impulse!=0.f
-        ?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
+    response &= material.max_contact_impulse!=0.f;
+    const auto a=response?endpoint(prep.source_body0,prep.solver_ordinal0,prep.inverse_mass0):invalid;
+    const auto b=response?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
     if(count_endpoints && a==gpu_dy_pending_contact_body && b==gpu_dy_pending_contact_body)
         ++bounds.dynamic_pairs;
-    const GpuDyPackedContactPrep record{a,b,slot,prep.pcm_pair_index,prep.pcm_edge,invalid};
+    const GpuDyPackedContactPrep record{a,b,slot,prep.pcm_pair_index,prep.pcm_edge,
+                                       prep.cpu_gu_offset};
     if(target!=record) {
         target=record;
         advance_gpu_dy_pcm_prep_revision();
         gpu_dy_pcm_dirty_preps_.push_back(static_cast<std::uint32_t>(pcm));
     }
 }
+void Scene::finalize_gpu_dy_contact_stream() {
+    if(gpu_dy_pcm_preps_.empty())return;
+    const auto prefix=gpu_pcm_pairs_.size();
+    const auto count=gpu_dy_contact_prep_pairs_.size();
+    if(!prefix || prefix>count || prefix>gpu_dy_pcm_preps_.size() ||
+       count!=gpu_dy_candidate_sources_.size() || count!=gpu_dy_contact_prep_sources_.size())
+        throw std::logic_error("Sc numerical contact stream lost its source extent");
+    resize_gpu_dy_pcm_preps(count);
+    for(std::size_t i=prefix;i<count;++i) {
+        const auto& prep=gpu_dy_contact_prep_pairs_[i];
+        const auto source=gpu_dy_contact_prep_sources_[i];
+        if(prep.pcm_pair_index!=0xffffffffu || source>=gpu_dy_contact_prep_indices_.size() ||
+           (gpu_dy_contact_prep_indices_[source]&~unadmitted_dy_prep)!=i ||
+           !gpu_dy_candidate_sources_[i].material.prepared)
+            throw std::logic_error("Sc Gu numerical source lost its contact identity");
+        author_gpu_dy_pcm_prep(i,prep,gpu_dy_candidate_sources_[i].material,true,
+            gpu_dy_contact_prep_indices_[source]==i);
+    }
+    finish_gpu_dy_pcm_materials();
+    gpu_dy_contact_stream_ready_=true;
+}
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
     bool reserve_pcm_rows,bool retained_pcm_routing) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
+    gpu_dy_contact_stream_ready_=false;
     gpu_dy_pcm_material_base_revision_=gpu_dy_pcm_material_revision_;
     gpu_dy_pcm_prep_base_revision_=gpu_dy_pcm_prep_revision_;
     gpu_dy_pcm_dirty_materials_.clear();
@@ -4690,8 +4714,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         prior_manager_count==previous_pairs_.size() &&
         gpu_dy_gu_managers_.empty() &&
         (!collect_immovable || gpu_dy_pcm_preps_.size()==gpu_pcm_pairs_.size());
-    const bool author_pcm=reserve_pcm_rows && collect_immovable;
-    resize_gpu_dy_pcm_preps(author_pcm?gpu_pcm_pairs_.size():0u);
+    const bool author_pcm=reserve_pcm_rows && collect_immovable && !gpu_pcm_pairs_.empty();
+    resize_gpu_dy_pcm_preps(author_pcm?std::max(gpu_pcm_pairs_.size(),gpu_dy_pcm_preps_.size()):0u);
     if(!sparse)gpu_dy_pcm_endpoint_bounds_={};
     // Retained patch extents contribute only to aggregate capacity.
     std::size_t contacts=sparse?gpu_dy_pcm_normal_capacity_:0u;
@@ -4884,7 +4908,16 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_prewitness_friction_rows_=friction;
         gpu_dy_pcm_sparse_reservation_=collect_immovable && !gpu_pcm_pairs_.empty();
     }
-    // A material can reenter the source stream at a different ordinal.
+    finish_gpu_dy_pcm_materials();
+    if(collect_immovable)submit_gpu_dy_actor_staging();
+    FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
+    FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
+    FYZZ_PROFILE_COUNTER("dy.reused_pcm_seed_pairs",gpu_dy_reused_pcm_seed_pairs_);
+    FYZZ_PROFILE_COUNTER("dy.skipped_pcm_preps",gpu_dy_skipped_pcm_preps_);
+    FYZZ_PROFILE_COUNTER("pcm.friction_history_candidates",history_candidates);
+    FYZZ_PROFILE_COUNTER("pcm.device_friction_history_candidates",resident_history_candidates);
+}
+void Scene::finish_gpu_dy_pcm_materials() {
     for(const auto slot:gpu_dy_pcm_retiring_materials_) {
         if(gpu_dy_pcm_material_refs_[slot]!=0u)continue;
         if(gpu_dy_pcm_material_slots_.erase(gpu_dy_pcm_materials_[slot]))
@@ -4894,13 +4927,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     std::sort(gpu_dy_pcm_dirty_materials_.begin(),gpu_dy_pcm_dirty_materials_.end());
     gpu_dy_pcm_dirty_materials_.erase(std::unique(gpu_dy_pcm_dirty_materials_.begin(),
         gpu_dy_pcm_dirty_materials_.end()),gpu_dy_pcm_dirty_materials_.end());
-    if(collect_immovable)submit_gpu_dy_actor_staging();
-    FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
-    FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
-    FYZZ_PROFILE_COUNTER("dy.reused_pcm_seed_pairs",gpu_dy_reused_pcm_seed_pairs_);
-    FYZZ_PROFILE_COUNTER("dy.skipped_pcm_preps",gpu_dy_skipped_pcm_preps_);
-    FYZZ_PROFILE_COUNTER("pcm.friction_history_candidates",history_candidates);
-    FYZZ_PROFILE_COUNTER("pcm.device_friction_history_candidates",resident_history_candidates);
 }
 void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     auto& request=gpu_pcm_pairs_[i];
@@ -6334,7 +6360,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_island_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
              static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_wake_groups,
-             gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_},
+             gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
+             gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,
+             gpu_dy_pcm_layout_retained_},
             true);
         gpu_dy_early_islands_=true;
     }
@@ -6597,6 +6625,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_integration_sources_.resize(integration_count);
         gpu_dy_integration_ownership_.clear();
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
+        finalize_gpu_dy_contact_stream();
         gpu_broadphase_->enqueue_gpu_dy_distance(
             GpuDyBodyView{gpu_dy_body_count_},{},{},{},{},gpu_dy_tasks_,
             GpuDyOutputView<float>{gpu_dy_contact_force_count_},gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
@@ -12064,6 +12093,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
         device_admission?std::span<const GpuDyDistanceDescriptor>{}
                         :std::span<const GpuDyDistanceDescriptor>{
                             ordered_constraints_};
+    if(early_device_admission)finalize_gpu_dy_contact_stream();
     gpu_broadphase_->enqueue_gpu_dy_distance(
         GpuDyBodyView{gpu_dy_body_count_},{},dy_descriptors,
         {},device_admission?GpuDyBodyOrdinalView{}:gpu_dy_host_body_ordinals(),
@@ -13899,6 +13929,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     // from the rejected Sc/Dy frame is allowed to stand in for it.
     scene.gpu_broadphase_snapshot_current_=false;
     scene.gpu_dy_materials_valid_=false;
+    scene.gpu_dy_contact_stream_ready_=false;
     scene.gpu_dy_pcm_preps_.clear();
     scene.gpu_dy_pcm_materials_.clear();
     scene.gpu_dy_pcm_dirty_materials_.clear();

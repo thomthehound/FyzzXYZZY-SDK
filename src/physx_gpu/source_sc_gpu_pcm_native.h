@@ -859,8 +859,7 @@ public:
             const auto index=sources.pcm_source_indices[source];
             if(index==invalid)return;
             const auto slot=index&0x7fffffffu;
-            if(slot>=sources.pcm_seeds.size())
-                throw std::logic_error("Sc PCM capacity lost its patch source");
+            if(slot>=sources.pcm_seeds.size())return;
             island_pcm_capacity_.add(sources.pcm_seeds[slot],exclusive);
         };
         std::uint32_t response_capacity=island_response_capacity_;

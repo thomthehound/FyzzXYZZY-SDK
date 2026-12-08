@@ -8999,8 +8999,11 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                             has_early_device_admission(gpu) &&
                             native::GpuPcmFrictionAnchorFixture::
                                 has_prewitness_solve(gpu) &&
-                            producer->dy_launch_stats().host_descriptor_inputs==0u,
-                        "Mixed CPU Gu/PCM numerical execution waited for witnesses");
+                            producer->dy_launch_stats().host_descriptor_inputs==0u &&
+                            producer->dy_launch_stats().sc_pcm_preps &&
+                            producer->dy_launch_stats().sc_pcm_capacity &&
+                            producer->dy_launch_stats().fused_pcm_source_visits==0u,
+                        "Mixed CPU Gu/PCM numerical execution rebuilt PCM source records");
                 if(native::GpuPcmFrictionAnchorFixture::
                         has_early_device_admission(gpu))
                     native::GpuPcmFrictionAnchorFixture::
