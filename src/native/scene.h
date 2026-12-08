@@ -2741,6 +2741,23 @@ private:
         // Bit 0 is speculative, bit 1 accurate; published after copy.
         std::atomic<std::uint8_t> graph_ownership_mask{0};
         std::array<bool,2> active_nodes_saved{},active_islands_saved{};
+        // Edge publication does not change component ownership. Journal
+        // only the modified slots preceding a structural snapshot.
+        struct IslandEdgeListUndo {
+            IslandGraph::IslandId owner;
+            EdgeIndex first,last;
+            std::size_t count;
+            bool constraint;
+        };
+        struct StaticTouchUndo {
+            IslandGraph::IslandId owner;
+            BodyId node;
+            std::size_t total;
+            std::uint32_t count;
+            bool accurate;
+        };
+        std::vector<IslandEdgeListUndo> island_edge_list_undo;
+        std::vector<StaticTouchUndo> static_touch_undo;
         std::vector<BodyId> accurate_nodes;
         std::vector<std::size_t> accurate_offsets;
         // Swap-only checkpoint for the transient active Dy batch view:
@@ -2773,6 +2790,8 @@ private:
         void save_head(const Scene& scene, BodyId node, bool accurate);
         void save_handle_lists(const Scene& scene);
         void save_graph_ownership(Scene& scene, bool accurate);
+        void save_island_edge_list(const Scene& scene,IslandGraph::IslandId owner,bool constraint);
+        void save_static_touch(const Scene& scene,bool accurate,BodyId node,IslandGraph::IslandId owner);
         void save_active_nodes(Scene& scene,bool accurate) noexcept;
         void save_active_islands(Scene& scene,bool accurate) noexcept;
         void rollback(Scene& scene) noexcept;

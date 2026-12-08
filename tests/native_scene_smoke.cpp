@@ -9818,6 +9818,50 @@ void verify_demand_driven_island_ownership_checkpoint() {
     quiet.advance_collision();
     expect(quiet.island_graph_checkpoint_count()==after,
            "Unchanged geometry republished a redundant graph checkpoint");
+
+    Scene contact{Scene::ContactGenerator::DiagnosticLegacyGu};
+    const auto body=contact.add_dynamic_box({0.5f,0.5f,0.5f},{0,20,0},1.0f);
+    const auto wall=contact.add_static_box({0.5f,0.5f,0.5f},{5,20,0});
+    contact.advance_collision();
+    const auto checkpoints=contact.island_graph_checkpoint_count();
+    const auto frame=contact.frame_index();
+    const auto owner=contact.accurate_island_id(body);
+    contact.set_position(wall,{0.85f,20,0});
+    auto overflowing=fyzz::Material{};
+    overflowing.static_friction=1.0e30f;
+    overflowing.dynamic_friction=1.0e30f;
+    overflowing.friction_combine=fyzz::MaterialCombineMode::Multiply;
+    contact.set_material(body,overflowing);
+    contact.set_material(wall,overflowing);
+    for(int attempt=0;attempt<2;++attempt) {
+        bool rejected=false;
+        try {contact.step(1.0f/120.0f);}
+        catch(const std::overflow_error&) {rejected=true;}
+        expect(rejected && contact.frame_index()==frame &&
+               contact.island_graph_checkpoint_count()==checkpoints &&
+               contact.accurate_island_id(body)==owner &&
+               contact.accurate_island_static_touches(body)==0 &&
+               contact.speculative_island_static_touches(body)==0 &&
+               contact.contacts().empty(),
+               "Rejected static contact changed island publication");
+    }
+    contact.set_material(body,fyzz::Material{});
+    contact.set_material(wall,fyzz::Material{});
+    contact.step(1.0f/120.0f);
+    expect(contact.island_graph_checkpoint_count()==checkpoints &&
+           contact.accurate_island_id(body)==owner &&
+           contact.accurate_island_static_touches(body)==1 &&
+           contact.speculative_island_static_touches(body)==1 &&
+           contact.contacts().size()==1,
+           "Static contact admission copied graph ownership or lost its manager");
+    contact.set_position(wall,{5,20,0});
+    contact.advance_collision();
+    expect(contact.island_graph_checkpoint_count()==checkpoints &&
+           contact.accurate_island_id(body)==owner &&
+           contact.accurate_island_static_touches(body)==0 &&
+           contact.speculative_island_static_touches(body)==0 &&
+           contact.contacts().empty(),
+           "Static contact retirement copied graph ownership or retained its manager");
 }
 
 // Independent source edge-activity regressions live outside the full

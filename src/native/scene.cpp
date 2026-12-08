@@ -3095,7 +3095,7 @@ void Scene::append_accurate_island_edge(EdgeIndex id, std::uint32_t owner) {
        island_edges_[id].island_prev!=invalid_edge ||
        island_edges_[id].island_next!=invalid_edge)
         throw std::logic_error("Invalid PhysX accurate island edge insertion");
-    step_checkpoint_.save_graph_ownership(*this,true);
+    step_checkpoint_.save_island_edge_list(*this,owner,constraint);
     step_checkpoint_.save_edge(*this,id);
     if(last!=invalid_edge) {
         step_checkpoint_.save_edge(*this,last);
@@ -3129,7 +3129,7 @@ void Scene::remove_accurate_island_edge(EdgeIndex id) {
     auto& count=constraint?island.constraint_count:island.contact_count;
     if(first==invalid_edge || !count)
         throw std::logic_error("PhysX accurate island edge list underflow");
-    step_checkpoint_.save_graph_ownership(*this,true);
+    step_checkpoint_.save_island_edge_list(*this,owner,constraint);
     const EdgeIndex last=last_ref;
     const EdgeIndex before=island_edges_[id].island_prev;
     const EdgeIndex after=island_edges_[id].island_next;
@@ -7455,7 +7455,7 @@ void Scene::update_island_connectivity(bool speculative_only) {
             if(id==Graph::invalid || id>=graph.islands.size())
                 throw std::logic_error(
                     "PhysX static edge lacks dynamic island node");
-            step_checkpoint_.save_graph_ownership(*this,&graph==&accurate_islands_);
+            step_checkpoint_.save_static_touch(*this,&graph==&accurate_islands_,node,id);
             auto& count=graph.node_static_touches[node];
             auto& total=graph.islands[id].static_touches;
             if(added) {
@@ -13560,6 +13560,24 @@ void Scene::StepCheckpoint::save_active_islands(Scene& scene,bool accurate) noex
     live.active_islands.swap(saved.active_islands);
     active_islands_saved[accurate]=true;
 }
+void Scene::StepCheckpoint::save_island_edge_list(
+    const Scene& scene,IslandGraph::IslandId owner,bool constraint) {
+    if(!scene.activity_checkpoint_active_ ||
+       (graph_ownership_mask.load(std::memory_order_acquire)&2u))return;
+    const auto& island=scene.accurate_islands_.islands[owner];
+    island_edge_list_undo.push_back({owner,
+        constraint?island.first_constraint:island.first_contact,
+        constraint?island.last_constraint:island.last_contact,
+        constraint?island.constraint_count:island.contact_count,constraint});
+}
+void Scene::StepCheckpoint::save_static_touch(
+    const Scene& scene,bool accurate,BodyId node,IslandGraph::IslandId owner) {
+    if(!scene.activity_checkpoint_active_ ||
+       (graph_ownership_mask.load(std::memory_order_acquire)&(accurate?2u:1u)))return;
+    const auto& graph=accurate?scene.accurate_islands_:scene.speculative_islands_;
+    static_touch_undo.push_back({owner,node,graph.islands[owner].static_touches,
+        graph.node_static_touches[node],accurate});
+}
 void Scene::StepCheckpoint::save_graph_ownership(
     Scene& scene, bool accurate) {
     if(!scene.activity_checkpoint_active_)return;
@@ -13667,6 +13685,8 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     initial_accurate_heads=scene.accurate_node_first_.size();
     handles_saved=false;
     graph_ownership_mask.store(0,std::memory_order_release);
+    island_edge_list_undo.clear();
+    static_touch_undo.clear();
     active_nodes_saved.fill(false);
     active_islands_saved.fill(false);
     // Source sleep-edge publication is noexcept after successful Gu
@@ -14086,6 +14106,19 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
         accurate_islands.active_constraint_edge_count;
     scene.accurate_islands_.initial_active_node_count=
         accurate_islands.initial_active_node_count;
+    // A structural snapshot can follow edge publication. Rewind the
+    // earlier slot mutations after restoring the original handle layout.
+    for(auto it=island_edge_list_undo.rbegin();it!=island_edge_list_undo.rend();++it) {
+        auto& island=scene.accurate_islands_.islands[it->owner];
+        (it->constraint?island.first_constraint:island.first_contact)=it->first;
+        (it->constraint?island.last_constraint:island.last_contact)=it->last;
+        (it->constraint?island.constraint_count:island.contact_count)=it->count;
+    }
+    for(auto it=static_touch_undo.rbegin();it!=static_touch_undo.rend();++it) {
+        auto& graph=it->accurate?scene.accurate_islands_:scene.speculative_islands_;
+        graph.islands[it->owner].static_touches=it->total;
+        graph.node_static_touches[it->node]=it->count;
+    }
     // The reference arrays belong to their original graph owners even
     // after a full island rebuild. Rewind only changed endpoint slots
     // after structural ownership and edge-state undo have completed.
