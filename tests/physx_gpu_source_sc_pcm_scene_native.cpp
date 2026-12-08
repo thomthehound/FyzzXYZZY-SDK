@@ -5057,9 +5057,9 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         producer->finish_gpu_pcm_box_contacts();
         const auto stats=producer->dy_launch_stats();
         require(stats.integration_record_upload_bytes==
-                    (pass==0u?grown_count*sizeof(physx_gpu::SourceDyPackedIntegrationNative):0u) &&
+                    (pass==0u?(grown_count-1u)*sizeof(physx_gpu::SourceDyPackedIntegrationNative):0u) &&
                 stats.integration_record_upload_spans==(pass==0u?1u:0u),
-            "Dy actor prefix growth did not relocate ordinal records exactly once");
+            "Dy actor prefix growth retransferred retained ordinal records");
         for(std::size_t i=0u;i<grown_count;++i)
             require(grown_poses[i].valid==1u &&
                     std::abs(grown_poses[i].position[0]-
