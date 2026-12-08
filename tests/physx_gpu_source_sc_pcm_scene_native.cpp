@@ -7371,9 +7371,10 @@ void verify_sparse_large_device_response_graph(
         persistent_probes+=
             native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
         require(stable.retained_patch_seed_bytes<=stable.device_patch_seed_bytes &&
-                device->dy_upload_span_count()<=2u &&
+                device->dy_upload_span_count()==1u &&
                 stable.mapped_input_bytes+stable.integration_record_upload_bytes+
-                    stable.actor_numerical_upload_bytes==device->dy_distance_transfer_bytes().first,
+                    stable.actor_numerical_upload_bytes+stable.contact_prep_upload_bytes+
+                    stable.contact_material_upload_bytes==device->dy_distance_transfer_bytes().first,
             "Retained PCM manager suffix fragmented numerical transfer accounting");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
@@ -7400,6 +7401,9 @@ void verify_sparse_large_device_response_graph(
             native::GpuPcmFrictionAnchorFixture::reused_pcm_seed_pairs(gpu)>=inactive-1u &&
             native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive-1u &&
             !device->dy_launch_stats().contact_material_table_reused &&
+            device->dy_launch_stats().contact_prep_upload_bytes==sizeof(native::GpuDyPackedContactPrep) &&
+            device->dy_launch_stats().contact_material_upload_bytes==sizeof(native::GpuDyNumericalMaterial) &&
+            device->dy_launch_stats().contact_source_upload_spans==2u &&
             device->dy_launch_stats().manager_source_visits==0u &&
             device->dy_launch_stats().sc_pcm_capacity &&
             device->dy_launch_stats().sc_pcm_preps &&
@@ -7576,7 +7580,8 @@ void verify_resident_wide_device_response(
     require(!native::GpuPcmFrictionAnchorFixture::has_host_schedule(gpu),
         "Resident Dy allocated host task or ordinal records");
     require(schedule.mapped_input_bytes+schedule.integration_record_upload_bytes+
-                schedule.actor_numerical_upload_bytes==uploaded &&
+                schedule.actor_numerical_upload_bytes+schedule.contact_prep_upload_bytes+
+                schedule.contact_material_upload_bytes==uploaded &&
             schedule.mapped_result_bytes!=0u &&
             schedule.mapped_result_bytes+
                 schedule.device_contact_admission_readback_bytes+
@@ -7949,9 +7954,7 @@ void verify_gpu_coupled_solver(
         saw_device_pcm_contact_rows |= device_rows>0u;
         saved_prep_bytes+=prep_saving;
         saw_compact_prep|=prep_saving>0u;
-        require(producer->dy_upload_span_count()<=
-                    (producer->dy_launch_stats().retained_contact_prep_bytes ||
-                     producer->dy_launch_stats().retained_contact_material_bytes?2u:1u) &&
+        require(producer->dy_upload_span_count()==1u &&
                 producer->dy_cpu_gu_geometry_bytes()==0u,
             "PCM-only Dy source stage fragmented its HtoD upload");
         require(producer->dy_friction_prepared_rows()>0u &&
@@ -10877,9 +10880,7 @@ void verify_gpu_free_integration(
                 "Unchanged active lists rotated their published storage");
         require(producer->dy_distance_dispatch_count()==frame+1u &&
                 producer->dy_gpu_integrated_body_count()==actual.size() &&
-                producer->dy_upload_span_count()<=
-                    (producer->dy_launch_stats().retained_contact_prep_bytes ||
-                     producer->dy_launch_stats().retained_contact_material_bytes?2u:1u),
+                producer->dy_upload_span_count()==1u,
                 "GPU Dy did not integrate every active body in one upload batch");
         if(frame==1u) {
             require(native::GpuPcmFrictionAnchorFixture::
@@ -11281,8 +11282,7 @@ void verify_gpu_wide_island_solver(
                         sizeof(std::uint32_t),
                 "Source Sc did not materialize Dy descriptors on the device");
         require(schedule.device_upload_batches==1u &&
-                producer->dy_upload_span_count()<=
-                    (schedule.retained_contact_prep_bytes || schedule.retained_contact_material_bytes?2u:1u) &&
+                producer->dy_upload_span_count()==1u &&
                 schedule.aliased_partition_scratch_bytes>0u &&
                 schedule.omitted_partition_scratch_bytes==
                     schedule.device_colored_descriptors*16u+

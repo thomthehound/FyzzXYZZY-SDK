@@ -50,7 +50,7 @@ using SourceDyPackedContactPrepNative=native::GpuDyPackedContactPrep;
 using SourceDyContactMaterialNative=native::GpuDyNumericalMaterial;
 using SourceDyContactMaterialHash=native::GpuDyNumericalMaterialHash;
 static_assert(sizeof(SourceDyContactMaterialNative)==28u);
-inline constexpr std::size_t source_dy_contact_frame_bytes=48u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=56u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
@@ -182,6 +182,8 @@ struct SourceDyLaunchStats {
     std::size_t mapped_input_bytes=0u;
     std::size_t contact_material_bytes=0u;
     std::size_t retained_contact_prep_bytes=0u,retained_contact_material_bytes=0u;
+    std::size_t contact_prep_upload_bytes=0u,contact_material_upload_bytes=0u;
+    std::size_t contact_source_upload_spans=0u;
     bool contact_material_table_reused=false;
     std::size_t retained_dynamic_contact_refs=0u;
     std::size_t manager_source_visits=0u,pcm_history_rechecks=0u;
@@ -288,6 +290,8 @@ public:
           actor_locals_(allocator,physx::PxsHeapStats::eSOLVER),
           joint_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_sources_(allocator,physx::PxsHeapStats::eSOLVER),
+          contact_prep_sources_(allocator,physx::PxsHeapStats::eSOLVER),
+          contact_material_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_frame_input_(context,addresses,stream) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -330,6 +334,8 @@ public:
         actor_locals_.deallocate();
         joint_sources_.deallocate();
         retained_sources_.deallocate();
+        contact_prep_sources_.deallocate();
+        contact_material_sources_.deallocate();
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
         return {actor_state_,actor_metadata_valid,actor_pose_valid,
@@ -817,9 +823,9 @@ public:
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
         const auto prior_pcm_material_revision=std::exchange(resident_pcm_material_revision_,0u);
         const auto prior_pcm_prep_storage=std::exchange(
-            resident_pcm_prep_storage_,std::array<std::uint64_t,3>{});
+            resident_pcm_prep_storage_,std::array<std::uint64_t,2>{});
         const auto prior_pcm_material_storage=std::exchange(
-            resident_pcm_material_storage_,std::array<std::uint64_t,3>{});
+            resident_pcm_material_storage_,std::array<std::uint64_t,2>{});
         frame_packed_={};
         std::size_t pcm_patch_fixup_end=0u;
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
@@ -1761,8 +1767,6 @@ public:
                                   joint_source_dirty_.end())!=joint_source_dirty_.end())
                 throw std::logic_error("Native Dy joint slot admitted more than once");
         }
-        const std::size_t material_begin=prep_count
-            ?source_dy_contact_frame_bytes+prep_count*sizeof(SourceDyPackedContactPrepNative):0u;
         std::span<const SourceDyContactMaterialNative> frame_materials;
         std::size_t material_bytes=0u,prep_bytes=0u,static_begin=0u;
         const auto finish_materials=[&]() {
@@ -1772,9 +1776,7 @@ public:
                 frame_materials=contact_materials_;
             }
             material_bytes=frame_materials.size_bytes();
-            if(material_bytes>std::numeric_limits<std::uint32_t>::max()-material_begin)
-                throw std::overflow_error("Source Dy contact material table exceeds address space");
-            prep_bytes=material_begin+material_bytes;
+            prep_bytes=prep_count?source_dy_contact_frame_bytes:0u;
             last_schedule_.contact_material_bytes=material_bytes;
             last_schedule_.contact_material_table_reused=reuse_material_table;
             if(cpu_gu.size_bytes()>std::numeric_limits<std::uint32_t>::max()-prep_bytes)
@@ -3448,35 +3450,56 @@ public:
             if(immutable_pcm_managers && gu_patch_seed_bytes==0u)
                 resident_patch_seed_layout_=patch_layout;
         }
-        const auto prep_offset=offsets[11]+source_dy_contact_frame_bytes;
-        const auto material_offset=offsets[11]+material_begin;
         const auto packed_bytes=frame_packed_.size_bytes();
-        const std::array<std::uint64_t,3> prep_storage{
-            address+prep_offset,packed_bytes,pcm_stream.prep_revision};
-        const std::array<std::uint64_t,3> material_storage{
-            address+material_offset,material_bytes,pcm_stream.material_revision};
-        const bool retain_preps=authored_pcm && prior_actor_numerical && !arena_replaced &&
-            prep_storage==prior_pcm_prep_storage;
-        const bool retain_materials=authored_pcm && prior_actor_numerical && !arena_replaced &&
-            material_storage==prior_pcm_material_storage;
-        if(authored_pcm) {
-            resident_pcm_prep_storage_=prep_storage;
-            resident_pcm_material_storage_=material_storage;
-        }
-        if(!retain_preps)write_input(prep_offset,frame_packed_.data(),packed_bytes);
-        if(!retain_materials)write_input(material_offset,frame_materials.data(),material_bytes);
-        last_schedule_.retained_contact_prep_bytes=retain_preps?packed_bytes:0u;
-        last_schedule_.retained_contact_material_bytes=retain_materials?material_bytes:0u;
-        // The immutable records and materials are adjacent; omit their common
-        // interval from the mapped packet without another submission.
-        const auto retained_numerical_bytes=last_schedule_.retained_contact_prep_bytes+
-            last_schedule_.retained_contact_material_bytes;
-        const auto retained_begin=retain_preps?prep_offset:material_offset;
-        const auto transfer_end=upload_begin+transfer_bytes;
-        if(retained_numerical_bytes && (retained_begin<upload_begin || retained_begin>transfer_end ||
-           retained_numerical_bytes>transfer_end-retained_begin))
-            throw std::logic_error("Retained PCM records exceed the input packet");
-        last_schedule_.mapped_input_bytes=transfer_bytes-retained_numerical_bytes;
+        contact_source_uploads_.clear();
+        const auto stage_contact_table=[&](auto records,auto& storage,
+                const std::array<std::uint64_t,2>& prior,auto& next,
+                std::uint64_t revision,std::uint64_t base_revision,
+                std::span<const std::uint32_t> dirty,std::size_t& upload_bytes) {
+            if(records.empty())return;
+            constexpr auto stride=sizeof(typename decltype(records)::element_type);
+            const auto bytes=records.size_bytes();
+            if(bytes>max_view_ || bytes>std::numeric_limits<std::uint32_t>::max()-127u)
+                throw std::overflow_error("Dy contact source exceeds device view");
+            const bool valid=authored_pcm && prior_actor_numerical && prior[0]!=0u &&
+                (prior[0]==revision || prior[0]==base_revision);
+            const auto retained=valid?std::min<std::size_t>(prior[1],records.size()):0u;
+            storage.allocateCopyPrefixAsync(bytes+127u,retained*stride,stream_,PX_FL);
+            const auto add=[&](std::size_t first,std::size_t end) {
+                if(first==end)return;
+                const auto size=(end-first)*stride;
+                contact_source_uploads_.push_back({storage.getDevicePtr()+first*stride,
+                    records.data()+first,size});
+                upload_bytes+=size;
+            };
+            if(!valid)add(0u,records.size());
+            else {
+                std::size_t first=0u,end=0u;
+                const auto merge=[&](std::size_t begin,std::size_t last) {
+                    if(begin==last)return;
+                    if(begin==end && first!=end)end=last;
+                    else {add(first,end);first=begin;end=last;}
+                };
+                if(prior[0]!=revision)for(const auto slot:dirty) {
+                    if(slot>=records.size())throw std::logic_error("Invalid dirty contact slot");
+                    if(slot>=retained)break;
+                    merge(slot,std::size_t(slot)+1u);
+                }
+                merge(retained,records.size());
+                add(first,end);
+            }
+            if(authored_pcm)next={revision,records.size()};
+        };
+        stage_contact_table(frame_packed_,contact_prep_sources_,prior_pcm_prep_storage_,
+            resident_pcm_prep_storage_,pcm_stream.prep_revision,pcm_stream.prep_base_revision,
+            pcm_stream.dirty_preps,last_schedule_.contact_prep_upload_bytes);
+        stage_contact_table(frame_materials,contact_material_sources_,prior_pcm_material_storage_,
+            resident_pcm_material_storage_,pcm_stream.material_revision,pcm_stream.material_base_revision,
+            pcm_stream.dirty_materials,last_schedule_.contact_material_upload_bytes);
+        last_schedule_.retained_contact_prep_bytes=packed_bytes-last_schedule_.contact_prep_upload_bytes;
+        last_schedule_.retained_contact_material_bytes=material_bytes-last_schedule_.contact_material_upload_bytes;
+        last_schedule_.contact_source_upload_spans=contact_source_uploads_.size();
+        last_schedule_.mapped_input_bytes=transfer_bytes;
         if(partition_dispatch_count_ &&
            ((device_admission && !resident_wide) ||
             partition_dispatch_count_>max_view_/16u ||
@@ -3676,6 +3699,16 @@ public:
             addresses_,history_bytes?friction_history_.getDevicePtr():address,
             history_bytes?history_bytes:total,alignment_,history_slot,
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
+        std::array<std::uint32_t,2> contact_source_biases{};
+        dispatch.buffers.push_back(source_native_view(addresses_,
+            packed_bytes?contact_prep_sources_.getDevicePtr():address,
+            packed_bytes?packed_bytes:total,alignment_,11u,compute::BufferAccess::Read,
+            contact_source_biases[0],max_view_));
+        dispatch.buffers.push_back(source_native_view(addresses_,
+            material_bytes?contact_material_sources_.getDevicePtr():address,
+            material_bytes?material_bytes:total,alignment_,12u,compute::BufferAccess::Read,
+            contact_source_biases[1],max_view_));
+        if(prep_bytes)write_input(offsets[11]+48u,contact_source_biases.data(),sizeof(contact_source_biases));
         const auto integration_base=std::size_t(params[28])+offsets[12];
         const auto velocity_base=integration_base+packed_input_bytes;
         const auto force_base=integration_base+force_begin;
@@ -3747,7 +3780,8 @@ public:
         const auto previous_batches=stream_.submission_stats().upload_batches;
         auto& uploads=stream_.upload_scratch();
         uploads.reserve(joint_source_uploads_.size()+actor_local_uploads_.size()+
-                        integration_record_uploads_.size()+actor_numerical_uploads_.size());
+                        integration_record_uploads_.size()+actor_numerical_uploads_.size()+
+                        contact_source_uploads_.size());
         uploads.insert(uploads.end(),actor_numerical_uploads_.begin(),
                        actor_numerical_uploads_.end());
         uploads.insert(uploads.end(),joint_source_uploads_.begin(),
@@ -3756,22 +3790,12 @@ public:
                        actor_local_uploads_.end());
         uploads.insert(uploads.end(),integration_record_uploads_.begin(),
                        integration_record_uploads_.end());
+        uploads.insert(uploads.end(),contact_source_uploads_.begin(),contact_source_uploads_.end());
         input_map.close();
-        std::array<compute::CopyCommand,2> staged{};
-        std::size_t staged_count=0u;
-        const auto stage_copy=[&](std::size_t begin,std::size_t end) {
-            if(begin==end)return;
-            const auto size=end-begin;
-            const auto target=addresses_.resolve(address+begin,size);
-            staged[staged_count++]={input_upload_buffer_,begin-upload_begin,
-                target.buffer,target.offset,size};
-        };
-        if(retained_numerical_bytes) {
-            stage_copy(upload_begin,retained_begin);
-            stage_copy(retained_begin+retained_numerical_bytes,transfer_end);
-        }else stage_copy(upload_begin,transfer_end);
-        transfer_bytes-=retained_numerical_bytes;
-        stream_.queue_uploads(uploads,std::span(staged.data(),staged_count));
+        const auto target=addresses_.resolve(address+upload_begin,transfer_bytes);
+        const compute::CopyCommand staged{input_upload_buffer_,0u,
+            target.buffer,target.offset,transfer_bytes};
+        stream_.queue_uploads(uploads,std::span(&staged,1u));
         actor_local_live_slots_=std::max(actor_local_live_slots_,needed_actor_slots);
         if(!joint_source_dirty_.empty())
             joint_source_live_slots_=std::max(joint_source_live_slots_,
@@ -3790,7 +3814,8 @@ public:
         last_upload_spans_=stream_.submission_stats().upload_spans-
                            previous_spans-joint_source_uploads_.size()-
                            actor_local_uploads_.size()-
-                           integration_record_uploads_.size()-actor_numerical_uploads_.size();
+                           integration_record_uploads_.size()-actor_numerical_uploads_.size()-
+                           contact_source_uploads_.size();
         for(std::size_t i=0;i<11u;++i)
             params[i<6u?i:i+6u]=narrow(
                 static_cast<std::size_t>(params[28])+offsets[i]);
@@ -3978,6 +4003,8 @@ public:
                     table(9u,admits_extents?A::ReadWrite:A::Read);
                     table(10u,expands && device_admission?A::ReadWrite:A::Read);
                     table(11u,A::Read);
+                    if(packed_bytes)binding(11u,A::Read);
+                    if(material_bytes)binding(12u,A::Read);
                 }
                 if(prepares)table(13u,A::Read);
                 if((prepares || solves) && pcm_pair_count && history_bytes)
@@ -4532,12 +4559,13 @@ public:
             .device_error_offset=device_error_offset,
             .friction_count=friction_count,
             .uploaded_bytes=transfer_bytes+last_schedule_.integration_record_upload_bytes+
-                last_schedule_.actor_numerical_upload_bytes,
+                last_schedule_.actor_numerical_upload_bytes+
+                last_schedule_.contact_prep_upload_bytes+last_schedule_.contact_material_upload_bytes,
             .download_bytes=download_bytes,
             .cpu_gu_bytes=cpu_gu.size_bytes(),
             .reused_pcm_rows=reused_pcm_rows,
             .compact_anchor_bytes=compact_anchor_bytes,
-            .prep_bytes=prep_bytes,.inline_body_bytes=inline_body_bytes,
+            .prep_bytes=prep_bytes+packed_bytes+material_bytes,.inline_body_bytes=inline_body_bytes,
             .compact_friction=compact_friction,
             .patch_report_stride=patch_report_stride,
             .anchor_result_stride=anchor_result_stride,
@@ -6120,6 +6148,7 @@ private:
     physx::PxgCudaBuffer actor_locals_;
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
+    physx::PxgCudaBuffer contact_prep_sources_,contact_material_sources_;
     SourceFrameInputArenaNative retained_frame_input_;
     NativeGpuDyShaders shaders_{};
     std::optional<NativeGpuDyShaders> convex_shaders_;
@@ -6158,7 +6187,7 @@ private:
             "dy.convex.independent.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
-        desc.storage_buffer_binding_count=11u;
+        desc.storage_buffer_binding_count=13u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=128u;
@@ -6302,7 +6331,8 @@ private:
     std::array<std::uint64_t,3> resident_manager_seed_layout_{};
     // Address, extent, producer sequence and device-relative fixup prefix.
     std::array<std::uint64_t,4> resident_patch_seed_layout_{};
-    std::array<std::uint64_t,3> resident_pcm_prep_storage_{},resident_pcm_material_storage_{};
+    std::array<std::uint64_t,2> resident_pcm_prep_storage_{},resident_pcm_material_storage_{};
+    std::vector<SourceSapUpload> contact_source_uploads_;
     bool resident_schedule_committed_=false,solved_since_commit_=false;
     std::array<bool,255> position_ends_{};
     std::uint32_t wide_iterations_=0u;

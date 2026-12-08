@@ -4600,6 +4600,7 @@ void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep
             }
             gpu_dy_pcm_material_slots_.emplace(key,slot);
             advance_gpu_dy_pcm_material_revision();
+            gpu_dy_pcm_dirty_materials_.push_back(slot);
         }
         ++gpu_dy_pcm_material_refs_[slot];
     }
@@ -4632,12 +4633,17 @@ void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep
     if(target!=record) {
         target=record;
         advance_gpu_dy_pcm_prep_revision();
+        gpu_dy_pcm_dirty_preps_.push_back(static_cast<std::uint32_t>(pcm));
     }
 }
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
     bool reserve_pcm_rows,bool retained_pcm_routing) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
+    gpu_dy_pcm_material_base_revision_=gpu_dy_pcm_material_revision_;
+    gpu_dy_pcm_prep_base_revision_=gpu_dy_pcm_prep_revision_;
+    gpu_dy_pcm_dirty_materials_.clear();
+    gpu_dy_pcm_dirty_preps_.clear();
     gpu_dy_reused_contact_preps_=0u;
     gpu_dy_reused_pcm_seed_pairs_=0u;
     gpu_dy_skipped_pcm_preps_=0u;
@@ -4885,6 +4891,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             gpu_dy_pcm_free_materials_.push_back(slot);
     }
     gpu_dy_pcm_retiring_materials_.clear();
+    std::sort(gpu_dy_pcm_dirty_materials_.begin(),gpu_dy_pcm_dirty_materials_.end());
+    gpu_dy_pcm_dirty_materials_.erase(std::unique(gpu_dy_pcm_dirty_materials_.begin(),
+        gpu_dy_pcm_dirty_materials_.end()),gpu_dy_pcm_dirty_materials_.end());
     if(collect_immovable)submit_gpu_dy_actor_staging();
     FYZZ_PROFILE_COUNTER("pcm.material_recomputed",recomputed);
     FYZZ_PROFILE_COUNTER("dy.reused_contact_preps",gpu_dy_reused_contact_preps_);
@@ -13892,6 +13901,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_materials_valid_=false;
     scene.gpu_dy_pcm_preps_.clear();
     scene.gpu_dy_pcm_materials_.clear();
+    scene.gpu_dy_pcm_dirty_materials_.clear();
+    scene.gpu_dy_pcm_dirty_preps_.clear();
     scene.gpu_dy_pcm_material_refs_.clear();
     scene.gpu_dy_pcm_free_materials_.clear();
     scene.gpu_dy_pcm_retiring_materials_.clear();

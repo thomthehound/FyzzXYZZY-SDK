@@ -52,6 +52,14 @@ RWByteAddressBuffer retainedSources : register(u9,space0);
 [[vk::binding(10,0)]]
 #endif
 RWByteAddressBuffer frictionHistory : register(u10,space0);
+#ifdef __spirv__
+[[vk::binding(11,0)]]
+#endif
+RWByteAddressBuffer contactPreps : register(u11,space0);
+#ifdef __spirv__
+[[vk::binding(12,0)]]
+#endif
+RWByteAddressBuffer contactMaterials : register(u12,space0);
 
 struct Parameters {
     uint bodyBias, distanceBias, descriptorBias, partitionBias;
@@ -895,15 +903,15 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return p.prepBias+48u+index*24u;
+    return arena.Load(p.prepBias+48u)+index*24u;
 }
 uint sourceDyPcmWitnessIndex(uint pair) {
-    const uint edge=arena.Load(pair+16u);
+    const uint edge=contactPreps.Load(pair+16u);
     const uint3 map=arena.Load3(p.prepBias+36u);
     return edge<map.y?pcmContacts.Load(p.pcmBias+map.x+edge*4u):invalidBody;
 }
 uint sourceDyPrepMaterial(uint pair) {
-    return p.prepBias+48u+p.prepCount*24u+arena.Load(pair+8u)*28u;
+    return arena.Load(p.prepBias+52u)+contactPreps.Load(pair+8u)*28u;
 }
 uint sourceDyGuBase() {
     return p.prepBias+arena.Load(p.prepBias+16u);
@@ -967,8 +975,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
-    const bool pcm=arena.Load(
-        sourceDyPrepAddress(prepIndex)+12u)!=invalidBody;
+    const bool pcm=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u)!=invalidBody;
     const uint source=arena.Load(manager+20u);
     const uint exact=arena.Load(manager+12u);
     const uint publicationCount=sourceDyContactPublicationCount();
@@ -1072,7 +1079,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
-            const uint patch=arena.Load(sourceDyPrepAddress(prepIndex)+12u);
+            const uint patch=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
             if(patch==invalidBody) {
                 if(implicitPcm || (slot&0x80000000u)!=0u || prepIndex<gu.x ||
                    prepIndex-gu.x>=gu.y) {
@@ -1142,7 +1149,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 return false;
             }
             const uint prep=sourceDyPrepAddress(prepIndex);
-            uint2 refs=arena.Load2(prep);
+            uint2 refs=contactPreps.Load2(prep);
             if(any(refs==invalidBody)) {
                 sourceDyTaskErrorOr(errorAddress,1048576u);
                 return false;
@@ -1178,9 +1185,9 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(pendingA)refs.x=(endpoints.x<<2u)|1u;
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
             }
-            if(arena.Load(prep+12u)!=invalidBody) {
+            if(contactPreps.Load(prep+12u)!=invalidBody) {
                 // The seed selects the patch; PCM's inverse map selects its witness.
-                const uint edge=arena.Load(prep+16u);
+                const uint edge=contactPreps.Load(prep+16u);
                 const uint3 map=arena.Load3(p.prepBias+36u);
                 if(edge>=map.y) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
@@ -2330,7 +2337,7 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
             sourceDyTaskErrorOr(endError,65536u);
             continue;
         }
-        if(arena.Load(sourceDyPrepAddress(prepIndex)+12u)==invalidBody)
+        if(contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u)==invalidBody)
             continue;
         uint4 resolved;
         sourceDyExpandDescriptor(0xc0000000u|desc.x,0u,0u,0u,
@@ -2371,7 +2378,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     }
     const uint pair=sourceDyPrepAddress(pairIndex);
     // The expanded descriptor owns transient solver ordinals.
-    uint2 refs=arena.Load2(pair);
+    uint2 refs=contactPreps.Load2(pair);
     if(refs.x==0xfffffffdu)refs.x=(desc.y<<2u)|1u;
     if(refs.y==0xfffffffdu)refs.y=(desc.z<<2u)|1u;
     SourceDyContactFrame frame=(SourceDyContactFrame)0;

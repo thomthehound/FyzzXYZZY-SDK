@@ -704,6 +704,8 @@ struct GpuDyPcmContactStream {
     std::span<const GpuDyNumericalMaterial> materials{};
     GpuDyPcmEndpointBounds bounds{};
     std::uint64_t material_revision=0u,prep_revision=0u;
+    std::uint64_t material_base_revision=0u,prep_base_revision=0u;
+    std::span<const std::uint32_t> dirty_materials{},dirty_preps{};
 };
 // Sc supplies authored materials and the reserved PCM output extent.
 struct GpuDyContactSources {
@@ -2994,6 +2996,8 @@ private:
         gpu_dy_pcm_material_slots_;
     GpuDyPcmEndpointBounds gpu_dy_pcm_endpoint_bounds_{};
     std::uint64_t gpu_dy_pcm_material_revision_=0u,gpu_dy_pcm_prep_revision_=0u;
+    std::uint64_t gpu_dy_pcm_material_base_revision_=0u,gpu_dy_pcm_prep_base_revision_=0u;
+    std::vector<std::uint32_t> gpu_dy_pcm_dirty_materials_,gpu_dy_pcm_dirty_preps_;
     void release_gpu_dy_pcm_material(std::uint32_t slot);
     void resize_gpu_dy_pcm_preps(std::size_t count);
     void author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep& prep,
@@ -3014,7 +3018,9 @@ private:
                 gpu_dy_pcm_history_sources_,
                 {gpu_dy_pcm_preps_,gpu_dy_pcm_materials_,
                  gpu_dy_pcm_endpoint_bounds_,gpu_dy_pcm_material_revision_,
-                 gpu_dy_pcm_prep_revision_}};
+                 gpu_dy_pcm_prep_revision_,gpu_dy_pcm_material_base_revision_,
+                 gpu_dy_pcm_prep_base_revision_,gpu_dy_pcm_dirty_materials_,
+                 gpu_dy_pcm_dirty_preps_}};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
