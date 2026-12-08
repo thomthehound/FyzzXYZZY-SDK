@@ -71,6 +71,10 @@ struct SourceScDeviceIslandFixture {
            materials[records[prep].material]!=expected)
             throw std::runtime_error("Dy contact material differs from Sc ownership");
     }
+    static std::size_t committed_integration_prefix(const SourceScOwnedGpuBroadphaseNative& owner) {
+        const auto& dy=*owner.dy_distance_;
+        return static_cast<std::size_t>(dy.resident_integration_prefix_[2]);
+    }
     static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
         if(dy.motion_result_lease_ || dy.motion_result_body_data_ ||
@@ -1191,7 +1195,14 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void poison_integration_scratch(Scene& scene) {
-        for(auto& input:scene.gpu_dy_integration_sources_) {
+        const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+            *scene.gpu_broadphase_);
+        const auto prefix=physx_gpu::SourceScDeviceIslandFixture::
+            committed_integration_prefix(owner);
+        if(prefix>scene.gpu_dy_integration_sources_.size())
+            throw std::runtime_error("Dy retained prefix exceeds Sc integration identity");
+        // The committed prefix owns persistent identity; only the suffix is scratch.
+        for(auto& input:std::span{scene.gpu_dy_integration_sources_}.subspan(prefix)) {
             input.active=0xffffffffu;
             input.source_actor=0xffffffffu;
         }
