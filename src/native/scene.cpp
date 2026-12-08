@@ -5086,7 +5086,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // graph. Project their wake reach without publishing actor motion.
     auto& speculative=speculative_islands_;
     std::uint32_t speculative_wake_stamp=0u,possible_wake_stamp=0u;
-    std::vector<IslandGraph::IslandId> projected_wake_groups;
+    bool projected_wake=false;
     const auto sap_wake_seed=[&](Pair shapes) {
         const auto pair=body_pair(shapes);
         return actors_[pair.a].motion==Motion::Dynamic &&
@@ -5117,7 +5117,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                speculative.islands[owner].live &&
                speculative.active_island_seen[owner]!=speculative_wake_stamp) {
                 speculative.active_island_seen[owner]=speculative_wake_stamp;
-                projected_wake_groups.push_back(owner);
+                projected_wake=true;
             }
         };
         for(BodyId id:speculative.activating_nodes)mark(id);
@@ -5181,7 +5181,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         speculative.islands[owner].count>1u;
                     // Physical touch directly wakes a singleton accurate root.
                     if(speculative.islands[owner].count>1u)
-                        projected_wake_groups.push_back(owner);
+                        projected_wake=true;
                 }
             }
         }
@@ -5236,7 +5236,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // in place; the write cursor never overtakes the read cursor.
     const bool reuse_refresh_membership=project_wakes &&
         gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
-        !authored_activation_pending_ && projected_wake_groups.empty() &&
+        !authored_activation_pending_ && !projected_wake &&
         !conditional_wake && gpu_dy_gu_candidate_ordinals_.empty() &&
         gpu_pcm_pairs_.size()<previous_pairs_.size();
     // A complete awake finite schedule needs no new membership selection.
@@ -5244,7 +5244,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool reuse_complete_schedule=project_wakes && all_dynamic_available &&
         gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
         gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
-        projected_wake_groups.empty() && !conditional_wake &&
+        !projected_wake && !conditional_wake &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
         !gpu_dy_candidate_sources_compacted_ &&
         prior_pcm_count!=0u &&
@@ -5517,32 +5517,24 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(!source_gpu_pcm && !all_dynamic_available)
             early_contacts_eligible=std::none_of(
                 previous_pairs_.begin(),previous_pairs_.end(),unprojected_contact);
-        bool reuse_graph=early_contacts_eligible && gpu_dy_early_graph_valid_ &&
+        const bool reuse_graph=early_contacts_eligible && gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
         FYZZ_PROFILE_COUNTER("sc.early_graph_awake_reuse",
             (reuse_graph && all_dynamic_available)?1u:0u);
-        // Only pending route repair can leave a multi-node component
-        // with members outside its current candidate edges.
-        const bool pending_speculative_repair=island_topology_dirty_ ||
-            !speculative_dirty_nodes_.empty();
-        const bool preloss_bridges=!island_topology_dirty_ &&
-            !speculative_dirty_nodes_.empty();
-        if(reuse_graph && pending_speculative_repair)
-        for(const auto owner:projected_wake_groups) {
-            const auto& group=speculative.islands[owner];
-            if(group.count<=1u)continue;
-            for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
-                const auto& actor=actors_[id];
-                if(actor.alive && actor.motion==Motion::Dynamic &&
-                   (actor.sleeping || preloss_bridges) &&
-                   gpu_dy_find_source_body_index(id)==invalid_solver_row) {
-                    reuse_graph=false;
-                    break;
-                }
-            }
-            if(!reuse_graph)break;
-        }
+        // SAP retirement invalidates candidate reuse. A topology rebuild
+        // already reconciles membership; otherwise only retired dynamic
+        // edges can supply endpoints absent from the current candidates.
+        const bool preloss_bridges=projected_wake &&
+            !island_topology_dirty_ && !speculative_dirty_nodes_.empty();
+        const auto selected_bridge=[&](Pair pair) {
+            if(!actors_[pair.a].alive || !actors_[pair.b].alive ||
+               actors_[pair.a].motion!=Motion::Dynamic ||
+               actors_[pair.b].motion!=Motion::Dynamic)return false;
+            const auto owner=speculative.node_island[pair.a];
+            const auto stamp=speculative.active_island_seen[owner];
+            return stamp==speculative_wake_stamp || stamp==possible_wake_stamp;
+        };
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
         bool admitted=early_contacts_eligible;
         bool has_legacy_gu=false;
@@ -5700,20 +5692,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         kinematic_veto(id0,id1)});
             }
             if(admitted) {
-                // A retired SAP bridge can connect otherwise isolated
-                // sources until the pre-loss wake phase completes. Admit
-                // its missing members without creating accurate edges.
-                if(pending_speculative_repair)
-                for(const auto owner:projected_wake_groups) {
-                    const auto& group=speculative.islands[owner];
-                    if(group.count<=1u)continue;
-                    for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
-                        const auto& actor=actors_[id];
-                        if(!actor.alive || actor.motion!=Motion::Dynamic ||
-                           (!actor.sleeping && !preloss_bridges) ||
-                           contains_source(gpu_dy_early_actor_ids_,id))
-                            continue;
-                        if(!actor.dynamics.position_iterations) {
+                // Admit missing endpoints directly from the pre-loss
+                // bridges, without walking their entire old components.
+                if(preloss_bridges)
+                for(const auto edge:retired_edge_handles_) {
+                    const auto pair=island_edges_[edge].pair;
+                    if(!selected_bridge(pair))continue;
+                    for(const BodyId id:{pair.a,pair.b}) {
+                        if(contains_source(gpu_dy_early_actor_ids_,id))continue;
+                        if(!actors_[id].dynamics.position_iterations) {
                             admitted=false;
                             break;
                         }
@@ -5760,14 +5747,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_early_graph_valid_=!projected_members_added;
             const auto count=gpu_dy_early_actor_ids_.size();
             const auto prior_node_words=gpu_dy_island_node_flags_.size();
-            const bool project_groups=!projected_wake_groups.empty();
             const bool staged_nodes=reuse_graph && all_dynamic_available &&
-                !project_groups && gpu_dy_staged_node_count_==count &&
+                !projected_wake && gpu_dy_staged_node_count_==count &&
                 prior_node_words==count;
             gpu_dy_cached_node_preparation_=staged_nodes;
             bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_;
             bool groups_changed=false;
-            gpu_dy_island_node_flags_.resize(project_groups?count*2u:count,0u);
+            gpu_dy_island_node_flags_.resize(projected_wake?count*2u:count,0u);
             if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
             if(!staged_nodes)for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
@@ -5783,7 +5769,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_island_node_flags_[i]=word;
                 // Host projection gates the optional wake dispatch, not
                 // the numerical membership of its device-computed roots.
-                if(project_groups) {
+                if(projected_wake) {
                     const auto flags=actor.sleeping?gpu_dy_speculative_wake_sleeping:0u;
                     if(!early_speculative_wake && actor.sleeping &&
                        id<speculative.node_island.size()) {
@@ -5830,13 +5816,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // belong to a selected pre-loss wake component.
                 for(const auto edge:retired_edge_handles_) {
                     const auto pair=island_edges_[edge].pair;
-                    if(!actors_[pair.a].alive || !actors_[pair.b].alive ||
-                       actors_[pair.a].motion!=Motion::Dynamic ||
-                       actors_[pair.b].motion!=Motion::Dynamic)continue;
-                    const auto owner=speculative.node_island[pair.a];
-                    const auto stamp=speculative.active_island_seen[owner];
-                    if(stamp!=speculative_wake_stamp && stamp!=possible_wake_stamp)
-                        continue;
+                    if(!selected_bridge(pair))continue;
                     const auto first=gpu_dy_source_body_index(pair.a);
                     const auto second=gpu_dy_source_body_index(pair.b);
                     if(speculative_bridge_count==std::numeric_limits<std::uint32_t>::max())
