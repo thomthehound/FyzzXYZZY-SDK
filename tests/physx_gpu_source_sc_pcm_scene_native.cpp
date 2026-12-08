@@ -24,6 +24,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -887,6 +888,11 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
+    }
+    static auto island_activity_identity(const Scene& scene) noexcept {
+        return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
+            scene.speculative_islands_.active_island_visit_stamp,
+            scene.active_accurate_island_batches_.data()};
     }
     static bool reused_activity(const Scene& scene) noexcept {
         return scene.gpu_dy_activity_reused_;
@@ -7450,9 +7456,13 @@ void verify_sparse_large_device_response_graph(
     std::size_t skipped_preps=native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu);
     std::size_t persistent_probes=
         native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
+    bool retained_island_activity=false;
     for(unsigned frame=0u;frame<2u;++frame) {
+        const auto activity=native::GpuPcmFrictionAnchorFixture::island_activity_identity(gpu);
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
+        retained_island_activity|=
+            activity==native::GpuPcmFrictionAnchorFixture::island_activity_identity(gpu);
         const auto stable=device->dy_launch_stats();
         retained_activity|=native::GpuPcmFrictionAnchorFixture::reused_activity(gpu);
         retained_integration_records=std::max(retained_integration_records,
@@ -7489,6 +7499,8 @@ void verify_sparse_large_device_response_graph(
     }
     require(retained_numerical_records,"Stable PCM graph reuploaded immutable numerical records");
     require(retained_activity,"Stable awake schedule rebuilt Sc actor selection");
+    require(retained_island_activity,
+        "Stable device motion repeated host island activity arbitration");
     require(retained_integration_records>=inactive+free_count,
         "Stable PCM graph revisited unchanged free-flight integration sources");
     require(reused_manager_layout,"Stable PCM graph rebuilt its numerical manager layout");

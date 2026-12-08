@@ -9264,6 +9264,10 @@ void Scene::prepare_active_accurate_island_batches() {
     // Active handles retain their accurate node-range indices until the
     // graph changes. Reverse ownership rejects retired or reused slots.
     const auto& graph=accurate_islands_;
+    if(activity_checkpoint_active_ && !step_checkpoint_.active_accurate_batches_saved) {
+        active_accurate_island_batches_.swap(step_checkpoint_.active_accurate_batches);
+        step_checkpoint_.active_accurate_batches_saved=true;
+    }
     active_accurate_island_batches_.clear();
     if(accurate_island_offsets_.size()<2)return;
     for(const auto handle:graph.active_islands) {
@@ -13546,6 +13550,7 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     shape_bounds.clear();
     shape_bounds.reserve(scene.rigid_shape_count_);
     speculative_ready_consumed=false;
+    active_accurate_batches_saved=false;
     speculative_ready_before.clear();
     // The consumed readiness stream rotates into the checkpoint.
     speculative_ready_before.reserve(scene.live_dynamic_count_);
@@ -13749,11 +13754,6 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     if(capture_solver_state) {
         scene.partition_ends_.swap(partition_ends);
         scene.partition_ends_.clear();
-        // The previous active batch view is observable through the
-        // source island instrumentation, so rejected solves restore it.
-        // Keep both buffers for allocation reuse rather than copying it.
-        scene.active_accurate_island_batches_.swap(active_accurate_batches);
-        scene.active_accurate_island_batches_.clear();
         // Preserve any externally retained indexed-manager span on a
         // failed frame, just like the source active-batch view.
         scene.indexed_managers_.swap(indexed_managers);
@@ -14066,7 +14066,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
         scene.accurate_island_nodes_.swap(accurate_nodes);
         scene.accurate_island_offsets_.swap(accurate_offsets);
     }
-    if(includes_solver_state)
+    if(active_accurate_batches_saved)
         scene.active_accurate_island_batches_.swap(active_accurate_batches);
     if(includes_solver_state)
         scene.indexed_managers_.swap(indexed_managers);
@@ -14668,6 +14668,19 @@ void Scene::step(float seconds) {
     // its own active IslandSim, and makes its own sleep decision.
     // Dispatch once per frame when both graph tasks have actual work,
     // rather than launching separate workers for repair and sleep.
+    // The prior committed device motion established that every live
+    // dynamic is awake and not sleep-ready. With unchanged topology and
+    // no activity events, neither graph has a new arbitration decision.
+    const bool retained_island_activity=gpu_dy_activity_reused_ &&
+        gpu_dy_prewitness_solve_ &&
+        island_topology_revision_==step_checkpoint_.topology_revision &&
+        accurate_dirty_nodes_.empty() && speculative_dirty_nodes_.empty() &&
+        accurate_islands_.activating_nodes.empty() &&
+        speculative_islands_.activating_nodes.empty() &&
+        speculative_ready_nodes_.empty() && speculative_split_sleep_candidates_.empty() &&
+        accurate_islands_.active_nodes.size()==live_dynamic_count_ &&
+        speculative_islands_.active_nodes.size()==live_dynamic_count_;
+    FYZZ_PROFILE_COUNTER("sc.retained_awake_island_activity",retained_island_activity?1u:0u);
     bool speculative_work=!speculative_dirty_nodes_.empty() ||
                           !speculative_ready_nodes_.empty() ||
                           !speculative_split_sleep_candidates_.empty();
@@ -14691,7 +14704,18 @@ void Scene::step(float seconds) {
     const bool independent_sleep_work=
         !speculative_ready_nodes_.empty() ||
         !speculative_split_sleep_candidates_.empty();
-    if(parallel_third_pass_enabled_ && speculative_work && accurate_work &&
+    if(retained_island_activity) {
+        for(auto* graph:{&speculative_islands_,&accurate_islands_}) {
+            graph->nodes_to_deactivate.clear();
+            graph->deactivating_edges.clear();
+            graph->deactivating_constraint_edges.clear();
+        }
+        join.finish_speculative_third_pass();
+        join.finish_accurate_third_pass();
+        // The existing accurate batch view remains valid; Dy already
+        // owns numerical preparation for this submitted frame.
+        dy_prepared=true;
+    }else if(parallel_third_pass_enabled_ && speculative_work && accurate_work &&
        (independent_sleep_work || worthwhile_parallel_route_work())) {
         dispatch_third_pass_worker(false);
         try {

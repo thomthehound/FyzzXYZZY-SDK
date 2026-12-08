@@ -2749,6 +2749,7 @@ private:
         bool plane_pair_membership_dirty=false;
         bool authored_activation_pending=false;
         bool includes_solver_state=true;
+        bool active_accurate_batches_saved=false;
         void capture(Scene& scene, bool capture_solver_state=true);
         void save_motion(Scene& scene, BodyId id) noexcept;
         void save_manifold_solver_metadata(Scene& scene,
