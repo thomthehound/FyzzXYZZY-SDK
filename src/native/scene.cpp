@@ -11531,8 +11531,9 @@ void Scene::append_gpu_dy_actor_source(
                      (actor.sleeping && !include_dormant)))
         return;
     const bool resident=gpu_dy_actor_metadata_view_.contains(id);
-    const auto pose=immovable?0u:gpu_dy_actor_metadata_view_.reusable_motion(
-        id,actor.gpu_dy_motion_dirty)&gpu_dy_reuse_actor_pose;
+    const auto reusable=immovable?0u:gpu_dy_actor_metadata_view_.reusable_motion(
+        id,actor.gpu_dy_motion_dirty);
+    const auto pose=reusable&gpu_dy_reuse_actor_pose;
     gpu_dy_actor_selection_epochs_[id]=gpu_dy_actor_selection_epoch_;
     ++gpu_dy_selected_actor_count_;
     if(collect_cached_nodes && id<gpu_dy_source_ordinals_.size()) {
@@ -11546,6 +11547,14 @@ void Scene::append_gpu_dy_actor_source(
             cached=word;
             gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
             ++gpu_dy_staged_node_count_;
+            auto& prefix=gpu_dy_staged_integration_prefix_;
+            prefix.first_actor=std::min(prefix.first_actor,std::size_t(id));
+            prefix.actor_end=std::max(prefix.actor_end,std::size_t(id)+1u);
+            prefix.shape_targets|=actor.simulation_shape_count!=0u;
+            prefix.positive_mass&=actor.inverse_mass>0.0f;
+            if(!resident || !gpu_dy_actor_metadata_view_.numerical_contains(id) ||
+               reusable!=gpu_dy_actor_motion_mask || actor.gpu_dy_force_mask || actor.ready_for_sleep)
+                gpu_dy_integration_dirty_ordinals_.push_back(ordinal);
         }
     }
     // Resident responding actors need no pre-witness metadata or pose upload.
@@ -11554,9 +11563,9 @@ void Scene::append_gpu_dy_actor_source(
         ++gpu_dy_actor_staging_bypasses_;
         return;
     }
-    if(gpu_dy_actor_stage_count_==gpu_dy_integration_sources_.size())
-        gpu_dy_integration_sources_.emplace_back();
-    auto& input=gpu_dy_integration_sources_[gpu_dy_actor_stage_count_++];
+    if(gpu_dy_actor_stage_count_==gpu_dy_actor_staging_sources_.size())
+        gpu_dy_actor_staging_sources_.emplace_back();
+    auto& input=gpu_dy_actor_staging_sources_[gpu_dy_actor_stage_count_++];
     input={};
     input.source_actor=id;
     input.active=1u|(resident?gpu_dy_resident_actor_metadata:0u)|
@@ -11686,7 +11695,16 @@ std::size_t Scene::gpu_dy_free_result_ordinal(std::size_t index) const {
 GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMode mode) {
     auto sources=std::span{gpu_dy_integration_sources_};
     const bool staging=mode==GpuDySourceMode::Staging;
-    if(staging)sources=sources.first(gpu_dy_actor_stage_count_);
+    if(staging)sources=std::span{gpu_dy_actor_staging_sources_}.first(gpu_dy_actor_stage_count_);
+    GpuDyScheduledIntegrationPrefix prefix{};
+    if(mode==GpuDySourceMode::Scheduled) {
+        prefix=gpu_dy_staged_integration_prefix_;
+        prefix.count=gpu_dy_early_actor_ids_.size();
+        prefix.graph_revision=gpu_dy_early_graph_revision_;
+        prefix.node_revision=gpu_dy_early_node_revision_;
+        prefix.complete=gpu_dy_cached_node_preparation_ && gpu_dy_early_graph_valid_;
+        prefix.dirty_ordinals=gpu_dy_integration_dirty_ordinals_;
+    }
     GpuDyIntegrationView::AdmissionLoader admission=nullptr;
     if(mode==GpuDySourceMode::Scheduled) {
         // The early graph already owns the complete dense numerical order.
@@ -11771,7 +11789,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
             return static_cast<const Scene*>(owner)->actors_[id].gpu_dy_motion_dirty&
                 gpu_dy_velocity_components;
         },admission,!staging &&
-            (mode==GpuDySourceMode::Scheduled || gpu_dy_source_body_order_)};
+            (mode==GpuDySourceMode::Scheduled || gpu_dy_source_body_order_),prefix};
 }
 void Scene::load_gpu_dy_integration_input(
     const GpuDyIntegrationSource& source,float seconds,bool staging,
@@ -14926,6 +14944,8 @@ void Scene::advance_collision_internal(
         gpu_dy_selected_actor_count_=0u;
         gpu_dy_actor_staging_bypasses_=0u;
         gpu_dy_staged_node_count_=0u;
+        gpu_dy_staged_integration_prefix_={};
+        gpu_dy_integration_dirty_ordinals_.clear();
         gpu_dy_staged_nodes_changed_=false;
         gpu_dy_staged_node_inertia_valid_=true;
         gpu_dy_cached_node_preparation_=false;

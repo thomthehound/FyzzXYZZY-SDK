@@ -165,7 +165,7 @@ struct SourceDyLaunchStats {
     std::size_t resident_wide_task_list_bytes=0u;
     std::size_t mapped_result_bytes=0u;
     std::size_t body_result_bytes=0u,omitted_inactive_result_bytes=0u;
-    std::size_t integration_record_bytes=0u;
+    std::size_t integration_record_bytes=0u,retained_integration_prefix_records=0u;
     std::size_t actor_numerical_bytes=0u,actor_numerical_upload_bytes=0u;
     std::size_t actor_numerical_upload_spans=0u;
     std::size_t actor_numerical_reuses=0u;
@@ -346,7 +346,7 @@ public:
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
         return {actor_state_,actor_metadata_valid,actor_pose_valid,
-                actor_velocity_valid,actor_prewitness_staged};
+                actor_velocity_valid,actor_prewitness_staged,actor_numerical_valid_};
     }
     void invalidate_actor_metadata(BodyId id) noexcept {
         resident_pcm_layout_={};
@@ -833,6 +833,8 @@ public:
             throw std::overflow_error("Dy friction history epoch exhausted");
         history_epoch_+=advance;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
+        const auto prior_integration_prefix=std::exchange(resident_integration_prefix_,
+            std::array<std::uint64_t,3>{});
         const auto prior_actor_numerical_count=actor_numerical_.size();
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
@@ -1046,6 +1048,16 @@ public:
         };
         const auto free_bodies=integration.size()-bodies.size();
         const bool source_indexed_integration=integration.source_indexed(bodies.size());
+        const auto scheduled_prefix=integration.scheduled_prefix();
+        if(scheduled_prefix.count>bodies.size() || (scheduled_prefix.count && !source_indexed_integration))
+            throw std::logic_error("Scheduled Dy prefix exceeds its graph extent");
+        const std::array<std::uint64_t,3> integration_prefix_identity{
+            scheduled_prefix.graph_revision,scheduled_prefix.node_revision,scheduled_prefix.count};
+        const bool retain_integration_prefix=scheduled_prefix.complete && scheduled_prefix.count!=0u &&
+            source_indexed_integration && device_world_motion && device_unconstrained_preparation &&
+            integration.ownership().empty() && scheduled_prefix.graph_revision!=0u && prior_actor_numerical &&
+            prior_integration_count>=scheduled_prefix.count &&
+            prior_integration_prefix==integration_prefix_identity;
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
@@ -1167,7 +1179,7 @@ public:
                 throw std::logic_error("Dy integration metadata disagrees with its source");
             if(ordinal<bodies.size()) {
                 if(active) {
-                    active_prefix_end=ordinal+1u;
+                    active_prefix_end=std::max(active_prefix_end,ordinal+1u);
                     ++active_prefix_count;
                 }
                 exclusively_responding_rows&=active && inverse_mass>0.0f;
@@ -1272,7 +1284,8 @@ public:
             const auto actor_slot=(source.active&1u)?id:invalid;
             std::uint32_t result_pose=invalid;
             if(source_indexed_integration && (source.active&1u)) {
-                result_pose=narrow(compact_result_rows++);
+                result_pose=narrow(ordinal<scheduled_prefix.count?ordinal:compact_result_rows);
+                ++compact_result_rows;
             }
 
             // Sc authorizes the complete resident actor state. Only the
@@ -1489,11 +1502,29 @@ public:
             publish_integration_record(ordinal,record);
         };
         const auto ownership=integration.ownership();
+        constexpr auto reusable_source=native::gpu_dy_resident_actor_metadata|
+            native::gpu_dy_actor_motion_mask|native::gpu_dy_force_mask_present|1u;
+        integration_recheck_.clear();
+        if(retain_integration_prefix) {
+            integration_recheck_.swap(integration_transient_ordinals_);
+            integration_recheck_.insert(integration_recheck_.end(),
+                scheduled_prefix.dirty_ordinals.begin(),scheduled_prefix.dirty_ordinals.end());
+            std::sort(integration_recheck_.begin(),integration_recheck_.end());
+            integration_recheck_.erase(std::unique(integration_recheck_.begin(),integration_recheck_.end()),
+                integration_recheck_.end());
+        }
+        integration_transient_ordinals_.clear();
         const auto visit_source=[&](std::size_t ordinal) {
-            if(native::gpu_dy_source_owned(ownership,ordinal))
-                pack_source(ordinal,admit_source(ordinal));
-            else
-                pack_source(ordinal,{});
+            if(native::gpu_dy_source_owned(ownership,ordinal)) {
+                const auto source=admit_source(ordinal);
+                pack_source(ordinal,source);
+                if(ordinal<scheduled_prefix.count &&
+                   ((source.active&reusable_source)!=reusable_source ||
+                    (source.active&native::gpu_dy_staged_actor_local)!=0u ||
+                    (source.active&(native::gpu_dy_force_component_mask<<native::gpu_dy_force_mask_shift))!=0u ||
+                    (packed_integration_[ordinal].active&source_dy_conditional_integration_flag)!=0u))
+                    integration_transient_ordinals_.push_back(narrow(ordinal));
+            }else pack_source(ordinal,{});
         };
         if(device_world_motion && !ownership.empty()) {
             // A retained hole has no numerical source. Visit owned rows,
@@ -1517,10 +1548,35 @@ public:
             }
             integration_ownership_.assign(ownership.begin(),ownership.end());
         }else {
-            for(std::size_t ordinal=0u;ordinal<integration.size();++ordinal)
+            std::size_t first=0u;
+            if(retain_integration_prefix) {
+                if(integration_recheck_.size()>scheduled_prefix.count ||
+                   (!integration_recheck_.empty() && integration_recheck_.back()>=scheduled_prefix.count) ||
+                   scheduled_prefix.first_actor>=scheduled_prefix.actor_end)
+                    throw std::logic_error("Retained Dy integration prefix has invalid extent");
+                const auto retained=scheduled_prefix.count-integration_recheck_.size();
+                active_bodies=active_prefix_count=compact_result_rows=retained;
+                active_prefix_end=scheduled_prefix.count;
+                first_actor_slot=scheduled_prefix.first_actor;
+                needed_actor_slots=scheduled_prefix.actor_end;
+                has_shape_targets=scheduled_prefix.shape_targets;
+                exclusively_responding_rows=scheduled_prefix.positive_mass;
+                actor_numerical_reuses=retained;
+                last_resident_pose_count_=retained;
+                last_schedule_.retained_integration_prefix_records=retained;
+                last_schedule_.resident_integration_records=retained;
+                last_schedule_.unchanged_integration_records=retained;
+                last_schedule_.reused_actor_local_poses=retained;
+                last_schedule_.resident_velocity_reuses=retained;
+                last_schedule_.device_world_inertia_bodies=retained;
+                for(const auto ordinal:integration_recheck_)visit_source(ordinal);
+                first=scheduled_prefix.count;
+            }
+            for(std::size_t ordinal=first;ordinal<integration.size();++ordinal)
                 visit_source(ordinal);
             integration_ownership_.clear();
         }
+        if(scheduled_prefix.count)resident_integration_prefix_=integration_prefix_identity;
         integration_inactive_flags_=device_world_motion?inactive_flags:0u;
         exclusively_responding_rows&=active_prefix_count==bodies.size();
         if(source_indexed_integration && active_bodies-active_prefix_count!=free_bodies)
@@ -6244,6 +6300,8 @@ private:
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
     std::vector<std::uint64_t> integration_ownership_;
+    std::array<std::uint64_t,3> resident_integration_prefix_{};
+    std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
     std::size_t committed_integration_count_=0u;

@@ -290,6 +290,10 @@ inline constexpr std::uint32_t gpu_dy_force_source_mask=
 struct GpuDyActorMetadataView {
     std::span<const std::uint8_t> state{};
     std::uint8_t valid_mask=0u,pose_mask=0u,velocity_mask=0u,staged_mask=0u;
+    std::span<const std::uint8_t> numerical_valid{};
+    bool numerical_contains(BodyId id) const noexcept {
+        return id<numerical_valid.size() && numerical_valid[id]!=0u;
+    }
     bool has(BodyId id,std::uint8_t mask) const noexcept {
         return mask && id<state.size() && (state[id]&mask)==mask;
     }
@@ -374,6 +378,12 @@ static_assert(sizeof(GpuDyIntegratedVelocity)==24u);
 
 // Sc sources supply authored fields on demand; explicit numerical clients
 // supply their own payload. Both feed the same numerical packer.
+struct GpuDyScheduledIntegrationPrefix {
+    std::span<const std::uint32_t> dirty_ordinals{};
+    std::uint64_t graph_revision=0u,node_revision=0u;
+    std::size_t count=0u,first_actor=std::numeric_limits<std::size_t>::max(),actor_end=0u;
+    bool complete=false,shape_targets=false,positive_mass=true;
+};
 class GpuDyIntegrationView {
 public:
     using Loader=void (*)(const void*,const GpuDyIntegrationSource&,
@@ -397,12 +407,13 @@ public:
                          std::span<const std::uint64_t> ownership={},
                          VelocityMask velocity_mask=nullptr,
                          AdmissionLoader admission_loader=nullptr,
-                         bool source_indexed=false)
+                         bool source_indexed=false,
+                         GpuDyScheduledIntegrationPrefix scheduled_prefix={})
         : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
           owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
           mass_loader_(mass_loader),numerical_loader_(numerical_loader),
           velocity_mask_(velocity_mask),admission_loader_(admission_loader),
-          source_indexed_(source_indexed) {
+          source_indexed_(source_indexed),scheduled_prefix_(scheduled_prefix) {
         if(!loader_ || !mass_loader_ || !numerical_loader_ || !owner_ ||
            free_velocities_.size()>sources_.size() ||
            (staging_ && (!free_velocities_.empty() || !ownership_.empty() || admission_loader_)) ||
@@ -432,6 +443,7 @@ public:
         return velocity_mask_(owner_,id);
     }
     std::span<const std::uint64_t> ownership() const noexcept {return ownership_;}
+    GpuDyScheduledIntegrationPrefix scheduled_prefix() const noexcept {return scheduled_prefix_;}
     float record_seconds(std::size_t i) const noexcept {
         return loader_?0.0f:explicit_[i].seconds;
     }
@@ -520,6 +532,7 @@ private:
     VelocityMask velocity_mask_=nullptr;
     AdmissionLoader admission_loader_=nullptr;
     bool source_indexed_=false;
+    GpuDyScheduledIntegrationPrefix scheduled_prefix_{};
 };
 struct GpuDyIntegratedPose {
     float position[3]{},orientation[4]{};
@@ -2907,7 +2920,7 @@ private:
     // the original source Dy task, constraint and body row storage.
     std::size_t gpu_dy_body_count_=0u;
     // Staging and dense solver ownership borrow the identity stream before publication.
-    std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_;
+    std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_,gpu_dy_actor_staging_sources_;
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;
     std::vector<BodyId> gpu_dy_joined_free_ids_;
     std::vector<BodyId> gpu_dy_free_ids_;
@@ -2969,6 +2982,8 @@ private:
     std::size_t gpu_dy_selected_actor_count_=0u;
     std::size_t gpu_dy_actor_staging_bypasses_=0u;
     std::size_t gpu_dy_staged_node_count_=0u;
+    GpuDyScheduledIntegrationPrefix gpu_dy_staged_integration_prefix_{};
+    std::vector<std::uint32_t> gpu_dy_integration_dirty_ordinals_;
     bool gpu_dy_staged_nodes_changed_=false;
     bool gpu_dy_staged_node_inertia_valid_=true;
     bool gpu_dy_cached_node_preparation_=false;

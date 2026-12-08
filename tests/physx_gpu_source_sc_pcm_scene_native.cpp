@@ -424,11 +424,11 @@ struct GpuPcmFrictionAnchorFixture {
         const auto owned=scene.gpu_dy_integration_ownership_.empty()
             ?inputs.size():static_cast<std::size_t>(std::count_if(inputs.begin(),inputs.end(),
                 [](const auto& source){return source.active!=0u;}));
-        if(stats.integration_admission_visits!=owned ||
-           stats.integration_admission_materializations!=owned ||
+        if(stats.integration_admission_visits+stats.retained_integration_prefix_records!=owned ||
+           stats.integration_admission_materializations!=stats.integration_admission_visits ||
            stats.integration_source_bytes!=inputs.size()*sizeof(GpuDySourceIdentity) ||
-           stats.integration_packing_visits<owned ||
-           stats.integration_packing_visits>inputs.size())
+           stats.integration_packing_visits+stats.retained_integration_prefix_records<owned ||
+           stats.integration_packing_visits+stats.retained_integration_prefix_records>inputs.size())
             throw std::runtime_error("Dy numerical traversal differs from source ownership");
         if(!scene.gpu_dy_source_body_order_ ||
            stats.body_result_bytes!=std::size_t(active)*stride ||
@@ -7336,6 +7336,7 @@ void verify_sparse_large_device_response_graph(
     native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
         gpu,device->dy_launch_stats().device_friction_history_sources);
     bool retained_numerical_records=false;
+    std::size_t retained_integration_records=device->dy_launch_stats().retained_integration_prefix_records;
     bool reused_manager_layout=device->dy_launch_stats().manager_source_visits==0u &&
         device->dy_launch_stats().fused_pcm_source_visits==0u;
     bool retained_complete_schedule=
@@ -7349,6 +7350,8 @@ void verify_sparse_large_device_response_graph(
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
         const auto stable=device->dy_launch_stats();
+        retained_integration_records=std::max(retained_integration_records,
+            stable.retained_integration_prefix_records);
         retained_numerical_records|=stable.retained_contact_prep_bytes==
             gpu.pairs().size()*sizeof(native::GpuDyPackedContactPrep) &&
             stable.retained_contact_material_bytes==stable.contact_material_bytes &&
@@ -7380,6 +7383,8 @@ void verify_sparse_large_device_response_graph(
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
     require(retained_numerical_records,"Stable PCM graph reuploaded immutable numerical records");
+    require(retained_integration_records>=inactive,
+        "Stable PCM graph revisited unchanged integration sources");
     require(reused_manager_layout,"Stable PCM graph rebuilt its numerical manager layout");
     require(retained_complete_schedule,"Stable awake PCM graph rescanned its candidate membership");
     require(retained_patch_bytes>=inactive*sizeof(physx_gpu::SourceDyPcmPatchSeedNative),
