@@ -5495,7 +5495,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // Compact responding candidates independently of the scene actor count.
     // Each CPU Gu source must publish physical touch before admission.
     bool early_device_graph_awaits_gu=false;
-    bool early_wake_groups=false;
+    bool early_speculative_wake=false;
+    std::uint32_t speculative_bridge_count=0u;
     bool early_host_pcm=false;
     bool early_actor_inputs_valid=true;
     std::uint32_t early_joint_rows=0u;
@@ -5525,6 +5526,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // with members outside its current candidate edges.
         const bool pending_speculative_repair=island_topology_dirty_ ||
             !speculative_dirty_nodes_.empty();
+        const bool preloss_bridges=!island_topology_dirty_ &&
+            !speculative_dirty_nodes_.empty();
         if(reuse_graph && pending_speculative_repair)
         for(const auto owner:projected_wake_groups) {
             const auto& group=speculative.islands[owner];
@@ -5532,7 +5535,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
                 const auto& actor=actors_[id];
                 if(actor.alive && actor.motion==Motion::Dynamic &&
-                   actor.sleeping &&
+                   (actor.sleeping || preloss_bridges) &&
                    gpu_dy_find_source_body_index(id)==invalid_solver_row) {
                     reuse_graph=false;
                     break;
@@ -5697,9 +5700,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         kinematic_veto(id0,id1)});
             }
             if(admitted) {
-                // Wake membership can outlive a retired speculative bridge.
-                // Admit missing dormant members as isolated integration sources,
-                // not as artificial accurate contact or joint edges.
+                // A retired SAP bridge can connect otherwise isolated
+                // sources until the pre-loss wake phase completes. Admit
+                // its missing members without creating accurate edges.
                 if(pending_speculative_repair)
                 for(const auto owner:projected_wake_groups) {
                     const auto& group=speculative.islands[owner];
@@ -5707,7 +5710,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     for(BodyId id=group.root;id!=invalid;id=speculative.node_next[id]) {
                         const auto& actor=actors_[id];
                         if(!actor.alive || actor.motion!=Motion::Dynamic ||
-                           !actor.sleeping ||
+                           (!actor.sleeping && !preloss_bridges) ||
                            contains_source(gpu_dy_early_actor_ids_,id))
                             continue;
                         if(!actor.dynamics.position_iterations) {
@@ -5764,14 +5767,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_cached_node_preparation_=staged_nodes;
             bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_;
             bool groups_changed=false;
-            gpu_dy_island_node_flags_.resize(project_groups?count*2u:count,invalid);
-            auto& representatives=gpu_dy_wake_group_representatives_;
-            if(project_groups) {
-                if(representatives.size()<speculative.islands.size())
-                    representatives.resize(speculative.islands.size());
-                for(const auto owner:projected_wake_groups)
-                    representatives[owner]=invalid;
-            }
+            gpu_dy_island_node_flags_.resize(project_groups?count*2u:count,0u);
             if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
             if(!staged_nodes)for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
@@ -5785,10 +5781,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const auto word=gpu_dy_candidate_node_word(dynamics,awake);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
-                // Candidate ordinals also address wake membership. The
-                // first eligible ordinal owns its group's authored seed.
+                // PCM refresh selection supplies wake eligibility, not a
+                // component label. Device SAP connectivity owns propagation.
                 if(project_groups) {
-                    std::uint32_t label=invalid;
+                    std::uint32_t flags=0u;
                     if(id<speculative.node_island.size()) {
                         const auto owner=speculative.node_island[id];
                         if(owner<speculative.active_island_seen.size() &&
@@ -5798,18 +5794,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                             const bool possible=stamp==possible_wake_stamp &&
                                 speculative.islands[owner].count>1u;
                             if((seeded && actor.sleeping) || possible) {
-                                auto& representative=representatives[owner];
-                                if(representative==invalid)
-                                    representative=static_cast<std::uint32_t>(i);
-                                label=representative;
-                                if(seeded && representative==i)
-                                    label|=gpu_dy_speculative_wake_seed;
-                                early_wake_groups|=actor.sleeping;
+                                flags=gpu_dy_speculative_wake_member;
+                                early_speculative_wake|=actor.sleeping;
                             }
                         }
                     }
-                    groups_changed|=gpu_dy_island_node_flags_[count+i]!=label;
-                    gpu_dy_island_node_flags_[count+i]=label;
+                    groups_changed|=gpu_dy_island_node_flags_[count+i]!=flags;
+                    gpu_dy_island_node_flags_[count+i]=flags;
                 }
                 early_actor_inputs_valid&=actor.angular_inertia_available;
                 if(!all_dynamic_available)
@@ -5818,9 +5809,48 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(!all_dynamic_available)submit_gpu_dy_actor_staging();
             FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
                 staged_nodes?gpu_dy_early_actor_ids_.size():0u);
-            if(!early_wake_groups)gpu_dy_island_node_flags_.resize(count);
+            if(!early_speculative_wake)gpu_dy_island_node_flags_.resize(count);
+            else {
+                // Only actual authored and SAP wake sources seed the
+                // speculative union, including non-sleeping endpoints.
+                const auto seed=[&](BodyId id) {
+                    const auto ordinal=gpu_dy_find_source_body_index(id);
+                    if(ordinal>=count)return;
+                    auto& flags=gpu_dy_island_node_flags_[count+ordinal];
+                    groups_changed|=(flags&gpu_dy_speculative_wake_seed)==0u;
+                    flags|=gpu_dy_speculative_wake_seed;
+                };
+                for(const auto id:speculative.activating_nodes)seed(id);
+                for(const auto shapes:found_) {
+                    if(!sap_wake_seed(shapes))continue;
+                    const auto pair=body_pair(shapes);
+                    seed(pair.a);
+                    seed(pair.b);
+                }
+            }
+            if(early_speculative_wake && preloss_bridges) {
+                // Keep only the real retired dynamic edges that still
+                // belong to a selected pre-loss wake component.
+                for(const auto edge:retired_edge_handles_) {
+                    const auto pair=island_edges_[edge].pair;
+                    if(!actors_[pair.a].alive || !actors_[pair.b].alive ||
+                       actors_[pair.a].motion!=Motion::Dynamic ||
+                       actors_[pair.b].motion!=Motion::Dynamic)continue;
+                    const auto owner=speculative.node_island[pair.a];
+                    const auto stamp=speculative.active_island_seen[owner];
+                    if(stamp!=speculative_wake_stamp && stamp!=possible_wake_stamp)
+                        continue;
+                    const auto first=gpu_dy_source_body_index(pair.a);
+                    const auto second=gpu_dy_source_body_index(pair.b);
+                    if(speculative_bridge_count==std::numeric_limits<std::uint32_t>::max())
+                        throw std::overflow_error("Sc pre-loss wake edge count overflow");
+                    gpu_dy_island_node_flags_.push_back(static_cast<std::uint32_t>(first));
+                    gpu_dy_island_node_flags_.push_back(static_cast<std::uint32_t>(second));
+                    ++speculative_bridge_count;
+                }
+            }
             nodes_changed|=prior_node_words!=gpu_dy_island_node_flags_.size() ||
-                (early_wake_groups && groups_changed);
+                (early_speculative_wake && groups_changed) || speculative_bridge_count!=0u;
             if(nodes_changed) {
                 if(gpu_dy_early_node_revision_==std::numeric_limits<std::uint64_t>::max())
                     throw std::overflow_error("Sc candidate node revision exhausted");
@@ -5834,10 +5864,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_broadphase_->enqueue_gpu_dy_island_admission(
                     gpu_dy_island_edges_,gpu_dy_island_node_flags_,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
-                     static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_wake_groups,
+                     static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
                      gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
                      gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,
-                     gpu_dy_pcm_layout_retained_},
+                     gpu_dy_pcm_layout_retained_,speculative_bridge_count},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6401,10 +6431,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_broadphase_->enqueue_gpu_dy_island_admission(
             gpu_dy_island_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
-             static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_wake_groups,
+             static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
              gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
              gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,
-             gpu_dy_pcm_layout_retained_},
+             gpu_dy_pcm_layout_retained_,speculative_bridge_count},
             true);
         gpu_dy_early_islands_=true;
     }
@@ -11561,8 +11591,8 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
             return;
         }
         const auto nodes=gpu_dy_early_actor_ids_.size();
-        if((gpu_dy_island_node_flags_.size()!=nodes &&
-            gpu_dy_island_node_flags_.size()!=2u*nodes) ||
+        const auto words=gpu_dy_island_node_flags_.size();
+        if((words!=nodes && (words<2u*nodes || words%2u!=0u)) ||
            task_capacity>gpu_broadphase_->gpu_dy_direct_task_limit())
             throw std::logic_error(
                 "Early Sc accurate islands lost their node capacity");

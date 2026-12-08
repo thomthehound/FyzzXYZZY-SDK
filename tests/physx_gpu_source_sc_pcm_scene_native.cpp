@@ -1012,8 +1012,9 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_early_actor_ids_.empty() ||
            (scene.gpu_dy_island_node_flags_.size()!=
                 scene.gpu_dy_early_actor_ids_.size() &&
-            scene.gpu_dy_island_node_flags_.size()!=
-                2u*scene.gpu_dy_early_actor_ids_.size()) ||
+            (scene.gpu_dy_island_node_flags_.size()<
+                2u*scene.gpu_dy_early_actor_ids_.size() ||
+             scene.gpu_dy_island_node_flags_.size()%2u!=0u)) ||
            !std::is_sorted(scene.gpu_dy_early_actor_ids_.begin(),
                            scene.gpu_dy_early_actor_ids_.end()) ||
            selected!=scene.gpu_dy_selected_actor_count_ ||
@@ -6807,7 +6808,7 @@ void verify_sleeping_new_touch_device_admission(
             speculative_gpu.body_is_sleeping(joint_gpu[0]),
         "Physical-touch propagation fixture did not sleep");
     // Refresh the same non-touching candidate twice while the group
-    // sleeps. Both frames must use the same candidate and wake labels.
+    // sleeps. Both frames must retain the same candidate and wake flags.
     const Vec3 group_miss{2.16f,3.16f,0.f};
     std::uint64_t group_node_revision=0u;
     for(unsigned frame=0u;frame<2u;++frame) {

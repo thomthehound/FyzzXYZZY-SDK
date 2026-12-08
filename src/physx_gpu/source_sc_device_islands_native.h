@@ -317,9 +317,11 @@ public:
             :layout.bytes;
         const auto edge_address=edge_count?edges:
             node_count?node_flags:edge_capacity?touch_history:output;
+        if(!sources.speculative_wake && sources.speculative_bridge_count)
+            throw std::invalid_argument("Device Sc retired edges lack wake admission");
         const auto node_bytes=node_count
-            ?source_allocation_bytes(node_count,
-                sources.speculative_wake_groups?8u:4u):edge_bytes;
+            ?source_allocation_bytes(node_count,sources.speculative_wake?8u:4u)+
+                std::uint64_t(sources.speculative_bridge_count)*8u:edge_bytes;
         const auto node_address=node_count?node_flags:edge_address;
         const auto touch_bytes=edge_capacity
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
@@ -373,8 +375,9 @@ public:
         args[19]=sources.contact_managers;
         args[25]=sources.joint_sources;
         args[26]=sources.full_descriptors;
-        args[27]=layout.block_tiles
+        const auto block_tiles_bias=layout.block_tiles
             ?offset(layout.block_tiles,args[3]):args[8];
+        args[27]=block_tiles_bias;
         args[28]=offset(layout.response_extents,args[3]);
         args[30]=offset(layout.contact_admissions,args[3]);
         args[31]=offset(layout.response_prefixes,args[3]);
@@ -382,8 +385,9 @@ public:
         // A bounded single-workgroup graph avoids the multi-dispatch
         // union, prefix and response-ordering schedule.
         if(node_count<=256u && edge_count<=256u) {
-            args[12]=sources.speculative_wake_groups?39u:32u;
+            args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
+            if(sources.speculative_wake)args[27]=sources.speculative_bridge_count;
             dispatch.groups={1u,1u,1u};
             std::memcpy(dispatch.push_constants.data(),
                         args.data(),sizeof(args));
@@ -396,6 +400,7 @@ public:
         const auto launch=[&](std::uint32_t phase,std::uint32_t count) {
             if(!count)return;
             args[12]=phase;
+            args[27]=phase==45u?sources.speculative_bridge_count:block_tiles_bias;
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
                                    0u,retain_roots);
@@ -412,17 +417,19 @@ public:
             }
         };
         const auto initialize=retain_roots
-            ?(sources.speculative_wake_groups?44u:43u)
-            :(sources.speculative_wake_groups?42u:0u);
+            ?(sources.speculative_wake?44u:43u)
+            :(sources.speculative_wake?42u:0u);
         launch(initialize,std::max(
             std::max(std::max(1u,node_count),retain_roots?edge_count:0u),
             static_cast<std::uint32_t>(
                 (std::uint64_t(sources.contact_managers)+31u)/32u+
                 (std::uint64_t(node_count)+31u)/32u)));
-        launch(1u,edge_count);
-        launch(sources.speculative_wake_groups?40u:2u,
+        if(sources.speculative_wake)
+            launch(45u,std::max(edge_count,sources.speculative_bridge_count));
+        else launch(1u,edge_count);
+        launch(sources.speculative_wake?40u:2u,
                std::max(node_count,edge_count));
-        if(sources.speculative_wake_groups)launch(41u,node_count);
+        if(sources.speculative_wake)launch(41u,node_count);
         // Stable task ordinals are the exclusive prefix of runnable
         // roots. The compact block scan avoids atomic task ordering,
         // and the final scatter preserves the canonical root order.
@@ -637,20 +644,21 @@ private:
                 if(nodes)input(2u);
             }
             if(phase==42u || phase==44u)wake_bits(A::Write);
-        }else if(phase==1u || phase==2u || phase==40u) {
+        }else if(phase==1u || phase==45u || phase==2u || phase==40u) {
             header(A::ReadWrite);
             work(layout.body_remap,nodes*4u,A::ReadWrite);
-            if(phase!=1u)roots(A::ReadWrite);
+            const bool unions=phase==1u || phase==45u;
+            if(!unions)roots(A::ReadWrite);
             if(edges)input(0u);
             if(edge_capacity)input(1u);
             if(nodes)input(2u);
-            if(phase!=1u) {
+            if(!unions) {
                 counts(A::ReadWrite);admissions(A::Write);
-                if(phase==40u)wake_bits(A::ReadWrite);
             }
+            if(phase==45u || phase==40u)wake_bits(A::ReadWrite);
         }else if(phase==41u) {
             header(A::ReadWrite);roots(A::Read);counts(A::ReadWrite);
-            wake_bits(A::Read);input(2u);
+            wake_bits(A::ReadWrite);input(2u);
         }else if(phase==3u || phase==6u) {
             header(phase==3u?A::ReadWrite:A::Read);
             roots(A::Read);counts(phase==3u?A::Read:A::ReadWrite);

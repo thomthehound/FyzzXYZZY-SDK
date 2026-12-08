@@ -154,15 +154,15 @@ bool edgeConnected(uint edge,uint kind) {
 // Every successful union links a current root to a strictly smaller
 // root. Concurrent unions cannot form cycles. Halving preserves the
 // monotone parent invariant while other workgroups attach roots.
-uint findRoot(uint node,uint parentBias) {
+uint findRoot(uint node,uint parentBias,uint parentMask) {
     for(uint step=0u;step<p.nodeCount;++step) {
-        const uint parent=work.Load(parentBias+node*4u);
+        const uint parent=work.Load(parentBias+node*4u)&parentMask;
         if(parent==node)return node;
         if(parent>=node) {
             reject(4u);
             return invalid;
         }
-        const uint grand=work.Load(parentBias+parent*4u);
+        const uint grand=work.Load(parentBias+parent*4u)&parentMask;
         if(grand>parent) {
             reject(4u);
             return invalid;
@@ -183,8 +183,8 @@ bool respondingNode(uint node) {
 void connectNodes(uint a,uint b,uint parentBias) {
     if(a==b)return;
     for(uint attempt=0u;attempt<p.nodeCount;++attempt) {
-        const uint rootA=findRoot(a,parentBias);
-        const uint rootB=findRoot(b,parentBias);
+        const uint rootA=findRoot(a,parentBias,invalid);
+        const uint rootB=findRoot(b,parentBias,invalid);
         if(rootA==invalid || rootB==invalid || rootA==rootB)return;
         const uint high=max(rootA,rootB);
         const uint low=min(rootA,rootB);
@@ -444,30 +444,42 @@ void inclusiveTaskScan(uint lane) {
     }
 }
 
-// Sort scratch holds physical-touch seeds until task admission.
-static const uint speculativeWakeSeed=0x80000000u;
-uint speculativeGroup(uint node) {
-    const uint label=nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
-    if(label==invalid)return invalid;
-    const uint group=label&~speculativeWakeSeed;
-    if(group>=p.nodeCount){reject(16u);return invalid;}
-    return group;
+// The transient speculative union occupies sort scratch before numerical
+// ordering. Only roots receive a wake bit after union has completed.
+static const uint speculativeRootWake=0x80000000u;
+static const uint speculativeWakeMember=1u,speculativeWakeSeed=2u;
+uint speculativeFlags(uint node) {
+    return nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
+}
+void connectSpeculative(uint item) {
+    if(item<p.edgeCount) {
+        const uint2 nodes=scEdges.Load2(p.edgeBias+item*20u+4u);
+        if(validNode(nodes.x) && validNode(nodes.y) &&
+           respondingNode(nodes.x) && respondingNode(nodes.y))
+            connectNodes(nodes.x,nodes.y,p.responseBiasA);
+    }
+    // In wake-union phases blockTilesBias carries the retired edge count.
+    if(item<p.blockTilesBias) {
+        const uint2 nodes=nodeFlags.Load2(p.nodeBias+(2u*p.nodeCount+2u*item)*4u);
+        if(!respondingNode(nodes.x) || !respondingNode(nodes.y)) {
+            reject(16u);
+            return;
+        }
+        connectNodes(nodes.x,nodes.y,p.responseBiasA);
+    }
 }
 void seedSpeculativeWake(uint node) {
-    if(!respondingNode(node))return;
-    const uint group=speculativeGroup(node);
+    if(!respondingNode(node) ||
+       (speculativeFlags(node)&(speculativeWakeMember|speculativeWakeSeed))==0u)return;
+    const uint group=findRoot(node,p.responseBiasA,~speculativeRootWake);
     if(group==invalid)return;
     uint previous;
-    work.InterlockedOr(p.responseBiasA+group*4u,1u,previous);
+    work.InterlockedOr(p.responseBiasA+group*4u,speculativeRootWake,previous);
 }
 void propagateSpeculativeWake(uint node) {
-    if(!respondingNode(node))return;
-    const uint group=speculativeGroup(node);
-    if(group==invalid)return;
-    const uint owner=nodeFlags.Load(p.nodeBias+(p.nodeCount+group)*4u);
-    if((owner&~speculativeWakeSeed)!=group){reject(16u);return;}
-    if((owner&speculativeWakeSeed)==0u &&
-       work.Load(p.responseBiasA+group*4u)==0u)return;
+    if(!respondingNode(node) || (speculativeFlags(node)&speculativeWakeMember)==0u)return;
+    const uint group=findRoot(node,p.responseBiasA,~speculativeRootWake);
+    if(group==invalid || (work.Load(p.responseBiasA+group*4u)&speculativeRootWake)==0u)return;
     const uint root=work.Load(p.rootBias+node*4u);
     if(root>=p.nodeCount){reject(4u);return;}
     uint previous;
@@ -508,7 +520,7 @@ void admitCompact(uint lane,bool speculativeWake) {
         work.Store4(count,uint4(0u,0u,0u,0u));
         work.Store(count+16u,0u);
         if(!retained)work.Store(count+20u,invalid);
-        if(speculativeWake)work.Store(p.responseBiasA+node*4u,0u);
+        if(speculativeWake)work.Store(p.responseBiasA+node*4u,node);
     }
     AllMemoryBarrierWithGroupSync();
 
@@ -548,10 +560,17 @@ void admitCompact(uint lane,bool speculativeWake) {
         AllMemoryBarrierWithGroupSync();
     }
     if(lane==0u)work.Store(p.workBias+36u,uint(compactTopologyChanged==0u));
+    if(speculativeWake) {
+        for(uint item=lane;item<max(p.edgeCount,p.blockTilesBias);item+=128u)
+            connectSpeculative(item);
+        AllMemoryBarrierWithGroupSync();
+    }
 
     for(uint node=lane;node<p.nodeCount;node+=128u) {
+        if(speculativeWake && (speculativeFlags(node)&speculativeWakeSeed)!=0u)
+            seedSpeculativeWake(node);
         const uint root=compactTopologyChanged!=0u
-            ?findRoot(node,p.rootBias):work.Load(p.rootBias+node*4u);
+            ?findRoot(node,p.rootBias,invalid):work.Load(p.rootBias+node*4u);
         if(root<p.nodeCount) {
             if(compactTopologyChanged!=0u)work.Store(p.rootBias+node*4u,root);
             const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
@@ -1028,7 +1047,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             work.Store(count+16u,0u);
             if(!retained)work.Store(count+20u,invalid);
             if(p.phase==42u || p.phase==44u)
-                work.Store(p.responseBiasA+index*4u,0u);
+                work.Store(p.responseBiasA+index*4u,index);
         }
         if(retained && index<p.edgeCount) {
             const uint input=p.edgeBias+index*20u;
@@ -1045,7 +1064,8 @@ void main(uint3 thread:SV_DispatchThreadID,
         }
         return;
     }
-    if(p.phase==1u) {
+    if(p.phase==1u || p.phase==45u) {
+        if(p.phase==45u)connectSpeculative(index);
         if(index>=p.edgeCount || work.Load(p.workBias+40u)==0u)return;
         const uint input=p.edgeBias+index*20u;
         const uint4 edge=scEdges.Load4(input);
@@ -1062,7 +1082,9 @@ void main(uint3 thread:SV_DispatchThreadID,
     if(p.phase==2u || p.phase==40u) {
         const bool rebuild=work.Load(p.workBias+40u)!=0u;
         if(index<p.nodeCount) {
-            const uint root=rebuild?findRoot(index,unionParentBias()):
+            if(p.phase==40u && (speculativeFlags(index)&speculativeWakeSeed)!=0u)
+                seedSpeculativeWake(index);
+            const uint root=rebuild?findRoot(index,unionParentBias(),invalid):
                 work.Load(p.rootBias+index*4u);
             if(root<p.nodeCount) {
                 if(rebuild)work.Store(p.rootBias+index*4u,root);
@@ -1093,7 +1115,7 @@ void main(uint3 thread:SV_DispatchThreadID,
             const uint node=respondingNode(edge.y)?edge.y:
                 respondingNode(edge.z)?edge.z:invalid;
             if(node!=invalid) {
-                owner=rebuild?findRoot(node,unionParentBias()):
+                owner=rebuild?findRoot(node,unionParentBias(),invalid):
                     work.Load(p.rootBias+node*4u);
                 if(owner<p.nodeCount) {
                     uint previous;

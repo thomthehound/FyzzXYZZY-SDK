@@ -620,8 +620,10 @@ struct GpuGuTouchRecord {
     std::uint32_t edge_index=0u,touch_bits=0u;
 };
 static_assert(sizeof(GpuGuTouchRecord)==8u);
-// The representative's group word carries the authored/SAP wake seed.
-inline constexpr std::uint32_t gpu_dy_speculative_wake_seed=0x80000000u;
+// Speculative wake candidates and authored/SAP seeds are independent
+// of the device-computed component root.
+inline constexpr std::uint32_t gpu_dy_speculative_wake_member=1u;
+inline constexpr std::uint32_t gpu_dy_speculative_wake_seed=2u;
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
 // Compact tasks never require host endpoint-degree analysis.
 inline constexpr std::uint32_t gpu_dy_wide_task_threshold=4u*128u;
@@ -855,13 +857,15 @@ struct GpuDyIslandSources {
     std::uint32_t contact_managers=0u;
     std::uint32_t joint_sources=0u;
     std::uint32_t full_descriptors=0u;
-    bool speculative_wake_groups=false;
+    bool speculative_wake=false;
     // Nonzero revisions identify immutable Sc-owned edge records.
     std::uint64_t edge_revision=0u;
     std::uint64_t node_revision=0u;
     std::span<const std::uint32_t> pcm_source_indices{};
     std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
     bool pcm_layout_retained=false;
+    // Retired speculative endpoint pairs follow the wake flag words.
+    std::uint32_t speculative_bridge_count=0u;
 };
 
 struct GpuDyPcmPatchSources {
@@ -2979,7 +2983,6 @@ private:
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
     std::vector<GpuDyIslandEdge> gpu_dy_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
-    std::vector<std::uint32_t> gpu_dy_wake_group_representatives_;
     std::vector<std::size_t> gpu_dy_kinematic_graph_edges_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
     std::uint64_t gpu_dy_early_node_revision_=0u;

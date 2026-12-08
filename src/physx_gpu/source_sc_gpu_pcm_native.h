@@ -826,11 +826,14 @@ public:
         if(edges.size()>std::numeric_limits<std::uint32_t>::max() ||
            node_flags.size()>std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Device Sc island input exceeds 32-bit view");
-        const auto node_stride=sources.speculative_wake_groups?2u:1u;
-        if(node_flags.size()%node_stride)
-            throw std::invalid_argument("Device Sc wake group input is truncated");
+        const auto node_stride=sources.speculative_wake?2u:1u;
+        const auto bridge_words=std::uint64_t(sources.speculative_bridge_count)*2u;
+        if((!sources.speculative_wake && bridge_words) ||
+           bridge_words>node_flags.size() ||
+           (node_flags.size()-bridge_words)%node_stride)
+            throw std::invalid_argument("Device Sc wake input is truncated");
         const auto node_count=static_cast<std::uint32_t>(
-            node_flags.size()/node_stride);
+            (node_flags.size()-bridge_words)/node_stride);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
@@ -943,15 +946,15 @@ public:
                     (word&source_sc_device_island_contact_task_bit)!=0u &&
                     (word&source_sc_device_island_nonresponding_bit)==0u;
             }
-            const auto groups=node_flags.subspan(node_count);
-            for(std::size_t i=0u;i<groups.size();++i) {
-                const auto label=groups[i];
-                if(label==invalid)continue;
-                const auto group=label&~native::gpu_dy_speculative_wake_seed;
-                if(group>=node_count ||
-                   (groups[group]&~native::gpu_dy_speculative_wake_seed)!=group ||
-                   ((label&native::gpu_dy_speculative_wake_seed)!=0u && group!=i))
-                    throw std::invalid_argument("Device Sc wake group ordinal invalid");
+            if(sources.speculative_wake) {
+                for(const auto flags:node_flags.subspan(node_count,node_count))
+                    if(flags&~(native::gpu_dy_speculative_wake_member |
+                               native::gpu_dy_speculative_wake_seed))
+                        throw std::invalid_argument("Device Sc wake flags invalid");
+                for(const auto node:node_flags.subspan(std::size_t(node_count)*2u))
+                    if(node>=node_count ||
+                       (node_flags[node]&source_sc_device_island_nonresponding_bit)!=0u)
+                        throw std::invalid_argument("Device Sc pre-loss edge endpoint invalid");
             }
             island_node_singleton_=singleton_nodes;
             island_node_revision_=sources.node_revision;
