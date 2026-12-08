@@ -1140,6 +1140,9 @@ public:
     virtual GpuDyMotionResult gpu_dy_motion_result(std::size_t) const {
         throw std::logic_error("Source GPU Dy motion result is unavailable");
     }
+    virtual GpuDyMotionResult consume_gpu_dy_motion_result(std::size_t) {
+        throw std::logic_error("Source GPU Dy motion result is unavailable");
+    }
     virtual std::span<const std::uint8_t> gpu_dy_normal_results(std::size_t,std::size_t,std::size_t) const {
         throw std::logic_error("Source GPU Dy normal results are unavailable");
     }
@@ -2179,7 +2182,7 @@ private:
         std::span<const ContactManifold> previous_manifolds);
     void prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacity);
     std::size_t solve_gpu_distance_constraints(float seconds);
-    void validate_submitted_gpu_integration(std::size_t integrated);
+    void validate_gpu_integration(std::size_t integrated);
     std::size_t gpu_dy_body_index(BodyId id) const;
     std::size_t gpu_dy_source_body_index(BodyId id) const;
     std::size_t gpu_dy_find_source_body_index(BodyId id) const;

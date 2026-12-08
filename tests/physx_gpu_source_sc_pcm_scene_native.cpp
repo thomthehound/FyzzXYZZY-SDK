@@ -9745,6 +9745,8 @@ void verify_joint_only_device_admission(
             "Mixed PCM and kinematic joints lost early numerical admission");
         native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(gpu,stats);
         if(frame>=2u) {
+            require(stats.mapped_motion_admission_visits==0u,
+                "Unconditional device motion retained a separate result admission pass");
             require(native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
                     stats.integration_admission_visits==(frame==2u?1u:2u) &&
                     stats.retained_integration_prefix_records==(frame==2u?10u:9u),

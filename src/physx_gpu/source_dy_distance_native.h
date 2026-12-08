@@ -169,7 +169,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_numerical_bytes=0u,actor_numerical_upload_bytes=0u;
     std::size_t actor_numerical_upload_spans=0u;
     std::size_t actor_numerical_reuses=0u;
-    std::size_t actor_publication_mirror_bytes=0u;
+    std::size_t actor_publication_mirror_bytes=0u,mapped_motion_admission_visits=0u;
     std::size_t integration_admission_visits=0u,integration_packing_visits=0u;
     std::size_t integration_admission_materializations=0u;
     std::size_t integration_source_bytes=0u,actor_numerical_property_reads=0u;
@@ -1130,6 +1130,7 @@ public:
         pending_actor_locals_.clear();
         prepared_velocity_components_.clear();
         force_mod_components_.clear();
+        conditional_motion_rows_.clear();
         std::size_t compact_result_rows=0u;
         native::GpuDyBodyIntegrationInput authored{};
         last_schedule_.integration_packing_visits=0u;
@@ -1293,6 +1294,8 @@ public:
                     ?ordinal-(ordinal>=bodies.size()?scheduled_prefix.kinematic_count:0u)
                     :compact_result_rows);
                 ++compact_result_rows;
+                if(mapped_motion && (active&source_dy_conditional_integration_flag))
+                    conditional_motion_rows_.push_back(result_pose);
             }
 
             // Sc authorizes the complete resident actor state. Only the
@@ -4602,6 +4605,7 @@ public:
             .source_indexed_integration=source_indexed_integration,
             .active_prefix_end=active_prefix_end,
             .active_prefix_count=active_prefix_count,
+            .active_body_count=active_bodies,
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
@@ -5170,14 +5174,9 @@ public:
         };
         const auto fetch_pose=[&](std::size_t index,std::size_t row,std::uint32_t active) {
             const auto* input=pose_data+row*sizeof(native::GpuDyIntegratedPose);
-            std::uint32_t valid=0u;
-            if(mapped_motion)
-                std::memcpy(&valid,input+offsetof(native::GpuDyIntegratedPose,valid),sizeof(valid));
-            else {
-                auto& pose=integrated_poses[index];
-                std::memcpy(&pose,input,sizeof(pose));
-                valid=pose.valid;
-            }
+            auto& pose=integrated_poses[index];
+            std::memcpy(&pose,input,sizeof(pose));
+            const auto valid=pose.valid;
             if(valid==native::gpu_dy_integration_inactive &&
                (active&source_dy_conditional_integration_flag))
                 return false;
@@ -5218,10 +5217,6 @@ public:
             if(!free_body &&
                (record.active&source_dy_conditional_integration_flag) &&
                !has_pose)return;
-            if(mapped_motion) {
-                mirror_actor(index,free_body,record);
-                return;
-            }
             if(device_unconstrained_preparation) {
                 const auto* output=body_data+result_offsets[0]+row*52u;
                 if(free_body)integration.publish_free_velocity(index,output);
@@ -5235,9 +5230,25 @@ public:
         };
         {
             FYZZ_PROFILE_SCOPE("dy.motion_result_admission");
-            each_body_source([&](std::size_t index) {publish_body(index,false);});
-            for(std::size_t index=bodies.size();index<integration.size();++index)
-                publish_body(index,true);
+            if(mapped_motion) {
+                // Unconditional sources must publish a result through Sc.
+                // Only conditional candidates can reduce the declared extent.
+                last_integrated_body_count_=pending.active_body_count;
+                last_schedule_.mapped_motion_admission_visits=conditional_motion_rows_.size();
+                for(const auto row:conditional_motion_rows_) {
+                    std::uint32_t valid=0u;
+                    std::memcpy(&valid,pose_data+row*sizeof(native::GpuDyIntegratedPose)+
+                        offsetof(native::GpuDyIntegratedPose,valid),sizeof(valid));
+                    if(valid==native::gpu_dy_integration_inactive)
+                        --last_integrated_body_count_;
+                    else if(valid!=1u)
+                        throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
+                }
+            }else {
+                each_body_source([&](std::size_t index) {publish_body(index,false);});
+                for(std::size_t index=bodies.size();index<integration.size();++index)
+                    publish_body(index,true);
+            }
         }
         if(device_unconstrained_preparation && pending.source_indexed_integration) {
             last_schedule_.device_preintegrated_bodies=last_integrated_body_count_;
@@ -5300,6 +5311,19 @@ public:
             std::memcpy(&out.sleep,body+sizeof(out.velocity),sizeof(out.sleep));
         }
         return out;
+    }
+    native::GpuDyMotionResult consume_motion_result(std::size_t index) {
+        const auto result=motion_result(index);
+        const auto& record=packed_integration_[index];
+        if(!(record.active&1u))return result;
+        if(result.pose.valid==native::gpu_dy_integration_inactive &&
+           (record.active&source_dy_conditional_integration_flag))return result;
+        if(result.pose.valid!=1u)
+            throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
+        auto& state=actor_state_[record.actor_slot];
+        state|=actor_velocity_valid|actor_pose_valid;
+        state&=~(actor_pose_mirror_valid|actor_sleep_mirror_valid);
+        return result;
     }
     std::span<const std::uint8_t> contact_result(std::size_t section,
             std::size_t first,std::size_t count,std::size_t stride) const {
@@ -5595,7 +5619,7 @@ private:
         std::span<const std::uint32_t> source_to_solver_row{};
         bool compact_contact_admission=false;
         bool source_indexed_integration=false;
-        std::size_t active_prefix_end=0u,active_prefix_count=0u;
+        std::size_t active_prefix_end=0u,active_prefix_count=0u,active_body_count=0u;
         std::size_t response_capacity=0u;
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};
@@ -6311,7 +6335,8 @@ private:
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
     std::vector<std::uint64_t> integration_ownership_;
     std::array<std::uint64_t,3> resident_integration_prefix_{};
-    std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_;
+    std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_,
+        conditional_motion_rows_;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
     std::size_t committed_integration_count_=0u;

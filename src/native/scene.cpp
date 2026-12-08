@@ -12341,9 +12341,9 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
     return integrated;
 }
 
-void Scene::validate_submitted_gpu_integration(std::size_t integrated) {
+void Scene::validate_gpu_integration(std::size_t integrated) {
     const auto reject_integration=[&]() {
-        std::string message="Submitted Dy integration disagrees with Sc activity: frame="+
+        std::string message="Dy integration disagrees with Sc activity: frame="+
             std::to_string(frame_index_)+
             " integrated="+std::to_string(integrated)+
             " solver="+std::to_string(solver_active_ids_.size())+
@@ -12365,7 +12365,8 @@ void Scene::validate_submitted_gpu_integration(std::size_t integrated) {
             message+=" [actor="+std::to_string(id)+
                 " ordinal="+std::to_string(ordinal)+
                 " input="+std::to_string(input.active)+
-                " node="+std::to_string(ordinal<gpu_dy_early_actor_ids_.size()
+                " node="+std::to_string(gpu_dy_source_body_order_ &&
+                    ordinal<gpu_dy_island_node_flags_.size()
                     ?gpu_dy_island_node_flags_[ordinal]:0u)+
                 " pose="+std::to_string(valid)+
                 " sleeping="+std::to_string(actor.sleeping)+
@@ -14421,7 +14422,7 @@ void Scene::integrate_solver_task(
                 if(d.gyroscopic_forces_enabled && !actor.angular_inertia_available)
                     throw std::logic_error(
                         "Native gyroscopic motion requires representable inertia");
-                const auto result=gpu_broadphase_->gpu_dy_motion_result(pose_index);
+                const auto result=gpu_broadphase_->consume_gpu_dy_motion_result(pose_index);
                 if(result.pose.valid!=1u)
                     throw std::logic_error("Source GPU Dy integrateCore result missing");
                 const auto& v=result.velocity;
@@ -14845,8 +14846,8 @@ void Scene::step(float seconds) {
             join.finish_solver_task(i);
         }
     }
-    if(gpu_dy_prewitness_solve_)
-        validate_submitted_gpu_integration(integrated);
+    if(gpu_dy_pose_ready_)
+        validate_gpu_integration(integrated);
     if(!solver_tasks_.empty())dirty_=true;
     // Each actual PxsSolverEndTask now contributes its own completion
     // edge immediately after integrateCore/sleepCheck. The worker and

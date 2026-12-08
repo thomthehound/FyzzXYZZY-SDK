@@ -501,6 +501,8 @@ public:
             dy_distance_->last_schedule().omitted_contact_result_bytes);
         FYZZ_PROFILE_COUNTER("dy.contact_result_download_spans",
             dy_distance_->last_schedule().contact_result_download_spans);
+        FYZZ_PROFILE_COUNTER("dy.mapped_motion_admission_visits",
+            dy_distance_->last_schedule().mapped_motion_admission_visits);
         if(pcm_)pcm_->finish_deferred_points(true);
         return dy_distance_->last_integrated_body_count();
     }
@@ -508,6 +510,11 @@ public:
         if(!dy_distance_)
             throw std::logic_error("Source GPU Dy shader is not installed");
         return dy_distance_->motion_result(index);
+    }
+    native::GpuDyMotionResult consume_gpu_dy_motion_result(std::size_t index) override {
+        if(!dy_distance_)
+            throw std::logic_error("Source GPU Dy shader is not installed");
+        return dy_distance_->consume_motion_result(index);
     }
     std::span<const std::uint8_t> gpu_dy_normal_results(
             std::size_t patch,std::size_t first,std::size_t count) const override {
