@@ -892,7 +892,8 @@ struct GpuPcmFrictionAnchorFixture {
     static auto island_activity_identity(const Scene& scene) noexcept {
         return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
             scene.speculative_islands_.active_island_visit_stamp,
-            scene.active_accurate_island_batches_.data()};
+            scene.active_accurate_island_batches_.data(),
+            scene.indexed_managers_.data()};
     }
     static bool reused_activity(const Scene& scene) noexcept {
         return scene.gpu_dy_activity_reused_;
@@ -7500,7 +7501,7 @@ void verify_sparse_large_device_response_graph(
     require(retained_numerical_records,"Stable PCM graph reuploaded immutable numerical records");
     require(retained_activity,"Stable awake schedule rebuilt Sc actor selection");
     require(retained_island_activity,
-        "Stable device motion repeated host island activity arbitration");
+        "Stable device motion repeated host island activity or publication preparation");
     require(retained_integration_records>=inactive+free_count,
         "Stable PCM graph revisited unchanged free-flight integration sources");
     require(reused_manager_layout,"Stable PCM graph rebuilt its numerical manager layout");

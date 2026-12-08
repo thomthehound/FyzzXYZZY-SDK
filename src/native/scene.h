@@ -2158,7 +2158,7 @@ private:
     void queue_node_activation(BodyId id);
     bool lost_island_edges_retain_routes(bool accurate);
     void split_lost_island(bool accurate,BodyId seed);
-    void prepare_solver_tasks();
+    void prepare_solver_tasks(bool retain_publication);
     void prepare_constraints(float seconds);
     void append_gpu_pcm_public_patch(ContactManifold& manifold,
         std::size_t prep_slot,bool source_body_order,
@@ -2749,7 +2749,7 @@ private:
         bool plane_pair_membership_dirty=false;
         bool authored_activation_pending=false;
         bool includes_solver_state=true;
-        bool active_accurate_batches_saved=false;
+        bool active_accurate_batches_saved=false,indexed_managers_saved=false;
         void capture(Scene& scene, bool capture_solver_state=true);
         void save_motion(Scene& scene, BodyId id) noexcept;
         void save_manifold_solver_metadata(Scene& scene,

@@ -9365,7 +9365,7 @@ bool Scene::prepare_solver_body(BodyId id,bool gpu_integration,bool claim_source
     return true;
 }
 
-void Scene::prepare_solver_tasks() {
+void Scene::prepare_solver_tasks(bool retain_publication) {
     FYZZ_PROFILE_SCOPE("dy.prepare_tasks");
     // GPU admission owns ordinals; CPU PGS alone owns numerical rows.
     const bool gpu_integration=gpu_dy_active();
@@ -9382,7 +9382,6 @@ void Scene::prepare_solver_tasks() {
     gpu_dy_joined_free_ids_.clear();
     if(gpu_integration && !gpu_dy_prewitness_solve_)
         gpu_dy_integration_ownership_.clear();
-    indexed_managers_.clear();
     indexed_joints_.clear();
     world_solver_row_ = {};
     const bool joined_sources=gpu_integration && gpu_dy_early_islands_ &&
@@ -9481,10 +9480,20 @@ void Scene::prepare_solver_tasks() {
     // manifolds) rescan for high-degree constraint graphs.
     // Solver-body admission supplies the validated source edge streams.
     // Each accurate island owns a contiguous range in both streams.
-    solver_tasks_.clear();
     gpu_dy_free_ids_.clear();
     gpu_dy_source_body_order_=gpu_dy_prewitness_solve_;
     gpu_dy_responding_island_count_=0u;
+    FYZZ_PROFILE_COUNTER("sc.retained_island_publication",retain_publication?1u:0u);
+    // Public Gu indices are canonical pair order. Unchanged physical
+    // membership and active island order preserve both publication ranges.
+    // Solver-body and free-body ends are overwritten by motion publication.
+    if(retain_publication)return;
+    if(activity_checkpoint_active_ && !step_checkpoint_.indexed_managers_saved) {
+        indexed_managers_.swap(step_checkpoint_.indexed_managers);
+        step_checkpoint_.indexed_managers_saved=true;
+    }
+    indexed_managers_.clear();
+    solver_tasks_.clear();
     const bool device_sc_grouping=gpu_integration &&
         gpu_dy_device_admission_enabled_ &&
         gpu_broadphase_->has_gpu_pcm_box() &&
@@ -12867,7 +12876,9 @@ void Scene::begin_friction_contact_writeback() {
     friction_impulse_writeback_.resize(friction_patches_.size());
     // Only an unchanged Gu arena can retain the prior frame's Dy offsets.
     if(contact_epoch_!=step_checkpoint_.contact_epoch)return;
-    for(std::size_t previous:step_checkpoint_.indexed_managers) {
+    const auto& previous_managers=step_checkpoint_.indexed_managers_saved
+        ?step_checkpoint_.indexed_managers:indexed_managers_;
+    for(std::size_t previous:previous_managers) {
         if(previous>=manifolds_.size())continue;
         auto& old=manifolds_[previous];
         if(old.prepared_friction_epoch==friction_cache_epoch_ ||
@@ -13551,6 +13562,7 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     shape_bounds.reserve(scene.rigid_shape_count_);
     speculative_ready_consumed=false;
     active_accurate_batches_saved=false;
+    indexed_managers_saved=false;
     speculative_ready_before.clear();
     // The consumed readiness stream rotates into the checkpoint.
     speculative_ready_before.reserve(scene.live_dynamic_count_);
@@ -13754,10 +13766,6 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     if(capture_solver_state) {
         scene.partition_ends_.swap(partition_ends);
         scene.partition_ends_.clear();
-        // Preserve any externally retained indexed-manager span on a
-        // failed frame, just like the source active-batch view.
-        scene.indexed_managers_.swap(indexed_managers);
-        scene.indexed_managers_.clear();
     }
     // No throwing operation remains in capture. All journaling is scoped
     // to the transaction and disabled again at commit/rollback.
@@ -14068,7 +14076,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     }
     if(active_accurate_batches_saved)
         scene.active_accurate_island_batches_.swap(active_accurate_batches);
-    if(includes_solver_state)
+    if(indexed_managers_saved)
         scene.indexed_managers_.swap(indexed_managers);
     scene.speculative_island_count_=speculative_count;
     scene.accurate_island_count_=accurate_count;
@@ -14758,7 +14766,9 @@ void Scene::step(float seconds) {
     retire_destroyed_contact_edges();
     join.finish_lost_contacts();
     if(!dy_prepared)prepare_unconstrained_velocities(seconds);
-    prepare_solver_tasks();
+    const bool retain_publication=retained_island_activity &&
+        found_contacts_.empty() && lost_contacts_.empty();
+    prepare_solver_tasks(retain_publication);
     // Dispatch is over the ACTUAL Dy::updatePostKinematic task-group
     // descriptors, including groups without contact rows. No task
     // allocations or second island registry are introduced.
@@ -14817,7 +14827,8 @@ void Scene::step(float seconds) {
     // publish completion, whether serial or concurrent.
     if((solver_tasks_.empty()
             ? !solver_active_ids_.empty() || !indexed_managers_.empty()
-            : solver_tasks_.back().solver_body_end!=solver_active_ids_.size() ||
+            : (!retain_publication &&
+                solver_tasks_.back().solver_body_end!=solver_active_ids_.size()) ||
               solver_tasks_.back().manager_end!=indexed_managers_.size()))
         throw std::logic_error(
             "Native Dy task ranges did not cover prepared solver bodies/Gu managers");
@@ -14870,8 +14881,13 @@ void Scene::step(float seconds) {
             join.finish_solver_task(i);
         }
     }
-    if(gpu_dy_pose_ready_)
+    if(gpu_dy_pose_ready_) {
         validate_gpu_integration(integrated);
+        if(!solver_tasks_.empty() &&
+           (solver_tasks_.back().solver_body_end!=solver_active_ids_.size() ||
+            solver_tasks_.back().gpu_free_end!=gpu_dy_free_ids_.size()))
+            throw std::logic_error("Dy task ranges did not cover published motion");
+    }
     if(!solver_tasks_.empty())dirty_=true;
     // Each actual PxsSolverEndTask now contributes its own completion
     // edge immediately after integrateCore/sleepCheck. The worker and
