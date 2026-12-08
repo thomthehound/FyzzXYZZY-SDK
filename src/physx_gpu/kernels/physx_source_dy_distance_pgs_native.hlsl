@@ -1177,7 +1177,6 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 }
                 if(pendingA)refs.x=(endpoints.x<<2u)|1u;
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
-                arena.Store2(prep,refs);
             }
             if(arena.Load(prep+12u)!=invalidBody) {
                 // The seed selects the patch; PCM's inverse map selects its witness.
@@ -2371,6 +2370,10 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
         return;
     }
     const uint pair=sourceDyPrepAddress(pairIndex);
+    // The expanded descriptor owns transient solver ordinals.
+    uint2 refs=arena.Load2(pair);
+    if(refs.x==0xfffffffdu)refs.x=(desc.y<<2u)|1u;
+    if(refs.y==0xfffffffdu)refs.y=(desc.z<<2u)|1u;
     SourceDyContactFrame frame=(SourceDyContactFrame)0;
     bool ready=false;
     uint poseMask=0u;
@@ -2399,12 +2402,12 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
                (patch.x>p.frictionCount || patch.z*2u>p.frictionCount-patch.x)))
                 sourceDyTaskErrorOr(endError,16384u);
             else
-                hasFriction=sourceDyAdmitFrictionPatch(patchIndex,pairIndex,order,
+                hasFriction=sourceDyAdmitFrictionPatch(patchIndex,pairIndex,refs,order,
                     endError,retainSingle && normalBegin==sourceDyLocalNormalRow,
                     patch,frictionBase,frame,poseMask);
         }
         if(lane<count || hasFriction) {
-            if(!sourceDyEnsureContactFrame(pair,manager.w,endError,owned,
+            if(!sourceDyEnsureContactFrame(pair,refs,manager.w,endError,owned,
                                            frame,ready,poseMask))return;
         }
         if(lane<count) {

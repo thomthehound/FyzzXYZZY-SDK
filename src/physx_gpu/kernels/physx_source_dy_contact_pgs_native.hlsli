@@ -708,13 +708,13 @@ bool sourceDyEnsurePatchPose(uint source,uint bit,inout uint poseMask,
     poseMask|=bit;
     return true;
 }
-bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
+bool sourceDyEnsureContactFrame(uint pair,uint2 refs,uint contactCount,uint errorAddress,
                                 SourceDyLaneBodies owned,
                                 inout SourceDyContactFrame frame,inout bool ready,
                                 inout uint poseMask) {
     if(ready)return true;
-    if(!sourceDyLoadContactBody(arena.Load(pair),owned,(poseMask&1u)!=0u,frame.a) ||
-       !sourceDyLoadContactBody(arena.Load(pair+4u),owned,(poseMask&2u)!=0u,frame.b)) {
+    if(!sourceDyLoadContactBody(refs.x,owned,(poseMask&1u)!=0u,frame.a) ||
+       !sourceDyLoadContactBody(refs.y,owned,(poseMask&2u)!=0u,frame.b)) {
         sourceDyTaskErrorOr(errorAddress,524288u);
         return false;
     }
@@ -923,7 +923,7 @@ SourceDyFrictionRow prepareFrictionRow(uint address,float3 tangent,float3 r0,flo
 // its anchors against the current witnesses before preparing tangent rows.
 // Source output: broken bit 0, resulting count bits 1-2, and changed
 // Gu contact indices (+1) in bits 3-5 and 6-8. Zero means retained.
-void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
+void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
                             uint errorAddress,inout SourceDyContactFrame frame,
                             inout uint poseMask) {
     uint po=p.patchBias+patchIndex*32u;
@@ -951,8 +951,8 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }
-    uint body0=arena.Load(pair);
-    uint body1=arena.Load(pair+4u);
+    const uint body0=refs.x;
+    const uint body1=refs.y;
     // The edge record supplies both correlation and tangent preparation.
     const uint edge=arena.Load(pair+16u);
     const uint history=sourceDyHistoryAddress(edge);
@@ -1264,7 +1264,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     arena.Store(reportAddress,report);
 }
 
-bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
+bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint2 refs,uint orderOffset,
                                 uint errorAddress,bool exclusive,
                                 inout uint4 patch,out uint frictionBase,
                                 inout SourceDyContactFrame frame,inout uint poseMask) {
@@ -1274,7 +1274,7 @@ bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
         return false;
     }
     if((patch.w&0x80000000u)!=0u) {
-        growPcmFrictionAnchors(patchIndex,pairIndex,errorAddress,frame,poseMask);
+        growPcmFrictionAnchors(patchIndex,pairIndex,refs,errorAddress,frame,poseMask);
         patch=arena.Load4(p.patchBias+patchIndex*32u);
     }
     if(patch.z==0u)return false;
