@@ -41,7 +41,9 @@ jobs:
       - name: Identify resolved Ubuntu package revisions
         id: apt_revision
         shell: bash
-        run: echo "revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)" >> "$GITHUB_OUTPUT"
+        run: |
+          revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Restore cached Ubuntu Vulkan packages
         id: apt_debs
         uses: actions/cache/restore@v6
@@ -378,7 +380,9 @@ jobs:
       - name: Identify resolved Ubuntu package revisions
         id: apt_revision
         shell: bash
-        run: echo "revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)" >> "$GITHUB_OUTPUT"
+        run: |
+          revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Restore cached Ubuntu Vulkan packages
         id: apt_debs
         uses: actions/cache/restore@v6

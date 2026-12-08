@@ -4,16 +4,37 @@
 
 set -euo pipefail
 
-# Key the immutable Actions cache to what APT would install, including
-# currently selected transitive upgrades. This local query performs no
-# downloads; changed package candidates create a new writable cache key.
+packages=(libvulkan-dev mesa-vulkan-drivers glslang-tools)
+apt_options=(
+    -o "APT::Keep-Downloaded-Packages=true"
+    -o APT::Get::Always-Include-Phased-Updates=true
+    -o APT::Update::Error-Mode=any
+    -o Acquire::Retries=2
+    -o Acquire::http::Timeout=30
+    -o Acquire::https::Timeout=30
+)
+minimum_mesa=26.2.0
+
+require_mesa_version() {
+    local version=$1
+    if ! dpkg --compare-versions "$version" ge "$minimum_mesa"; then
+        echo "Vulkan qualification requires mesa-vulkan-drivers >= $minimum_mesa; found $version" >&2
+        exit 1
+    fi
+}
+
+# Resolve the cache against current release package indexes and the
+# selected transitive upgrades.
 if [[ "${1:-}" == '--cache-revision' ]]; then
+    sudo apt-get "${apt_options[@]}" update >&2
+    policy=$(apt-cache "${apt_options[@]}" policy "${packages[@]}")
+    candidate=$(awk '/^mesa-vulkan-drivers:/ { found=1; next }
+        found && /^  Candidate:/ { print $2; exit }' <<< "$policy")
+    require_mesa_version "${candidate:-unknown}"
+    plan=$(apt-get "${apt_options[@]}" -s install --no-install-recommends "${packages[@]}")
     {
-        apt-cache policy libvulkan-dev mesa-vulkan-drivers glslang-tools |
-            awk '/^[^ ]/ { package=$1 } /^  Candidate:/ { print package, $2 }'
-        apt-get -s install --no-install-recommends \
-            libvulkan-dev mesa-vulkan-drivers glslang-tools 2>/dev/null |
-            grep '^Inst ' || true
+        awk '/^[^ ]/ { package=$1 } /^  Candidate:/ { print package, $2 }' <<< "$policy"
+        grep '^Inst ' <<< "$plan" || true
     } | sha256sum | cut -c 1-20
     exit 0
 fi
@@ -26,13 +47,6 @@ cache_dir="${GITHUB_WORKSPACE:-$PWD}/.ci-cache/vulkan-apt/archives"
 mkdir -p "$cache_dir"
 shopt -s nullglob
 
-packages=(libvulkan-dev mesa-vulkan-drivers glslang-tools)
-apt_options=(
-    -o "APT::Keep-Downloaded-Packages=true"
-    -o Acquire::Retries=2
-    -o Acquire::http::Timeout=30
-    -o Acquire::https::Timeout=30
-)
 apt_install() {
     sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_options[@]}" install \
         -y -qq --no-install-recommends "$@" "${packages[@]}"
@@ -63,6 +77,9 @@ fi
 for package in "${packages[@]}"; do
     dpkg-query -W -f='${db:Status-Abbrev}' "$package" | grep -qx 'ii '
 done
+mesa_version=$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)
+require_mesa_version "$mesa_version"
+echo "Mesa Vulkan package: $mesa_version"
 test -f /usr/include/vulkan/vulkan.h
 command -v glslangValidator >/dev/null
 
