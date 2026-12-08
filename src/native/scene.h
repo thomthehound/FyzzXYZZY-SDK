@@ -25,6 +25,7 @@
 #include <thread>
 #include <span>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 namespace fyzz::native {
@@ -675,6 +676,34 @@ struct GpuDyContactFrame {
     float rigid_contact_bias=gpu_dy_rigid_contact_bias;
     float bounce_threshold=gpu_dy_bounce_threshold;
 };
+// Stable actor references and material slots form the resident PCM input ABI.
+inline constexpr std::uint32_t gpu_dy_actor_local_stride=144u;
+inline constexpr std::uint32_t gpu_dy_pending_contact_body=0xfffffffdu;
+struct GpuDyPackedContactPrep {
+    std::uint32_t body0_source=0xffffffffu,body1_source=0xffffffffu,material=0xffffffffu;
+    std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u,cpu_gu_offset=0xffffffffu;
+};
+static_assert(sizeof(GpuDyPackedContactPrep)==24u);
+using GpuDyNumericalMaterial=std::array<std::uint32_t,7>;
+struct GpuDyNumericalMaterialHash {
+    std::size_t operator()(const GpuDyNumericalMaterial& key) const noexcept {
+        std::size_t value=0u;
+        for(const auto word:key)
+            value^=word+0x9e3779b9u+(value<<6u)+(value>>2u);
+        return value;
+    }
+};
+struct GpuDyPcmEndpointBounds {
+    std::size_t first_immovable=std::numeric_limits<std::size_t>::max(),immovable_end=0u;
+    std::size_t immovable_refs=0u,dynamic_pairs=0u,history_end=0u;
+    bool pending_refs=false;
+};
+struct GpuDyPcmContactStream {
+    std::span<const GpuDyPackedContactPrep> preps{};
+    std::span<const GpuDyNumericalMaterial> materials{};
+    GpuDyPcmEndpointBounds bounds{};
+    std::uint64_t material_revision=0u;
+};
 // Sc supplies authored materials and the reserved PCM output extent.
 struct GpuDyContactSources {
     std::size_t prefix_count=0u;
@@ -684,6 +713,7 @@ struct GpuDyContactSources {
     std::span<const std::uint32_t> source_ordinals{};
     bool retained_pcm_reservation=false;
     std::size_t pcm_history_sources=0u;
+    GpuDyPcmContactStream pcm_stream{};
 };
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
@@ -2954,6 +2984,19 @@ private:
         return gpu_dy_pcm_anchor_prefix_+gpu_dy_friction_anchors_.size();
     }
     GpuDyContactFrame gpu_dy_contact_frame_{};
+    std::vector<GpuDyPackedContactPrep> gpu_dy_pcm_preps_;
+    std::vector<GpuDyNumericalMaterial> gpu_dy_pcm_materials_;
+    std::vector<std::size_t> gpu_dy_pcm_material_refs_;
+    std::vector<std::uint32_t> gpu_dy_pcm_free_materials_,gpu_dy_pcm_retiring_materials_;
+    std::unordered_map<GpuDyNumericalMaterial,std::uint32_t,GpuDyNumericalMaterialHash>
+        gpu_dy_pcm_material_slots_;
+    GpuDyPcmEndpointBounds gpu_dy_pcm_endpoint_bounds_{};
+    std::uint64_t gpu_dy_pcm_material_revision_=0u;
+    void release_gpu_dy_pcm_material(std::uint32_t slot);
+    void resize_gpu_dy_pcm_preps(std::size_t count);
+    void author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep& prep,
+                               const GpuDyPairMaterial& material,bool count_endpoints);
+    void advance_gpu_dy_pcm_material_revision();
     GpuDyContactSources gpu_dy_contact_sources() const noexcept {
         const bool retained=!gpu_dy_candidate_sources_compacted_ &&
             !gpu_pcm_pairs_.empty() &&
@@ -2965,7 +3008,9 @@ private:
                     (gpu_dy_pcm_layout_retained_ ||
                      (gpu_dy_reused_pcm_seed_pairs_==gpu_pcm_pairs_.size() &&
                       gpu_dy_pcm_patch_dirty_end_==0u)),
-                gpu_dy_pcm_history_sources_};
+                gpu_dy_pcm_history_sources_,
+                {gpu_dy_pcm_preps_,gpu_dy_pcm_materials_,
+                 gpu_dy_pcm_endpoint_bounds_,gpu_dy_pcm_material_revision_}};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;

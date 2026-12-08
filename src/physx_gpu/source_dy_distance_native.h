@@ -46,22 +46,10 @@ inline constexpr auto source_dy_pcm_extent_shift=native::gpu_dy_pcm_extent_shift
 inline constexpr auto source_dy_pcm_extent_count_mask=native::gpu_dy_pcm_extent_count_mask;
 inline constexpr std::uint32_t source_dy_pcm_compacted_bit=1u<<28u;
 
-// Contact managers index an exact frame-local numerical material table.
-struct SourceDyPackedContactPrepNative {
-    std::uint32_t body0_source=0u,body1_source=0u,material=0u;
-    std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u,cpu_gu_offset=0xffffffffu;
-};
-static_assert(sizeof(SourceDyPackedContactPrepNative)==24u);
-using SourceDyContactMaterialNative=std::array<std::uint32_t,7>;
+using SourceDyPackedContactPrepNative=native::GpuDyPackedContactPrep;
+using SourceDyContactMaterialNative=native::GpuDyNumericalMaterial;
+using SourceDyContactMaterialHash=native::GpuDyNumericalMaterialHash;
 static_assert(sizeof(SourceDyContactMaterialNative)==28u);
-struct SourceDyContactMaterialHash {
-    std::size_t operator()(const SourceDyContactMaterialNative& key) const noexcept {
-        std::size_t value=0u;
-        for(const auto word:key)
-            value^=word+0x9e3779b9u+(value<<6u)+(value>>2u);
-        return value;
-    }
-};
 inline constexpr std::size_t source_dy_contact_frame_bytes=48u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
@@ -129,7 +117,7 @@ struct SourceDyActorLocalNative {
     // Dy integrates the actor frame independently of attached shape storage.
     float world_position[3]{},world_orientation[4]{};
 };
-static_assert(sizeof(SourceDyActorLocalNative)==144u &&
+static_assert(sizeof(SourceDyActorLocalNative)==native::gpu_dy_actor_local_stride &&
               offsetof(SourceDyActorLocalNative,inverse_mass)==28u &&
               offsetof(SourceDyActorLocalNative,linear_damping)==32u &&
               offsetof(SourceDyActorLocalNative,dynamics_flags)==60u &&
@@ -197,7 +185,7 @@ struct SourceDyLaunchStats {
     std::size_t retained_dynamic_contact_refs=0u;
     std::size_t manager_source_visits=0u,pcm_history_rechecks=0u;
     std::size_t fused_pcm_source_visits=0u;
-    bool sc_pcm_capacity=false;
+    bool sc_pcm_capacity=false,sc_pcm_preps=false;
     std::size_t device_friction_history_sources=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t omitted_pcm_anchor_reservation_bytes=0u;
@@ -366,6 +354,8 @@ public:
         solved_since_commit_=false;
         committed_integration_count_=0u;
         actor_numerical_committed_=false;
+        frame_packed_={};
+        resident_pcm_material_revision_=0u;
         packed_.clear();
         contact_materials_.clear();
         resident_pcm_layout_={};
@@ -820,6 +810,8 @@ public:
         const auto prior_patch_seeds=std::exchange(
             resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
+        const auto prior_pcm_material_revision=std::exchange(resident_pcm_material_revision_,0u);
+        frame_packed_={};
         std::size_t pcm_patch_fixup_end=0u;
         const auto prior_tasks=last_schedule_.device_admitted_tasks;
         last_schedule_={};
@@ -831,19 +823,6 @@ public:
         if(prep_count>(std::numeric_limits<std::uint32_t>::max()-
                        source_dy_contact_frame_bytes)/sizeof(SourceDyPackedContactPrepNative))
             throw std::overflow_error("Source Dy contact prep descriptor overflow");
-        bool reuse_material_table=prep_count!=0u &&
-            packed_.size()==prep_count && !contact_materials_.empty();
-        const bool retained_pcm_materials=contact_sources.retained_pcm_materials;
-        if(retained_pcm_materials &&
-           (!contact_prep.empty() || compact_contact_prep.size()!=pcm_pair_count ||
-            !pcm_contacts || !pcm_pair_count))
-            throw std::logic_error("Retained Dy material table lacks its PCM source");
-        const bool reuse_retained_pcm=retained_pcm_materials &&
-            prior_actor_numerical && reuse_material_table;
-        const bool retain_endpoint_tags=reuse_retained_pcm &&
-            device_admission && device_partitions && device_initial_bodies &&
-            device_world_motion && !device_admission->deferred_body_remap &&
-            !resident_managers.source_indices.empty() && !pcm_patches.seeds.empty();
         const bool resident_pcm_sources=pcm_pair_count!=0u &&
             compact_contact_prep.size()==pcm_pair_count &&
             pcm_patches.seeds.size()==pcm_pair_count &&
@@ -851,11 +830,43 @@ public:
             device_admission && device_partitions && device_initial_bodies &&
             device_world_motion && integration.source_indexed(bodies.size()) &&
             !device_admission->deferred_body_remap;
+        const auto& pcm_stream=contact_sources.pcm_stream;
+        const bool authored_pcm=resident_pcm_sources && defer_result_dma &&
+            device_admission->pcm_capacity.sources!=0u &&
+            cpu_gu.empty() && dense_patches.empty() && anchors.empty() &&
+            retained_candidates.empty() &&
+            (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
+            !pcm_stream.preps.empty();
+        if(authored_pcm &&
+           (pcm_stream.preps.size()!=prep_count || pcm_stream.materials.empty() ||
+            pcm_stream.material_revision==0u ||
+            pcm_stream.bounds.history_end>pcm_witness_map.edge_capacity))
+            throw std::logic_error("Sc PCM numerical input stream has invalid extent");
+        last_schedule_.sc_pcm_preps=authored_pcm;
+        bool reuse_material_table=authored_pcm
+            ?prior_pcm_material_revision==pcm_stream.material_revision
+            :prep_count!=0u && packed_.size()==prep_count && !contact_materials_.empty();
+        const bool retained_pcm_materials=contact_sources.retained_pcm_materials;
+        if(retained_pcm_materials &&
+           (!contact_prep.empty() || compact_contact_prep.size()!=pcm_pair_count ||
+            !pcm_contacts || !pcm_pair_count))
+            throw std::logic_error("Retained Dy material table lacks its PCM source");
+        const bool reuse_retained_pcm=!authored_pcm && retained_pcm_materials &&
+            prior_actor_numerical && reuse_material_table;
+        const bool retain_endpoint_tags=reuse_retained_pcm &&
+            device_admission && device_partitions && device_initial_bodies &&
+            device_world_motion && !device_admission->deferred_body_remap &&
+            !resident_managers.source_indices.empty() && !pcm_patches.seeds.empty();
         if((retain_endpoint_tags || resident_pcm_sources) &&
            contact_sources.source_ordinals.size()!=prep_count)
             throw std::logic_error("Resident PCM endpoints lack their source order");
-        packed_.resize(prep_count);
-        if(!reuse_material_table)contact_materials_.clear();
+        if(authored_pcm) {
+            packed_.clear();
+            contact_materials_.clear();
+        }else {
+            packed_.resize(prep_count);
+            if(!reuse_material_table)contact_materials_.clear();
+        }
         std::unordered_map<SourceDyContactMaterialNative,std::uint32_t,
                            SourceDyContactMaterialHash> material_slots;
         std::size_t live_materials=0u;
@@ -863,7 +874,9 @@ public:
         std::size_t prep_index=0u;
         std::array<float,4> contact_frame{};
         bool first_contact_source=true;
-        std::size_t next_history_capacity_=friction_history_capacity_;
+        std::size_t next_history_capacity_=authored_pcm
+            ?std::max(friction_history_capacity_,pcm_stream.bounds.history_end)
+            :friction_history_capacity_;
         const auto accept_frame=[&](const auto& source) {
             const std::array<float,4> coefficients{
                 source.inv_dt,source.seconds,source.rigid_contact_bias,
@@ -1741,10 +1754,15 @@ public:
         }
         const std::size_t material_begin=prep_count
             ?source_dy_contact_frame_bytes+prep_count*sizeof(SourceDyPackedContactPrepNative):0u;
+        std::span<const SourceDyContactMaterialNative> frame_materials;
         std::size_t material_bytes=0u,prep_bytes=0u,static_begin=0u;
         const auto finish_materials=[&]() {
-            if(reuse_material_table)contact_materials_.resize(live_materials);
-            material_bytes=contact_materials_.size()*sizeof(SourceDyContactMaterialNative);
+            if(authored_pcm)frame_materials=pcm_stream.materials;
+            else {
+                if(reuse_material_table)contact_materials_.resize(live_materials);
+                frame_materials=contact_materials_;
+            }
+            material_bytes=frame_materials.size_bytes();
             if(material_bytes>std::numeric_limits<std::uint32_t>::max()-material_begin)
                 throw std::overflow_error("Source Dy contact material table exceeds address space");
             prep_bytes=material_begin+material_bytes;
@@ -1929,7 +1947,7 @@ public:
                 manager_seeds_.reserve(manifolds.size());
         }
         // History selection does not change retained numerical ownership.
-        const bool resident_pcm_layout=resident_pcm_sources &&
+        const bool resident_pcm_layout=!authored_pcm && resident_pcm_sources &&
             defer_result_dma && cpu_gu.empty() && patches.dense.empty() && anchors.empty() &&
             retained_candidates.empty() && pcm_patches.sequence!=0u;
         const bool reuse_pcm_layout=resident_pcm_layout && retain_endpoint_tags &&
@@ -1942,7 +1960,8 @@ public:
             friction_count==prior_pcm_layout.friction_rows;
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u,shared_friction_anchors=0u;
-        const bool sc_pcm_capacity=resident_pcm_sources && device_anchor_publication &&
+        const bool sc_pcm_capacity=resident_pcm_sources &&
+            (device_anchor_publication || friction_count==0u) &&
             device_admission->pcm_capacity.sources!=0u;
         last_schedule_.sc_pcm_capacity=sc_pcm_capacity;
         if(sc_pcm_capacity) {
@@ -2018,7 +2037,20 @@ public:
         };
         {
         FYZZ_PROFILE_SCOPE("dy.pack_contact_managers");
-        if(reuse_pcm_layout) {
+        if(authored_pcm) {
+            const auto& bounds=pcm_stream.bounds;
+            if(!sc_pcm_capacity || bounds.immovable_end>actor_local_live_slots_ ||
+               contact_sources.pcm_history_sources>pcm_pair_count)
+                throw std::logic_error("Sc PCM numerical ownership exceeds its source extent");
+            first_immovable_slot=bounds.first_immovable;
+            immovable_slot_end=bounds.immovable_end;
+            pending_device_contact_references=bounds.pending_refs;
+            dynamic_contact_refs=bounds.dynamic_pairs;
+            last_schedule_.resident_immovable_contact_bodies=bounds.immovable_refs;
+            last_schedule_.retained_dynamic_contact_refs=reuse_material_table?dynamic_contact_refs:0u;
+            last_schedule_.device_friction_history_sources=contact_sources.pcm_history_sources;
+            resident_pcm_material_revision_=pcm_stream.material_revision;
+        }else if(reuse_pcm_layout) {
             if(!sc_pcm_capacity) {
                 reused_pcm_rows=prior_pcm_layout.reused_rows;
                 pcm_numerical_bound=prior_pcm_layout.normal_bound;
@@ -2226,10 +2258,12 @@ public:
         }
         }
         if(resident_pcm_sources) {
-            if(!reuse_retained_pcm && prep_index!=prep_count)
+            if(!authored_pcm && !reuse_retained_pcm && prep_index!=prep_count)
                 throw std::logic_error("PCM material preparation lost source extent");
             finish_materials();
         }
+        frame_packed_=authored_pcm?pcm_stream.preps:
+            std::span<const SourceDyPackedContactPrepNative>{packed_};
         if(next_history_capacity_>
            (std::numeric_limits<std::uint32_t>::max()-127u)/source_dy_friction_history_stride)
             throw std::overflow_error(
@@ -3146,7 +3180,7 @@ public:
                 device_manager_sources?narrow(pcm_pair_count):0u,
                 pcm_witness_map.offset,pcm_witness_map.edge_capacity,pcm_pair_count};
             write_input(offsets[11]+20u,source_views.data(),sizeof(source_views));
-            write_input(offsets[11]+material_begin,contact_materials_.data(),material_bytes);
+            write_input(offsets[11]+material_begin,frame_materials.data(),material_bytes);
         }
         if(!cpu_gu.empty())
             write_input(offsets[11]+prep_bytes,
@@ -3528,8 +3562,7 @@ public:
             throw std::overflow_error("Dy actor-local view exceeds address space");
         if(prep_bytes)
             write_input(offsets[11]+source_dy_contact_frame_bytes,
-                        packed_.data(),
-                        packed_.size()*sizeof(SourceDyPackedContactPrepNative));
+                        frame_packed_.data(),frame_packed_.size_bytes());
         // Hull integration has a reserved slot in every Dy pipeline layout.
         dispatch.buffers.push_back(source_native_view(
             addresses_,convex_vertex_count?convex_vertices:address,
@@ -4507,7 +4540,7 @@ public:
            pending.pcm_pair_count!=0u &&
            (pending.compact_friction || pending.friction_count==0u) &&
            pending.compact_contact_sources &&
-           packed_.size()>=pending.pcm_pair_count &&
+           frame_packed_.size()>=pending.pcm_pair_count &&
            !pending.manifolds.resident.source_indices.empty()) {
             if(witnesses.size()!=pending.pcm_pair_count)
                 throw std::logic_error("Dy result DMA lost its PCM witness table");
@@ -4545,7 +4578,7 @@ public:
                 const auto& seed=seeds[i];
                 const auto capacity=seed.counts&255u;
                 if(!capacity)continue;
-                const auto& pair=packed_[i];
+                const auto& pair=frame_packed_[i];
                 const auto count=witnesses[i].count();
                 if(pair.pcm_pair_index!=i || count>capacity ||
                    witnesses[i].edge!=pair.pcm_edge)
@@ -4631,7 +4664,7 @@ public:
         const auto body_ordinals=pending.body_ordinals;
         const auto manifolds=pending.manifolds;
         const auto contact_order=pending.contact_order;
-        const auto prep_count=packed_.size();
+        const auto prep_count=frame_packed_.size();
         const auto result_offsets=pending.result_offsets;
         const auto patch_report_stride=pending.patch_report_stride;
         const auto output_bytes=pending.output_bytes;
@@ -4754,7 +4787,7 @@ public:
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
             const auto origin=manager.prep_index<prep_count
-                ?packed_[manager.prep_index]:SourceDyPackedContactPrepNative{};
+                ?frame_packed_[manager.prep_index]:SourceDyPackedContactPrepNative{};
             const bool resident=origin.pcm_pair_index!=0xffffffffu;
             const bool resident_extent=pending.source_descriptors &&
                 manager.patch_count==1u && resident;
@@ -6126,6 +6159,8 @@ private:
     std::vector<std::uint32_t> admitted_response_tokens_;
     std::vector<std::uint32_t> admitted_source_words_;
     std::size_t admitted_contact_word_count_=0u;
+    std::span<const SourceDyPackedContactPrepNative> frame_packed_;
+    std::uint64_t resident_pcm_material_revision_=0u;
     std::vector<SourceDyPackedContactPrepNative> packed_;
     std::vector<SourceDyContactMaterialNative> contact_materials_;
     struct RetainedPatchInput {

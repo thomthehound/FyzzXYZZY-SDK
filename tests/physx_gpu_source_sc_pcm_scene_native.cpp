@@ -7379,7 +7379,8 @@ void verify_sparse_large_device_response_graph(
             !device->dy_launch_stats().contact_material_table_reused &&
             device->dy_launch_stats().manager_source_visits==0u &&
             device->dy_launch_stats().sc_pcm_capacity &&
-            device->dy_launch_stats().fused_pcm_source_visits==gpu.pairs().size() &&
+            device->dy_launch_stats().sc_pcm_preps &&
+            device->dy_launch_stats().fused_pcm_source_visits==0u &&
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==gpu.pairs().size() &&
             device->dy_launch_stats().retained_manager_seed_bytes==0u &&
             device->dy_launch_stats().retained_patch_seed_bytes==0u,
@@ -7454,7 +7455,8 @@ void verify_low_degree_resident_schedule(
             schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch),
         "Resident PCM numerical managers retained full host upload");
     require(schedule.omitted_pcm_anchor_reservation_bytes>0u &&
-            schedule.sc_pcm_capacity &&
+            schedule.sc_pcm_capacity && schedule.sc_pcm_preps &&
+            schedule.fused_pcm_source_visits==0u && schedule.manager_source_visits==0u &&
             schedule.local_friction_source_visits==0u &&
             schedule.host_anchor_input_patches==0u &&
             schedule.cpu_gu_manager_fixups==0u,
