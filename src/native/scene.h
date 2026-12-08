@@ -2190,7 +2190,6 @@ private:
     void begin_contact_writeback();
     void begin_normal_contact_writeback();
     void begin_friction_contact_writeback();
-    bool gpu_dy_admits_contact(const ContactManifold& manifold) const;
     void publish_gpu_friction_patch(const ContactManifold& manifold,
         std::size_t patch_index,std::size_t patch_begin);
     struct ContactPublication {

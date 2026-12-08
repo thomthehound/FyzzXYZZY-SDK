@@ -4895,14 +4895,16 @@ public:
         // The GPU task stream defines body writeback ownership; its
         // descriptor ordinals need not match the CPU's public Gu index
         // permutation. Source-manager identity owns contact/patch output.
-        const auto publish_descriptor=[&](const native::GpuDyDistanceDescriptor& desc) {
-            // Joint impulses remain local to the GPU PGS row.
-            // No Sc task consumes a host copy after solve.
-            if((desc.row_count&255u)!=0u)return;
-            if(desc.index>=manifolds.size())
+        const auto publish_contact=[&](std::size_t source,bool require_prepared) {
+            if(source>=manifolds.size())
                 throw std::logic_error("Source Dy manager writeback index invalid");
-            const auto& manager=manifolds[desc.index];
-            if(!manager.patch_count)return;
+            const auto manager=manifolds[source];
+            if(!manager.patch_count) {
+                if(require_prepared)
+                    throw std::logic_error(
+                        "Resident Sc contact admission has no prepared manager");
+                return;
+            }
             if(manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
@@ -5053,12 +5055,7 @@ public:
                     std::uint32_t bits=contact_sources[word];
                     while(bits) {
                         const auto source=word*32u+std::countr_zero(bits);
-                        if(source>=manifolds.size() ||
-                           !manifolds[source].patch_count)
-                            throw std::logic_error(
-                                "Resident Sc contact admission has no prepared manager");
-                        publish_descriptor({static_cast<std::uint32_t>(source),
-                                            0u,0u,0u});
+                        publish_contact(source,true);
                         ++admitted;
                         bits&=bits-1u;
                     }
@@ -5079,16 +5076,15 @@ public:
                         throw std::logic_error(
                             "Resident Sc returned an invalid response token");
                     const auto index=token&0x3fffffffu;
-                    if(index>=manifolds.size())
-                        throw std::logic_error(
-                            "Resident Sc contact token exceeds its manager table");
-                    publish_descriptor({index,0u,0u,0u});
+                    publish_contact(index,false);
                 }
             }
         }else for(const auto& task:tasks)
             for(std::size_t i=task.descriptor_begin;
-                i<task.descriptor_end;++i)
-                publish_descriptor(descriptors[i]);
+                i<task.descriptor_end;++i) {
+                const auto& desc=descriptors[i];
+                if((desc.row_count&255u)==0u)publish_contact(desc.index,false);
+            }
         }
         // Sc owns host motion; Dy retains device authorization only.
         const bool sc_motion_publication=device_world_motion && integration.mutation_owned();

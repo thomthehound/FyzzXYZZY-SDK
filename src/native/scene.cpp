@@ -12242,34 +12242,38 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds) {
         integrated=gpu_broadphase_->finish_gpu_dy_distance();
     }
     if(device_admission) {
-        FYZZ_PROFILE_SCOPE("sc.contact_admission_validate");
         const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
-        if(admitted.size()!=(gpu_dy_contact_managers().size()+31u)/32u)
+        if(admitted.size()!=(previous_pairs_.size()+31u)/32u)
             throw std::logic_error(
                 "Sc candidate admission has invalid source capacity");
-        if(!gpu_pcm_points_deferred_)
-        for(std::size_t word=0u;word<admitted.size();++word) {
-            std::uint32_t bits=admitted[word];
-            while(bits) {
-                const auto candidate=word*32u+std::countr_zero(bits);
-                if(candidate>=previous_pairs_.size() ||
-                   candidate>=active_edge_handles_.size())
-                    throw std::logic_error(
-                        "Sc device admission returned an unknown contact candidate");
-                const auto edge=active_edge_handles_[candidate];
-                if(edge>=manifold_by_edge_.size() ||
-                   manifold_by_edge_[edge].generation!=
-                       manifold_lookup_generation_ ||
-                   manifold_by_edge_[edge].index>=manifolds_.size())
-                    throw std::logic_error(
-                        "Sc device admission returned a contact without a Gu manager");
-                const auto& manifold=manifolds_[manifold_by_edge_[edge].index];
-                if(manifold.edge_handle!=edge ||
-                   manifold.candidate_ordinal!=candidate ||
-                   !(manifold.pair==previous_pairs_[candidate]))
-                    throw std::logic_error(
-                        "Sc device contact source differs from Gu");
-                bits&=bits-1u;
+        // Late admission uses managers authored after the Gu join.
+        // Deferred publication validates the complete physical manifold stream.
+        // Only early, non-deferred admission still needs a separate Gu join.
+        if(gpu_dy_source_body_order_ && !gpu_pcm_points_deferred_) {
+            FYZZ_PROFILE_SCOPE("sc.contact_admission_validate");
+            for(std::size_t word=0u;word<admitted.size();++word) {
+                std::uint32_t bits=admitted[word];
+                while(bits) {
+                    const auto candidate=word*32u+std::countr_zero(bits);
+                    if(candidate>=previous_pairs_.size() ||
+                       candidate>=active_edge_handles_.size())
+                        throw std::logic_error(
+                            "Sc device admission returned an unknown contact candidate");
+                    const auto edge=active_edge_handles_[candidate];
+                    if(edge>=manifold_by_edge_.size() ||
+                       manifold_by_edge_[edge].generation!=
+                           manifold_lookup_generation_ ||
+                       manifold_by_edge_[edge].index>=manifolds_.size())
+                        throw std::logic_error(
+                            "Sc device admission returned a contact without a Gu manager");
+                    const auto& manifold=manifolds_[manifold_by_edge_[edge].index];
+                    if(manifold.edge_handle!=edge ||
+                       manifold.candidate_ordinal!=candidate ||
+                       !(manifold.pair==previous_pairs_[candidate]))
+                        throw std::logic_error(
+                            "Sc device contact source differs from Gu");
+                    bits&=bits-1u;
+                }
             }
         }
     }
@@ -12844,8 +12848,6 @@ void Scene::prepare_submitted_friction_publication() {
         throw std::logic_error("Submitted friction publication lacks a numerical epoch");
     const auto epoch=friction_cache_epoch_+1u;
     const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
-    if(admitted.size()!=(gpu_dy_contact_managers().size()+31u)/32u)
-        throw std::logic_error("Submitted friction admission has invalid source capacity");
     // Gu patches already occupy the numerical input order. PCM contributes
     // public patches only after the device authorizes their response.
     auto& permutation=gpu_dy_public_patch_permutation_;
@@ -12941,11 +12943,6 @@ void Scene::prepare_submitted_friction_publication() {
     friction_cache_epoch_=epoch;
 }
 
-bool Scene::gpu_dy_admits_contact(const ContactManifold& manifold) const {
-    if(!gpu_dy_pose_ready_ || !gpu_broadphase_)return true;
-    return admits_contact_source(gpu_broadphase_->gpu_dy_admitted_contact_sources(),
-                                 manifold.candidate_ordinal);
-}
 Scene::ContactPublication Scene::publish_contact_range(
         std::size_t first,std::size_t last,bool deferred) {
     const auto admitted=gpu_dy_pose_ready_ && gpu_broadphase_

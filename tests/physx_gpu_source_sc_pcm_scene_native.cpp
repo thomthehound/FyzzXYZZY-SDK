@@ -1472,6 +1472,7 @@ struct GpuPcmFrictionAnchorFixture {
            joint_row!=scene.gpu_dy_joint_row_count_)
             throw std::runtime_error(
                 "Device Sc numerical source table has unconsumed records");
+        if(!edges.empty())verify_device_admitted_contact_sources(scene);
     }
     static std::string describe_dy_force_ownership(const Scene& scene) {
         std::string result=" forces=";
@@ -1496,18 +1497,31 @@ struct GpuPcmFrictionAnchorFixture {
         if(admitted.size()!=(scene.previous_pairs_.size()+31u)/32u)
             throw std::runtime_error(
                 "Resident Sc contact mask does not cover source candidates");
+        std::size_t selected=0u;
         for(const auto& manager:scene.manifolds_) {
             const auto candidate=manager.candidate_ordinal;
             if(candidate>=scene.previous_pairs_.size() ||
+               candidate>=scene.active_edge_handles_.size() ||
+               scene.active_edge_handles_[candidate]!=manager.edge_handle ||
                !(scene.previous_pairs_[candidate]==manager.pair))
                 throw std::runtime_error(
                     "Resident contact manager lost its Sc candidate source");
             const bool expected=
                 (admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u;
-            if(scene.gpu_dy_admits_contact(manager)!=expected)
-                throw std::runtime_error(
-                    "Sc contact writeback did not consume candidate admission");
+            selected+=expected;
+            if(!expected) {
+                if(manager.contact_offset>scene.normal_impulse_writeback_.size() ||
+                   manager.count>scene.normal_impulse_writeback_.size()-manager.contact_offset)
+                    throw std::runtime_error("Excluded manager lost its Gu result window");
+                for(std::size_t i=0u;i<manager.count;++i)
+                    if(scene.normal_impulse_writeback_[manager.contact_offset+i]!=0.0)
+                        throw std::runtime_error("Unadmitted manager published a normal impulse");
+            }
         }
+        std::size_t admitted_count=0u;
+        for(const auto bits:admitted)admitted_count+=std::popcount(bits);
+        if(selected!=admitted_count)
+            throw std::runtime_error("Device admission omitted a physical manager");
         if(scene.gpu_dy_prewitness_solve_) {
             std::size_t patches=0u;
             for(const auto index:scene.indexed_managers_) {
@@ -1641,8 +1655,14 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("PCM result extent exceeds aggregate capacity");
             published+=m.count;
         }
+        const auto admitted=scene.gpu_broadphase_->gpu_dy_admitted_contact_sources();
         for(const auto& m:scene.manifolds_) {
-            if(scene.gpu_dy_admits_contact(m) && m.friction_patch_count)continue;
+            const auto candidate=m.candidate_ordinal;
+            if(!admitted.empty() && candidate/32u>=admitted.size())
+                throw std::runtime_error("PCM candidate exceeds device admission");
+            const bool responds=admitted.empty() ||
+                (admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u;
+            if(responds && m.friction_patch_count)continue;
             if(m.contact_offset>scene.normal_impulse_writeback_.size() ||
                m.count>scene.normal_impulse_writeback_.size()-m.contact_offset)
                 throw std::runtime_error("Excluded manager lost its Gu result window");
