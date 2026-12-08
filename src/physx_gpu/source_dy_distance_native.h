@@ -183,7 +183,8 @@ struct SourceDyLaunchStats {
     std::size_t contact_material_bytes=0u;
     std::size_t retained_contact_prep_bytes=0u,retained_contact_material_bytes=0u;
     std::size_t contact_prep_upload_bytes=0u,contact_material_upload_bytes=0u;
-    std::size_t contact_source_upload_spans=0u;
+    std::size_t contact_source_upload_spans=0u,contact_source_copy_bytes=0u;
+    std::size_t contact_prep_storage_capacity=0u,contact_material_storage_capacity=0u;
     bool contact_material_table_reused=false;
     std::size_t retained_dynamic_contact_refs=0u;
     std::size_t manager_source_visits=0u,pcm_history_rechecks=0u;
@@ -360,6 +361,7 @@ public:
         resident_patch_seed_layout_={};
         resident_pcm_prep_storage_={};
         resident_pcm_material_storage_={};
+        contact_tables_committed_=false;
         solved_since_commit_=false;
         committed_integration_count_=0u;
         actor_numerical_committed_=false;
@@ -525,12 +527,21 @@ public:
         observe(prepared_velocity_components_,velocity_working_set_);
         observe(force_mod_components_,force_working_set_);
         observe(host_poses_,pose_working_set_);
+        const auto retire_idle=[&](auto& buffer,auto& owner,FrameWorkingSet& working_set,bool used) {
+            if(!used && buffer.getSize() && working_set.should_contract(0u,buffer.getSize())) {
+                buffer.deallocateDeferred();
+                owner={};
+                working_set.reset();
+            }
+        };
+        retire_idle(contact_prep_sources_,resident_pcm_prep_storage_,contact_prep_device_working_set_,
+            solved && !frame_packed_.empty());
+        retire_idle(contact_material_sources_,resident_pcm_material_storage_,contact_material_device_working_set_,
+            solved && last_schedule_.contact_material_bytes!=0u);
         if(solved)return;
         resident_schedule_committed_=false;
         resident_manager_seed_layout_={};
         resident_patch_seed_layout_={};
-        resident_pcm_prep_storage_={};
-        resident_pcm_material_storage_={};
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
             arena_.deallocateDeferred();
@@ -822,6 +833,7 @@ public:
             resident_patch_seed_layout_,std::array<std::uint64_t,4>{});
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
         const auto prior_pcm_material_revision=std::exchange(resident_pcm_material_revision_,0u);
+        const bool prior_contact_tables=std::exchange(contact_tables_committed_,false);
         const auto prior_pcm_prep_storage=std::exchange(
             resident_pcm_prep_storage_,std::array<std::uint64_t,2>{});
         const auto prior_pcm_material_storage=std::exchange(
@@ -3453,7 +3465,7 @@ public:
         }
         const auto packed_bytes=frame_packed_.size_bytes();
         contact_source_uploads_.clear();
-        const auto stage_contact_table=[&](auto records,auto& storage,
+        const auto stage_contact_table=[&](auto records,auto& storage,FrameWorkingSet& working_set,
                 const std::array<std::uint64_t,2>& prior,auto& next,
                 std::uint64_t revision,std::uint64_t base_revision,
                 std::span<const std::uint32_t> dirty,std::size_t& upload_bytes) {
@@ -3462,10 +3474,17 @@ public:
             const auto bytes=records.size_bytes();
             if(bytes>max_view_ || bytes>std::numeric_limits<std::uint32_t>::max()-127u)
                 throw std::overflow_error("Dy contact source exceeds device view");
-            const bool valid=authored_pcm && prior_actor_numerical && prior[0]!=0u &&
+            const bool valid=authored_pcm && prior_contact_tables && prior[0]!=0u &&
                 (prior[0]==revision || prior[0]==base_revision);
             const auto retained=valid?std::min<std::size_t>(prior[1],records.size()):0u;
-            storage.allocateCopyPrefixAsync(bytes+127u,retained*stride,stream_,PX_FL);
+            const auto required=bytes+127u,previous=storage.getSize();
+            const bool contract=working_set.should_contract(required,previous);
+            if(contract)storage.resizeCopyPrefixAsync(required,retained*stride,stream_,PX_FL);
+            else storage.allocateCopyPrefixAsync(required,retained*stride,stream_,PX_FL);
+            if(contract || storage.getSize()!=previous) {
+                working_set.reset();
+                last_schedule_.contact_source_copy_bytes+=retained*stride;
+            }
             const auto add=[&](std::size_t first,std::size_t end) {
                 if(first==end)return;
                 const auto size=(end-first)*stride;
@@ -3491,15 +3510,19 @@ public:
             }
             if(authored_pcm)next={revision,records.size()};
         };
-        stage_contact_table(frame_packed_,contact_prep_sources_,prior_pcm_prep_storage_,
+        stage_contact_table(frame_packed_,contact_prep_sources_,contact_prep_device_working_set_,
+            prior_pcm_prep_storage_,
             resident_pcm_prep_storage_,pcm_stream.prep_revision,pcm_stream.prep_base_revision,
             pcm_stream.dirty_preps,last_schedule_.contact_prep_upload_bytes);
-        stage_contact_table(frame_materials,contact_material_sources_,prior_pcm_material_storage_,
+        stage_contact_table(frame_materials,contact_material_sources_,contact_material_device_working_set_,
+            prior_pcm_material_storage_,
             resident_pcm_material_storage_,pcm_stream.material_revision,pcm_stream.material_base_revision,
             pcm_stream.dirty_materials,last_schedule_.contact_material_upload_bytes);
         last_schedule_.retained_contact_prep_bytes=packed_bytes-last_schedule_.contact_prep_upload_bytes;
         last_schedule_.retained_contact_material_bytes=material_bytes-last_schedule_.contact_material_upload_bytes;
         last_schedule_.contact_source_upload_spans=contact_source_uploads_.size();
+        last_schedule_.contact_prep_storage_capacity=contact_prep_sources_.getSize();
+        last_schedule_.contact_material_storage_capacity=contact_material_sources_.getSize();
         last_schedule_.mapped_input_bytes=transfer_bytes;
         if(partition_dispatch_count_ &&
            ((device_admission && !resident_wide) ||
@@ -5188,6 +5211,7 @@ public:
                 last_schedule_.retained_friction_source_bytes);
         committed_integration_count_=packed_integration_.size();
         actor_numerical_committed_=true;
+        contact_tables_committed_=last_schedule_.sc_pcm_preps;
         resident_schedule_committed_=last_schedule_.resident_wide_schedule;
         solved_since_commit_=true;
         if(mapped_motion) {
@@ -6199,6 +6223,7 @@ private:
     std::size_t input_upload_capacity_=0u;
     FrameWorkingSet input_working_set_,arena_working_set_;
     FrameWorkingSet retained_sources_working_set_;
+    FrameWorkingSet contact_prep_device_working_set_,contact_material_device_working_set_;
     FrameWorkingSet sparse_candidate_working_set_;
     FrameWorkingSet contact_prep_working_set_,contact_material_working_set_,
                     host_anchor_working_set_,cpu_gu_manager_working_set_,
@@ -6302,6 +6327,7 @@ private:
     // Address, extent, producer sequence and device-relative fixup prefix.
     std::array<std::uint64_t,4> resident_patch_seed_layout_{};
     std::array<std::uint64_t,2> resident_pcm_prep_storage_{},resident_pcm_material_storage_{};
+    bool contact_tables_committed_=false;
     std::vector<SourceSapUpload> contact_source_uploads_;
     bool resident_schedule_committed_=false,solved_since_commit_=false;
     std::array<bool,255> position_ends_{};

@@ -10312,9 +10312,17 @@ void verify_exclusive_resident_normals(
                 free_cpu[i]=ca;
                 free_gpu[i]=ga;
             }
+            require(schedule.sc_pcm_preps,"Transient growth fixture lacks Sc numerical ownership");
             for(std::size_t step=0u;step<2u;++step) {
                 cpu.step(1.f/120.f);
                 gpu.step(1.f/120.f);
+                const auto current=producer->dy_launch_stats();
+                require(current.sc_pcm_preps && current.contact_prep_upload_bytes==0u &&
+                        current.contact_material_upload_bytes==0u &&
+                        current.contact_source_copy_bytes==0u &&
+                        current.contact_prep_storage_capacity==schedule.contact_prep_storage_capacity &&
+                        current.contact_material_storage_capacity==schedule.contact_material_storage_capacity,
+                    "Transient Dy growth relocated immutable contact sources");
                 for(std::size_t i=0u;i<free_cpu.size();++i)
                     test::compound_compare_state(gpu.body_state(free_gpu[i]),
                         cpu.body_state(free_cpu[i]),0.003f,
