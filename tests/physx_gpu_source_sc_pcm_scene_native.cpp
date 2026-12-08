@@ -10324,6 +10324,9 @@ void verify_exclusive_resident_normals(
                 cpu.step(1.f/120.f);
                 gpu.step(1.f/120.f);
                 const auto current=producer->dy_launch_stats();
+                require(current.actor_numerical_upload_bytes<=
+                            (step==0u?free_gpu.size()*sizeof(physx_gpu::SourceDyActorNumericalNative):0u),
+                    "Transient Dy growth reuploaded unchanged actor properties");
                 require(current.sc_pcm_preps && current.contact_prep_upload_bytes==0u &&
                         current.contact_material_upload_bytes==0u &&
                         current.contact_source_copy_bytes==0u &&

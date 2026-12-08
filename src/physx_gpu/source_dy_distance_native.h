@@ -294,6 +294,8 @@ public:
           contact_prep_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           contact_material_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           pcm_patch_sources_(allocator,physx::PxsHeapStats::eSOLVER),
+          integration_records_(allocator,physx::PxsHeapStats::eSOLVER),
+          actor_numerical_sources_(allocator,physx::PxsHeapStats::eSOLVER),
           retained_frame_input_(context,addresses,stream) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -339,6 +341,8 @@ public:
         contact_prep_sources_.deallocate();
         contact_material_sources_.deallocate();
         pcm_patch_sources_.deallocate();
+        integration_records_.deallocate();
+        actor_numerical_sources_.deallocate();
     }
     native::GpuDyActorMetadataView actor_metadata() const noexcept {
         return {actor_state_,actor_metadata_valid,actor_pose_valid,
@@ -517,13 +521,14 @@ public:
         observe(explicit_manager_sources_,explicit_manager_source_working_set_);
         observe(friction_row_map_,friction_map_working_set_);
         if(!solved)resident_pcm_layout_={};
-        if(integration_working_set_.should_contract(
-               solved?packed_integration_.size():0u,packed_integration_.capacity())) {
+        if(solved)integration_working_set_.reset();
+        else if(integration_working_set_.should_contract(0u,packed_integration_.capacity())) {
             std::vector<SourceDyPackedIntegrationNative>{}.swap(packed_integration_);
             std::vector<std::uint64_t>{}.swap(integration_ownership_);
-            integration_prefix_capacity_=0u;
+            integration_records_.deallocateDeferred();
             committed_integration_count_=0u;
             integration_working_set_.reset();
+            integration_device_working_set_.reset();
         }
         observe(sparse_candidate_ordinals_,sparse_candidate_working_set_);
         observe(prepared_velocity_components_,velocity_working_set_);
@@ -548,13 +553,15 @@ public:
         if(arena_.getSize() &&
            arena_working_set_.should_contract(0u,arena_.getSize())) {
             arena_.deallocateDeferred();
-            integration_prefix_capacity_=0u;
-            actor_numerical_prefix_capacity_=0u;
-            committed_integration_count_=0u;
+            arena_working_set_.reset();
+        }
+        if(actor_numerical_sources_.getSize() && actor_numerical_device_working_set_.should_contract(
+               0u,actor_numerical_sources_.getSize())) {
+            actor_numerical_sources_.deallocateDeferred();
             actor_numerical_committed_=false;
             std::vector<SourceDyActorNumericalNative>{}.swap(actor_numerical_);
             std::vector<std::uint8_t>{}.swap(actor_numerical_valid_);
-            arena_working_set_.reset();
+            actor_numerical_device_working_set_.reset();
         }
         if(input_upload_buffer_ &&
            input_working_set_.should_contract(0u,input_upload_capacity_)) {
@@ -826,6 +833,7 @@ public:
             throw std::overflow_error("Dy friction history epoch exhausted");
         history_epoch_+=advance;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
+        const auto prior_actor_numerical_count=actor_numerical_.size();
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
             std::fill(actor_numerical_valid_.begin(),actor_numerical_valid_.end(),0u);
@@ -2388,33 +2396,13 @@ public:
                                   actor_numerical_stride)
             throw std::overflow_error("Dy actor numerical extent exceeds address space");
         const auto actor_numerical_bytes=needed_actor_slots*actor_numerical_stride;
-        const auto actor_numerical_prefix=std::max(actor_numerical_prefix_capacity_,
-            (actor_local_capacity_*actor_numerical_stride+127u)&~std::size_t{127u});
-        const bool same_numerical_layout=actor_numerical_prefix==actor_numerical_prefix_capacity_;
-        const auto retained_integration_count=same_numerical_layout
-            ?std::min(prior_integration_count,integration.size()):0u;
+        const auto actor_numerical_extent=actor_numerical_.size()*actor_numerical_stride;
         last_schedule_.actor_numerical_bytes=actor_numerical_bytes;
         last_schedule_.actor_numerical_upload_bytes=0u;
         last_schedule_.actor_numerical_upload_spans=0u;
         last_schedule_.actor_numerical_reuses=actor_numerical_reuses;
         last_schedule_.actor_numerical_property_reads=actor_numerical_property_reads;
         last_schedule_.actor_publication_mirror_bytes=0u;
-        const auto record_prefix=std::max(integration_prefix_capacity_,
-            (integration_record_bytes+127u)&~std::size_t{127u});
-        if(actor_numerical_prefix>std::numeric_limits<std::uint32_t>::max()-record_prefix)
-            throw std::overflow_error("Dy retained input prefixes exceed address space");
-        const auto integration_prefix=actor_numerical_prefix+record_prefix;
-        // Record spans use ordinal-relative offsets until the actor prefix is known.
-        if(!same_numerical_layout) {
-            integration_record_uploads_.clear();
-            if(integration_record_bytes)
-                integration_record_uploads_.push_back({
-                    0u,packed_integration_.data(),integration_record_bytes});
-            last_schedule_.integration_record_upload_bytes=integration_record_bytes;
-            last_schedule_.unchanged_integration_records=0u;
-        }
-        for(auto& span:integration_record_uploads_)
-            span.destination+=actor_numerical_prefix;
         last_schedule_.integration_record_upload_spans=integration_record_uploads_.size();
         // Actor order need not match solver order. Adjacent dirty slots
         // share an upload without transferring unaffected actor properties.
@@ -3046,10 +3034,9 @@ public:
             total+=wide_task_list_bytes;
         }
         narrow(total);
-        if(integration_prefix>max_view_ || total>max_view_-integration_prefix ||
-           integration_prefix>std::numeric_limits<std::uint32_t>::max()-total)
-            throw std::overflow_error("Source Dy retained numerical arena exceeds address space");
-        const auto arena_bytes=integration_prefix+total;
+        if(total>max_view_ || total>std::numeric_limits<std::uint32_t>::max())
+            throw std::overflow_error("Source Dy numerical arena exceeds address space");
+        const auto arena_bytes=total;
         last_schedule_.numerical_arena_bytes=arena_bytes;
         last_schedule_.numerical_arena_padding_bytes=padding_bytes;
         // The contact shader addresses anchors backward from contactBias.
@@ -3358,29 +3345,39 @@ public:
             for(std::size_t i=0;i<bodies.size();++i)
                 write_input(offsets[12]+mass_offset+i*4u,
                             &bodies[i].inverse_mass,sizeof(float));
-        // Only committed numerical records survive arena replacement.
         const auto allocation_bytes=arena_bytes+127u;
-        const auto retained_record_bytes=retained_integration_count*integration_stride;
-        const auto retained_prefix_bytes=(prior_actor_numerical?actor_numerical_prefix_capacity_:0u)+
-            retained_record_bytes;
+        const auto resize_source=[&](auto& buffer,FrameWorkingSet& working_set,
+                std::size_t bytes,std::size_t retained) {
+            if(!bytes)return;
+            if(bytes>max_view_ || bytes>std::numeric_limits<std::uint32_t>::max()-127u)
+                throw std::overflow_error("Dy numerical source exceeds device view");
+            const auto previous=buffer.getSize();
+            const auto required=bytes+127u;
+            const bool contract=working_set.should_contract(required,previous);
+            if(contract)buffer.resizeCopyPrefixAsync(required,retained,stream_,PX_FL);
+            else buffer.allocateCopyPrefixAsync(required,retained,stream_,PX_FL);
+            if(contract || buffer.getSize()!=previous)working_set.reset();
+        };
+        resize_source(integration_records_,integration_device_working_set_,integration_record_bytes,
+            host_retained_integration_count*integration_stride);
+        resize_source(actor_numerical_sources_,actor_numerical_device_working_set_,actor_numerical_extent,
+            prior_actor_numerical?prior_actor_numerical_count*actor_numerical_stride:0u);
         const auto previous_capacity=arena_.getSize();
         const bool contract_arena=arena_working_set_.should_contract(
             allocation_bytes,previous_capacity);
         if(contract_arena) {
-            arena_.resizeCopyPrefixAsync(allocation_bytes,retained_prefix_bytes,stream_,PX_FL);
+            arena_.resizeCopyPrefixAsync(allocation_bytes,0u,stream_,PX_FL);
             arena_working_set_.reset();
         }else {
-            arena_.allocateCopyPrefixAsync(allocation_bytes,retained_prefix_bytes,stream_,PX_FL);
+            arena_.allocateCopyPrefixAsync(allocation_bytes,0u,stream_,PX_FL);
             if(arena_.getSize()!=previous_capacity)arena_working_set_.reset();
         }
         const bool arena_replaced=contract_arena || arena_.getSize()!=previous_capacity;
-        integration_prefix_capacity_=record_prefix;
-        actor_numerical_prefix_capacity_=actor_numerical_prefix;
         const auto arena_address=arena_.getDevicePtr();
         for(auto& span:actor_numerical_uploads_)
-            span.destination+=arena_address;
+            span.destination+=actor_numerical_sources_.getDevicePtr();
         for(auto& span:integration_record_uploads_)
-            span.destination+=arena_address;
+            span.destination+=integration_records_.getDevicePtr();
         last_schedule_.numerical_arena_capacity=arena_.getSize();
         last_schedule_.friction_history_bytes=history_bytes;
         if(history_bytes>max_view_)
@@ -3413,7 +3410,7 @@ public:
                 stream_,PX_FL);
             joint_source_capacity_=next_joint_capacity;
         }
-        const auto address=arena_address+integration_prefix;
+        const auto address=arena_address;
         const auto manager_offset=offsets[11]+manager_seed_begin;
         const bool immutable_pcm_managers=implicit_pcm_managers;
         const std::array<std::uint64_t,3> manager_layout{
@@ -3570,12 +3567,11 @@ public:
                 "Cooked convex Dy integration requires the hull-capable solver shaders");
         const bool convex=convex_vertex_count!=0u;
         compute::DispatchCommand dispatch{};
-        // Resident records precede the transient numerical and result arena.
-        std::uint32_t integration_record_bias=0u;
+        std::uint32_t arena_bias=0u;
         dispatch.buffers.push_back(source_native_view(
             addresses_,arena_address,arena_bytes,alignment_,0u,
-            compute::BufferAccess::ReadWrite,integration_record_bias,max_view_));
-        params[28]=narrow(std::size_t(integration_record_bias)+integration_prefix);
+            compute::BufferAccess::ReadWrite,arena_bias,max_view_));
+        params[28]=arena_bias;
         // A Dy-only scene has no PCM contact buffer. Its source rows
         // never index this slot; reuse the existing solver allocation.
         dispatch.buffers.push_back(source_native_view(
@@ -3704,8 +3700,14 @@ public:
         const auto velocity_base=integration_base+packed_input_bytes;
         const auto force_base=integration_base+force_begin;
         const auto pose_base=integration_base+host_pose_begin;
-        integration_header[11]=narrow(std::size_t(integration_record_bias)+actor_numerical_prefix);
-        integration_header[17]=integration_record_bias;
+        dispatch.buffers.push_back(source_native_view(addresses_,
+            integration_record_bytes?integration_records_.getDevicePtr():address,
+            integration_record_bytes?integration_record_bytes:total,alignment_,14u,
+            compute::BufferAccess::Read,integration_header[11],max_view_));
+        dispatch.buffers.push_back(source_native_view(addresses_,
+            actor_numerical_bytes?actor_numerical_sources_.getDevicePtr():address,
+            actor_numerical_bytes?actor_numerical_bytes:total,alignment_,15u,
+            compute::BufferAccess::Read,integration_header[17],max_view_));
         integration_header[12]=actor_local_bias;
         integration_header[13]=narrow(velocity_base);
         integration_header[14]=narrow(force_base);
@@ -3872,7 +3874,7 @@ public:
                         access});
             };
             const auto arena_region=[&](std::size_t offset,std::size_t size,A access) {
-                region(0u,integration_prefix+offset,size,access);
+                region(0u,offset,size,access);
             };
             const auto table=[&](std::size_t index,A access) {
                 arena_region(offsets[index],bytes[index],access);
@@ -3900,10 +3902,8 @@ public:
                     integration_read_bytes-allocator_offset-2u*sizeof(std::uint32_t),A::Read);
             }else arena_region(offsets[12]-7u*sizeof(std::uint32_t),
                 7u*sizeof(std::uint32_t)+integration_read_bytes,A::Read);
-            if(integration_record_bytes)
-                region(0u,actor_numerical_prefix,integration_record_bytes,A::Read);
-            if(actor_numerical_bytes)
-                region(0u,0u,actor_numerical_bytes,A::Read);
+            if(integration_record_bytes)binding(14u,A::Read);
+            if(actor_numerical_bytes)binding(15u,A::Read);
             if(colors && compact_joint_rows && !prepares)
                 arena_region(offsets[12]+joint_table_begin,
                              static_cast<std::size_t>(joint_table_bytes),A::Read);
@@ -4348,8 +4348,7 @@ public:
                                         std::size_t size,A access) {
                 if(size)
                     build.accesses.push_back({binding,
-                        {build.buffers[binding].accessed_extent().offset+offset+
-                            (binding==0u?integration_prefix:0u),size},
+                        {build.buffers[binding].accessed_extent().offset+offset,size},
                         access});
             };
             build_region(0u,offsets[12],integration_header_bytes,A::Read);
@@ -6143,6 +6142,7 @@ private:
     physx::PxgCudaBuffer joint_sources_;
     physx::PxgCudaBuffer retained_sources_;
     physx::PxgCudaBuffer contact_prep_sources_,contact_material_sources_,pcm_patch_sources_;
+    physx::PxgCudaBuffer integration_records_,actor_numerical_sources_;
     SourceFrameInputArenaNative retained_frame_input_;
     NativeGpuDyShaders shaders_{};
     std::optional<NativeGpuDyShaders> convex_shaders_;
@@ -6181,7 +6181,7 @@ private:
             "dy.convex.independent.joint"};
         const char* label=(convex?convex_names:names)[index];
         compute::ComputePipelineDesc desc{};
-        desc.storage_buffer_binding_count=14u;
+        desc.storage_buffer_binding_count=16u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=128u;
@@ -6246,12 +6246,12 @@ private:
     std::vector<std::uint64_t> integration_ownership_;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
-    std::size_t committed_integration_count_=0u,integration_prefix_capacity_=0u;
+    std::size_t committed_integration_count_=0u;
+    FrameWorkingSet integration_device_working_set_,actor_numerical_device_working_set_;
     std::vector<SourceDyActorNumericalNative> actor_numerical_;
     std::vector<std::uint8_t> actor_numerical_valid_;
     std::vector<std::uint32_t> actor_numerical_dirty_;
     std::vector<SourceSapUpload> actor_numerical_uploads_;
-    std::size_t actor_numerical_prefix_capacity_=0u;
     bool actor_numerical_committed_=false;
     std::vector<std::uint32_t> sparse_candidate_ordinals_;
     std::vector<SourceDyHostPoseNative> host_poses_;
