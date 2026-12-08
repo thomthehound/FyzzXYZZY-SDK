@@ -8960,6 +8960,7 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
         cpu.set_dynamics(empty_cpu,free_dynamics);
         gpu.set_dynamics(empty_gpu,free_dynamics);
         constexpr float dt=1.f/120.f;
+        bool reused_sparse_pcm=false;
         for(std::uint32_t frame=0;frame<4u;++frame) {
             if(with_joint && frame==2u) {
                 const Vec3 edited{5.02f,10.f,0.f};
@@ -8968,6 +8969,9 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             }
             cpu.step(dt);
             gpu.step(dt);
+            reused_sparse_pcm|=native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u &&
+                native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>0u &&
+                producer->dy_launch_stats().sc_pcm_preps;
             native::GpuPcmFrictionAnchorFixture::
                 verify_pre_witness_immovable_sources(gpu);
             const native::Pair unused_pair{moving_gpu[0],unused_floor_gpu};
@@ -9216,6 +9220,8 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                     "Mixed source Gu/PCM GPU Dy motion diverged from CPU");
             }
         }
+        if(device_admission && !with_joint)
+            require(reused_sparse_pcm,"Mixed Gu contact invalidated the sparse PCM reservation");
         // Lost and regained CPU Gu contacts must reach the resident
         // EdgeIndex journal before Sc consumes unrelated GPU witnesses.
         // Both source orders use the same producer and rollback contract.

@@ -4361,7 +4361,7 @@ void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope
     if(!gpu_dy_materials_valid_)return;
     const bool complete=gpu_dy_pcm_complete_schedule_valid_ &&
         !gpu_dy_candidate_sources_compacted_ &&
-        gpu_dy_candidate_sources_.size()==gpu_pcm_pairs_.size();
+        gpu_dy_candidate_sources_.size()>=gpu_pcm_pairs_.size();
     const auto matches=[&](ShapeId shape) {
         return body_scope?shapes_[shape].body==id:shape==id;
     };
@@ -4373,7 +4373,7 @@ void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope
            (!matches(source.material_shapes.a) && !matches(source.material_shapes.b)))
             continue;
         source.material.prepared=false;
-        if(complete)changed.push_back(static_cast<std::uint32_t>(i));
+        if(complete && i<gpu_pcm_pairs_.size())changed.push_back(static_cast<std::uint32_t>(i));
     }
     if(changed.size()!=prior_count) {
         std::sort(changed.begin(),changed.end());
@@ -4696,6 +4696,20 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         ?std::min({gpu_dy_candidate_sources_.size(),
                    gpu_dy_contact_prep_pairs_.size(),
                    gpu_dy_contact_prep_sources_.size()}):0u;
+    const auto prior_manager_count=gpu_dy_contact_prep_indices_.size();
+    const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
+    const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
+        prior_sparse_reservation && reusable_count>=gpu_pcm_pairs_.size() &&
+        prior_patch_count==gpu_pcm_pairs_.size() &&
+        prior_manager_count==previous_pairs_.size() &&
+        (!collect_immovable || gpu_dy_pcm_preps_.size()>=gpu_pcm_pairs_.size());
+    if(sparse)for(std::size_t i=prior_patch_count;i<gpu_dy_contact_prep_sources_.size();++i) {
+        const auto source=gpu_dy_contact_prep_sources_[i];
+        if(source>=prior_manager_count ||
+           (gpu_dy_contact_prep_indices_[source]&~unadmitted_dy_prep)!=i)
+            throw std::logic_error("Retained Gu preparation lost its candidate");
+        gpu_dy_contact_prep_indices_[source]=0xffffffffu;
+    }
     if(!gpu_dy_materials_valid_) {
         gpu_dy_candidate_sources_.clear();
         gpu_dy_materials_valid_=true;
@@ -4705,18 +4719,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_contact_prep_pairs_.resize(gpu_pcm_pairs_.size());
     gpu_dy_contact_prep_sources_.resize(gpu_pcm_pairs_.size());
     if(collect_immovable)begin_gpu_dy_actor_staging();
-    const auto prior_manager_count=gpu_dy_contact_prep_indices_.size();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
-    const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
-    const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
-        prior_sparse_reservation && reusable_count==gpu_pcm_pairs_.size() &&
-        prior_patch_count==gpu_pcm_pairs_.size() &&
-        prior_manager_count==previous_pairs_.size() &&
-        gpu_dy_gu_managers_.empty() &&
-        (!collect_immovable || gpu_dy_pcm_preps_.size()==gpu_pcm_pairs_.size());
     const bool author_pcm=reserve_pcm_rows && collect_immovable && !gpu_pcm_pairs_.empty();
     resize_gpu_dy_pcm_preps(author_pcm?std::max(gpu_pcm_pairs_.size(),gpu_dy_pcm_preps_.size()):0u);
-    if(!sparse)gpu_dy_pcm_endpoint_bounds_={};
+    gpu_dy_pcm_endpoint_bounds_=sparse?gpu_dy_pcm_prefix_bounds_:GpuDyPcmEndpointBounds{};
     // Retained patch extents contribute only to aggregate capacity.
     std::size_t contacts=sparse?gpu_dy_pcm_normal_capacity_:0u;
     std::size_t friction=sparse?gpu_dy_pcm_friction_capacity_:0u;
@@ -4911,6 +4917,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_prewitness_contact_rows_=contacts;
         gpu_dy_prewitness_friction_rows_=friction;
         gpu_dy_pcm_sparse_reservation_=collect_immovable && !gpu_pcm_pairs_.empty();
+        gpu_dy_pcm_prefix_bounds_=gpu_dy_pcm_endpoint_bounds_;
     }
     finish_gpu_dy_pcm_materials();
     if(collect_immovable)submit_gpu_dy_actor_staging();
@@ -5223,7 +5230,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool reuse_refresh_membership=project_wakes &&
         gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
         !authored_activation_pending_ && projected_wake_groups.empty() &&
-        !conditional_wake && gpu_pcm_pairs_.size()<previous_pairs_.size();
+        !conditional_wake && gpu_dy_gu_candidate_ordinals_.empty() &&
+        gpu_pcm_pairs_.size()<previous_pairs_.size();
     // A complete awake finite schedule needs no new membership selection.
     // Its last witness publication identifies the only mutable numerical sources.
     const bool reuse_complete_schedule=project_wakes && all_dynamic_available &&
@@ -5232,8 +5240,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         projected_wake_groups.empty() && !conditional_wake &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
         !gpu_dy_candidate_sources_compacted_ &&
-        prior_pcm_count!=0u && prior_pcm_count==previous_pairs_.size() &&
-        prior_pcm_count==gpu_dy_candidate_sources_.size();
+        prior_pcm_count!=0u &&
+        prior_pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size() &&
+        prior_pcm_count<=gpu_dy_candidate_sources_.size();
     gpu_dy_pcm_refresh_membership_valid_=false;
     gpu_dy_pcm_complete_schedule_valid_=false;
     const auto refresh_retained_source=[&](std::size_t pcm,bool previously_touching) {
@@ -5281,8 +5290,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         std::size_t write=0u;
         for(const auto pcm:changed) {
             if(pcm>=prior_pcm_count ||
-               gpu_pcm_pairs_[pcm].candidate_ordinal!=pcm ||
-               gpu_pcm_pairs_[pcm].edge!=active_edge_handles_[pcm])
+               gpu_pcm_pairs_[pcm].candidate_ordinal>=active_edge_handles_.size() ||
+               gpu_pcm_pairs_[pcm].edge!=active_edge_handles_[gpu_pcm_pairs_[pcm].candidate_ordinal])
                 throw std::logic_error("PCM touch publication lost its source");
             if(refresh_retained_source(pcm,island_edges_[gpu_pcm_pairs_[pcm].edge].connected))
                 changed[write++]=pcm;
@@ -5290,7 +5299,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         changed.resize(write);
         pcm_count=retained_descriptors=prior_pcm_count;
         device_pcm_seen=true;
-    }else gpu_dy_pcm_recheck_.clear();
+        legacy_gu_present=!gpu_dy_gu_candidate_ordinals_.empty();
+    }else {
+        gpu_dy_pcm_recheck_.clear();
+        gpu_dy_gu_candidate_ordinals_.clear();
+    }
     if(source_gpu_pcm && !reuse_complete_schedule) {
         for(std::size_t scan=0;scan<gpu_dy_pcm_route_visits_;++scan) {
             const auto i=reuse_refresh_membership
@@ -5306,6 +5319,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if((plane && !pcm_plane_box_enabled_) ||
                (!plane && !pcm_box_box_enabled_)) {
                 legacy_gu_present=true;
+                gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(i));
                 update_retained_kind(i,false);
                 if(may_have_dormant && early_contacts_eligible)
                     early_contacts_eligible=!unprojected_contact(pair);
@@ -5399,8 +5413,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool retained_pcm_schedule=pcm_count!=0u &&
         pcm_count==prior_pcm_count && retained_descriptors==pcm_count;
     gpu_pcm_pairs_.resize(pcm_count);
+    const bool complete_mixed_membership=legacy_gu_present && !host_pcm_seen &&
+        pcm_count!=0u && pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
     gpu_dy_pcm_refresh_membership_valid_=project_wakes &&
-        early_contacts_eligible && !legacy_gu_present;
+        early_contacts_eligible && (!legacy_gu_present || complete_mixed_membership);
     FYZZ_PROFILE_COUNTER("pcm.route_candidate_visits",gpu_dy_pcm_route_visits_);
     FYZZ_PROFILE_COUNTER("pcm.retained_pair_descriptors",retained_descriptors);
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
@@ -5896,10 +5912,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         !legacy_gu_present && gpu_pcm_pairs_.size()!=previous_pairs_.size();
     const bool direct_pcm_publication=defer_device_points && gpu_results_pending &&
         (gpu_pcm_pairs_.size()==previous_pairs_.size() || sparse_pcm_publication);
-    const bool publish_complete_schedule=direct_pcm_publication &&
+    const bool split_mixed_publication=defer_device_points && gpu_results_pending &&
+        complete_mixed_membership && all_dynamic_available && early_contacts_eligible &&
+        (gpu_dy_early_islands_ || early_device_graph_awaits_gu);
+    const bool publish_complete_schedule=(direct_pcm_publication || split_mixed_publication) &&
         project_wakes && all_dynamic_available && retained_pcm_schedule &&
-        early_contacts_eligible && !legacy_gu_present &&
-        gpu_pcm_pairs_.size()==previous_pairs_.size();
+        early_contacts_eligible &&
+        gpu_pcm_pairs_.size()+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
     if(publish_complete_schedule)gpu_dy_pcm_recheck_.clear();
     FYZZ_PROFILE_COUNTER("pcm.direct_witness_publication",direct_pcm_publication?1u:0u);
     std::size_t gpu_pcm_index=0u;
@@ -5921,8 +5940,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(prior)manifold.collision_axis=prior->collision_axis;
         return manifold;
     };
-    if(direct_pcm_publication) {
-        // SAP retirement is the only pre-witness touch loss in a complete PCM stream.
+    if(direct_pcm_publication || split_mixed_publication) {
+        // SAP retirement is the only pre-witness PCM touch loss.
         for(const Pair pair:lost_) {
             const auto prior=std::lower_bound(manifolds_.begin(),manifolds_.end(),pair,
                 [](const ContactManifold& manager,Pair key) {
@@ -5933,18 +5952,31 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
         gpu_pcm_index=gpu_pcm_pairs_.size();
         old_cursor=manifolds_.size();
-    }else for (const Pair pair : previous_pairs_) {
-        const auto candidate_ordinal=pair_index;
-        const EdgeIndex edge=active_edge_handles_[pair_index++];
-        // The sorted source contact-manager stream retains its collision
-        // axis across successive physical-touch frames.
-        while (old_cursor < manifolds_.size() &&
-               manifolds_[old_cursor].pair < pair)
-            next_lost_contacts_.push_back(manifolds_[old_cursor++].pair);
-        const bool previously_touching=
-            old_cursor<manifolds_.size() &&
-            manifolds_[old_cursor].pair==pair;
-        const auto* prior=previously_touching?&manifolds_[old_cursor]:nullptr;
+    }
+    const auto gu_visits=direct_pcm_publication?0u:
+        split_mixed_publication?gpu_dy_gu_candidate_ordinals_.size():previous_pairs_.size();
+    for(;pair_index<gu_visits;++pair_index) {
+        const auto candidate_ordinal=split_mixed_publication
+            ?std::size_t(gpu_dy_gu_candidate_ordinals_[pair_index]):pair_index;
+        const Pair pair=previous_pairs_[candidate_ordinal];
+        const EdgeIndex edge=active_edge_handles_[candidate_ordinal];
+        const ContactManifold* prior=nullptr;
+        if(split_mixed_publication) {
+            if(edge<manifold_by_edge_.size()) {
+                const auto& lookup=manifold_by_edge_[edge];
+                if(lookup.generation==manifold_lookup_generation_ &&
+                   lookup.index<manifolds_.size() &&
+                   manifolds_[lookup.index].edge_handle==edge &&
+                   manifolds_[lookup.index].pair==pair)
+                    prior=&manifolds_[lookup.index];
+            }
+        }else {
+            while(old_cursor<manifolds_.size() && manifolds_[old_cursor].pair<pair)
+                next_lost_contacts_.push_back(manifolds_[old_cursor++].pair);
+            if(old_cursor<manifolds_.size() && manifolds_[old_cursor].pair==pair)
+                prior=&manifolds_[old_cursor];
+        }
+        const bool previously_touching=prior!=nullptr;
         const bool retained_device_contact=
             (gpu_dy_early_islands_ || early_device_graph_awaits_gu) &&
             (gpu_dy_island_edges_[gpu_dy_early_joint_edges_.size()+candidate_ordinal].kind&
@@ -6049,10 +6081,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // witnesses. A previously resolved non-touching pair
                 // remains absent, with no synthetic manifold or event.
                 if(previously_touching) {
-                    const auto& prior=manifolds_[old_cursor];
-                    manifold.count=prior.count;
+                    manifold.count=prior->count;
                     next_contact_points_.insert(next_contact_points_.end(),
-                        prior.points.begin(),prior.points.end());
+                        prior->points.begin(),prior->points.end());
                 }
             }else {
                 step_checkpoint_.save_edge(*this,edge);
@@ -6340,7 +6371,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 next_manifolds_.size(),new_lookup_generation};
             next_manifolds_.push_back(manifold);
         }
-        if(previously_touching)++old_cursor;
+        if(previously_touching && !split_mixed_publication)++old_cursor;
     }
     FYZZ_PROFILE_COUNTER("gu.prewitness_numerical_sources",
         gu_numerical_prepared);
@@ -6694,6 +6725,23 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(found)next_found_contacts_.push_back(manifold.pair);
             else if(lost)next_lost_contacts_.push_back(manifold.pair);
         };
+        std::size_t special_cursor=0u;
+        const auto record_pcm_recheck=[&](std::size_t index) {
+            if(!publish_complete_schedule)return;
+            auto& request=gpu_pcm_pairs_[index];
+            const bool special=special_cursor<gpu_dy_pcm_special_sources_.size() &&
+                gpu_dy_pcm_special_sources_[special_cursor]==index;
+            special_cursor+=special;
+            const bool probe=index<gpu_dy_candidate_sources_.size() &&
+                gpu_dy_candidate_sources_[index].probe_history;
+            const bool touching=gpu_pcm_results_[index].count()!=0u;
+            if(special || touching!=request.previously_touching || (touching && !probe))
+                gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(index));
+            if(probe) {
+                request.friction_history_mask=0u;
+                request.friction_eligible_mask=0u;
+            }
+        };
         if(direct_pcm_publication) {
             // Merge the refreshed stream with retained physical manifolds.
             // Omitted zero-touch candidates have no public geometry.
@@ -6730,7 +6778,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 next_manifold_by_edge_[edge]={next_manifolds_.size(),new_lookup_generation};
                 next_manifolds_.push_back(manifold);
             };
-            std::size_t special_cursor=0u;
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
                 auto& request=gpu_pcm_pairs_[index];
                 const auto source=request.candidate_ordinal;
@@ -6759,22 +6806,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(request.previously_touching!=(prior!=nullptr))
                     throw std::logic_error("PCM witness lost its prior manifold");
                 const auto& result=gpu_pcm_results_[index];
-                if(publish_complete_schedule) {
-                    const bool special=special_cursor<gpu_dy_pcm_special_sources_.size() &&
-                        gpu_dy_pcm_special_sources_[special_cursor]==index;
-                    special_cursor+=special;
-                    const bool probe=index<gpu_dy_candidate_sources_.size() &&
-                        gpu_dy_candidate_sources_[index].probe_history;
-                    const bool touching=result.count()!=0u;
-                    // Device-owned persistent contacts need no host history refresh.
-                    if(special || touching!=request.previously_touching ||
-                       (touching && !probe))
-                        gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(index));
-                    if(probe) {
-                        request.friction_history_mask=0u;
-                        request.friction_eligible_mask=0u;
-                    }
-                }
+                record_pcm_recheck(index);
                 if(result.count()==0u) {
                     if(result.edge!=request.edge || result.status()!=0u)
                         throw std::logic_error("Direct PCM witness lost its source manager");
@@ -6822,6 +6854,41 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                                      manifold.count};
             if(next_contact_points_.size()!=resident_points+retained_points)
                 throw std::logic_error("Sc direct PCM point ranges are incomplete");
+        }else if(split_mixed_publication) {
+            auto& gu=gpu_dy_gu_publication_;
+            gu.assign(next_manifolds_.begin(),next_manifolds_.end());
+            next_manifolds_.clear();
+            std::size_t gu_cursor=0u;
+            for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
+                const auto& request=gpu_pcm_pairs_[index];
+                const auto source=request.candidate_ordinal;
+                if(source>=previous_pairs_.size() || request.edge!=active_edge_handles_[source])
+                    throw std::logic_error("Mixed PCM publication lost its candidate");
+                const auto pair=previous_pairs_[source];
+                while(gu_cursor<gu.size() && gu[gu_cursor].pair<pair)
+                    next_manifolds_.push_back(gu[gu_cursor++]);
+                if(gu_cursor<gu.size() && gu[gu_cursor].pair==pair)
+                    throw std::logic_error("Mixed contact candidate has two producers");
+                const ContactManifold* prior=nullptr;
+                if(request.edge<manifold_by_edge_.size()) {
+                    const auto& lookup=manifold_by_edge_[request.edge];
+                    if(lookup.generation==manifold_lookup_generation_ &&
+                       lookup.index<manifolds_.size() &&
+                       manifolds_[lookup.index].edge_handle==request.edge &&
+                       manifolds_[lookup.index].pair==pair)
+                        prior=&manifolds_[lookup.index];
+                }
+                if(request.previously_touching!=(prior!=nullptr))
+                    throw std::logic_error("Mixed PCM witness lost its prior manifold");
+                record_pcm_recheck(index);
+                auto manifold=source_manifold(pair,request.edge,source,prior);
+                manifold.pcm_result_index=static_cast<std::uint32_t>(index);
+                manifold.count=request.candidate_capacity==1u?1u:4u;
+                publish_witness(manifold,index);
+                if(manifold.count)next_manifolds_.push_back(manifold);
+            }
+            next_manifolds_.insert(next_manifolds_.end(),gu.begin()+gu_cursor,gu.end());
+            gu.clear();
         }else {
             std::size_t manager_end=0u;
             for(std::size_t i=0u;i<next_manifolds_.size();++i) {
@@ -6916,7 +6983,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Each producer emits events in source pair order.
         if(cpu_found && cpu_found!=next_found_contacts_.size())
             std::sort(next_found_contacts_.begin(),next_found_contacts_.end());
-        if(cpu_lost && cpu_lost!=next_lost_contacts_.size())
+        if((cpu_lost && cpu_lost!=next_lost_contacts_.size()) || split_mixed_publication)
             std::sort(next_lost_contacts_.begin(),next_lost_contacts_.end());
     }
     if(source_gpu_pcm && gpu_pcm_index!=gpu_pcm_results_.size())

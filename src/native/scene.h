@@ -2995,7 +2995,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_pcm_free_materials_,gpu_dy_pcm_retiring_materials_;
     std::unordered_map<GpuDyNumericalMaterial,std::uint32_t,GpuDyNumericalMaterialHash>
         gpu_dy_pcm_material_slots_;
-    GpuDyPcmEndpointBounds gpu_dy_pcm_endpoint_bounds_{};
+    GpuDyPcmEndpointBounds gpu_dy_pcm_endpoint_bounds_{},gpu_dy_pcm_prefix_bounds_{};
     std::uint64_t gpu_dy_pcm_material_revision_=0u,gpu_dy_pcm_prep_revision_=0u;
     std::uint64_t gpu_dy_pcm_material_base_revision_=0u,gpu_dy_pcm_prep_base_revision_=0u;
     std::vector<std::uint32_t> gpu_dy_pcm_dirty_materials_,gpu_dy_pcm_dirty_preps_;
@@ -3197,6 +3197,8 @@ private:
     std::size_t gpu_dy_skipped_pcm_preps_=0u;
     // Sorted exceptions to history-free PCM source ranges.
     std::vector<std::uint32_t> gpu_dy_pcm_special_sources_,gpu_dy_pcm_recheck_;
+    std::vector<std::uint32_t> gpu_dy_gu_candidate_ordinals_;
+    std::vector<ContactManifold> gpu_dy_gu_publication_;
     std::vector<BodyId> gpu_dy_pcm_immovable_sources_;
     bool gpu_dy_pcm_sparse_reservation_=false;
     std::size_t gpu_dy_pcm_normal_capacity_=0u;
