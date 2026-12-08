@@ -625,7 +625,7 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
         [branch]
         if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
-        const uint flags=arena.Load(input+4u);
+        const uint flags=integrationRecords.Load(input+4u);
         const uint local=sourceDyIntegrationLocal(input);
         if((flags&1u)==0u || local==invalidBody)return false;
         return sourceDyMassPose(input,flags,local,position,orientation);
@@ -651,7 +651,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
         [branch]
         if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
-        const uint flags=arena.Load(input+4u);
+        const uint flags=integrationRecords.Load(input+4u);
         const uint local=sourceDyIntegrationLocal(input);
         if((flags&1u)==0u || local==invalidBody)return false;
         if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
