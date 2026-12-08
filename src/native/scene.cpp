@@ -5635,7 +5635,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_dy_island_edges_,gpu_dy_island_node_flags_,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
                      static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_wake_groups,
-                     gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_},
+                     gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
+                     gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,
+                     gpu_dy_pcm_layout_retained_},
                     true);
                 gpu_dy_early_islands_=true;
             }

@@ -605,15 +605,6 @@ struct GpuGuTouchRecord {
     std::uint32_t edge_index=0u,touch_bits=0u;
 };
 static_assert(sizeof(GpuGuTouchRecord)==8u);
-struct GpuDyIslandSources {
-    std::uint32_t contact_managers=0u;
-    std::uint32_t joint_sources=0u;
-    std::uint32_t full_descriptors=0u;
-    bool speculative_wake_groups=false;
-    // Nonzero revisions identify immutable Sc-owned edge records.
-    std::uint64_t edge_revision=0u;
-    std::uint64_t node_revision=0u;
-};
 // The representative's group word carries the authored/SAP wake seed.
 inline constexpr std::uint32_t gpu_dy_speculative_wake_seed=0x80000000u;
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
@@ -790,6 +781,41 @@ struct GpuDyPcmPatchSeed {
 static_assert(sizeof(GpuDyPcmPatchSeed)==20u &&
               offsetof(GpuDyPcmPatchSeed,static_friction)==8u &&
               offsetof(GpuDyPcmPatchSeed,retained)==16u);
+
+struct GpuDyPcmNumericalCapacity {
+    std::size_t sources=0u,normal_rows=0u,friction_rows=0u;
+    std::size_t local_normal_rows=0u,local_friction_rows=0u;
+    std::size_t shared_bases=0u,single_anchors=0u;
+    bool single_point=true;
+
+    void add(const GpuDyPcmPatchSeed& seed,bool exclusive) noexcept {
+        ++sources;
+        const auto contacts=seed.counts&255u;
+        if(!contacts)return;
+        const bool single=(seed.flags&gpu_dy_pcm_single_anchor)!=0u;
+        const auto friction=(seed.flags&0x80000000u)==0u?0u:single?2u:4u;
+        normal_rows+=contacts;
+        friction_rows+=friction;
+        single_point &= contacts==1u;
+        single_anchors+=single;
+        if(exclusive) {
+            local_normal_rows+=contacts;
+            local_friction_rows+=friction;
+        }else shared_bases+=friction==4u;
+    }
+};
+struct GpuDyIslandSources {
+    std::uint32_t contact_managers=0u;
+    std::uint32_t joint_sources=0u;
+    std::uint32_t full_descriptors=0u;
+    bool speculative_wake_groups=false;
+    // Nonzero revisions identify immutable Sc-owned edge records.
+    std::uint64_t edge_revision=0u;
+    std::uint64_t node_revision=0u;
+    std::span<const std::uint32_t> pcm_source_indices{};
+    std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
+    bool pcm_layout_retained=false;
+};
 
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};

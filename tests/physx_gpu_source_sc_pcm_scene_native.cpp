@@ -7339,7 +7339,8 @@ void verify_sparse_large_device_response_graph(
             stable.fused_pcm_source_visits==0u;
         retained_complete_schedule|=
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u;
-        require(stable.device_manager_seed_bytes==0u &&
+        require(stable.sc_pcm_capacity &&
+                stable.device_manager_seed_bytes==0u &&
                 stable.retained_manager_seed_bytes==0u,
             "Complete PCM schedule retained a redundant manager map");
         retained_patch_bytes=std::max(retained_patch_bytes,stable.retained_patch_seed_bytes);
@@ -7377,6 +7378,7 @@ void verify_sparse_large_device_response_graph(
             native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==0u &&
             !device->dy_launch_stats().contact_material_table_reused &&
             device->dy_launch_stats().manager_source_visits==0u &&
+            device->dy_launch_stats().sc_pcm_capacity &&
             device->dy_launch_stats().fused_pcm_source_visits==gpu.pairs().size() &&
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==gpu.pairs().size() &&
             device->dy_launch_stats().retained_manager_seed_bytes==0u &&
@@ -7452,6 +7454,7 @@ void verify_low_degree_resident_schedule(
             schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch),
         "Resident PCM numerical managers retained full host upload");
     require(schedule.omitted_pcm_anchor_reservation_bytes>0u &&
+            schedule.sc_pcm_capacity &&
             schedule.local_friction_source_visits==0u &&
             schedule.host_anchor_input_patches==0u &&
             schedule.cpu_gu_manager_fixups==0u,
@@ -10230,7 +10233,7 @@ void verify_exclusive_resident_normals(
         require(schedule.local_normal_rows==count &&
                 schedule.normal_numerical_bytes==0u &&
                 schedule.local_friction_rows==count*4u &&
-                schedule.local_friction_source_visits==count &&
+                schedule.local_friction_source_visits==(schedule.sc_pcm_capacity?0u:count) &&
                 schedule.friction_numerical_bytes==0u &&
                 schedule.friction_row_map_bytes==
                     (schedule.device_anchor_publication?0u:sizeof(std::uint32_t)) &&

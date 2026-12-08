@@ -197,6 +197,7 @@ struct SourceDyLaunchStats {
     std::size_t retained_dynamic_contact_refs=0u;
     std::size_t manager_source_visits=0u,pcm_history_rechecks=0u;
     std::size_t fused_pcm_source_visits=0u;
+    bool sc_pcm_capacity=false;
     std::size_t device_friction_history_sources=0u;
     std::size_t local_friction_source_visits=0u,host_anchor_input_patches=0u;
     std::size_t omitted_pcm_anchor_reservation_bytes=0u;
@@ -1941,6 +1942,24 @@ public:
             friction_count==prior_pcm_layout.friction_rows;
         friction_row_map_.clear();
         std::size_t local_friction_rows=0u,shared_friction_anchors=0u;
+        const bool sc_pcm_capacity=resident_pcm_sources && device_anchor_publication &&
+            device_admission->pcm_capacity.sources!=0u;
+        last_schedule_.sc_pcm_capacity=sc_pcm_capacity;
+        if(sc_pcm_capacity) {
+            const auto& capacity=device_admission->pcm_capacity;
+            if(capacity.sources!=pcm_pair_count ||
+               capacity.normal_rows!=contact_forces.size() ||
+               capacity.friction_rows!=friction_count ||
+               capacity.local_normal_rows>capacity.normal_rows ||
+               capacity.local_friction_rows>capacity.friction_rows)
+                throw std::logic_error("Sc PCM numerical capacity differs from source extent");
+            reused_pcm_rows=pcm_numerical_bound=capacity.normal_rows;
+            exclusive_pcm_rows=capacity.local_normal_rows;
+            local_friction_rows=capacity.local_friction_rows;
+            shared_friction_anchors=capacity.shared_bases;
+            single_point_managers=capacity.single_point;
+            last_schedule_.single_anchor_pcm_patches=capacity.single_anchors;
+        }
         bool scattered_local_friction=false;
         const auto friction_blocks=(anchor_count+31u)/32u;
         // One block owns both anchor masks and the final exclusive prefix.
@@ -2000,21 +2019,23 @@ public:
         {
         FYZZ_PROFILE_SCOPE("dy.pack_contact_managers");
         if(reuse_pcm_layout) {
-            reused_pcm_rows=prior_pcm_layout.reused_rows;
-            pcm_numerical_bound=prior_pcm_layout.normal_bound;
-            exclusive_pcm_rows=prior_pcm_layout.exclusive_rows;
-            local_friction_rows=prior_pcm_layout.local_rows;
+            if(!sc_pcm_capacity) {
+                reused_pcm_rows=prior_pcm_layout.reused_rows;
+                pcm_numerical_bound=prior_pcm_layout.normal_bound;
+                exclusive_pcm_rows=prior_pcm_layout.exclusive_rows;
+                local_friction_rows=prior_pcm_layout.local_rows;
+                single_point_managers=prior_pcm_layout.single_point;
+                last_schedule_.single_anchor_pcm_patches=prior_pcm_layout.single_anchors;
+            }
             first_immovable_slot=prior_pcm_layout.first_immovable;
             immovable_slot_end=prior_pcm_layout.immovable_end;
             pending_device_contact_references=prior_pcm_layout.pending_refs;
             dynamic_contact_refs=prior_pcm_layout.dynamic_refs;
-            single_point_managers=prior_pcm_layout.single_point;
             last_schedule_.resident_immovable_contact_bodies=prior_pcm_layout.immovable_refs;
             last_schedule_.retained_dynamic_contact_refs=dynamic_contact_refs;
             if(contact_sources.pcm_history_sources>pcm_pair_count)
                 throw std::logic_error("Resident PCM history exceeds source count");
             last_schedule_.device_friction_history_sources=contact_sources.pcm_history_sources;
-            last_schedule_.single_anchor_pcm_patches=prior_pcm_layout.single_anchors;
         }else for(std::size_t i=0u,end=resident_pcm_sources?prep_count:manifolds.size();
                   i<end;++i) {
             const auto manager_index=resident_pcm_sources
@@ -2052,8 +2073,8 @@ public:
                     "Source PCM numerical count must be device-authored");
             const auto first_patch=patches[manager.patch_offset];
             const auto capacity=pcm?first_patch.contact_count:manager.contact_count;
-            single_point_managers &= capacity<=1u;
-            const bool exclusive=device_admission && capacity!=0u &&
+            if(!sc_pcm_capacity)single_point_managers &= capacity<=1u;
+            const bool exclusive=!sc_pcm_capacity && device_admission && capacity!=0u &&
                 (pcm || capacity==1u) && manager.patch_count==1u &&
                 manager_index<device_admission->exclusive_contacts.size() &&
                 device_admission->exclusive_contacts[manager_index]!=0u;
@@ -2067,9 +2088,11 @@ public:
                 if(pair.cpu_gu_offset!=0xffffffffu)
                     throw std::logic_error(
                         "Source PCM pair unexpectedly owns CPU Gu geometry");
-                reused_pcm_rows+=capacity;
-                pcm_numerical_bound+=std::min<std::size_t>(capacity,4u);
-                if(exclusive)exclusive_pcm_rows+=std::min<std::size_t>(capacity,4u);
+                if(!sc_pcm_capacity) {
+                    reused_pcm_rows+=capacity;
+                    pcm_numerical_bound+=std::min<std::size_t>(capacity,4u);
+                    if(exclusive)exclusive_pcm_rows+=std::min<std::size_t>(capacity,4u);
+                }
             } else {
                 if(pair.cpu_gu_offset==0xffffffffu ||
                    pair.cpu_gu_offset>cpu_gu.size() ||
@@ -2126,7 +2149,7 @@ public:
                        (!direct_pcm_patches && (patch.row_offset>friction_count ||
                         2u>friction_count-patch.row_offset)))
                         throw std::logic_error("Source PCM single-anchor capacity invalid");
-                    ++last_schedule_.single_anchor_pcm_patches;
+                    if(!sc_pcm_capacity)++last_schedule_.single_anchor_pcm_patches;
                 }
                 if(patch.anchor_count>2u ||
                    (!(direct_pcm_patches && pcm) && (patch.row_offset%2u ||
@@ -2143,10 +2166,10 @@ public:
                         host_anchor_inputs_.push_back({narrow(i),
                             pcm?manager.prep_index:invalid});
                 }
-                if(exclusive)reserve_local_friction(patch);
-                else if(((patch.broken&0x80000000u)!=0u &&
+                if(!sc_pcm_capacity && exclusive)reserve_local_friction(patch);
+                else if(!sc_pcm_capacity && (((patch.broken&0x80000000u)!=0u &&
                          (patch.broken&native::gpu_dy_pcm_single_anchor)==0u) ||
-                        patch.anchor_count==2u) {
+                        patch.anchor_count==2u)) {
                     // A continuation anchor shares its patch's tangent basis.
                     const auto second=std::size_t(patch.row_offset)/2u+1u;
                     if(!device_anchor_publication && second>=anchor_count)
@@ -2502,7 +2525,7 @@ public:
             throw std::overflow_error("Dy friction numerical allocation exceeds address space");
         constexpr std::size_t friction_anchor_bytes=104u,friction_basis_bytes=24u;
         std::size_t friction_bytes=materialized_friction_rows/2u*friction_anchor_bytes;
-        if(reuse_pcm_layout) {
+        if(reuse_pcm_layout && !sc_pcm_capacity) {
             friction_bytes=prior_pcm_layout.friction_bytes;
             last_schedule_.shared_friction_basis_bytes=prior_pcm_layout.shared_basis_bytes;
         }else if(device_anchor_publication) {

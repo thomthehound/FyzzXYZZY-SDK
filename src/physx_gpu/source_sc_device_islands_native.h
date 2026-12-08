@@ -243,6 +243,7 @@ struct SourceScDeviceIslandDyView {
     std::span<const std::uint8_t> exclusive_contacts{};
     bool singleton_contact_topology=false;
     bool retained_edges=false;
+    native::GpuDyPcmNumericalCapacity pcm_capacity{};
 };
 class SourceScDeviceIslandsNativeStage final {
 public:

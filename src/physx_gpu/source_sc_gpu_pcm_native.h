@@ -848,6 +848,21 @@ public:
                     (edges.empty() || std::memcmp(edges.data(),
                         island_edge_snapshot_.data(),edges.size_bytes())==0));
         island_edges_reused_=same_edges;
+        const bool pcm_capacity=!sources.pcm_seeds.empty();
+        if(pcm_capacity && sources.pcm_source_indices.size()!=sources.contact_managers)
+            throw std::logic_error("Sc PCM capacity lacks source identity");
+        const bool retain_pcm_capacity=pcm_capacity && same_edges &&
+            sources.pcm_layout_retained &&
+            island_pcm_capacity_.sources==sources.pcm_seeds.size();
+        if(!retain_pcm_capacity)island_pcm_capacity_={};
+        const auto count_pcm=[&](std::size_t source,bool exclusive) {
+            const auto index=sources.pcm_source_indices[source];
+            if(index==invalid)return;
+            const auto slot=index&0x7fffffffu;
+            if(slot>=sources.pcm_seeds.size())
+                throw std::logic_error("Sc PCM capacity lost its patch source");
+            island_pcm_capacity_.add(sources.pcm_seeds[slot],exclusive);
+        };
         std::uint32_t response_capacity=island_response_capacity_;
         bool singleton_contacts=island_edge_singleton_;
         if(!same_edges) {
@@ -892,13 +907,14 @@ public:
             }
             // Even nonresponding edges can connect otherwise independent tasks.
             for(const auto& edge:edges) {
-                if((edge.kind&(source_sc_device_island_joint_bit|
-                               source_sc_device_island_no_response_bit))!=0u ||
-                   edge.source_index>=sources.contact_managers ||
-                   (edge.node_a==invalid && edge.node_b==invalid))continue;
-                if((edge.node_a==invalid || island_node_degree_[edge.node_a]==1u) &&
-                   (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u))
-                    island_exclusive_contacts_[edge.source_index]=1u;
+                if((edge.kind&source_sc_device_island_joint_bit)!=0u ||
+                   edge.source_index>=sources.contact_managers)continue;
+                const bool exclusive=(edge.kind&source_sc_device_island_no_response_bit)==0u &&
+                    (edge.node_a!=invalid || edge.node_b!=invalid) &&
+                    (edge.node_a==invalid || island_node_degree_[edge.node_a]==1u) &&
+                    (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u);
+                if(exclusive)island_exclusive_contacts_[edge.source_index]=1u;
+                if(pcm_capacity)count_pcm(edge.source_index,exclusive);
             }
             island_edge_singleton_=singleton_contacts;
             if(sources.edge_revision==0u)
@@ -907,7 +923,12 @@ public:
                 std::vector<SourceScDeviceIslandEdge>{}.swap(island_edge_snapshot_);
             island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
+        }else if(pcm_capacity && !retain_pcm_capacity) {
+            for(std::size_t source=0u;source<sources.contact_managers;++source)
+                count_pcm(source,island_exclusive_contacts_[source]!=0u);
         }
+        if(pcm_capacity && island_pcm_capacity_.sources!=sources.pcm_seeds.size())
+            throw std::logic_error("Sc PCM capacity omitted a patch source");
         const bool same_nodes=committed && sources.node_revision!=0u &&
             sources.node_revision==island_node_revision_ &&
             node_count==island_node_count_ &&
@@ -1065,6 +1086,9 @@ public:
     std::span<const std::uint8_t> device_island_exclusive_contacts() const noexcept {
         return island_work_ready_?std::span<const std::uint8_t>{island_exclusive_contacts_}:
             std::span<const std::uint8_t>{};
+    }
+    native::GpuDyPcmNumericalCapacity device_island_pcm_capacity() const noexcept {
+        return island_work_ready_?island_pcm_capacity_:native::GpuDyPcmNumericalCapacity{};
     }
     std::uint32_t device_island_contact_capacity() const noexcept {
         return island_work_ready_?island_contact_count_:0u;
@@ -1494,6 +1518,7 @@ private:
     bool island_edge_singleton_=false,island_node_singleton_=false;
     bool island_edges_reused_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
+    native::GpuDyPcmNumericalCapacity island_pcm_capacity_{};
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;

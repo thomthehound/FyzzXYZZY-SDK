@@ -391,7 +391,8 @@ public:
                                         pcm_->device_island_body_remap(),
                                         pcm_->device_island_exclusive_contacts(),
                                         pcm_->device_island_singleton_contact_topology(),
-                                        pcm_->device_island_edges_reused()}}
+                                        pcm_->device_island_edges_reused(),
+                                        pcm_->device_island_pcm_capacity()}}
                                 :std::nullopt,
                             deferred_points,readback_device_task_records,
                             compact_contact_admission,compact_contact_prep,
