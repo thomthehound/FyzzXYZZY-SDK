@@ -776,6 +776,19 @@ struct GpuPcmFrictionAnchorFixture {
         }
         return true;
     }
+    static std::size_t cpu_responding_descriptor_count(const Scene& scene) {
+        std::size_t count=0u;
+        for(std::size_t i=0u;i<scene.constraint_descriptors_.size();++i) {
+            if(scene.constraint_partitions_[i]==scene.invalid_instance)continue;
+            const auto& descriptor=scene.constraint_descriptors_[i];
+            if(descriptor.row_count!=0u ||
+               (scene.manifolds_[descriptor.index].count!=0u &&
+                std::min(scene.actors_[descriptor.body0].dynamics.max_contact_impulse,
+                         scene.actors_[descriptor.body1].dynamics.max_contact_impulse)!=0.f))
+                ++count;
+        }
+        return count;
+    }
     static void verify_device_numerical_response_ownership(
         const Scene& scene) {
         if(!scene.gpu_dy_early_islands_ ||
@@ -6000,11 +6013,13 @@ void verify_connected_pre_witness_island_admission(
             verify_device_numerical_response_ownership(gpu);
         const auto stats=producer->dy_launch_stats();
         const auto root=gpu.accurate_island_id(gpu_ids[0]);
+        const auto expected_descriptors=frame<3u?4u:
+            native::GpuPcmFrictionAnchorFixture::cpu_responding_descriptor_count(cpu);
         if(gpu.contacts().size()!=cpu.contacts().size() ||
            stats.device_island_indirect_dispatches!=1u ||
            stats.device_admitted_tasks!=1u ||
            stats.device_admitted_bodies!=4u ||
-           stats.device_admitted_descriptors!=4u ||
+           stats.device_admitted_descriptors!=expected_descriptors ||
            producer->dy_gpu_integrated_body_count()!=4u+free_count ||
            root!=gpu.accurate_island_id(gpu_ids[1]) ||
            root!=gpu.accurate_island_id(bridge_gpu[0]) ||
@@ -6017,6 +6032,7 @@ void verify_connected_pre_witness_island_admission(
                 " tasks="+std::to_string(stats.device_admitted_tasks)+
                 " bodies="+std::to_string(stats.device_admitted_bodies)+
                 " descriptors="+std::to_string(stats.device_admitted_descriptors)+
+                " expected_descriptors="+std::to_string(expected_descriptors)+
                 " integrated="+std::to_string(producer->dy_gpu_integrated_body_count())+
                 " roots="+std::to_string(root)+","+
                     std::to_string(gpu.accurate_island_id(gpu_ids[1]))+","+
