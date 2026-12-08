@@ -2082,9 +2082,13 @@ bool sourceDyJointActorFrame(uint ordinal,uint fallback,uint centerFallback,
     return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
            all(isfinite(massCenter));
 }
-float3 sourceDyJointInertia(uint ordinal,float3 angular,SourceDyLaneBodies owned) {
-    if(ordinal==invalidBody)return 0.0f;
-    const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
+SourceDyWorldInertia sourceDyJointInertia(uint ordinal,float mass,SourceDyLaneBodies owned) {
+    [branch]
+    if(mass>0.0f && ordinal!=invalidBody)
+        return sourceDyReadWorldInertia(ordinal,owned);
+    return (SourceDyWorldInertia)0;
+}
+float3 sourceDyApplyJointInertia(SourceDyWorldInertia inertia,float3 angular) {
     return inertia.c0*angular.x+inertia.c1*angular.y+inertia.c2*angular.z;
 }
 bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
@@ -2159,6 +2163,8 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     float3 angularA[dyNativeJointRows-1u],angularB[dyNativeJointRows-1u];
     float projectedError[dyNativeJointRows-1u];
     const float requiredDistance=asfloat(jointSources.Load(source+136u));
+    const SourceDyWorldInertia inertiaA=sourceDyJointInertia(desc.y,mass0,owned);
+    const SourceDyWorldInertia inertiaB=sourceDyJointInertia(desc.z,mass1,owned);
     [loop]
     for(uint i=0u;i<count;++i) {
         float3 axis=0.0f,angA=0.0f,angB=0.0f;
@@ -2209,8 +2215,8 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                 angB=angA;
             }
         }
-        float3 ja=mass0>0.0f?sourceDyJointInertia(desc.y,angA,owned):0.0f;
-        float3 jb=mass1>0.0f?sourceDyJointInertia(desc.z,angB,owned):0.0f;
+        float3 ja=sourceDyApplyJointInertia(inertiaA,angA);
+        float3 jb=sourceDyApplyJointInertia(inertiaB,angB);
         [loop]
         for(uint j=0u;j<i;++j) {
             const SourceDyJointRow previous=prepared.rows[j];
@@ -2295,17 +2301,16 @@ void prepareJointRows(uint4 desc,uint lane,uint lanes,uint endError,
     float3 va=0.0f,vb=0.0f,wa=0.0f,wb=0.0f;
     if(desc.y!=invalidBody)sourceDyPreparedVelocity(desc.y,owned,va,wa);
     if(desc.z!=invalidBody)sourceDyPreparedVelocity(desc.z,owned,vb,wb);
+    const SourceDyWorldInertia inertiaA=sourceDyJointInertia(desc.y,inverseMassA,owned);
+    const SourceDyWorldInertia inertiaB=sourceDyJointInertia(desc.z,inverseMassB,owned);
     for(uint i=lane;i<desc.w;i+=lanes) {
         const uint row=p.distanceBias+(desc.x+i)*64u;
         if(arena.Load(row+44u)!=1u)continue;
         const float3 axis=asfloat(arena.Load3(row));
         const float3 angularA=asfloat(arena.Load3(row+12u));
         const float3 angularB=asfloat(arena.Load3(row+24u));
-        float3 ja=0.0f,jb=0.0f;
-        if(inverseMassA>0.0f)
-            ja=sourceDyJointInertia(desc.y,angularA,owned);
-        if(inverseMassB>0.0f)
-            jb=sourceDyJointInertia(desc.z,angularB,owned);
+        const float3 ja=sourceDyApplyJointInertia(inertiaA,angularA);
+        const float3 jb=sourceDyApplyJointInertia(inertiaB,angularB);
         precise float speed=sourceDyDot3(axis,va-vb)+
             sourceDyDot3(angularA,wa)-sourceDyDot3(angularB,wb);
         const float multiplier=asfloat(arena.Load(row+56u));
