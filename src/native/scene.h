@@ -381,7 +381,8 @@ static_assert(sizeof(GpuDyIntegratedVelocity)==24u);
 struct GpuDyScheduledIntegrationPrefix {
     std::span<const std::uint32_t> dirty_ordinals{};
     std::uint64_t graph_revision=0u,node_revision=0u;
-    std::size_t count=0u,first_actor=std::numeric_limits<std::size_t>::max(),actor_end=0u;
+    std::size_t count=0u,kinematic_count=0u;
+    std::size_t first_actor=std::numeric_limits<std::size_t>::max(),actor_end=0u;
     bool complete=false,shape_targets=false,positive_mass=true;
 };
 class GpuDyIntegrationView {

@@ -9718,8 +9718,12 @@ void verify_joint_only_device_admission(
         {0.25f,0.25f,0.25f},{110.f,3.f,0.f},1.f);
     const auto free_gpu=gpu.add_dynamic_box(
         {0.25f,0.25f,0.25f},{110.f,3.f,0.f},1.f);
-    for(unsigned frame=0u;frame<2u;++frame) {
+    for(unsigned frame=0u;frame<5u;++frame) {
         const Vec3 target{80.15f+0.05f*float(frame),3.f,0.f};
+        if(frame==3u) {
+            cpu.set_velocity(free_cpu,{0.5f,0.f,0.f});
+            gpu.set_velocity(free_gpu,{0.5f,0.f,0.f});
+        }
         const float half_angle=0.005f*float(frame+1u);
         const Quat orientation{0.f,0.f,std::sin(half_angle),std::cos(half_angle)};
         cpu.set_kinematic_target(kcpu,target,orientation);
@@ -9739,6 +9743,16 @@ void verify_joint_only_device_admission(
                 gpu.accurate_island_id(followers_gpu[0])!=
                     gpu.accurate_island_id(followers_gpu[1]),
             "Mixed PCM and kinematic joints lost early numerical admission");
+        native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(gpu,stats);
+        if(frame>=2u) {
+            require(native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
+                    stats.integration_admission_visits==(frame==2u?1u:2u) &&
+                    stats.retained_integration_prefix_records==(frame==2u?10u:9u),
+                "Kinematic joint rows forced a dynamic integration rebuild");
+        }
+        if(frame==3u)
+            require(native::GpuPcmFrictionAnchorFixture::only_actor_edit(gpu,free_gpu),
+                "Free-flight edit beside a kinematic row lost sparse ownership");
         for(std::size_t i=0u;i<2u;++i)
             test::compound_compare_state(
                 gpu.body_state(followers_gpu[i]),
