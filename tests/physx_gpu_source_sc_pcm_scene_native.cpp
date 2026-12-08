@@ -6493,7 +6493,7 @@ void verify_retained_dormant_contact_admission(
     const auto empty_pose=gpu.body_state(empty_gpu);
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
     gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
-    for(unsigned frame=0u;frame<7u;++frame) {
+    for(unsigned frame=0u;frame<8u;++frame) {
         if(frame==3u) {
             // Invalidate the dormant miss without moving its dynamic endpoint.
             cpu.set_position(empty_fixed_cpu,{24.f,0.f,0.f});
@@ -6509,16 +6509,22 @@ void verify_retained_dormant_contact_admission(
             cpu.set_shape_simulation_enabled(tail_cpu,false);
             gpu.set_shape_simulation_enabled(tail_gpu,false);
         }
+        if(frame==7u) {
+            // A lost speculative miss has no physical touch to retire.
+            cpu.set_shape_simulation_enabled(empty_cpu,false);
+            gpu.set_shape_simulation_enabled(empty_gpu,false);
+        }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto stats=producer->dy_launch_stats();
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
         const auto active=frame>=5u?2u:1u;
-        const auto contacts=frame==6u?2u:3u;
+        const auto contacts=frame>=6u?2u:3u;
+        const auto pairs=contacts+(frame<7u?1u:0u);
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
                 gpu.contacts().size()==contacts && cpu.contacts().size()==contacts &&
-                gpu.pairs().size()==contacts+1u && cpu.pairs().size()==contacts+1u &&
+                gpu.pairs().size()==pairs && cpu.pairs().size()==pairs &&
                 stats.device_admitted_tasks==active &&
                 stats.device_admitted_bodies==active &&
                 stats.device_admitted_descriptors==active &&
@@ -6807,8 +6813,8 @@ void verify_sleeping_new_touch_device_admission(
             speculative_cpu.body_is_sleeping(joint_cpu[0]) &&
             speculative_gpu.body_is_sleeping(joint_gpu[0]),
         "Physical-touch propagation fixture did not sleep");
-    // Refresh the same non-touching candidate twice while the group
-    // sleeps. Both frames must retain the same candidate and wake flags.
+    // Refresh an invalidated static candidate while the group sleeps.
+    // The unchanged internal speculative miss requires no PCM work.
     const Vec3 group_miss{2.16f,3.16f,0.f};
     std::uint64_t group_node_revision=0u;
     for(unsigned frame=0u;frame<2u;++frame) {
@@ -6824,6 +6830,7 @@ void verify_sleeping_new_touch_device_admission(
                 speculative_gpu.body_is_sleeping(candidate_gpu) &&
                 speculative_gpu.body_is_sleeping(joint_gpu[0]) &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(speculative_gpu) &&
+                native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(speculative_gpu)==1u &&
                 speculative_producer->dy_gpu_integrated_body_count()==0u,
             "Speculative wake group integrated without a physical touch");
         if(frame==0u)group_node_revision=revision;
@@ -6848,6 +6855,7 @@ void verify_sleeping_new_touch_device_admission(
             physical_wake.device_admitted_tasks==2u &&
             physical_wake.device_admitted_bodies==3u &&
             physical_wake.device_admitted_descriptors==2u &&
+            native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(speculative_gpu)==1u &&
             speculative_producer->dy_gpu_integrated_body_count()==3u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(speculative_gpu),
         "Resident physical touch failed to activate separate accurate islands");

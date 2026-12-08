@@ -5100,7 +5100,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool all_dynamic_available=defer_device_points &&
         gpu_dy_selected_actor_count_==live_dynamic_count_;
     const bool may_have_dormant=project_wakes && !all_dynamic_available;
-    if(may_have_dormant) {
+    // Connectivity is required only to project an actual wake source.
+    // Other topology changes can publish alongside submitted PCM work.
+    const auto begin_wake_projection=[&] {
+        if(speculative_wake_stamp)return;
         if(island_topology_dirty_ || !found_.empty() || !lost_.empty())
             update_island_connectivity(true);
         if(speculative.active_island_visit_stamp>=0xfffffffeu) {
@@ -5110,7 +5113,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
         speculative_wake_stamp=++speculative.active_island_visit_stamp;
         possible_wake_stamp=++speculative.active_island_visit_stamp;
+    };
+    if(may_have_dormant) {
         const auto mark=[&](BodyId id) {
+            if(!actors_[id].alive || actors_[id].motion!=Motion::Dynamic)return;
+            begin_wake_projection();
             if(id>=speculative.node_island.size())return;
             const auto owner=speculative.node_island[id];
             if(owner<speculative.islands.size() &&
@@ -5135,13 +5142,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         return owner<speculative.active_island_seen.size() &&
             speculative.active_island_seen[owner]==speculative_wake_stamp;
     };
-    // Sc's source EdgeIndex and Gu cache already distinguish an untouched
-    // speculative pair from a touching manifold. Once both rigid bodies
-    // are inactive, neither case needs another PCM refresh: retain the
-    // published points for touching pairs and the authoritative absence
-    // of points for zero-touch pairs. An authored shape edit resets the
-    // same PCM cache and a rigid wake reenters the GPU narrowphase.
-    const auto retained_pcm=[&](Pair pair,EdgeIndex edge) noexcept {
+    // A resolved PCM cache remains geometrically current while both
+    // endpoints are immobile. Authored shape edits invalidate that cache.
+    const auto dormant_geometry=[&](Pair pair,EdgeIndex edge) noexcept {
         if(edge>=island_edges_.size() ||
            !island_edges_[edge].pcm_cache.initialized)return false;
         const auto& a=shapes_[pair.a];
@@ -5151,27 +5154,28 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const bool dynamic_a=a.motion==Motion::Dynamic;
         const bool dynamic_b=b.motion==Motion::Dynamic;
         return (dynamic_a || dynamic_b) &&
-            (!dynamic_a || (actors_[a.body].sleeping && !speculative_wake(a.body))) &&
-            (!dynamic_b || (actors_[b.body].sleeping && !speculative_wake(b.body)));
+            (!dynamic_a || actors_[a.body].sleeping) &&
+            (!dynamic_b || actors_[b.body].sleeping);
     };
     // Only refreshed, previously non-touching pairs can seed a wake.
     bool conditional_wake=false;
-    if(may_have_dormant && possible_wake_stamp) {
+    if(may_have_dormant) {
         prepare_gpu_dy_wake_candidates();
         FYZZ_PROFILE_COUNTER("sc.wake_candidate_visits",gpu_dy_wake_candidates_.size());
         for(std::size_t cursor=0u;cursor<gpu_dy_wake_candidates_.size();) {
             const auto edge=gpu_dy_wake_candidates_[cursor];
             const auto pair=island_edges_[edge].shapes;
-            if(retained_pcm(pair,edge)) {
-                // A resolved dormant miss cannot seed a wake until its
-                // cache is invalidated or an endpoint actually wakes.
+            if(dormant_geometry(pair,edge)) {
+                // A resolved miss cannot acquire a physical touch before
+                // an endpoint moves or its geometry cache is invalidated.
                 nominate_gpu_dy_wake_edge(edge,false);
                 continue;
             }
             ++cursor;
             for(BodyId id:{shapes_[pair.a].body,shapes_[pair.b].body}) {
-                if(actors_[id].motion!=Motion::Dynamic ||
-                   id>=speculative.node_island.size())continue;
+                if(actors_[id].motion!=Motion::Dynamic)continue;
+                begin_wake_projection();
+                if(id>=speculative.node_island.size())continue;
                 const auto owner=speculative.node_island[id];
                 if(owner<speculative.active_island_seen.size() &&
                    speculative.active_island_seen[owner]!=speculative_wake_stamp &&
@@ -5194,9 +5198,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             speculative.active_island_seen[owner]==possible_wake_stamp;
     };
     const auto dormant_pcm=[&](Pair pair,EdgeIndex edge) {
-        return retained_pcm(pair,edge) &&
-            !possible_wake(shapes_[pair.a].body) &&
-            !possible_wake(shapes_[pair.b].body);
+        if(!dormant_geometry(pair,edge))return false;
+        // A speculative wake does not change geometry. Cached misses
+        // have no numerical rows to prepare, even if a component wakes.
+        if(!island_edges_[edge].connected)return true;
+        const auto a=shapes_[pair.a].body,b=shapes_[pair.b].body;
+        return !speculative_wake(a) && !speculative_wake(b) &&
+            !possible_wake(a) && !possible_wake(b);
     };
     const auto unprojected_sleep=[&](BodyId id) {
         return actors_[id].motion==Motion::Dynamic && actors_[id].sleeping &&
@@ -6090,10 +6098,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                        (pcm_plane ||
                         (pcm_sphere && (plane_pair
                             ?pcm_plane_box_enabled_:pcm_box_box_enabled_))))) {
-            if(source_gpu_pcm && dormant_pcm(pair,edge)) {
-                // An already-touching manager retains its original Gu
-                // witnesses. A previously resolved non-touching pair
-                // remains absent, with no synthetic manifold or event.
+            if(source_gpu_pcm) {
+                // Omitted GPU managers retain their committed Gu result.
+                if(!island_edges_[edge].pcm_cache.initialized)
+                    throw std::logic_error("Omitted PCM manager has no committed result");
                 if(previously_touching) {
                     manifold.count=prior->count;
                     next_contact_points_.insert(next_contact_points_.end(),
@@ -6101,9 +6109,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 }
             }else {
                 step_checkpoint_.save_edge(*this,edge);
-                if(source_gpu_pcm)
-                    throw std::logic_error(
-                        "Source PCM admission differs from the Sc candidate");
                 manifold.count=support_pair
                     ?generate_pcm_convex_pair(
                         first,second,contact_distance,
