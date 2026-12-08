@@ -40,8 +40,13 @@ void Scene::refresh_shape_links(BodyId id) {
     }
     if(previous!=invalid_shape)link(previous,invalid_shape);
     if(gpu_broadphase_ && (prior_first!=body.first_simulation_shape ||
-                           prior_count!=body.simulation_shape_count))
+                           prior_count!=body.simulation_shape_count)) {
+        if(body.motion==Motion::Dynamic &&
+           (prior_count==0u)!=(body.simulation_shape_count==0u))
+            gpu_dy_activity_retainable_=false;
+        mark_gpu_dy_actor_edit(id);
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
+    }
 }
 
 void Scene::wake_shape_partners(ShapeId id) {
@@ -57,6 +62,7 @@ void Scene::wake_shape_partners(ShapeId id) {
             authored_activation_pending_|=partner.sleeping;
             partner.sleeping=false;
             partner.ready_for_sleep=false;
+            mark_gpu_dy_actor_edit(other);
             partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
             partner.wake_counter=std::max(partner.wake_counter,0.4f);
             partner.sleep_linear_acc={};
@@ -211,6 +217,10 @@ void Scene::update_mass_properties(BodyId id,float density) {
         throw std::invalid_argument("Compound inverse mass/inertia outside supported range");
     // Friction anchors are expressed in the old mass frames.
     erase_body_friction_history(id);
+    if(body.motion==Motion::Dynamic &&
+       (!body.angular_inertia_available || body.inverse_mass<=0.f))
+        gpu_dy_activity_retainable_=false;
+    mark_gpu_dy_actor_edit(id);
     if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     body.inverse_mass=inverse_mass;
     body.inverse_inertia_local={inverse.x,inverse.y,inverse.z};

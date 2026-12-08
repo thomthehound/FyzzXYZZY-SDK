@@ -214,7 +214,10 @@ BodyId Scene::add(Actor actor) {
     if(gpu_broadphase_)gpu_broadphase_->retain_rigid_actor(id);
     actor.alive=true;
     actors_.push_back(actor);
-    if(actor.motion==Motion::Dynamic)++live_dynamic_count_;
+    if(actor.motion==Motion::Dynamic) {
+        ++live_dynamic_count_;
+        gpu_dy_activity_retainable_=false;
+    }
     island_topology_dirty_|=actor.motion==Motion::Dynamic;
     dirty_=true;
     return id;
@@ -666,6 +669,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
     }
     // NpRigidDynamic::setGlobalPose wakes even on an idempotent edit.
     if(actor.motion==Motion::Dynamic) {
+        mark_gpu_dy_actor_edit(id);
         actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         if(actor.sleeping) {
             if(!actor.activating)queue_node_activation(id);
@@ -721,6 +725,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         if(!dynamic.activating)queue_node_activation(other);
         dynamic.activating=true;
         authored_activation_pending_=true;
+        mark_gpu_dy_actor_edit(other);
         dynamic.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         dynamic.sleeping=false;
         dynamic.ready_for_sleep=false;
@@ -817,6 +822,7 @@ void Scene::set_velocity(BodyId id, Vec3 velocity) {
         throw std::logic_error("Static actors have no linear velocity");
     // Publish the source wake before changing velocity; an allocator
     // failure must not commit half of an authored state change.
+    mark_gpu_dy_actor_edit(id);
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
     actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
         velocity_component_changes(actor.velocity,velocity);
@@ -848,6 +854,7 @@ void Scene::set_angular_velocity(BodyId id, Vec3 velocity) {
         (velocity.x != 0.0f || velocity.y != 0.0f || velocity.z != 0.0f))
         throw std::logic_error(
             "Angular inertia is not representable in PhysX float body state");
+    mark_gpu_dy_actor_edit(id);
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
     actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
         (velocity_component_changes(actor.angular_velocity,velocity)<<3u);
@@ -912,6 +919,7 @@ void Scene::add_spatial_velocity_mod(BodyId id, Vec3 value,
         throw std::overflow_error("Native spatial velocity modification overflow");
     // Source BodySim::notifyDirtySpatialAcceleration/Velocity wakes
     // the existing actor/island without replacing solver ownership.
+    mark_gpu_dy_actor_edit(id);
     if(actor.sleeping && !actor.activating)queue_node_activation(id);
     destination=total;
     const unsigned shift=(angular?6u:0u)+(per_second?3u:0u);
@@ -944,6 +952,7 @@ void Scene::clear_spatial_velocity_mod(BodyId id, ForceMode mode,
                       : actor.pending_angular_velocity_delta)
         : (per_second ? actor.pending_linear_acceleration
                       : actor.pending_linear_velocity_delta);
+    mark_gpu_dy_actor_edit(id);
     destination={};
     const unsigned shift=(angular?6u:0u)+(per_second?3u:0u);
     actor.gpu_dy_force_mask=std::uint16_t(actor.gpu_dy_force_mask&~(7u<<shift));
@@ -1267,6 +1276,7 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         gpu_dy_wide_bounds_cache_.valid=false;
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
+    mark_gpu_dy_actor_edit(id);
     actor.dynamics=d;
 }
 
@@ -6576,6 +6586,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool staged_free_sources=prewitness_ready && all_dynamic_available &&
         gpu_dy_early_graph_valid_ && gpu_dy_staged_integration_prefix_.graph_revision!=0u &&
         gpu_dy_staged_integration_prefix_.graph_revision==gpu_dy_early_graph_revision_;
+    const bool retained_free_sources=staged_free_sources && gpu_dy_activity_reused_;
     if(!staged_free_sources)gpu_dy_free_ids_.clear();
     if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()!=live_dynamic_count_) {
@@ -6584,8 +6595,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(gpu_dy_source_ordinals_.size()<actors_.size())
             gpu_dy_source_ordinals_.resize(actors_.size());
         if(staged_free_sources) {
-            if(gpu_dy_early_actor_ids_.size()>live_dynamic_count_ ||
-               gpu_dy_free_ids_.size()!=live_dynamic_count_-gpu_dy_early_actor_ids_.size())
+            if(!retained_free_sources &&
+               (gpu_dy_early_actor_ids_.size()>live_dynamic_count_ ||
+                gpu_dy_free_ids_.size()!=live_dynamic_count_-gpu_dy_early_actor_ids_.size()))
                 throw std::logic_error("Sc staged free-flight membership is incomplete");
             prewitness_ready=gpu_dy_staged_free_sources_ready_;
         }else {
@@ -6618,8 +6630,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     speculative_islands_.activating_nodes.end(),append_free);
         }
     }else gpu_dy_free_ids_.clear();
+    const auto scheduled_free_count=retained_free_sources
+        ?gpu_dy_integration_sources_.size()-gpu_dy_early_actor_ids_.size()
+        :gpu_dy_free_ids_.size();
     FYZZ_PROFILE_COUNTER("sc.dy_staged_free_sources",
-        staged_free_sources?gpu_dy_free_ids_.size():0u);
+        staged_free_sources?scheduled_free_count:0u);
     const auto gu_manager=[&](std::size_t slot) -> ContactManifold& {
         const auto source=gpu_dy_contact_prep_sources_[slot];
         const auto edge=active_edge_handles_[source];
@@ -6667,7 +6682,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_tasks_.clear();
         const GpuDyResidentScheduleCapacity resident_capacity{
             std::min(nodes,gpu_dy_island_edges_.size()),nodes};
-        const auto integration_count=body_count+gpu_dy_free_ids_.size();
+        const auto integration_count=body_count+scheduled_free_count;
         gpu_dy_friction_impulse_count_=gpu_dy_anchor_count();
         gpu_dy_integration_sources_.resize(integration_count);
         gpu_dy_integration_ownership_.clear();
@@ -11518,7 +11533,20 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
         gpu_dy_island_edges_,gpu_dy_island_node_flags_,
         {narrow(gpu_dy_contact_managers().size()),narrow(gpu_dy_joint_sources_.size()),0u});
 }
+void Scene::mark_gpu_dy_actor_edit(BodyId id) noexcept {
+    if(!gpu_dy_activity_retainable_ || !gpu_dy_early_graph_valid_ ||
+       actors_[id].motion!=Motion::Dynamic)return;
+    // Dense activity owns every live dynamic. Its selection stamp is
+    // nonzero until an authored edit nominates that actor for staging.
+    auto& stamp=gpu_dy_actor_selection_epochs_[id];
+    if(stamp==0u)return;
+    gpu_dy_actor_edits_.push_back(id);
+    stamp=0u;
+}
 bool Scene::gpu_dy_actor_source_selected(BodyId id) const {
+    if(gpu_dy_activity_reused_ && id<actors_.size() &&
+       actors_[id].alive && actors_[id].motion==Motion::Dynamic)
+        return true;
     return gpu_dy_actor_selection_epoch_!=0u &&
         id<gpu_dy_actor_selection_epochs_.size() &&
         gpu_dy_actor_selection_epochs_[id]==gpu_dy_actor_selection_epoch_;
@@ -11539,7 +11567,8 @@ void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {
     if(id>=actors_.size())
         throw std::logic_error("Sc GPU actor source references an absent actor");
-    if(gpu_dy_actor_source_selected(id))return;
+    const bool retained=collect_cached_nodes && gpu_dy_activity_reused_;
+    if(!retained && gpu_dy_actor_source_selected(id))return;
     const auto& actor=actors_[id];
     if(!actor.alive ||
        (immovable ? actor.motion==Motion::Dynamic :
@@ -11551,7 +11580,7 @@ void Scene::append_gpu_dy_actor_source(
         id,actor.gpu_dy_motion_dirty);
     const auto pose=reusable&gpu_dy_reuse_actor_pose;
     gpu_dy_actor_selection_epochs_[id]=gpu_dy_actor_selection_epoch_;
-    ++gpu_dy_selected_actor_count_;
+    if(!retained)++gpu_dy_selected_actor_count_;
     if(collect_cached_nodes) {
         const auto nodes=gpu_dy_early_actor_ids_.size();
         std::size_t ordinal=id<gpu_dy_source_ordinals_.size()
@@ -11564,9 +11593,9 @@ void Scene::append_gpu_dy_actor_source(
             gpu_dy_staged_nodes_changed_|=cached!=word;
             cached=word;
             gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
-            ++gpu_dy_staged_node_count_;
+            if(!retained)++gpu_dy_staged_node_count_;
             gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
-        }else {
+        }else if(!retained) {
             ordinal=nodes+gpu_dy_joint_kinematic_ids_.size()+gpu_dy_free_ids_.size();
             if(ordinal>=invalid_solver_row)
                 throw std::overflow_error("Sc free-flight source ordinal overflow");
@@ -11578,6 +11607,10 @@ void Scene::append_gpu_dy_actor_source(
         // Without kinematic rows the entire scheduled integration stream
         // is dense. The activity pass owns its free-flight order.
         if(graph_node || gpu_dy_joint_kinematic_ids_.empty()) {
+            if(retained &&
+               (ordinal>=gpu_dy_integration_sources_.size() ||
+                gpu_dy_integration_sources_[ordinal].source_actor!=id))
+                throw std::logic_error("Retained Sc actor edit lost its numerical owner");
             auto& prefix=gpu_dy_staged_integration_prefix_;
             prefix.first_actor=std::min(prefix.first_actor,std::size_t(id));
             prefix.actor_end=std::max(prefix.actor_end,std::size_t(id)+1u);
@@ -11597,9 +11630,10 @@ void Scene::append_gpu_dy_actor_source(
     // Resident responding actors need no pre-witness metadata or pose upload.
     // Velocity, sleep and force edits belong to numerical integration.
     if(!immovable && resident && pose) {
-        ++gpu_dy_actor_staging_bypasses_;
+        if(!retained)++gpu_dy_actor_staging_bypasses_;
         return;
     }
+    if(retained)--gpu_dy_actor_staging_bypasses_;
     if(gpu_dy_actor_stage_count_==gpu_dy_actor_staging_sources_.size())
         gpu_dy_actor_staging_sources_.emplace_back();
     auto& input=gpu_dy_actor_staging_sources_[gpu_dy_actor_stage_count_++];
@@ -11763,6 +11797,11 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
             const auto kinematic_count=scene.gpu_dy_joint_kinematic_ids_.size();
             if(kinematic<kinematic_count)
                 return GpuDyIntegrationSource{16u,scene.gpu_dy_joint_kinematic_ids_[kinematic]};
+            if(scene.gpu_dy_activity_reused_ && scene.gpu_dy_early_graph_valid_ &&
+               scene.gpu_dy_staged_integration_prefix_.graph_revision==
+                   scene.gpu_dy_early_graph_revision_)
+                return scene.prepare_gpu_dy_integration_source(
+                    scene.gpu_dy_integration_sources_[ordinal].source_actor,metadata);
             const auto free=kinematic-kinematic_count;
             if(free>=scene.gpu_dy_free_ids_.size())
                 throw std::logic_error("Scheduled Dy source exceeds actor order");
@@ -14064,6 +14103,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_pcm_material_slots_.clear();
     scene.gpu_dy_pcm_sparse_reservation_=false;
     scene.gpu_dy_early_graph_valid_=false;
+    scene.gpu_dy_activity_retainable_=false;
+    scene.gpu_dy_activity_reused_=false;
     scene.gpu_dy_pcm_complete_schedule_valid_=false;
     scene.gpu_dy_joint_snapshot_valid_=false;
     scene.gpu_dy_early_joint_sources_valid_=false;
@@ -14429,8 +14470,10 @@ void Scene::integrate_solver_task(
                 actor.sleep_angular_acc=angular;
                 actor.wake_counter=sleep.wake_counter;
                 actor.ready_for_sleep=sleep.wake_counter==0.0f;
-                if(actor.ready_for_sleep && !was_ready)
-                    ready_nodes.push_back(id);
+                if(actor.ready_for_sleep) {
+                    gpu_dy_activity_retainable_=false;
+                    if(!was_ready)ready_nodes.push_back(id);
+                }
                 // The GPU task runs on the caller after accurate admission.
                 // Its accepted pose owns the shape cache and the SAP update.
                 publish_integrated_shape_bounds(id,actor,
@@ -14757,6 +14800,14 @@ void Scene::step(float seconds) {
               solver_tasks_.back().manager_end!=indexed_managers_.size()))
         throw std::logic_error(
             "Native Dy task ranges did not cover prepared solver bodies/Gu managers");
+    gpu_dy_activity_retainable_=gpu_dy_prewitness_solve_ && gpu_dy_pose_ready_ &&
+        gpu_dy_early_graph_valid_ && gpu_dy_cached_node_preparation_ &&
+        (gpu_dy_activity_reused_ || gpu_dy_actor_staging_bypasses_==live_dynamic_count_) &&
+        gpu_dy_joint_kinematic_ids_.empty() &&
+        gpu_dy_staged_integration_prefix_.graph_revision==gpu_dy_early_graph_revision_ &&
+        integrated==live_dynamic_count_ &&
+        gpu_dy_integration_sources_.size()==live_dynamic_count_ &&
+        accurate_islands_.nodes_to_deactivate.empty();
     if(parallel_solver_split) {
         // Dy preIntegration already journaled every awake body in these
         // exact accurate-island task ranges before touching its velocity.
@@ -14851,6 +14902,10 @@ void Scene::step(float seconds) {
     // A failed stage above leaves it unpublished; rollback restores the
     // previously completed result generation and all its buffers.
     solved_result_frame_=frame_index_;
+    // A retained dynamic can nominate at most one edit before the next
+    // frame. Reserve here, inside the failure-atomic scene transaction.
+    if(gpu_dy_activity_retainable_)
+        gpu_dy_actor_edits_.reserve(live_dynamic_count_);
     if(gpu_broadphase_)gpu_broadphase_->commit_gpu_step();
     // Solver and lost-edge producers have both completed before this
     // successful step returns its published body and contact results.
@@ -14975,21 +15030,25 @@ void Scene::advance_collision_internal(
         gpu_dy_pcm_anchor_prefix_=0u;
         gpu_dy_early_islands_=false;
         gpu_dy_prewitness_solve_=false;
-        gpu_dy_selected_actor_count_=0u;
-        gpu_dy_actor_staging_bypasses_=0u;
-        gpu_dy_staged_node_count_=0u;
-        gpu_dy_staged_integration_prefix_={};
+        gpu_dy_activity_reused_=std::exchange(gpu_dy_activity_retainable_,false) &&
+            defer_device_points && step_seconds>0.f && gpu_broadphase_ && gpu_dy_active() &&
+            gpu_dy_early_graph_valid_;
+        if(++gpu_dy_actor_selection_epoch_==0u) {
+            std::fill(gpu_dy_actor_selection_epochs_.begin(),
+                      gpu_dy_actor_selection_epochs_.end(),0u);
+            gpu_dy_actor_selection_epoch_=1u;
+            gpu_dy_activity_reused_=false;
+        }
+        gpu_dy_selected_actor_count_=gpu_dy_activity_reused_?live_dynamic_count_:0u;
+        gpu_dy_actor_staging_bypasses_=gpu_dy_selected_actor_count_;
+        gpu_dy_staged_node_count_=gpu_dy_activity_reused_?gpu_dy_early_actor_ids_.size():0u;
+        if(!gpu_dy_activity_reused_)gpu_dy_staged_integration_prefix_={};
         gpu_dy_integration_dirty_ordinals_.clear();
         gpu_dy_free_ids_.clear();
         gpu_dy_staged_nodes_changed_=false;
         gpu_dy_staged_node_inertia_valid_=true;
         gpu_dy_staged_free_sources_ready_=true;
         gpu_dy_cached_node_preparation_=false;
-        if(++gpu_dy_actor_selection_epoch_==0u) {
-            std::fill(gpu_dy_actor_selection_epochs_.begin(),
-                      gpu_dy_actor_selection_epochs_.end(),0u);
-            gpu_dy_actor_selection_epoch_=1u;
-        }
         gpu_dy_early_joint_edges_={};
         speculative_connectivity_prepared_=false;
             speculative_split_sleep_candidates_.clear();
@@ -15013,12 +15072,21 @@ void Scene::advance_collision_internal(
                 if(gpu_dy_source_ordinals_.size()<actors_.size())
                     gpu_dy_source_ordinals_.resize(actors_.size());
             }
-            for(const auto id:accurate_islands_.active_nodes)
-                append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
-            for(const auto id:speculative_islands_.activating_nodes)
-                append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
+            if(gpu_dy_activity_reused_) {
+                for(const auto id:gpu_dy_actor_edits_)
+                    append_gpu_dy_actor_source(id,false,false,true);
+            }else {
+                for(const auto id:accurate_islands_.active_nodes)
+                    append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
+                for(const auto id:speculative_islands_.activating_nodes)
+                    append_gpu_dy_actor_source(id,false,false,collect_cached_nodes);
+            }
+            FYZZ_PROFILE_COUNTER("sc.dy_activity_source_visits",gpu_dy_activity_reused_
+                ?gpu_dy_actor_edits_.size():accurate_islands_.active_nodes.size()+
+                    speculative_islands_.activating_nodes.size());
             submit_gpu_dy_actor_staging();
         }
+        gpu_dy_actor_edits_.clear();
         // Authored joint sources are independent of SAP and Gu results.
         // Queue them during the SAP fetch rather than after PCM begins.
         if(defer_device_points && step_seconds>0.f &&

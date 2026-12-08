@@ -2218,6 +2218,7 @@ private:
     void stage_gpu_dy_joint_sources();
     void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
                                    bool source_order,bool staged_sources);
+    void mark_gpu_dy_actor_edit(BodyId id) noexcept;
     bool gpu_dy_actor_source_selected(BodyId id) const;
     void pack_gpu_dy_actor_input(
         BodyId id,GpuDyBodyIntegrationInput& input,std::uint32_t source_flags,
@@ -2975,6 +2976,9 @@ private:
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;
     GpuDyActorMetadataView gpu_dy_actor_metadata_view_{};
     std::vector<std::uint32_t> gpu_dy_actor_selection_epochs_;
+    std::vector<BodyId> gpu_dy_actor_edits_;
+    bool gpu_dy_activity_retainable_=false;
+    bool gpu_dy_activity_reused_=false;
     std::uint32_t gpu_dy_actor_selection_epoch_=0u;
     std::size_t gpu_dy_actor_stage_count_=0u;
     std::size_t gpu_dy_actor_stage_slot_end_=0u;

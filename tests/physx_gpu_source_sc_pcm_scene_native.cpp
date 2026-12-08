@@ -889,6 +889,14 @@ struct GpuPcmFrictionAnchorFixture {
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
+    static bool reused_activity(const Scene& scene) noexcept {
+        return scene.gpu_dy_activity_reused_;
+    }
+    static bool only_actor_edit(const Scene& scene,BodyId id) noexcept {
+        return scene.gpu_dy_integration_dirty_ordinals_.size()==1u &&
+               scene.gpu_dy_integration_dirty_ordinals_.front()==
+                   scene.gpu_dy_source_ordinals_[id];
+    }
     static void verify_singleton_wake_admission(const Scene& scene) {
         if(!scene.gpu_dy_prewitness_solve_ ||
            scene.gpu_dy_early_actor_ids_.size()!=1u ||
@@ -7413,6 +7421,7 @@ void verify_sparse_large_device_response_graph(
     native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
         gpu,device->dy_launch_stats().device_friction_history_sources);
     bool retained_numerical_records=false;
+    bool retained_activity=native::GpuPcmFrictionAnchorFixture::reused_activity(gpu);
     std::size_t retained_integration_records=device->dy_launch_stats().retained_integration_prefix_records;
     bool reused_manager_layout=device->dy_launch_stats().manager_source_visits==0u &&
         device->dy_launch_stats().fused_pcm_source_visits==0u;
@@ -7427,6 +7436,7 @@ void verify_sparse_large_device_response_graph(
         cpu.step(dt*0.5f);
         gpu.step(dt*0.5f);
         const auto stable=device->dy_launch_stats();
+        retained_activity|=native::GpuPcmFrictionAnchorFixture::reused_activity(gpu);
         retained_integration_records=std::max(retained_integration_records,
             stable.retained_integration_prefix_records);
         retained_numerical_records|=stable.retained_contact_prep_bytes==
@@ -7460,6 +7470,7 @@ void verify_sparse_large_device_response_graph(
         native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
     }
     require(retained_numerical_records,"Stable PCM graph reuploaded immutable numerical records");
+    require(retained_activity,"Stable awake schedule rebuilt Sc actor selection");
     require(retained_integration_records>=inactive+free_count,
         "Stable PCM graph revisited unchanged free-flight integration sources");
     require(reused_manager_layout,"Stable PCM graph rebuilt its numerical manager layout");
@@ -7512,8 +7523,26 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(
             gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),0.003f,
             "Retained free-flight source lost authored or integrated motion");
-    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
-        "Stable free-flight mutation lost pre-witness numerical ownership");
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edit(gpu,free_gpu[0]),
+        "Sparse free-flight mutation rebuilt or bypassed Sc activity");
+    auto edited_dynamics=RigidBodyDynamics{};
+    edited_dynamics.linear_damping=0.25f;
+    cpu.set_dynamics(free_cpu[2],edited_dynamics);
+    gpu.set_dynamics(free_gpu[2],edited_dynamics);
+    const auto pose=cpu.body_state(free_cpu[2]);
+    const Vec3 position{pose.position.x,pose.position.y+0.125f,pose.position.z};
+    cpu.set_pose(free_cpu[2],position,pose.orientation);
+    gpu.set_pose(free_gpu[2],position,pose.orientation);
+    cpu.step(dt);
+    gpu.step(dt);
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edit(gpu,free_gpu[2]),
+        "Pose and dynamics edits did not share sparse actor ownership");
+    test::compound_compare_state(gpu.body_state(free_gpu[2]),
+        cpu.body_state(free_cpu[2]),0.003f,"Sparse authored actor metadata changed motion");
     // Retiring a middle source changes the dense suffix order.
     cpu.remove(free_cpu[1]);
     gpu.remove(free_gpu[1]);
