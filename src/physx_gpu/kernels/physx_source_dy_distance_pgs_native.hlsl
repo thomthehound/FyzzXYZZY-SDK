@@ -67,11 +67,11 @@ RWByteAddressBuffer pcmPatchSeeds : register(u13,space0);
 #ifdef __spirv__
 [[vk::binding(14,0)]]
 #endif
-RWByteAddressBuffer integrationRecords : register(u14,space0);
+ByteAddressBuffer integrationRecords : register(t0,space0);
 #ifdef __spirv__
 [[vk::binding(15,0)]]
 #endif
-RWByteAddressBuffer actorNumerical : register(u15,space0);
+ByteAddressBuffer actorNumerical : register(t1,space0);
 
 struct Parameters {
     uint bodyBias, distanceBias, descriptorBias, partitionBias;

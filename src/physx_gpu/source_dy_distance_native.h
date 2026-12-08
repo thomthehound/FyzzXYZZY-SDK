@@ -6240,6 +6240,8 @@ private:
         desc.storage_buffer_binding_count=16u;
         desc.storage_buffer_views.assign(desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
+        desc.storage_buffer_views[14]=compute::StorageBufferViewKind::RawRead;
+        desc.storage_buffer_views[15]=compute::StorageBufferViewKind::RawRead;
         desc.push_constant_bytes=128u;
         desc.shader=std::move(shader);
         const bool metrics=std::getenv("FYZZXYZZY_PIPELINE_METRICS")!=nullptr;
