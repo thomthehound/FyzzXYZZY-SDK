@@ -517,7 +517,8 @@ public:
         FYZZ_PROFILE_COUNTER("pcm.native_route_source_visits",last_route_source_visits_);
         FYZZ_PROFILE_COUNTER("pcm.retained_native_pair_routing",last_retained_pair_routing_);
         update_pcm_scratch(
-            has_device_witnesses?source_allocation_bytes(pair_count,32u):0u,
+            has_device_witnesses?source_allocation_bytes(pair_count,
+                defer_points?40u:32u):0u,
             needs_continuation?source_allocation_bytes(
                 std::size_t(pair_count)+1u,4u):0u);
         // Only previously published EdgeIndex records belong to the
@@ -530,8 +531,7 @@ public:
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
             source_allocation_bytes(pair_count,has_device_witnesses?240u:8u));
-        witness_map_=source_pcm_witness_map(
-            pair_count,edge_capacity,defer_points && has_device_witnesses);
+        witness_map_=source_pcm_witness_map(pair_count,edge_capacity);
         update_transient(dense_contacts_,dense_working_set_,witness_map_.bytes());
         // Routing slots and refresh membership have independent lifetimes.
         auto& uploads=stream_.upload_scratch();
@@ -670,12 +670,14 @@ public:
         if(has_device_witnesses) {
             const auto dense_bytes=std::size_t(pair_count)*stride;
             const auto mapped=addresses_.resolve(
-                dense_contacts_.getDevicePtr(),
-                dense_bytes+(defer_points?std::size_t(pair_count)*sizeof(PcmHeader):0u));
+                dense_contacts_.getDevicePtr(),dense_bytes);
+            const auto headers=defer_points?addresses_.resolve(
+                results_.getDevicePtr()+std::size_t(pair_count)*32u,
+                std::size_t(pair_count)*sizeof(PcmHeader)):CudaDeviceAddressMap::Resolved{};
             if(!has_host_witnesses && (!defer_points || !has_early_normals)) {
                 if(defer_points)
                     gpu_downloads_.push_back({
-                        mapped.buffer,mapped.offset+dense_bytes,
+                        headers.buffer,headers.offset,
                         nullptr,std::size_t(pair_count)*sizeof(PcmHeader),true});
                 else
                     gpu_downloads_.push_back({
@@ -699,8 +701,7 @@ public:
                 }while(i<pair_count && !requests[i].host_generated);
                 if(defer_points)
                     gpu_downloads_.push_back({
-                        mapped.buffer,mapped.offset+dense_bytes+
-                            first*sizeof(PcmHeader),
+                        headers.buffer,headers.offset+first*sizeof(PcmHeader),
                         nullptr,(i-first)*sizeof(PcmHeader),true});
                 else
                     gpu_downloads_.push_back({

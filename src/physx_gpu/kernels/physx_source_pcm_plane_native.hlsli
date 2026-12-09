@@ -25,7 +25,7 @@ void planePublishHeader(uint index,uint edge,uint counts,float3 normal) {
     streamContacts.Store3(dst+8u,asuint(normal));
     if(p.headerBias!=0xffffffffu) {
         const uint header=p.headerBias+index*8u;
-        streamContacts.Store2(header,uint2(edge,counts));
+        results.Store2(header,uint2(edge,counts));
     }
 }
 

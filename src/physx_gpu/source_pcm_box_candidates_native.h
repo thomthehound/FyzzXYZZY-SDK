@@ -58,8 +58,8 @@ struct SourcePcmWitnessMap {
     }
 };
 inline SourcePcmWitnessMap source_pcm_witness_map(std::uint32_t pair_count,
-        std::uint32_t edge_capacity,bool compact_header=false) {
-    const auto offset=std::uint64_t(pair_count)*(compact_header?92u:84u);
+        std::uint32_t edge_capacity) {
+    const auto offset=std::uint64_t(pair_count)*84u;
     if(offset>std::numeric_limits<std::uint32_t>::max())
         throw std::overflow_error("PCM witness map offset exceeds native address space");
     const SourcePcmWitnessMap map{static_cast<std::uint32_t>(offset),edge_capacity};
@@ -196,13 +196,13 @@ public:
                  1u,compute::BufferAccess::Read),
             view(pairs,source_pcm_route_bytes(edge_capacity),
                  2u,compute::BufferAccess::Read),
-            view(results,source_allocation_bytes(pair_count,32u),
+            view(results,source_allocation_bytes(pair_count,compact_header?40u:32u),
                  3u,compute::BufferAccess::ReadWrite),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
                  4u,compute::BufferAccess::ReadWrite),
             view(dispatch_args,12u,5u,compute::BufferAccess::ReadWrite),
             view(output,source_pcm_witness_map(
-                     pair_count,edge_capacity,compact_header).bytes(),
+                     pair_count,edge_capacity).bytes(),
                  6u,compute::BufferAccess::Write),
             view(vertex_count?convex_vertices:transforms,
                  vertex_count?source_allocation_bytes(vertex_count,12u):
@@ -214,7 +214,7 @@ public:
                     "Source PCM indirect arguments alias Sc data");
         params[3]=source_pcm_schedule_bias(params[3],edge_capacity);
         if(compact_header) {
-            const auto offset=std::uint64_t(params[9])+pair_count*84ull;
+            const auto offset=std::uint64_t(params[4])+pair_count*32ull;
             if(offset>std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error("Source PCM compact header offset overflow");
             params[12]=static_cast<std::uint32_t>(offset);

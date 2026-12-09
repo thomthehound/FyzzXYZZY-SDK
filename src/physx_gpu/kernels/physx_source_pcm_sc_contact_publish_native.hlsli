@@ -42,7 +42,7 @@ void publishScContacts(uint i,uint first,uint second,uint edge,uint result,
         streamContacts.Store2(dst,uint2(resultEdge,invalidCounts));
         if(headerBias!=0xffffffffu) {
             uint header=headerBias+i*8u;
-            streamContacts.Store2(header,uint2(resultEdge,invalidCounts));
+            results.Store2(header,uint2(resultEdge,invalidCounts));
         }
         return;
     }
@@ -123,6 +123,6 @@ void publishScContacts(uint i,uint first,uint second,uint edge,uint result,
     streamContacts.Store3(dst+8u,asuint(normal));
     if(headerBias!=0xffffffffu) {
         uint header=headerBias+i*8u;
-        streamContacts.Store2(header,uint2(resultEdge,packed));
+        results.Store2(header,uint2(resultEdge,packed));
     }
 }

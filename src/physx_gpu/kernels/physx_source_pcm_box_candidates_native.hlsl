@@ -428,8 +428,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
     if(edge<p.edgeCapacity) {
-        const uint map=p.outputBias+p.pairCount*
-            (p.headerBias==0xffffffffu?84u:92u);
+        const uint map=p.outputBias+p.pairCount*84u;
         streamContacts.Store(map+edge*4u,i);
     }
     uint geometryPolicy=pairs.Load(source+12u);

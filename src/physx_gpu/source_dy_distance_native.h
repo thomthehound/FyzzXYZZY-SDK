@@ -808,8 +808,7 @@ public:
           SourcePcmWitnessMap pcm_witness_map={}) {
         if(pcm_pair_count &&
            (!pcm_witness_map.edge_capacity ||
-            (pcm_witness_map.offset!=std::uint64_t(pcm_pair_count)*84u &&
-             pcm_witness_map.offset!=std::uint64_t(pcm_pair_count)*92u)))
+            pcm_witness_map.offset!=std::uint64_t(pcm_pair_count)*84u))
             throw std::invalid_argument("Dy PCM witness stream lacks its EdgeIndex map");
         if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
            (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
