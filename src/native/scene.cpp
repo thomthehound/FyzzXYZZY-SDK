@@ -5167,67 +5167,24 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool source_gpu_pcm =
         gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
         (pcm_box_box_enabled_ || pcm_plane_box_enabled_);
-    // SAP and authored wake seeds already belong to the speculative
-    // graph. Project their wake reach without publishing actor motion.
-    auto& speculative=speculative_islands_;
-    std::uint32_t speculative_wake_stamp=0u,possible_wake_stamp=0u;
-    bool projected_wake=false,wake_inputs_pending=false;
+    const auto& speculative=speculative_islands_;
+    bool wake_inputs_pending=false;
     const auto sap_wake_seed=[&](Pair shapes) {
         const auto pair=body_pair(shapes);
         return actors_[pair.a].motion==Motion::Dynamic &&
                actors_[pair.b].motion==Motion::Dynamic &&
                (!actors_[pair.a].sleeping || !actors_[pair.b].sleeping);
     };
-    const bool project_wakes=defer_device_points && source_gpu_pcm &&
+    const bool device_wake_sources=defer_device_points && source_gpu_pcm &&
         gpu_dy_device_admission_enabled_ && !enhanced_determinism_;
     // Awake dynamics are selected during SAP overlap; PCM selects
     // immovable endpoints after the responding sources are known.
     const bool all_dynamic_available=defer_device_points &&
         gpu_dy_selected_actor_count_==live_dynamic_count_;
-    const bool may_have_dormant=project_wakes && !all_dynamic_available;
-    // Connectivity is required only to project an actual wake source.
-    // Other topology changes can publish alongside submitted PCM work.
-    const auto begin_wake_projection=[&] {
-        if(speculative_wake_stamp)return;
-        if(island_topology_dirty_ || !found_.empty() || !lost_.empty())
-            update_island_connectivity(true);
-        if(speculative.active_island_visit_stamp>=0xfffffffeu) {
-            std::fill(speculative.active_island_seen.begin(),
-                      speculative.active_island_seen.end(),0u);
-            speculative.active_island_visit_stamp=0u;
-        }
-        speculative_wake_stamp=++speculative.active_island_visit_stamp;
-        possible_wake_stamp=++speculative.active_island_visit_stamp;
-    };
-    if(may_have_dormant) {
-        const auto mark=[&](BodyId id) {
-            if(!actors_[id].alive || actors_[id].motion!=Motion::Dynamic)return;
-            wake_inputs_pending=true;
-            begin_wake_projection();
-            if(id>=speculative.node_island.size())return;
-            const auto owner=speculative.node_island[id];
-            if(owner<speculative.islands.size() &&
-               speculative.islands[owner].live &&
-               speculative.active_island_seen[owner]!=speculative_wake_stamp) {
-                speculative.active_island_seen[owner]=speculative_wake_stamp;
-                projected_wake=true;
-            }
-        };
-        for(BodyId id:speculative.activating_nodes)mark(id);
-        for(Pair shapes:found_) {
-            if(!sap_wake_seed(shapes))continue;
-            const auto pair=body_pair(shapes);
-            mark(pair.a);
-            mark(pair.b);
-        }
-    }
-    const auto speculative_wake=[&](BodyId id) {
-        if(!speculative_wake_stamp || !actors_[id].sleeping ||
-           id>=speculative.node_island.size())return false;
-        const auto owner=speculative.node_island[id];
-        return owner<speculative.active_island_seen.size() &&
-            speculative.active_island_seen[owner]==speculative_wake_stamp;
-    };
+    const bool may_have_dormant=device_wake_sources && !all_dynamic_available;
+    if(may_have_dormant)
+        wake_inputs_pending=!speculative.activating_nodes.empty() ||
+            std::any_of(found_.begin(),found_.end(),sap_wake_seed);
     // A resolved PCM cache remains geometrically current while both
     // endpoints are immobile. Authored shape edits invalidate that cache.
     const auto dormant_geometry=[&](Pair pair,EdgeIndex edge) noexcept {
@@ -5244,7 +5201,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             (!dynamic_b || actors_[b.body].sleeping);
     };
     // Only refreshed, previously non-touching pairs can seed a wake.
-    bool conditional_wake=false;
     if(may_have_dormant) {
         prepare_gpu_dy_wake_candidates();
         FYZZ_PROFILE_COUNTER("sc.wake_candidate_visits",gpu_dy_wake_candidates_.size());
@@ -5259,39 +5215,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             ++cursor;
             wake_inputs_pending=true;
-            for(BodyId id:{shapes_[pair.a].body,shapes_[pair.b].body}) {
-                if(actors_[id].motion!=Motion::Dynamic)continue;
-                begin_wake_projection();
-                if(id>=speculative.node_island.size())continue;
-                const auto owner=speculative.node_island[id];
-                if(owner<speculative.active_island_seen.size() &&
-                   speculative.active_island_seen[owner]!=speculative_wake_stamp &&
-                   speculative.active_island_seen[owner]!=possible_wake_stamp) {
-                    speculative.active_island_seen[owner]=possible_wake_stamp;
-                    conditional_wake|=actors_[id].sleeping ||
-                        speculative.islands[owner].count>1u;
-                    // Physical touch directly wakes a singleton accurate root.
-                    if(speculative.islands[owner].count>1u)
-                        projected_wake=true;
-                }
-            }
         }
     }
-    const auto possible_wake=[&](BodyId id) {
-        if(!possible_wake_stamp || id>=speculative.node_island.size())
-            return false;
-        const auto owner=speculative.node_island[id];
-        return owner<speculative.active_island_seen.size() &&
-            speculative.active_island_seen[owner]==possible_wake_stamp;
-    };
-    const auto unprojected_sleep=[&](BodyId id) {
-        return actors_[id].motion==Motion::Dynamic && actors_[id].sleeping &&
-            !speculative_wake(id) && !possible_wake(id);
-    };
-    const auto unprojected_contact=[&](Pair pair) {
-        return unprojected_sleep(shapes_[pair.a].body) ||
-            unprojected_sleep(shapes_[pair.b].body);
-    };
     // The current Gu routing owns contact eligibility for early admission.
     bool early_contacts_eligible=true;
     bool legacy_gu_present=!source_gpu_pcm && !previous_pairs_.empty();
@@ -5317,20 +5242,18 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::size_t retained_descriptors=0u;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false,retained_touch_seen=false;
-    // Without a topology or wake event, omitted resident managers
-    // cannot reenter the refresh stream. Compact the existing requests
-    // in place; the write cursor never overtakes the read cursor.
-    const bool reuse_refresh_membership=project_wakes &&
+    // Cache invalidation and published activation invalidate membership.
+    // Compact the existing refresh requests without revisiting dormant
+    // managers whose geometry remains current.
+    const bool reuse_refresh_membership=device_wake_sources &&
         gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
-        !authored_activation_pending_ && !projected_wake &&
-        !conditional_wake && gpu_dy_gu_candidate_ordinals_.empty() &&
+        !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
         gpu_pcm_pairs_.size()<previous_pairs_.size();
     // A complete awake finite schedule needs no new membership selection.
     // Its last witness publication identifies the only mutable numerical sources.
-    const bool reuse_complete_schedule=project_wakes && all_dynamic_available &&
+    const bool reuse_complete_schedule=device_wake_sources && all_dynamic_available &&
         gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
         gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
-        !projected_wake && !conditional_wake &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
         !gpu_dy_contact_preps_compacted_ &&
         prior_pcm_count!=0u &&
@@ -5417,8 +5340,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 legacy_gu_present=true;
                 gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(i));
                 update_retained_kind(i,false);
-                if(may_have_dormant && early_contacts_eligible)
-                    early_contacts_eligible=!unprojected_contact(pair);
                 if(device_pcm_seen && !overlap_legacy_gu &&
                    !dormant_geometry(pair,edge))overlap_legacy_gu=true;
                 continue;
@@ -5496,9 +5417,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 else gpu_pcm_pairs_.push_back(request);
             }
             const auto& request=gpu_pcm_pairs_[pcm_count++];
-            if(may_have_dormant && early_contacts_eligible &&
-               (request.host_generated || request.previously_touching))
-                early_contacts_eligible=!unprojected_contact(pair);
             device_pcm_seen|=!request.host_generated;
             host_pcm_seen|=request.host_generated;
         }
@@ -5508,14 +5426,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     gpu_pcm_pairs_.resize(pcm_count);
     const bool complete_mixed_membership=legacy_gu_present && !host_pcm_seen &&
         pcm_count!=0u && pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
-    gpu_dy_pcm_refresh_membership_valid_=project_wakes &&
+    gpu_dy_pcm_refresh_membership_valid_=device_wake_sources &&
         early_contacts_eligible && (!legacy_gu_present || complete_mixed_membership);
     FYZZ_PROFILE_COUNTER("pcm.route_candidate_visits",gpu_dy_pcm_route_visits_);
     FYZZ_PROFILE_COUNTER("pcm.retained_pair_descriptors",retained_descriptors);
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
         source_gpu_pcm && !gpu_pcm_pairs_.empty();
-    const bool retained_only_epoch=!gpu_results_pending && projected_wake &&
+    const bool retained_only_epoch=!gpu_results_pending && wake_inputs_pending &&
         retained_touch_seen;
     const bool gu_only_device_epoch=!gpu_results_pending &&
         gpu_dy_device_admission_enabled_ && gpu_dy_active() &&
@@ -5603,7 +5521,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_early_joint_edges_=gpu_dy_ordered_joint_edges_;
         if(!source_gpu_pcm && !all_dynamic_available)
             early_contacts_eligible=std::none_of(
-                previous_pairs_.begin(),previous_pairs_.end(),unprojected_contact);
+                previous_pairs_.begin(),previous_pairs_.end(),[&](Pair pair) {
+                    const auto sleeping=[&](ShapeId shape) {
+                        const auto& actor=actors_[shapes_[shape].body];
+                        return actor.motion==Motion::Dynamic && actor.sleeping;
+                    };
+                    return sleeping(pair.a) || sleeping(pair.b);
+                });
         const bool reuse_graph=early_contacts_eligible && gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
@@ -5965,7 +5889,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // witness geometry. Admit its first/second-pass topology on the CPU
     // while the same scene stream executes general GPU PCM. Accurate
     // IslandSim admission remains dependent on the real Gu touch result.
-    if(gpu_results_pending && !speculative_connectivity_prepared_ &&
+    if((gpu_results_pending || retained_only_epoch) && !speculative_connectivity_prepared_ &&
        (island_topology_dirty_ || !found_.empty() || !lost_.empty()))
         update_island_connectivity(true);
     // Active Sc bodies have authored mass frames and motion inputs
@@ -6015,7 +5939,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         complete_mixed_membership && all_dynamic_available && early_contacts_eligible &&
         (gpu_dy_early_islands_ || early_device_graph_awaits_gu);
     const bool publish_complete_schedule=(direct_pcm_publication || split_mixed_publication) &&
-        project_wakes && all_dynamic_available && retained_pcm_schedule &&
+        device_wake_sources && all_dynamic_available && retained_pcm_schedule &&
         early_contacts_eligible &&
         gpu_pcm_pairs_.size()+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
     if(publish_complete_schedule)gpu_dy_pcm_recheck_.clear();
@@ -6693,8 +6617,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(!actor.alive || actor.motion!=Motion::Dynamic ||
                    gpu_dy_find_source_body_index(id)!=invalid_solver_row)
                     return true;
-                if(actor.sleeping)
-                    return !speculative_wake(id) && !possible_wake(id);
+                // A sleeping node outside the candidate and pre-loss graph
+                // has no path for a propagated wake. A pending direct
+                // activation still requires a numerical owner.
+                if(actor.sleeping)return !actor.activating;
                 if(!awake_source(id))return false;
                 auto& ordinal=gpu_dy_source_ordinals_[id];
                 // Both activity streams can contain the same actor.

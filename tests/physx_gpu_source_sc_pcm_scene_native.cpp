@@ -7236,24 +7236,27 @@ void verify_sleeping_new_touch_device_admission(
         return std::array<BodyId,2>{body,fixed};
     };
     const std::array mixed_c{make_mixed(mixed_cpu,0.f),
-                             make_mixed(mixed_cpu,20.f)};
+                             make_mixed(mixed_cpu,20.f),
+                             make_mixed(mixed_cpu,40.f)};
     const std::array mixed_g{make_mixed(mixed_gpu,0.f),
-                             make_mixed(mixed_gpu,20.f)};
+                             make_mixed(mixed_gpu,20.f),
+                             make_mixed(mixed_gpu,40.f)};
     for(unsigned frame=0u;frame<40u;++frame) {
         mixed_cpu.step(seconds);
         mixed_gpu.step(seconds);
-        if(mixed_cpu.body_is_sleeping(mixed_c[0][0]) &&
-           mixed_cpu.body_is_sleeping(mixed_c[1][0]) &&
-           mixed_gpu.body_is_sleeping(mixed_g[0][0]) &&
-           mixed_gpu.body_is_sleeping(mixed_g[1][0]))break;
+        bool sleeping=true;
+        for(std::size_t i=0u;i<mixed_c.size();++i)
+            sleeping &= mixed_cpu.body_is_sleeping(mixed_c[i][0]) &&
+                        mixed_gpu.body_is_sleeping(mixed_g[i][0]);
+        if(sleeping)break;
     }
-    require(mixed_cpu.contacts().size()==2u &&
-            mixed_gpu.contacts().size()==2u &&
-            mixed_cpu.body_is_sleeping(mixed_c[0][0]) &&
-            mixed_cpu.body_is_sleeping(mixed_c[1][0]) &&
-            mixed_gpu.body_is_sleeping(mixed_g[0][0]) &&
-            mixed_gpu.body_is_sleeping(mixed_g[1][0]),
-        "Mixed wake fixture did not retain two dormant Gu floor contacts");
+    require(mixed_cpu.contacts().size()==mixed_c.size() &&
+            mixed_gpu.contacts().size()==mixed_g.size(),
+        "Mixed wake fixture lost its dormant Gu floor contacts");
+    for(std::size_t i=0u;i<mixed_c.size();++i)
+        require(mixed_cpu.body_is_sleeping(mixed_c[i][0]) &&
+                mixed_gpu.body_is_sleeping(mixed_g[i][0]),
+            "Mixed wake fixture did not sleep");
     mixed_cpu.set_position(mixed_c[0][1],{-0.85f,0.5f,0.f});
     mixed_gpu.set_position(mixed_g[0][1],{-0.85f,0.5f,0.f});
     const Vec3 miss_position{21.08f,1.58f,0.f};
@@ -7266,8 +7269,8 @@ void verify_sleeping_new_touch_device_admission(
     mixed_cpu.step(seconds);
     mixed_gpu.step(seconds);
     const auto mixed_schedule=mixed_producer->dy_launch_stats();
-    require(mixed_cpu.contacts().size()==3u &&
-            mixed_gpu.contacts().size()==3u &&
+    require(mixed_cpu.contacts().size()==mixed_c.size()+1u &&
+            mixed_gpu.contacts().size()==mixed_g.size()+1u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(mixed_gpu) &&
             mixed_schedule.device_admitted_tasks==1u &&
             mixed_schedule.device_admitted_bodies==1u &&
@@ -7278,17 +7281,19 @@ void verify_sleeping_new_touch_device_admission(
             !mixed_cpu.body_is_sleeping(mixed_c[0][0]) &&
             !mixed_gpu.body_is_sleeping(mixed_g[0][0]) &&
             mixed_cpu.body_is_sleeping(mixed_c[1][0]) &&
-            mixed_gpu.body_is_sleeping(mixed_g[1][0]),
+            mixed_gpu.body_is_sleeping(mixed_g[1][0]) &&
+            mixed_cpu.body_is_sleeping(mixed_c[2][0]) &&
+            mixed_gpu.body_is_sleeping(mixed_g[2][0]),
         "Mixed dormant Gu sources did not follow device wake authorization");
     native::GpuPcmFrictionAnchorFixture::verify(mixed_cpu,mixed_gpu);
     native::GpuPcmFrictionAnchorFixture::
         verify_device_admitted_contact_sources(mixed_gpu);
     for(const auto& manager:mixed_gpu.contacts())
-        if(manager.pair.a==mixed_g[1][0] ||
-           manager.pair.b==mixed_g[1][0])
+        if(manager.pair.a==mixed_g[1][0] || manager.pair.b==mixed_g[1][0] ||
+           manager.pair.a==mixed_g[2][0] || manager.pair.b==mixed_g[2][0])
             require(manager.friction_patch_count==0u,
                 "Unactivated Gu candidate published friction history");
-    for(std::size_t i=0u;i<2u;++i) {
+    for(std::size_t i=0u;i<mixed_c.size();++i) {
         require(std::fabs(mixed_cpu.body_wake_counter(mixed_c[i][0])-
                           mixed_gpu.body_wake_counter(mixed_g[i][0]))<1.e-5f,
             "Mixed Gu wake counter diverged");
