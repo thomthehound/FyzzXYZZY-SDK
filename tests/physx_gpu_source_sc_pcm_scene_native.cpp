@@ -7143,23 +7143,25 @@ void verify_sleeping_new_touch_device_admission(
         return std::array<BodyId,4>{seed,detached,tail,fixed};
     };
     const std::array bridges_cpu{make_bridge(bridge_cpu,0.f),
-                                 make_bridge(bridge_cpu,20.f)};
+                                 make_bridge(bridge_cpu,20.f),
+                                 make_bridge(bridge_cpu,40.f)};
     const std::array bridges_gpu{make_bridge(bridge_gpu,0.f),
-                                 make_bridge(bridge_gpu,20.f)};
+                                 make_bridge(bridge_gpu,20.f),
+                                 make_bridge(bridge_gpu,40.f)};
     for(unsigned frame=0u;frame<40u;++frame) {
         bridge_cpu.step(seconds);
         bridge_gpu.step(seconds);
         bool sleeping=true;
-        for(std::size_t i=0u;i<2u;++i)
+        for(std::size_t i=0u;i<bridges_cpu.size();++i)
             for(std::size_t j=0u;j<3u;++j)
                 sleeping &= bridge_cpu.body_is_sleeping(bridges_cpu[i][j]) &&
                             bridge_gpu.body_is_sleeping(bridges_gpu[i][j]);
         if(sleeping)break;
     }
     require(bridge_cpu.contacts().empty() && bridge_gpu.contacts().empty() &&
-            bridge_gpu.pairs().size()==4u,
+            bridge_gpu.pairs().size()==6u,
         "Retired bridge fixture lacks separated speculative pairs");
-    for(std::size_t i=0u;i<2u;++i) {
+    for(std::size_t i=0u;i<bridges_cpu.size();++i) {
         const auto& a=bridges_cpu[i];
         const auto& b=bridges_gpu[i];
         for(std::size_t j=1u;j<3u;++j) {
@@ -7175,6 +7177,8 @@ void verify_sleeping_new_touch_device_admission(
             bridge_cpu.set_shape_simulation_enabled(a[j],false);
             bridge_gpu.set_shape_simulation_enabled(b[j],false);
         }
+        // The third retired component has no new wake source.
+        if(i==2u)continue;
         const Vec3 position=i==0u?Vec3{-0.85f,1.f,0.f}:
                                   Vec3{19.15f,1.85f,0.f};
         bridge_cpu.set_position(a[3],position);
@@ -7193,9 +7197,11 @@ void verify_sleeping_new_touch_device_admission(
             bridge_schedule.host_descriptor_inputs==0u &&
             bridge_producer->dy_gpu_integrated_body_count()==3u,
         "Retired speculative bridge did not admit conditional free motion");
-    for(std::size_t i=0u;i<2u;++i)
+    for(std::size_t i=0u;i<bridges_cpu.size();++i)
         for(std::size_t j=0u;j<3u;++j) {
             const auto a=bridges_cpu[i][j],b=bridges_gpu[i][j];
+            require(native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(bridge_gpu,b),
+                "Retired dynamic endpoint omitted from device wake graph");
             require(bridge_cpu.body_is_sleeping(a)==(i!=0u) &&
                     bridge_gpu.body_is_sleeping(b)==(i!=0u) &&
                     std::fabs(bridge_cpu.body_wake_counter(a)-
