@@ -573,8 +573,19 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static std::size_t invalidated_contact_materials(const Scene& scene) {
         return static_cast<std::size_t>(std::count_if(
-            scene.gpu_dy_candidate_sources_.begin(),scene.gpu_dy_candidate_sources_.end(),
-            [](const auto& source) {return !source.material.prepared;}));
+            scene.active_edge_handles_.begin(),scene.active_edge_handles_.end(),
+            [&](auto edge) {return !scene.gpu_dy_candidate_sources_.at(edge).material.prepared;}));
+    }
+    static void verify_retained_numerical_material(const Scene& scene,Pair pair) {
+        const auto edge=scene.contact_edge_index(pair);
+        const auto& material=scene.gpu_dy_candidate_sources_.at(edge).material;
+        const auto reversed=scene.island_edges_[edge].gu_order_reversed;
+        const auto expected=scene.prepare_contact_material(
+            reversed?pair.b:pair.a,reversed?pair.a:pair.b);
+        if(!material.prepared || material.max_contact_impulse!=expected.max_contact_impulse ||
+           material.static_friction!=expected.static_friction ||
+           material.dynamic_friction!=expected.dynamic_friction)
+            throw std::runtime_error("Dormant manager lost authored numerical material");
     }
     static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
         return scene.gpu_dy_skipped_pcm_preps_;
@@ -594,7 +605,7 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t verify_pcm_recheck_membership(const Scene& scene) {
         if(!scene.gpu_dy_pcm_complete_schedule_valid_)return 0u;
         if(scene.gpu_pcm_results_.size()!=scene.gpu_pcm_pairs_.size() ||
-           scene.gpu_dy_candidate_sources_.size()!=scene.gpu_pcm_pairs_.size())
+           scene.gpu_dy_contact_prep_pairs_.size()!=scene.gpu_pcm_pairs_.size())
             throw std::runtime_error("Complete PCM schedule lost its source extent");
         std::size_t persistent_probes=0u;
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
@@ -609,7 +620,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(!queued)
                     throw std::runtime_error("PCM recheck omitted a changed source");
             }else if(transition==GpuPcmTouchTransition::Persists &&
-                     scene.gpu_dy_candidate_sources_[i].probe_history) {
+                     scene.gpu_dy_candidate_sources_.at(scene.gpu_pcm_pairs_[i].edge).probe_history) {
                 if(queued)
                     throw std::runtime_error("Persistent device PCM history queued host refresh");
                 ++persistent_probes;
@@ -619,8 +630,7 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_early_pcm_numerical_materials(const Scene& scene) {
         if(scene.gpu_pcm_pairs_.empty() ||
-           scene.gpu_dy_candidate_sources_.size()!=
-               scene.gpu_dy_contact_prep_pairs_.size())
+           scene.gpu_dy_candidate_sources_.size()!=scene.island_edges_.size())
             throw std::runtime_error(
                 "Resident PCM numerical preparation lacks candidate sources");
         std::size_t pcm_source=0u;
@@ -640,10 +650,10 @@ struct GpuPcmFrictionAnchorFixture {
                     ?static_cast<std::uint32_t>(pcm_source++)
                     :0xffffffffu;
             if(slot==0xffffffffu)continue;
-            if(slot>=scene.gpu_dy_candidate_sources_.size())
+            if(slot>=scene.gpu_dy_contact_prep_pairs_.size())
                 throw std::runtime_error(
                     "Numerical source material has no compact record");
-            const auto& actual=scene.gpu_dy_candidate_sources_[slot].material;
+            const auto& actual=scene.gpu_dy_candidate_sources_.at(edge).material;
             const auto expected=scene.prepare_contact_material(first,second);
             if((expected_pcm!=0xffffffffu &&
                 scene.gpu_pcm_pairs_[expected_pcm].edge!=edge) ||
@@ -676,7 +686,6 @@ struct GpuPcmFrictionAnchorFixture {
             if(slot==0xffffffffu)continue;
             if(slot>=scene.gpu_dy_contact_prep_pairs_.size() ||
                slot>=scene.gpu_dy_contact_prep_sources_.size() ||
-               slot>=scene.gpu_dy_candidate_sources_.size() ||
                scene.gpu_dy_contact_prep_sources_[slot]!=i ||
                seen[slot] ||
                scene.gpu_dy_contact_prep_pairs_[slot].pcm_pair_index!=expected_pcm ||
@@ -700,8 +709,7 @@ struct GpuPcmFrictionAnchorFixture {
         for(const auto& request:scene.gpu_pcm_pairs_) {
             const auto slot=scene.gpu_dy_contact_prep_slot(request.candidate_ordinal);
             if(slot==0xffffffffu)continue;
-            const auto& actual=scene.gpu_dy_candidate_sources_.at(
-                slot).material;
+            const auto& actual=scene.gpu_dy_candidate_sources_.at(request.edge).material;
             const auto expected=scene.prepare_contact_material(
                 request.first,request.second);
             if(!actual.prepared ||
@@ -728,8 +736,7 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error(
                     "Resident PCM numerical material lost its source EdgeIndex");
             const auto prep_index=scene.gpu_dy_contact_prep_slot(manifold.candidate_ordinal);
-            const auto& material=scene.gpu_dy_candidate_sources_.at(
-                prep_index).material;
+            const auto& material=scene.gpu_dy_candidate_sources_.at(manifold.edge_handle).material;
             if(prep_index>=scene.gpu_dy_contact_prep_pairs_.size())
                 throw std::runtime_error(
                     "Resident PCM material did not enter numerical contact prep");
@@ -1210,7 +1217,7 @@ struct GpuPcmFrictionAnchorFixture {
                     return node==invalid
                         ?invalid:native::gpu_dy_unresolved_solver_ordinal;
                 };
-                if(scene.gpu_dy_candidate_sources_[i].material.max_contact_impulse==0.f)
+                if(scene.gpu_dy_candidate_sources_.at(edge.edge_index).material.max_contact_impulse==0.f)
                     continue;
                 if(prep.solver_ordinal0!=numerical_source(expected0) ||
                    prep.solver_ordinal1!=numerical_source(expected1) ||
@@ -1645,7 +1652,7 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t expected_pcm_friction_rows(
             const Scene& scene,std::size_t pcm) {
         const auto& request=scene.gpu_pcm_pairs_.at(pcm);
-        const auto& source=scene.gpu_dy_candidate_sources_.at(pcm);
+        const auto& source=scene.gpu_dy_candidate_sources_.at(request.edge);
         if(source.material.disable_friction)return 0u;
         return request.candidate_capacity==1u &&
             source.material.disable_strong_friction?2u:4u;
@@ -1655,7 +1662,7 @@ struct GpuPcmFrictionAnchorFixture {
         std::size_t expected_friction=0u,expected_normal=0u;
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
             const auto& request=scene.gpu_pcm_pairs_[i];
-            const auto& material=scene.gpu_dy_candidate_sources_.at(i).material;
+            const auto& material=scene.gpu_dy_candidate_sources_.at(request.edge).material;
             const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(i);
             const auto manager=scene.gpu_dy_contact_managers()[request.candidate_ordinal];
             if(material.max_contact_impulse==0.f) {
@@ -1689,7 +1696,7 @@ struct GpuPcmFrictionAnchorFixture {
                 std::to_string(scene.gpu_dy_prewitness_friction_rows_)+"/"+
                 std::to_string(scene.prepared_friction_rows_)+" expected="+
                 std::to_string(expected_friction));
-        if(scene.gpu_dy_candidate_sources_compacted_ ||
+        if(scene.gpu_dy_contact_preps_compacted_ ||
            scene.gpu_dy_contact_prep_pairs_.size()<scene.gpu_pcm_pairs_.size())
             throw std::runtime_error("Early PCM source prefix was compacted");
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
@@ -1925,9 +1932,9 @@ struct GpuPcmFrictionAnchorFixture {
                    request.edge>=scene.next_friction_by_edge_.size())
                     return false;
                 const auto slot=scene.gpu_dy_contact_prep_slot(request.candidate_ordinal);
-                if(slot>=scene.gpu_dy_candidate_sources_.size())
+                if(slot>=scene.gpu_dy_contact_prep_pairs_.size())
                     return false;
-                const auto& selected=scene.gpu_dy_candidate_sources_[slot];
+                const auto& selected=scene.gpu_dy_candidate_sources_.at(request.edge);
                 return selected.retained_count==1u &&
                        !selected.resident_history &&
                        selected.retained_first<scene.gpu_dy_history_candidates_.size() &&
@@ -6475,7 +6482,7 @@ void verify_retained_dormant_contact_admission(
     gpu.set_gpu_broadphase(std::move(owner));
     gpu.set_gpu_dy_device_admission_enabled(true);
     cpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
-    gpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
+    const auto dormant_fixed_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
     const auto dormant_cpu=cpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{0.997f,0.f,0.f},1.f);
     const auto dormant_gpu=gpu.add_dynamic_box(
@@ -6553,6 +6560,8 @@ void verify_retained_dormant_contact_admission(
         const auto stats=producer->dy_launch_stats();
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+        native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
+            gpu,{dormant_fixed_gpu,dormant_gpu});
         const auto active=frame>=5u?2u:1u;
         const auto contacts=frame>=6u?2u:3u;
         const auto pairs=contacts+(frame<7u?1u:0u);

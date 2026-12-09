@@ -968,7 +968,12 @@ public:
                 std::size_t(source.pcm_edge)+1u);
         };
         const auto append_compact_source=[&](std::size_t i) {
-            const auto& material=contact_sources.candidates[i].material;
+            const auto source=contact_sources.source_ordinals[i];
+            if(source>=contact_sources.candidate_edges.size() ||
+               contact_sources.candidate_edges[source]>=contact_sources.candidates.size())
+                throw std::logic_error("Dy compact contact source lost its EdgeIndex");
+            const auto& material=contact_sources.candidates[
+                contact_sources.candidate_edges[source]].material;
             if(!material.prepared)
                 throw std::logic_error("Dy compact contact source lacks its material");
             append_source(compact_contact_prep[i],material);
@@ -981,7 +986,7 @@ public:
         }
         if(!compact_contact_prep.empty()) {
             const auto& frame=contact_sources.frame;
-            if(contact_sources.candidates.size()!=compact_contact_prep.size() ||
+            if(contact_sources.source_ordinals.size()!=compact_contact_prep.size() ||
                !(frame.seconds>0.0f) || frame.inv_dt!=1.0f/frame.seconds ||
                frame.seconds!=integration.frame_seconds())
                 throw std::logic_error("Dy compact contact sources lack their frame owner");
@@ -1791,7 +1796,7 @@ public:
         }
         if(contact_sources.prefix_count &&
            (pcm_patches.seeds.empty() ||
-            contact_sources.candidates.size()<pcm_pair_count))
+            contact_sources.source_ordinals.size()<pcm_pair_count))
             throw std::invalid_argument("Sparse PCM anchors lack their patch sources");
         if(contact_sources.prefix_count>std::numeric_limits<std::size_t>::max()-anchors.size())
             throw std::overflow_error("Source Dy friction anchor count overflow");

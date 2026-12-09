@@ -732,6 +732,7 @@ struct GpuDyContactSources {
     bool retained_pcm_reservation=false;
     std::size_t pcm_history_sources=0u;
     GpuDyPcmContactStream pcm_stream{};
+    std::span<const std::uint32_t> candidate_edges{};
 };
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
@@ -2175,8 +2176,7 @@ private:
     void prepare_solver_tasks(bool retain_publication);
     void prepare_constraints(float seconds);
     void append_gpu_pcm_public_patch(ContactManifold& manifold,
-        std::size_t prep_slot,bool source_body_order,
-        std::uint64_t next_cache_epoch);
+        bool source_body_order,std::uint64_t next_cache_epoch);
     void publish_submitted_pcm_contact(ContactManifold& manifold,
         std::uint64_t next_cache_epoch);
     void prepare_submitted_friction_publication();
@@ -3067,7 +3067,7 @@ private:
     void advance_gpu_dy_pcm_material_revision();
     void advance_gpu_dy_pcm_prep_revision();
     GpuDyContactSources gpu_dy_contact_sources() const noexcept {
-        const bool retained=!gpu_dy_candidate_sources_compacted_ &&
+        const bool retained=!gpu_dy_contact_preps_compacted_ &&
             !gpu_pcm_pairs_.empty() &&
             gpu_dy_reused_contact_preps_==gpu_pcm_pairs_.size() &&
             gpu_dy_contact_prep_pairs_.size()==gpu_pcm_pairs_.size();
@@ -3083,7 +3083,8 @@ private:
                  gpu_dy_pcm_endpoint_bounds_,gpu_dy_pcm_material_revision_,
                  gpu_dy_pcm_prep_revision_,gpu_dy_pcm_material_base_revision_,
                  gpu_dy_pcm_prep_base_revision_,gpu_dy_pcm_dirty_materials_,
-                 gpu_dy_pcm_dirty_preps_}:GpuDyPcmContactStream{}};
+                 gpu_dy_pcm_dirty_preps_}:GpuDyPcmContactStream{},
+                active_edge_handles_};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
@@ -3244,11 +3245,10 @@ private:
     bool broadphase_pair_membership_changed_=true;
     std::vector<Pair> sap_created_pairs_,sap_deleted_pairs_;
     std::vector<Pair> previous_pairs_;
-    // Authored coefficients survive PCM refreshes in matching compact
-    // source slots. Friction history and numerical ranges are frame-local.
+    // Authored coefficients follow the contact manager's EdgeIndex lifetime.
     std::vector<GpuDyCandidateSource> gpu_dy_candidate_sources_;
     bool gpu_dy_materials_valid_=true;
-    bool gpu_dy_candidate_sources_compacted_=false;
+    bool gpu_dy_contact_preps_compacted_=false;
     std::size_t gpu_dy_reused_contact_preps_=0u;
     std::size_t gpu_dy_reused_pcm_seed_pairs_=0u;
     std::size_t gpu_dy_skipped_pcm_preps_=0u;
