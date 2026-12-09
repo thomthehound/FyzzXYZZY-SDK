@@ -5283,12 +5283,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     const auto dormant_pcm=[&](Pair pair,EdgeIndex edge) {
         if(!dormant_geometry(pair,edge))return false;
-        // A speculative wake does not change geometry. Cached misses
-        // have no numerical rows to prepare, even if a component wakes.
+        // A possible physical wake does not change geometry. Retain its
+        // committed witness and let device admission select the response.
         if(!island_edges_[edge].connected)return true;
         const auto a=shapes_[pair.a].body,b=shapes_[pair.b].body;
-        return !speculative_wake(a) && !speculative_wake(b) &&
-            !possible_wake(a) && !possible_wake(b);
+        return !speculative_wake(a) && !speculative_wake(b);
     };
     const auto unprojected_sleep=[&](BodyId id) {
         return actors_[id].motion==Motion::Dynamic && actors_[id].sleeping &&

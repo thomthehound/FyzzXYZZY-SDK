@@ -1169,14 +1169,17 @@ struct GpuPcmFrictionAnchorFixture {
                             throw std::runtime_error("Retained PCM lost its numerical reservation");
                     }else if(slot!=0xffffffffu)
                         throw std::runtime_error("Unreserved retained PCM acquired numerical ownership");
-                    // A cached miss can remain valid through a wake. Only
-                    // a retained physical touch requires sleeping endpoints.
-                    if(manager.connected &&
-                       ((scene.actors_[a].motion==Scene::Motion::Dynamic &&
-                         !scene.actors_[a].sleeping) ||
-                        (scene.actors_[b].motion==Scene::Motion::Dynamic &&
-                         !scene.actors_[b].sleeping)))
-                        throw std::runtime_error("Retained PCM touch lost wake admission");
+                    if(scene.gpu_dy_source_body_order_) {
+                        const auto admitted=scene.gpu_broadphase_->gpu_dy_admitted_contact_sources();
+                        const auto active=[&](BodyId id) {
+                            return std::find(scene.solver_active_ids_.begin(),
+                                scene.solver_active_ids_.end(),id)!=scene.solver_active_ids_.end();
+                        };
+                        if(candidate/32u>=admitted.size() ||
+                           ((admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u)!=
+                               (manager.connected && responds && (active(a) || active(b))))
+                            throw std::runtime_error("Retained PCM response differs from island admission");
+                    }
                 }
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
                    edge.source_index!=candidate || (edge.kind&~(veto|retained))!=expected_kind ||
@@ -6718,6 +6721,53 @@ void verify_retained_dormant_contact_admission(
             offset+=actual[i].count;
         }
     }
+
+    // A new physical touch must admit an existing dormant PCM manager
+    // without refreshing that manager's unchanged geometry.
+    const auto wake_fixed_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},{0.f,40.f,0.f});
+    const auto wake_fixed_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},{0.f,40.f,0.f});
+    cpu.set_pose(dormant_cpu,{0.997f,0.f,0.f},{});
+    gpu.set_pose(dormant_gpu,{0.997f,0.f,0.f},{});
+    for(unsigned frame=0u;frame<12u &&
+        (!cpu.body_is_sleeping(dormant_cpu) ||
+         !gpu.body_is_sleeping(dormant_gpu));++frame) {
+        cpu.step(0.5f);
+        gpu.step(0.5f);
+    }
+    require(cpu.body_is_sleeping(dormant_cpu) && gpu.body_is_sleeping(dormant_gpu),
+        "Physical wake fixture did not return to sleep");
+    const auto wake_position=gpu.body_state(dormant_gpu).position;
+    const Vec3 wake_touch{wake_position.x,wake_position.y+0.997f,wake_position.z};
+    cpu.set_position(wake_fixed_cpu,wake_touch);
+    gpu.set_position(wake_fixed_gpu,wake_touch);
+    require(cpu.body_is_sleeping(dormant_cpu) && gpu.body_is_sleeping(dormant_gpu),
+        "Static edit woke retained contact before physical admission");
+    cpu.step(1.f/120.f);
+    gpu.step(1.f/120.f);
+    require(!cpu.body_is_sleeping(dormant_cpu) && !gpu.body_is_sleeping(dormant_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+        "Physical wake did not execute resident numerical admission");
+    const auto contacts=gpu.contacts();
+    const auto retained=std::find_if(contacts.begin(),contacts.end(),[&](const auto& contact) {
+        return contact.pair==native::Pair{dormant_fixed_gpu,dormant_gpu};
+    });
+    const auto refreshed=std::find_if(contacts.begin(),contacts.end(),[&](const auto& contact) {
+        return contact.pair==native::Pair{dormant_gpu,wake_fixed_gpu};
+    });
+    const auto admitted=producer->gpu_dy_admitted_contact_sources();
+    require(retained!=contacts.end() && refreshed!=contacts.end() &&
+            retained->pcm_result_index==0xffffffffu &&
+            refreshed->pcm_result_index!=0xffffffffu &&
+            retained->candidate_ordinal/32u<admitted.size() &&
+            (admitted[retained->candidate_ordinal/32u]&
+                (1u<<(retained->candidate_ordinal%32u)))!=0u,
+        "Physical wake refreshed or omitted the retained numerical response");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_admitted_contact_sources(gpu);
+    test::compound_compare_state(gpu.body_state(dormant_gpu),
+        cpu.body_state(dormant_cpu),0.03f,
+        "Resident physical wake diverged from CPU PGS");
 }
 
 // A newly touching GPU PCM pair can wake a sleeping solver body without
