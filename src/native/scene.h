@@ -1839,6 +1839,7 @@ private:
     friend struct GpuSapSceneAdmissionFixture;
     friend struct NativeSapTimingFixture;
     friend struct NativeThirdPassTimingFixture;
+    using EdgeIndex=std::uint32_t;
     enum class Motion : std::uint8_t { Static, Dynamic, Kinematic };
     enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex, Capsule };
     // Node::NodeType is independent of actor kind. Kinematics retain
@@ -2237,7 +2238,6 @@ private:
     std::vector<std::uint32_t> convex_face_indices_;
     std::size_t uploaded_convex_vertex_count_=0;
     std::size_t rigid_shape_count_=0;
-    using EdgeIndex=std::uint32_t;
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
     void prepare_gpu_dy_joint_order();
     void invalidate_gpu_dy_joint_actor(BodyId id);
