@@ -3539,7 +3539,8 @@ public:
             last_schedule_.retained_manager_seed_bytes=manager_seed_bytes;
         }else if(device_manager_sources) {
             const std::array<std::uint32_t,2> header{
-                narrow(gu_base),narrow(gu_manager_view.size())};
+                narrow(gu_base)|(implicit_pcm_managers?0x80000000u:0u),
+                narrow(gu_manager_view.size())};
             write_input(manager_offset,header.data(),sizeof(header));
             write_input(manager_offset+manager_header_bytes,
                         manager_seed_view.data(),manager_seed_bytes);

@@ -1073,8 +1073,9 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             ?arena.Load(p.prepBias+20u):0u;
         if(seedOffset!=0u) {
             const uint seeds=p.prepBias+seedOffset;
-            const uint2 gu=arena.Load2(seeds);
-            const bool implicitPcm=gu.x==p.manifoldCount && gu.y==0u;
+            uint2 gu=arena.Load2(seeds);
+            const bool implicitPcm=(gu.x&0x80000000u)!=0u;
+            gu.x&=0x7fffffffu;
             const uint slot=implicitPcm?index:arena.Load(seeds+8u+index*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
             uint prepIndex=scheduleIndex;
