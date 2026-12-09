@@ -146,7 +146,7 @@ public:
                                             compute::BufferAccess::Read,6u));
         const auto output_slot=face_geometry_?5u:6u;
         dispatch.buffers.push_back(
-            view(output,source_allocation_bytes(pair_count,84u),
+            view(output,source_allocation_bytes(edge_capacity,84u),
                  output_slot,compute::BufferAccess::Write,9u));
         dispatch.buffers.push_back(
             view(convex_vertex_count?convex_vertices:transforms,

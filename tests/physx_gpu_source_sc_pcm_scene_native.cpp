@@ -161,7 +161,7 @@ struct SourceScDeviceIslandFixture {
         return owner.stream_.gpu_complete();
     }
     static std::string contact_records(SourceScOwnedGpuBroadphaseNative& owner) {
-        const auto count=owner.device_pcm_contact_count();
+        const auto count=owner.device_pcm_touch_capacity();
         const auto source=owner.device_pcm_contact_stream();
         if(!count || !source)return {};
         const auto bytes=std::size_t(count)*sizeof(native::GpuPcmBoxResult);
@@ -169,13 +169,26 @@ struct SourceScDeviceIslandFixture {
         std::vector<native::GpuPcmBoxResult> records(count);
         owner.context_.download(view.buffer,view.offset,records.data(),bytes);
         std::string result;
-        for(std::size_t i=0u;i<records.size();++i)
+        for(std::size_t i=0u;i<records.size();++i) {
+            if(records[i].edge!=i)continue;
             result+=" [slot="+std::to_string(i)+
                 " edge="+std::to_string(records[i].edge)+
                 " count="+std::to_string(records[i].count())+
                 " transition="+std::to_string(static_cast<std::uint32_t>(
                     records[i].touch_transition()))+"]";
+        }
         return result;
+    }
+    static native::GpuPcmBoxResult witness(
+            SourceScOwnedGpuBroadphaseNative& owner,std::uint32_t edge) {
+        if(edge>=owner.device_pcm_touch_capacity())
+            throw std::out_of_range("PCM test witness exceeds resident extent");
+        owner.stream_.wait_at_fetch();
+        native::GpuPcmBoxResult record{};
+        const auto view=owner.addresses_.resolve(owner.device_pcm_contact_stream()+
+            std::size_t(edge)*sizeof(record),sizeof(record));
+        owner.context_.download(view.buffer,view.offset,&record,sizeof(record));
+        return record;
     }
     static std::array<std::uint32_t,2> touch(
             SourceScOwnedGpuBroadphaseNative& owner,std::uint32_t edge) {
@@ -2667,6 +2680,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     require(island_capacity>0u,"Device island did not allocate working storage");
     const auto history_address=producer->device_pcm_touch_history();
     const auto history_capacity=producer->device_pcm_touch_capacity();
+    const auto witness_address=producer->device_pcm_contact_stream();
+    const auto witness_before=physx_gpu::SourceScDeviceIslandFixture::witness(*producer,edge);
+    require(witness_before.edge==edge && witness_before.count()>0u,
+        "PCM contact did not occupy its persistent world witness slot");
     const auto touch_before=physx_gpu::SourceScDeviceIslandFixture::
         touch(*producer,edge);
     for(unsigned frame=0u;frame<physx_gpu::FrameWorkingSet::contraction_frames;
@@ -2694,7 +2711,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                     ?0u:island_capacity),
             "Idle device island storage did not follow sustained-demand retirement");
     }
-    require(producer->device_pcm_touch_history()==history_address &&
+    const auto witness_after=physx_gpu::SourceScDeviceIslandFixture::witness(*producer,edge);
+    require(producer->device_pcm_contact_stream()==witness_address &&
+            std::memcmp(&witness_before,&witness_after,sizeof(witness_before))==0 &&
+            producer->device_pcm_touch_history()==history_address &&
             producer->device_pcm_touch_capacity()==history_capacity &&
             physx_gpu::SourceScDeviceIslandFixture::touch(*producer,edge)==
                 touch_before,
@@ -2912,19 +2932,25 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->enqueue_cpu_gu_touch_history(gu_only_touch);
     producer->commit_gpu_step();
     const auto committed_history=producer->device_pcm_touch_history();
+    const auto committed_witnesses=producer->device_pcm_contact_stream();
     const auto committed_capacity=producer->device_pcm_touch_capacity();
+    const auto committed_witness=physx_gpu::SourceScDeviceIslandFixture::witness(*producer,edge);
     const auto before_growth=producer->stream_submission_stats().command_batches;
     const auto expanded_capacity=committed_capacity*8u+32u;
     producer->enqueue_gpu_pcm_box_contacts(
         no_pcm_pairs,no_pcm_results,expanded_capacity);
     require(producer->device_pcm_touch_history()!=committed_history &&
+            producer->device_pcm_contact_stream()!=committed_witnesses &&
             producer->stream_submission_stats().command_batches==before_growth &&
-            producer->pcm_edge_history_copy_bytes()==committed_capacity*240u,
+            producer->pcm_edge_history_copy_bytes()==committed_capacity*324u,
             "PCM history growth submitted a standalone preservation copy");
     producer->invalidate_after_rollback();
     producer->enqueue_gpu_pcm_box_contacts(
         no_pcm_pairs,no_pcm_results,committed_capacity);
+    const auto restored_witness=physx_gpu::SourceScDeviceIslandFixture::witness(*producer,edge);
     require(producer->device_pcm_touch_history()==committed_history &&
+            producer->device_pcm_contact_stream()==committed_witnesses &&
+            std::memcmp(&committed_witness,&restored_witness,sizeof(committed_witness))==0 &&
             physx_gpu::SourceScDeviceIslandFixture::touch(*producer,gu_edge)[0]
                 ==gu_only_extent,
             "Rejected PCM growth lost committed allocation identity or touch history");
@@ -5561,7 +5587,7 @@ void verify_sparse_contact_stream(
                 (added+1u)*(sizeof(physx_gpu::SourcePcmBoxPairNative)+sizeof(std::uint32_t)) &&
             producer->pcm_contact_readback_bytes()==
                 (added+1u)*sizeof(physx_gpu::SourcePcmGpuContactStreamNative) &&
-            producer->pcm_edge_history_copy_bytes()==12u*240u,
+            producer->pcm_edge_history_copy_bytes()==12u*324u,
             "PCM pair or packed readback growth lost source manager descriptors");
     check_ordinals();
     for(std::size_t i=0;i<cpu.contacts().size();++i) {
@@ -5667,7 +5693,7 @@ void verify_dormant_contact_stream(
     gpu.advance_collision();
     require(producer->pcm_contact_readback_bytes()==
                 sizeof(physx_gpu::SourcePcmGpuContactStreamNative) &&
-            producer->pcm_edge_history_copy_bytes()==2u*240u &&
+            producer->pcm_edge_history_copy_bytes()==2u*324u &&
             gpu.contacts().size()==3u &&
             !gpu.body_is_sleeping(awake_gpu),
         "Awake Sc manager retransferred dormant GPU PCM manifolds");

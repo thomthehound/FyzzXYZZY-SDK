@@ -47,25 +47,6 @@ inline std::uint32_t source_pcm_route_offset(std::uint32_t capacity,
     return static_cast<std::uint32_t>(std::uint64_t(slot)*sizeof(SourcePcmBoxPairNative))-
         source_pcm_schedule_bias(0u,capacity,ordinal);
 }
-// The compact witness stream owns an inverse EdgeIndex map after its publication data.
-struct SourcePcmWitnessMap {
-    std::uint32_t offset=0u,edge_capacity=0u;
-    std::size_t bytes() const {
-        const auto extent=std::uint64_t(offset)+std::uint64_t(edge_capacity)*4u;
-        if(!offset || !edge_capacity || extent>std::numeric_limits<std::uint32_t>::max())
-            throw std::overflow_error("PCM witness map exceeds native address space");
-        return static_cast<std::size_t>(extent);
-    }
-};
-inline SourcePcmWitnessMap source_pcm_witness_map(std::uint32_t pair_count,
-        std::uint32_t edge_capacity) {
-    const auto offset=std::uint64_t(pair_count)*84u;
-    if(offset>std::numeric_limits<std::uint32_t>::max())
-        throw std::overflow_error("PCM witness map offset exceeds native address space");
-    const SourcePcmWitnessMap map{static_cast<std::uint32_t>(offset),edge_capacity};
-    (void)map.bytes();
-    return map;
-}
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
 // Plane descriptors store height and contact distance in their geometry words.
 constexpr std::uint32_t source_pcm_plane_bit=0x40000000u;
@@ -201,8 +182,7 @@ public:
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
                  4u,compute::BufferAccess::ReadWrite),
             view(dispatch_args,12u,5u,compute::BufferAccess::ReadWrite),
-            view(output,source_pcm_witness_map(
-                     pair_count,edge_capacity).bytes(),
+            view(output,source_allocation_bytes(edge_capacity,84u),
                  6u,compute::BufferAccess::Write),
             view(vertex_count?convex_vertices:transforms,
                  vertex_count?source_allocation_bytes(vertex_count,12u):

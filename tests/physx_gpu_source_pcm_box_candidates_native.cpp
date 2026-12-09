@@ -213,8 +213,7 @@ void verify(Context& context,const char* transform_shader,
     const std::size_t output_offset=work_offset+(pairs.size()+1u)*4u+16u;
     std::vector<fyzz::native::GpuPcmBoxResult> published(pairs.size());
     const auto root=context.create_buffer(
-        output_offset+source_pcm_witness_map(
-            static_cast<std::uint32_t>(published.size()),edge_capacity).bytes()+16u);
+        output_offset+std::size_t(edge_capacity)*84u+16u);
     const auto args_buffer=context.create_buffer(16u,MemoryPlacement::DeviceLocal);
     const auto upload_routes=[&](std::span<const SourcePcmBoxPairNative> records) {
         std::vector<std::uint32_t> routed(source_pcm_route_bytes(edge_capacity)/4u);
@@ -243,8 +242,7 @@ void verify(Context& context,const char* transform_shader,
     const auto work_data=addresses.register_slice(
         root,work_offset,(pairs.size()+1u)*4u);
     const auto output_data=addresses.register_slice(
-        root,output_offset,source_pcm_witness_map(
-            static_cast<std::uint32_t>(published.size()),edge_capacity).bytes());
+        root,output_offset,std::size_t(edge_capacity)*84u);
     const auto args_data=addresses.register_slice(args_buffer,0u,12u);
     const auto release_allocations=[&] {
     addresses.unregister_slice(args_data);
@@ -263,15 +261,23 @@ void verify(Context& context,const char* transform_shader,
     context.destroy_buffer(root);
     };
     const auto download_publication=[&](std::size_t count) {
-        context.download(root,output_offset,published.data(),
-                         count*sizeof(published[0]));
         std::vector<std::array<std::uint32_t,2>> headers(count);
         context.download(root,result_offset+count*sizeof(results[0]),
                          headers.data(),count*sizeof(headers[0]));
-        for(std::size_t i=0u;i<count;++i)
-            require(headers[i][0]==published[i].edge &&
-                    headers[i][1]==published[i].packed_counts,
-                    "Compact PCM classification disagrees with its world witness");
+        for(std::size_t i=0u;i<count;++i) {
+            const auto edge=headers[i][0];
+            if(edge<edge_capacity) {
+                context.download(root,output_offset+std::size_t(edge)*84u,
+                                 &published[i],sizeof(published[i]));
+                require(headers[i][0]==published[i].edge &&
+                        headers[i][1]==published[i].packed_counts,
+                        "Compact PCM classification disagrees with its world witness");
+            }else {
+                published[i]={};
+                published[i].edge=edge;
+                published[i].packed_counts=headers[i][1];
+            }
+        }
     };
     require(sizeof(published[0])==84u &&
             sizeof(published[0])==sizeof(SourcePcmGpuContactStreamNative),
@@ -1180,6 +1186,7 @@ void verify(Context& context,const char* transform_shader,
             17u,30u,43u,56u};
         std::array<fyzz::native::GpuPcmBoxResult,n> gu{};
         std::array<std::array<std::uint32_t,60>,n> before{};
+        std::array<fyzz::native::GpuPcmBoxResult,n> old_witness{};
         for(std::size_t i=0u;i<n;++i) {
             gu[i].edge=touch_edges[i];
             gu[i].set_primitive(i<2u?1u:0u,i==1u || i==2u);
@@ -1188,12 +1195,17 @@ void verify(Context& context,const char* transform_shader,
             before[i][19]=11u+static_cast<std::uint32_t>(i);
             context.upload(root,edge_offset+touch_edges[i]*240u,
                            before[i].data(),240u);
+            old_witness[i].edge=touch_edges[i];
+            old_witness[i].set_primitive(1u,true);
+            old_witness[i].normal={0.f,1.f,0.f};
+            context.upload(root,output_offset+touch_edges[i]*84u,
+                           &old_witness[i],84u);
         }
-        context.upload(root,output_offset,gu.data(),sizeof(gu));
+        context.upload(root,result_offset,gu.data(),sizeof(gu));
         const auto journal_buffer=context.create_buffer(
-            n*240u,MemoryPlacement::DeviceLocal);
+            n*324u,MemoryPlacement::DeviceLocal);
         const auto journal_data=addresses.register_slice(
-            journal_buffer,0u,n*240u);
+            journal_buffer,0u,n*324u);
         SourceScContactHistoryNativeStage history(
             context,shader(journal_shader));
         const auto check=[&](bool touched) {
@@ -1201,6 +1213,10 @@ void verify(Context& context,const char* transform_shader,
                 std::array<std::uint32_t,60> actual{};
                 context.download(root,edge_offset+touch_edges[i]*240u,
                                  actual.data(),240u);
+                fyzz::native::GpuPcmBoxResult world{};
+                context.download(root,output_offset+touch_edges[i]*84u,&world,84u);
+                require(std::memcmp(&world,touched?&gu[i]:&old_witness[i],84u)==0,
+                    "Sc transaction lost persistent world witness");
                 if(!touched) {
                     require(actual==before[i],
                         "Rejected Sc Gu epoch did not restore EdgeIndex history");
@@ -1226,22 +1242,35 @@ void verify(Context& context,const char* transform_shader,
                 upload_routes(source);
             }
             SourceSapDmaNative stream(context,addresses);
-            if(mixed)
+            if(mixed) {
                 history.append(stream,addresses,
                     SourceScContactHistoryNativeStage::Phase::Snapshot,
-                    pair_data,edge_data,journal_data,
+                    pair_data,edge_data,journal_data,output_data,
                     static_cast<std::uint32_t>(n),edge_capacity);
+                // Model the distinct GPU and host witness writes after the snapshot.
+                auto& uploads=stream.upload_scratch();
+                std::array<std::array<std::uint32_t,2>,n> physical{};
+                for(std::size_t i=0u;i<n;++i) {
+                    uploads.push_back({output_data+touch_edges[i]*84u,&gu[i],84u});
+                    if((i&1u)==0u) {
+                        physical[i]={0x10000u|(i<2u?0x101u:0u),std::uint32_t(i==2u)};
+                        uploads.push_back({edge_data+touch_edges[i]*240u+72u,
+                                           physical[i].data(),8u});
+                    }
+                }
+                stream.queue_uploads(uploads);
+            }
             history.append(stream,addresses,
                 mixed?SourceScContactHistoryNativeStage::Phase::PublishHostTouch:
                       SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
-                output_data,edge_data,journal_data,
+                mixed?pair_data:result_data,edge_data,journal_data,output_data,
                 static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(true);
             history.append(stream,addresses,
                 mixed?SourceScContactHistoryNativeStage::Phase::Restore:
                       SourceScContactHistoryNativeStage::Phase::RestoreHost,
-                mixed?pair_data:output_data,edge_data,journal_data,
+                mixed?pair_data:result_data,edge_data,journal_data,output_data,
                 static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(false);

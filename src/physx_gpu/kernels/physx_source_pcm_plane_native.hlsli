@@ -20,9 +20,11 @@ void planeCacheStore(uint edgeBase,uint slot,float3 localA,
 // The plane generator publishes final Sc contacts directly, including
 // its compact classification header for the host admission boundary.
 void planePublishHeader(uint index,uint edge,uint counts,float3 normal) {
-    const uint dst=p.outputBias+index*84u;
-    streamContacts.Store2(dst,uint2(edge,counts));
-    streamContacts.Store3(dst+8u,asuint(normal));
+    const uint dst=p.outputBias+edge*84u;
+    if(edge<p.edgeCapacity) {
+        streamContacts.Store2(dst,uint2(edge,counts));
+        streamContacts.Store3(dst+8u,asuint(normal));
+    }
     if(p.headerBias!=0xffffffffu) {
         const uint header=p.headerBias+index*8u;
         results.Store2(header,uint2(edge,counts));
@@ -33,7 +35,7 @@ void planePublishHeader(uint index,uint edge,uint counts,float3 normal) {
 // resident Gu stream. The infinite plane has no AABB ElementSim volume.
 void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
                        float planeHeight,float contactDistance,uint flags) {
-    const uint dst=p.outputBias+index*84u;
+    const uint dst=p.outputBias+edge*84u;
     if(boxElement>=p.shapeCapacity || edge>=p.edgeCapacity ||
        !isfinite(planeHeight) || !isfinite(contactDistance) ||
        contactDistance<0.f) {

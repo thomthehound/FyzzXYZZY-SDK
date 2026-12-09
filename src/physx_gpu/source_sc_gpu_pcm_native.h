@@ -78,7 +78,8 @@ public:
           edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           previous_edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           work_(allocator,physx::PxsHeapStats::eNARROWPHASE),
-          dense_contacts_(allocator,physx::PxsHeapStats::eNARROWPHASE),
+          witnesses_(allocator,physx::PxsHeapStats::eNARROWPHASE),
+          previous_witnesses_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           journal_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           gu_touch_records_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           gu_touch_journal_(allocator,physx::PxsHeapStats::eNARROWPHASE),
@@ -128,8 +129,10 @@ public:
 
     void invalidate_after_rollback() noexcept {
         if(edge_relocation_pending_) {
-            if(stream_.command_batch_generation()==edge_relocation_generation_)
+            if(stream_.command_batch_generation()==edge_relocation_generation_) {
                 physx::PxgCudaBuffer::swapBuffer(edges_,previous_edges_);
+                physx::PxgCudaBuffer::swapBuffer(witnesses_,previous_witnesses_);
+            }
             edge_relocation_pending_=false;
         }
         // Host-only history is first journaled with its actual witness.
@@ -201,6 +204,7 @@ public:
             if(stream_.command_batch_generation()==edge_relocation_generation_)
                 throw std::logic_error("PCM history relocation committed before submission");
             previous_edges_.deallocateDeferred();
+            previous_witnesses_.deallocateDeferred();
             edge_relocation_pending_=false;
         }
         published_edge_span_bytes_=std::max(
@@ -235,28 +239,25 @@ public:
             largest_edge=std::max(largest_edge,requests[i].edge);
         }
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
-        update_pcm_scratch(0u,0u);
+        update_pcm_scratch(results.size_bytes(),0u);
         const auto edge_capacity=std::max(
             largest_edge+1u,minimum_edge_capacity);
-        witness_map_=source_pcm_witness_map(pair_count,edge_capacity);
-        const auto bytes=witness_map_.bytes();
         for(const auto& request:requests)
             invalidate_pair_route(request.edge);
         last_retained_pair_routing_=0u;
-        update_transient(dense_contacts_,dense_working_set_,bytes);
         const auto requested_edge_bytes=source_allocation_bytes(
             edge_capacity,240u);
         last_edge_history_copy_bytes_=0u;
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
-            source_allocation_bytes(pair_count,8u));
+            source_allocation_bytes(pair_count,92u));
 
         // The host Gu stream already contains every EdgeIndex and touch
         // transition. Use it for the same device history transaction
         // without uploading a redundant pair-index stream.
         auto& uploads=stream_.upload_scratch();
         uploads.push_back({
-            dense_contacts_.getDevicePtr(),results.data(),results.size_bytes()});
+            results_.getDevicePtr(),results.data(),results.size_bytes()});
         stream_.queue_uploads(uploads);
         const auto initialized_edges=static_cast<std::uint32_t>(
             std::min<std::size_t>(edge_capacity,
@@ -264,12 +265,12 @@ public:
         if(initialized_edges<edge_capacity)
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Initialize,
-                dense_contacts_.getDevicePtr(),edges_.getDevicePtr(),
-                journal_.getDevicePtr(),0u,edge_capacity,initialized_edges);
+                edges_.getDevicePtr(),edges_.getDevicePtr(),
+                journal_.getDevicePtr(),witnesses_.getDevicePtr(),0u,edge_capacity,initialized_edges);
         journal_stage_.append(stream_,addresses_,
             SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
-            dense_contacts_.getDevicePtr(),edges_.getDevicePtr(),
-            journal_.getDevicePtr(),pair_count,edge_capacity);
+            results_.getDevicePtr(),edges_.getDevicePtr(),
+            journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity);
         // The recorded snapshot belongs to the same transaction as Dy.
         pcm_transaction_pending_=true;
         journal_host_only_=true;
@@ -338,7 +339,6 @@ public:
         if(requests.empty()) {
             retained_route_plan_={};
             update_pcm_scratch(0u,0u);
-            update_transient(dense_contacts_,dense_working_set_,0u);
             update_transient(journal_,journal_working_set_,0u);
             rebuild_required_=false;
             if(minimum_edge_capacity) {
@@ -354,7 +354,7 @@ public:
                     journal_stage_.append(stream_,addresses_,
                         SourceScContactHistoryNativeStage::Phase::Initialize,
                         edges_.getDevicePtr(),edges_.getDevicePtr(),
-                        edges_.getDevicePtr(),0u,minimum_edge_capacity,
+                        edges_.getDevicePtr(),witnesses_.getDevicePtr(),0u,minimum_edge_capacity,
                         initialized);
                 pcm_transaction_pending_=true;
                 journal_pair_count_=0u;
@@ -517,8 +517,8 @@ public:
         FYZZ_PROFILE_COUNTER("pcm.native_route_source_visits",last_route_source_visits_);
         FYZZ_PROFILE_COUNTER("pcm.retained_native_pair_routing",last_retained_pair_routing_);
         update_pcm_scratch(
-            has_device_witnesses?source_allocation_bytes(pair_count,
-                defer_points?40u:32u):0u,
+            source_allocation_bytes(pair_count,
+                has_device_witnesses?(defer_points?40u:32u):84u),
             needs_continuation?source_allocation_bytes(
                 std::size_t(pair_count)+1u,4u):0u);
         // Only previously published EdgeIndex records belong to the
@@ -530,9 +530,7 @@ public:
             edge_capacity,240u);
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
-            source_allocation_bytes(pair_count,has_device_witnesses?240u:8u));
-        witness_map_=source_pcm_witness_map(pair_count,edge_capacity);
-        update_transient(dense_contacts_,dense_working_set_,witness_map_.bytes());
+            source_allocation_bytes(pair_count,has_device_witnesses?324u:92u));
         // Routing slots and refresh membership have independent lifetimes.
         auto& uploads=stream_.upload_scratch();
         if(has_device_witnesses) {
@@ -571,19 +569,19 @@ public:
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Initialize,
                 edges_.getDevicePtr(),edges_.getDevicePtr(),
-                edges_.getDevicePtr(),0u,edge_capacity,initialized_edges);
+                edges_.getDevicePtr(),witnesses_.getDevicePtr(),0u,edge_capacity,initialized_edges);
         if(has_device_witnesses)
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Snapshot,
                 pairs_.getDevicePtr(),edges_.getDevicePtr(),
-                journal_.getDevicePtr(),pair_count,edge_capacity);
+                journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity);
 
         if(has_device_witnesses) {
             candidates_stage_.append(stream_,addresses_,
                 transforms_.getDevicePtr(),geometry_.getDevicePtr(),
                 pairs_.getDevicePtr(),results_.getDevicePtr(),
                 edges_.getDevicePtr(),
-                indirect_address_,dense_contacts_.getDevicePtr(),
+                indirect_address_,witnesses_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
                 pair_count,shape_capacity,edge_capacity,
                 defer_points);
@@ -598,7 +596,7 @@ public:
                     pairs_.getDevicePtr(),results_.getDevicePtr(),
                     edges_.getDevicePtr(),
                     work_.getDevicePtr(),indirect_address_,
-                    dense_contacts_.getDevicePtr(),
+                    witnesses_.getDevicePtr(),
                     convex_vertices_.getDevicePtr(),convex_vertex_count_,
                     pair_count,shape_capacity,edge_capacity,
                     0u,0u,0u,0u,pass,
@@ -628,7 +626,7 @@ public:
                 pairs_.getDevicePtr(),results_.getDevicePtr(),
                 edges_.getDevicePtr(),
                 work_.getDevicePtr(),indirect_address_,
-                dense_contacts_.getDevicePtr(),
+                witnesses_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
                 pair_count,shape_capacity,edge_capacity,
                 convex_surface_.getDevicePtr(),convex_surface_bytes_,
@@ -647,9 +645,7 @@ public:
                     results_.getDevicePtr()+std::size_t(first_face_pair)*32u,
                     edges_.getDevicePtr(),
                     work_.getDevicePtr(),indirect_address_,
-                    dense_contacts_.getDevicePtr()+
-                        std::size_t(first_face_pair)*
-                            sizeof(SourcePcmGpuContactStreamNative),
+                    witnesses_.getDevicePtr(),
                     convex_vertices_.getDevicePtr(),convex_vertex_count_,
                     span,shape_capacity,edge_capacity,
                     convex_surface_.getDevicePtr(),convex_surface_bytes_,
@@ -660,53 +656,45 @@ public:
         last_continuation_commands_=
             stream_.commands().size()-before_continuation;
 
-        // Only general GPU Gu slots cross into Sc. The primitive
-        // slots are already present in output and resident in the
-        // unchanged 84-byte PCM stream used by Dy. All readback spans
-        // share one GPU completion boundary.
+        // Classification is compact; world witnesses occupy stable EdgeIndex slots.
         gpu_downloads_.clear();
         deferred_point_downloads_.clear();
         constexpr auto stride=sizeof(native::GpuPcmBoxResult);
         if(has_device_witnesses) {
-            const auto dense_bytes=std::size_t(pair_count)*stride;
-            const auto mapped=addresses_.resolve(
-                dense_contacts_.getDevicePtr(),dense_bytes);
+            const auto mapped=addresses_.resolve(witnesses_.getDevicePtr(),
+                std::size_t(edge_capacity)*stride);
             const auto headers=defer_points?addresses_.resolve(
                 results_.getDevicePtr()+std::size_t(pair_count)*32u,
                 std::size_t(pair_count)*sizeof(PcmHeader)):CudaDeviceAddressMap::Resolved{};
-            if(!has_host_witnesses && (!defer_points || !has_early_normals)) {
-                if(defer_points)
-                    gpu_downloads_.push_back({
-                        headers.buffer,headers.offset,
-                        nullptr,std::size_t(pair_count)*sizeof(PcmHeader),true});
-                else
-                    gpu_downloads_.push_back({
-                        mapped.buffer,mapped.offset,output.data(),dense_bytes});
-            }else for(std::size_t i=0u;i<pair_count;) {
+            if(defer_points && !has_host_witnesses && !has_early_normals)
+                gpu_downloads_.push_back({headers.buffer,headers.offset,
+                    nullptr,std::size_t(pair_count)*sizeof(PcmHeader),true});
+            else for(std::size_t i=0u;i<pair_count;) {
                 if(requests[i].host_generated) {
                     ++i;
                     continue;
                 }
                 const auto first=i;
-                do {
-                    if(defer_points && requests[i].early_host_normal)
-                        gpu_downloads_.push_back({
-                            mapped.buffer,mapped.offset+i*stride+
-                                offsetof(native::GpuPcmBoxResult,normal),
-                            &output[i].normal,sizeof(output[i].normal),false,
-                            std::min(witness_merge_prefix_bytes,
-                                (i-first)*stride+
-                                offsetof(native::GpuPcmBoxResult,normal))});
-                    ++i;
-                }while(i<pair_count && !requests[i].host_generated);
-                if(defer_points)
+                if(defer_points) {
+                    do {
+                        if(requests[i].early_host_normal)
+                            gpu_downloads_.push_back({
+                                mapped.buffer,mapped.offset+std::size_t(requests[i].edge)*stride+
+                                    offsetof(native::GpuPcmBoxResult,normal),
+                                &output[i].normal,sizeof(output[i].normal),false,
+                                stride});
+                        ++i;
+                    }while(i<pair_count && !requests[i].host_generated);
                     gpu_downloads_.push_back({
                         headers.buffer,headers.offset+first*sizeof(PcmHeader),
                         nullptr,(i-first)*sizeof(PcmHeader),true});
-                else
+                }else {
+                    while(++i<pair_count && !requests[i].host_generated &&
+                          requests[i].edge==requests[i-1u].edge+1u) {}
                     gpu_downloads_.push_back({
-                        mapped.buffer,mapped.offset+first*stride,
+                        mapped.buffer,mapped.offset+std::size_t(requests[first].edge)*stride,
                         output.data()+first,(i-first)*stride});
+                }
             }
         }
         pcm_transaction_pending_=true;
@@ -742,20 +730,22 @@ public:
             throw std::logic_error("Mixed source Gu admission is not the pending PCM epoch");
         auto& uploads=stream_.upload_scratch();
         std::size_t bytes=0u;
+        constexpr auto stride=sizeof(native::GpuPcmBoxResult);
         for(std::size_t i=0u;i<requests.size();) {
             if(!requests[i].host_generated) {
                 ++i;
                 continue;
             }
             const auto first=i;
-            while(i<requests.size() && requests[i].host_generated) {
+            do {
                 validate_host_contact(requests[i],output[i]);
                 ++i;
-            }
-            const auto stride=sizeof(native::GpuPcmBoxResult);
+            }while(i<requests.size() && requests[i].host_generated &&
+                   (journal_host_only_ || requests[i].edge==requests[i-1u].edge+1u));
             const auto size=(i-first)*stride;
             uploads.push_back({
-                dense_contacts_.getDevicePtr()+first*stride,
+                journal_host_only_?results_.getDevicePtr()+first*stride:
+                    witnesses_.getDevicePtr()+std::size_t(requests[first].edge)*stride,
                 output.data()+first,size});
             bytes+=size;
         }
@@ -768,8 +758,8 @@ public:
             journal_host_only_
                 ?SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot
                 :SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
-            dense_contacts_.getDevicePtr(),edges_.getDevicePtr(),
-            journal_.getDevicePtr(),journal_pair_count_,
+            journal_host_only_?results_.getDevicePtr():pairs_.getDevicePtr(),
+            edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),journal_pair_count_,
             journal_edge_capacity_);
         if(journal_host_only_)
             journal_batch_generation_=stream_.command_batch_generation();
@@ -807,7 +797,7 @@ public:
         journal_stage_.append(stream_,addresses_,
             SourceScContactHistoryNativeStage::Phase::PublishGuTouch,
             gu_touch_records_.getDevicePtr(),edges_.getDevicePtr(),
-            gu_touch_journal_.getDevicePtr(),count,capacity);
+            gu_touch_journal_.getDevicePtr(),witnesses_.getDevicePtr(),count,capacity);
         gu_touch_batch_generation_=stream_.command_batch_generation();
         gu_touch_count_=count;
         if(result_pending_)last_early_gu_touch_bytes_=bytes;
@@ -1153,10 +1143,10 @@ public:
         }
         std::size_t header_span=0u;
         std::span<const std::uint8_t> header_bytes;
-        std::size_t run_begin=journal_pair_count_,gpu_owned_begin=0u;
+        std::size_t run_begin=journal_pair_count_;
         constexpr auto stride=sizeof(native::GpuPcmBoxResult);
-        const auto mapped=defer?addresses_.resolve(dense_contacts_.getDevicePtr(),
-            std::size_t(journal_pair_count_)*stride):CudaDeviceAddressMap::Resolved{};
+        const auto mapped=defer?addresses_.resolve(witnesses_.getDevicePtr(),
+            std::size_t(journal_edge_capacity_)*stride):CudaDeviceAddressMap::Resolved{};
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==journal_pair_count_)return;
             const auto touch_bytes=requests[run_begin].early_host_normal
@@ -1165,12 +1155,12 @@ public:
             const auto tail=offsetof(native::GpuPcmBoxResult,points)+
                 output[end-1u].count()*sizeof(native::GpuPcmBoxWorldPoint);
             const auto bytes=(end-run_begin-1u)*stride+tail-touch_bytes;
-            const auto offset=run_begin*stride+touch_bytes;
+            const auto offset=std::size_t(requests[run_begin].edge)*stride+touch_bytes;
             deferred_point_downloads_.push_back({
                 mapped.buffer,mapped.offset+offset,
                 reinterpret_cast<std::uint8_t*>(output.data()+run_begin)+
                     touch_bytes,bytes,false,
-                std::min(witness_merge_prefix_bytes,offset-gpu_owned_begin*stride)});
+                stride});
             run_begin=journal_pair_count_;
         };
         for(std::uint32_t i=0u;i<journal_pair_count_;++i) {
@@ -1218,12 +1208,12 @@ public:
             if(defer) {
                 if(request.host_generated) {
                     finish_run(i);
-                    gpu_owned_begin=i+1u;
                 }else if(stored.count()==0u)
                     finish_run(i);
                 else {
                     if(run_begin!=journal_pair_count_ &&
-                       requests[run_begin].early_host_normal!=request.early_host_normal)
+                       (requests[run_begin].early_host_normal!=request.early_host_normal ||
+                        request.edge!=requests[i-1u].edge+1u))
                         finish_run(i);
                     if(run_begin==journal_pair_count_)run_begin=i;
                 }
@@ -1262,10 +1252,7 @@ public:
         return result_pending_?journal_pair_count_:published_pair_count_;
     }
     CudaDeviceAddressMap::Address device_contact_stream_address() const noexcept {
-        return device_contact_pair_count()?dense_contacts_.getDevicePtr():0u;
-    }
-    SourcePcmWitnessMap device_contact_witness_map() const noexcept {
-        return device_contact_pair_count()?witness_map_:SourcePcmWitnessMap{};
+        return device_edge_history_capacity()?witnesses_.getDevicePtr():0u;
     }
     // Dormant managers can retain their last committed physical touch
     // even when no new PCM pair is admitted this frame. The journal
@@ -1341,7 +1328,7 @@ public:
         return pairs_.getSize();
     }
     std::size_t pcm_transaction_storage_capacity() const noexcept {
-        return dense_contacts_.getSize()+journal_.getSize();
+        return journal_.getSize();
     }
     std::size_t gu_touch_storage_capacity() const noexcept {
         return gu_touch_records_.getSize()+gu_touch_journal_.getSize();
@@ -1427,30 +1414,45 @@ private:
     // The provisional address is used by recorded producers; the committed
     // allocation remains owned until the copy enters the native queue.
     void grow_edge_history(std::size_t bytes) {
-        if(bytes<=edges_.getSize())return;
-        if(edge_relocation_pending_ || previous_edges_.getSize())
+        const auto witness_bytes=source_allocation_bytes(bytes/240u,84u);
+        if(bytes<=edges_.getSize() && witness_bytes<=witnesses_.getSize())return;
+        if(edge_relocation_pending_ || previous_edges_.getSize() ||
+           previous_witnesses_.getSize())
             throw std::logic_error("PCM history relocation already pending");
-        if(edges_.getSize()>std::numeric_limits<std::size_t>::max()/2u)
+        if(edges_.getSize()>std::numeric_limits<std::size_t>::max()/2u ||
+           witnesses_.getSize()>std::numeric_limits<std::size_t>::max()/2u)
             throw std::overflow_error("PCM history capacity overflow");
         const auto capacity=std::max<std::size_t>(bytes,edges_.getSize()*2u);
+        const auto witness_capacity=std::max<std::size_t>(witness_bytes,witnesses_.getSize()*2u);
         previous_edges_.allocate(capacity,PX_FL);
+        const auto before=stream_.commands().size();
         try {
-            if(published_edge_span_bytes_)
+            previous_witnesses_.allocate(witness_capacity,PX_FL);
+            if(published_edge_span_bytes_) {
                 stream_.queue_device_copy(previous_edges_.getDevicePtr(),
                     edges_.getDevicePtr(),published_edge_span_bytes_);
+                stream_.queue_device_copy(previous_witnesses_.getDevicePtr(),
+                    witnesses_.getDevicePtr(),published_edge_span_bytes_/240u*84u);
+            }
         }catch(...) {
+            stream_.commands().resize(before);
             previous_edges_.deallocate();
+            if(previous_witnesses_.getSize())previous_witnesses_.deallocate();
             throw;
         }
         physx::PxgCudaBuffer::swapBuffer(edges_,previous_edges_);
+        physx::PxgCudaBuffer::swapBuffer(witnesses_,previous_witnesses_);
         edge_relocation_generation_=stream_.command_batch_generation();
         edge_relocation_pending_=true;
-        last_edge_history_copy_bytes_=published_edge_span_bytes_;
+        last_edge_history_copy_bytes_=published_edge_span_bytes_+
+            published_edge_span_bytes_/240u*84u;
     }
     void restore_rejected_epoch() {
         // Rollback has retired submitted users of the inactive allocation.
-        if(previous_edges_.getSize() && !edge_relocation_pending_)
-            previous_edges_.deallocate();
+        if(!edge_relocation_pending_) {
+            if(previous_edges_.getSize())previous_edges_.deallocate();
+            if(previous_witnesses_.getSize())previous_witnesses_.deallocate();
+        }
         if(!restore_pending_)return;
         // Undo CPU-only Gu transitions first, then restore the preceding
         // PCM snapshot. Both affect one authoritative device history.
@@ -1458,7 +1460,7 @@ private:
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::RestoreGuTouch,
                 gu_touch_records_.getDevicePtr(),edges_.getDevicePtr(),
-                gu_touch_journal_.getDevicePtr(),gu_touch_count_,
+                gu_touch_journal_.getDevicePtr(),witnesses_.getDevicePtr(),gu_touch_count_,
                 std::max(journal_edge_capacity_,static_cast<std::uint32_t>(
                     published_edge_span_bytes_/240u)));
         // A rejected GPU Gu journal must be restored before another
@@ -1468,9 +1470,9 @@ private:
                 journal_host_only_
                     ?SourceScContactHistoryNativeStage::Phase::RestoreHost
                     :SourceScContactHistoryNativeStage::Phase::Restore,
-                journal_host_only_?dense_contacts_.getDevicePtr():
+                journal_host_only_?results_.getDevicePtr():
                                    pairs_.getDevicePtr(),
-                edges_.getDevicePtr(),journal_.getDevicePtr(),
+                edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),
                 journal_pair_count_,journal_edge_capacity_);
         // Commit the repair independently of the next speculative batch.
         // Subsequent device-local consumers are ordered on this queue.
@@ -1501,9 +1503,9 @@ private:
     SourceScContactHistoryNativeStage journal_stage_;
     SourceScDeviceIslandsNativeStage island_stage_;
     physx::PxgCudaBuffer pairs_,results_,edges_,previous_edges_,
-                         work_,dense_contacts_,journal_;
+                         work_,witnesses_,previous_witnesses_,journal_;
     FrameWorkingSet result_working_set_,continuation_working_set_;
-    FrameWorkingSet dense_working_set_,journal_working_set_;
+    FrameWorkingSet journal_working_set_;
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
     FrameWorkingSet gu_records_working_set_,gu_journal_working_set_;
     physx::PxgCudaBuffer island_edges_,island_nodes_,island_work_;
@@ -1540,9 +1542,6 @@ private:
         std::uint32_t edge=0u,packed_counts=0u;
     };
     static_assert(sizeof(PcmHeader)==8u);
-    // Bridge short gaps inside GPU-owned PCM storage without publishing padding.
-    static constexpr auto witness_merge_prefix_bytes=
-        8u*sizeof(native::GpuPcmBoxResult);
     std::vector<compute::DownloadSpan> gpu_downloads_,deferred_point_downloads_;
     bool deferred_points_pending_=false,deferred_points_in_numerical_=false;
     bool reset_manifolds_=false;
@@ -1566,7 +1565,6 @@ private:
     std::size_t journal_batch_generation_=0u,gu_touch_batch_generation_=0u;
     std::size_t pending_edge_span_bytes_=0u;
     std::uint32_t published_pair_count_=0u;
-    SourcePcmWitnessMap witness_map_{};
     std::size_t last_pair_upload_bytes_=0u;
     std::size_t last_pair_upload_spans_=0u;
     std::size_t last_retained_pair_routing_=0u;

@@ -195,8 +195,8 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     const uint pair=sourceDyPrepAddress(prepIndex);
     const bool pcm=contactPreps.Load(pair+12u)!=invalidBody;
     if(pcm) {
-        const uint pcmIndex=sourceDyPcmWitnessIndex(pair);
-        if(pcmIndex>=arena.Load(p.prepBias+44u)) {
+        const uint pcmIndex=contactPreps.Load(pair+12u);
+        if(pcmIndex>=arena.Load(p.prepBias+36u)) {
             sourceDyTaskErrorOr(errorAddress,64u);
             return false;
         }
@@ -735,8 +735,8 @@ bool sourceDyEnsureContactFrame(uint pair,uint2 refs,uint contactCount,uint erro
     frame.bounceThreshold=timing.w;
     frame.pcmGeometry=contactPreps.Load(pair+12u)!=invalidBody;
     if(frame.pcmGeometry) {
-        const uint pcmIndex=sourceDyPcmWitnessIndex(pair);
-        if(pcmIndex>=arena.Load(p.prepBias+44u)) {
+        const uint pcmIndex=contactPreps.Load(pair+12u);
+        if(pcmIndex>=arena.Load(p.prepBias+36u)) {
             sourceDyTaskErrorOr(errorAddress,65536u);
             return false;
         }
@@ -929,12 +929,12 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
     uint po=p.patchBias+patchIndex*32u;
     uint4 patch=arena.Load4(po);
     uint pair=sourceDyPrepAddress(pairIndex);
-    uint pcmIndex=sourceDyPcmWitnessIndex(pair);
+    uint pcmIndex=contactPreps.Load(pair+12u);
     const bool singleAnchor=(patch.w&0x08000000u)!=0u;
     const bool residentHistory=(patch.w&sourceDyPcmResidentHistory)!=0u;
     const bool probeHistory=(patch.w&sourceDyPcmProbeHistory)!=0u;
     const uint capacity=singleAnchor?1u:2u;
-    if(contactPreps.Load(pair+12u)==invalidBody || pcmIndex>=arena.Load(p.prepBias+44u) ||
+    if(contactPreps.Load(pair+12u)==invalidBody || pcmIndex>=arena.Load(p.prepBias+36u) ||
        (probeHistory && !residentHistory) || patch.y>4u || patch.z>capacity ||
        (residentHistory && (patch.z!=0u || (patch.w&0x78000000u)!=0u)) ||
        (singleAnchor && (patch.y>1u || patch.z!=0u ||
@@ -1058,7 +1058,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
     if((patch.w&0x10000000u)!=0u) {
         const uint candidates=(patch.w>>8u)&63u;
         const uint first=arena.Load(po+28u);
-        const uint2 imported=arena.Load2(p.prepBias+56u);
+        const uint2 imported=arena.Load2(p.prepBias+48u);
         if(candidates==0u || candidates>32u || first>imported.y ||
            candidates>imported.y-first ||
            !sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a)) {

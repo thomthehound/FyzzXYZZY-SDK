@@ -50,7 +50,7 @@ using SourceDyPackedContactPrepNative=native::GpuDyPackedContactPrep;
 using SourceDyContactMaterialNative=native::GpuDyNumericalMaterial;
 using SourceDyContactMaterialHash=native::GpuDyNumericalMaterialHash;
 static_assert(sizeof(SourceDyContactMaterialNative)==28u);
-inline constexpr std::size_t source_dy_contact_frame_bytes=72u;
+inline constexpr std::size_t source_dy_contact_frame_bytes=64u;
 inline constexpr std::size_t source_dy_friction_history_stride=
     2u*sizeof(native::GpuDyFrictionHistoryRecord);
 using SourceDyPcmPatchSeedNative=native::GpuDyPcmPatchSeed;
@@ -746,7 +746,7 @@ public:
                std::span<native::GpuDySleepState> sleep_states={},
                std::span<const native::GpuDyJointInput> joint_inputs={},
                 std::span<const native::GpuDyJointSource> joint_records={},
-                SourcePcmWitnessMap pcm_witness_map={}) {
+                std::uint32_t pcm_edge_capacity=0u) {
         enqueue(bodies,rows,descriptors,partition_ends,body_ordinals,
                 tasks,contact_forces,cpu_gu,friction,anchors,patches,
                 manifolds,contact_order,contact_prep,integration,
@@ -756,7 +756,7 @@ public:
                 device_initial_bodies,device_world_motion,
                 device_unconstrained_preparation,sleep_states,joint_inputs,
                  std::nullopt,{},true,false,{},{},false,{},{},joint_records,
-                 {},{},{},{},pcm_witness_map);
+                 {},{},{},{},pcm_edge_capacity);
         finish();
         accept_friction_history();
     }
@@ -805,11 +805,9 @@ public:
           native::GpuDyPcmPatchSources pcm_patches={},
           native::GpuDyContactSources contact_sources={},
           SourceDyShapeAdmission shape_admission={},
-          SourcePcmWitnessMap pcm_witness_map={}) {
-        if(pcm_pair_count &&
-           (!pcm_witness_map.edge_capacity ||
-            pcm_witness_map.offset!=std::uint64_t(pcm_pair_count)*84u))
-            throw std::invalid_argument("Dy PCM witness stream lacks its EdgeIndex map");
+          std::uint32_t pcm_edge_capacity=0u) {
+        if(pcm_pair_count && (!pcm_contacts || pcm_pair_count>pcm_edge_capacity))
+            throw std::invalid_argument("Dy PCM witness stream lacks its EdgeIndex extent");
         if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
            (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
@@ -879,7 +877,7 @@ public:
         if(authored_pcm &&
            (pcm_stream.preps.size()!=prep_count || pcm_stream.materials.empty() ||
             pcm_stream.material_revision==0u || pcm_stream.prep_revision==0u ||
-            pcm_stream.bounds.history_end>pcm_witness_map.edge_capacity))
+            pcm_stream.bounds.history_end>pcm_edge_capacity))
             throw std::logic_error("Sc PCM numerical input stream has invalid extent");
         last_schedule_.sc_pcm_preps=authored_pcm;
         bool reuse_material_table=authored_pcm
@@ -963,7 +961,7 @@ public:
                 source.cpu_gu_offset};
             if(source.pcm_pair_index==0xffffffffu)return;
             if(!pcm_contacts || source.pcm_pair_index>=pcm_pair_count ||
-               source.pcm_edge>=pcm_witness_map.edge_capacity)
+               source.pcm_edge>=pcm_edge_capacity)
                 throw std::logic_error(
                     "Source Dy PCM contact provenance is invalid");
             next_history_capacity_=std::max(next_history_capacity_,
@@ -3267,12 +3265,12 @@ public:
             write_input(offsets[11],contact_frame.data(),sizeof(contact_frame));
             const auto gu_begin=narrow(prep_bytes);
             write_input(offsets[11]+sizeof(contact_frame),&gu_begin,sizeof(gu_begin));
-            const std::array<std::uint32_t,7> source_views{
+            const std::array<std::uint32_t,5> source_views{
                 device_manager_sources?narrow(manager_seed_begin):0u,
                 device_manager_sources?narrow(patch_seed_begin):0u,
                 device_friction_map_bytes?narrow(friction_map_begin):0u,
                 device_manager_sources?narrow(pcm_pair_count):0u,
-                pcm_witness_map.offset,pcm_witness_map.edge_capacity,pcm_pair_count};
+                pcm_edge_capacity};
             write_input(offsets[11]+20u,source_views.data(),sizeof(source_views));
         }
         if(!cpu_gu.empty())
@@ -3655,7 +3653,7 @@ public:
         // never index this slot; reuse the existing solver allocation.
         dispatch.buffers.push_back(source_native_view(
             addresses_,pcm_pair_count?pcm_contacts:address,
-            pcm_pair_count?pcm_witness_map.bytes():total,
+            pcm_pair_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
         std::array<std::uint32_t,22> integration_header{
@@ -3774,7 +3772,7 @@ public:
             direct_pcm_patches?pcm_patch_sources_.getDevicePtr():address,
             direct_pcm_patches?pcm_patch_seed_bytes:total,alignment_,13u,compute::BufferAccess::Read,
             contact_source_biases[4],max_view_));
-        if(prep_bytes)write_input(offsets[11]+48u,contact_source_biases.data(),sizeof(contact_source_biases));
+        if(prep_bytes)write_input(offsets[11]+40u,contact_source_biases.data(),sizeof(contact_source_biases));
         const auto integration_base=std::size_t(params[28])+offsets[12];
         const auto velocity_base=integration_base+packed_input_bytes;
         const auto force_base=integration_base+force_begin;

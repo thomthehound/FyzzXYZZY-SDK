@@ -909,15 +909,11 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return arena.Load(p.prepBias+48u)+index*20u;
+    return arena.Load(p.prepBias+40u)+index*20u;
 }
-uint sourceDyPcmWitnessIndex(uint pair) {
-    const uint edge=contactPreps.Load(pair+12u);
-    const uint3 map=arena.Load3(p.prepBias+36u);
-    return edge<map.y?pcmContacts.Load(p.pcmBias+map.x+edge*4u):invalidBody;
-}
+
 uint sourceDyPrepMaterial(uint pair) {
-    return arena.Load(p.prepBias+52u)+contactPreps.Load(pair+8u)*28u;
+    return arena.Load(p.prepBias+44u)+contactPreps.Load(pair+8u)*28u;
 }
 uint sourceDyGuBase() {
     return p.prepBias+arena.Load(p.prepBias+16u);
@@ -1130,7 +1126,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 uint rowOffset=0u;
                 [branch]
                 if(gu.x!=0u) {
-                    const uint seed=arena.Load(p.prepBias+64u)+patch*20u;
+                    const uint seed=arena.Load(p.prepBias+56u)+patch*20u;
                     head=pcmPatchSeeds.Load4(seed);
                     retained=pcmPatchSeeds.Load(seed+16u);
                 }else {
@@ -1202,19 +1198,13 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
             }
             if(contactPreps.Load(prep+12u)!=invalidBody) {
-                // The seed selects the patch; PCM's inverse map selects its witness.
+                // Numerical patch slots and persistent Sc witnesses have independent addresses.
                 const uint edge=contactPreps.Load(prep+12u);
-                const uint3 map=arena.Load3(p.prepBias+36u);
-                if(edge>=map.y) {
+                if(edge>=arena.Load(p.prepBias+36u)) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint pcmIndex=pcmContacts.Load(p.pcmBias+map.x+edge*4u);
-                if(pcmIndex>=map.z) {
-                    sourceDyTaskErrorOr(errorAddress,65536u);
-                    return false;
-                }
-                const uint source=p.pcmBias+pcmIndex*84u;
+                const uint source=p.pcmBias+edge*84u;
                 const uint packed=pcmContacts.Load(source+4u);
                 const uint emitted=(packed>>10u)&7u;
                 const uint sourceBegin=arena.Load(manager+20u);
