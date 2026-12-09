@@ -1810,7 +1810,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(patchIndex>=scene.gpu_dy_patch_count())
                     throw std::runtime_error(
                         "Device PCM numerical patch has no result");
-                const auto patch=scene.gpu_dy_patch_result(patchIndex);
+                const auto patch=scene.gpu_dy_patch_result(manager.edge_handle,patchIndex);
                 const auto extent=patch.reserved;
                 if(scene.gpu_dy_contact_managers()[
                        manager.candidate_ordinal].contact_count!=0u ||
@@ -2049,7 +2049,7 @@ struct GpuPcmFrictionAnchorFixture {
             for(std::size_t i=first;
                 i<first+manager.friction_patch_count;++i)
                 if(i<scene.gpu_dy_patch_count() &&
-                   (scene.gpu_dy_patch_result(i).reserved&0x200u)!=0u)
+                   (scene.gpu_dy_patch_result(manager.edge_handle,i).reserved&0x200u)!=0u)
                     return true;
         }
         return false;
@@ -2062,7 +2062,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto patch=scene.gpu_dy_contact_managers()[
                 manifold.candidate_ordinal].patch_offset;
             if(patch>=scene.gpu_dy_patch_count())continue;
-            const auto choice=(scene.gpu_dy_patch_result(patch).reserved>>19u)&63u;
+            const auto choice=(scene.gpu_dy_patch_result(manifold.edge_handle,patch).reserved>>19u)&63u;
             if(choice==2u)return true;
         }
         return false;
