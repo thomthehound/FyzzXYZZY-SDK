@@ -5310,8 +5310,10 @@ public:
         // task results and their lifetime checks were published.
         for(const auto slot:joint_source_dirty_)
             joint_source_valid_[slot]=1u;
+        const auto source_count=pending.candidate_edges.empty()
+            ?prep_count:pending.source_ordinals.size();
         last_contact_prep_upload_saving_=
-            static_cast<std::int64_t>(prep_count*
+            static_cast<std::int64_t>(source_count*
                 sizeof(native::GpuDyContactPrepPair))-
             static_cast<std::int64_t>(
                 prep_bytes+inline_body_bytes+

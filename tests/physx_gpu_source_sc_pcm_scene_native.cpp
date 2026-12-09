@@ -770,6 +770,9 @@ struct GpuPcmFrictionAnchorFixture {
                 ++count;
         return count;
     }
+    static std::size_t packed_contact_prep_count(const Scene& scene,bool authored) {
+        return authored?scene.island_edges_.size():scene.gpu_dy_contact_prep_pairs_.size();
+    }
     static std::array<std::size_t,3> numerical_prep_sizes(
         const Scene& scene) {
         return {scene.gpu_dy_contact_prep_pairs_.size(),
@@ -9333,15 +9336,18 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             const auto stats=producer->dy_launch_stats();
             const auto expected_bytes=
                 source_count*sizeof(native::GpuDyCompactContactPrep);
+            const auto packed_bytes=native::GpuPcmFrictionAnchorFixture::
+                packed_contact_prep_count(gpu,stats.sc_pcm_preps)*
+                    sizeof(physx_gpu::SourceDyPackedContactPrepNative);
             const auto expected_saving=
-                std::int64_t(source_count)*
-                std::int64_t(sizeof(native::GpuDyContactPrepPair)-
-                    sizeof(physx_gpu::SourceDyPackedContactPrepNative))-
+                std::int64_t(source_count*sizeof(native::GpuDyContactPrepPair))-
+                std::int64_t(packed_bytes)-
                 std::int64_t(physx_gpu::source_dy_contact_frame_bytes)-
                 std::int64_t(stats.contact_material_bytes)-
                 std::int64_t(stats.retained_friction_source_bytes);
             if(actual_count!=source_count ||
                stats.host_contact_source_bytes!=expected_bytes ||
+               stats.contact_prep_upload_bytes+stats.retained_contact_prep_bytes!=packed_bytes ||
                producer->dy_contact_prep_upload_saving()!=expected_saving ||
                stats.resident_immovable_contact_bodies!=source_count ||
                stats.inline_contact_body_bytes!=0u)
@@ -10875,9 +10881,12 @@ void verify_host_primitive_pcm_solver(
                     stats.device_admitted_descriptors==2u &&
                     stats.dispatches==2u,
                 "Primitive-only contacts lost packed device numerical admission");
+            const auto packed_bytes=native::GpuPcmFrictionAnchorFixture::
+                packed_contact_prep_count(gpu,stats.sc_pcm_preps)*
+                    sizeof(physx_gpu::SourceDyPackedContactPrepNative);
             const std::int64_t expected_saving=
-                2*std::int64_t(sizeof(native::GpuDyContactPrepPair)-
-                    sizeof(physx_gpu::SourceDyPackedContactPrepNative))-
+                2*std::int64_t(sizeof(native::GpuDyContactPrepPair))-
+                std::int64_t(packed_bytes)-
                 std::int64_t(physx_gpu::source_dy_contact_frame_bytes)-
                 std::int64_t(stats.contact_material_bytes);
             require(producer->dy_contact_prep_upload_saving()==expected_saving &&
