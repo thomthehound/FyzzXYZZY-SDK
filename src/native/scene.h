@@ -1842,6 +1842,10 @@ private:
     using EdgeIndex=std::uint32_t;
     enum class Motion : std::uint8_t { Static, Dynamic, Kinematic };
     enum class Geometry : std::uint8_t { Box, Plane, Sphere, Convex, Capsule };
+    static constexpr std::uint32_t pcm_normal_capacity(Geometry a,Geometry b) noexcept {
+        return (a==Geometry::Sphere || b==Geometry::Sphere) &&
+               a!=Geometry::Convex && b!=Geometry::Convex?1u:4u;
+    }
     // Node::NodeType is independent of actor kind. Kinematics retain
     // rigid node identity but no island assignment. Other node classes
     // require their own non-rigid simulation owners, not rigid Actor

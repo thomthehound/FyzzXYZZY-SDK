@@ -4552,10 +4552,9 @@ bool Scene::prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
     return recomputed;
 }
 static std::uint32_t pcm_friction_row_capacity(
-    const GpuPcmBoxPair& pair,const GpuDyCandidateSource& source) {
-    if(source.material.disable_friction)return 0u;
-    return pair.candidate_capacity==1u &&
-           source.material.disable_strong_friction?2u:4u;
+    std::uint32_t normal_capacity,const GpuDyPairMaterial& material) {
+    if(material.disable_friction)return 0u;
+    return normal_capacity==1u && material.disable_strong_friction?2u:4u;
 }
 void Scene::advance_gpu_dy_pcm_material_revision() {
     if(gpu_dy_pcm_material_revision_==std::numeric_limits<std::uint64_t>::max())
@@ -4895,8 +4894,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     ++gpu_dy_reused_pcm_seed_pairs_;
                 else author_patch(request.edge,{});
             }else {
-                const auto capacity=request.candidate_capacity==1u?1u:4u;
-                const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
+                const auto pair=previous_pairs_[source];
+                const auto capacity=pcm_normal_capacity(
+                    shapes_[pair.a].geometry,shapes_[pair.b].geometry);
+                const auto friction_capacity=pcm_friction_row_capacity(capacity,material);
                 if(contacts>=0x80000000u-capacity || friction>=0x80000000u-4u)
                     throw std::overflow_error("Source PCM numerical capacity exceeds row range");
                 contacts+=capacity;
@@ -5400,8 +5401,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(pcm_count));
                 ++retained_descriptors;
             }else {
-                const bool sphere=a.geometry==Geometry::Sphere ||
-                    b.geometry==Geometry::Sphere;
+                const bool single=pcm_normal_capacity(a.geometry,b.geometry)==1u;
                 const bool convex=a.geometry==Geometry::Convex ||
                     b.geometry==Geometry::Convex;
                 const bool capsule=a.geometry==Geometry::Capsule ||
@@ -5418,14 +5418,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         throw std::logic_error(
                             "PCM plane-box requires the admitted dynamic box");
                     request={first,second,edge,reset_cache,
-                        sphere?1u:16u,true,floor.position.y,
+                        single?1u:16u,true,floor.position.y,
                         contact_distance,previously_touching,true};
                 }else {
-                    const bool complete=capsule
-                        ?rounded_a && rounded_b:sphere && !convex;
-                    const auto capacity=capsule
-                        ?(complete && sphere?1u:4u)
-                        :convex?4u:(sphere?1u:16u);
+                    const bool complete=capsule?rounded_a && rounded_b:single;
+                    const auto capacity=single?1u:(capsule || convex?4u:16u);
                     request={first,second,edge,reset_cache,
                         capacity,false,0.f,0.f,previously_touching,complete};
                 }
@@ -10633,9 +10630,9 @@ void Scene::prepare_contact_constraints(
     // rows; simply grouping individual normals loses linked-list
     // order and fails to prioritize valid previous-frame anchors.
     constexpr std::size_t max_source_patches=32;
-    const bool resident_pcm=gpu_normal_prep &&
-        manifold.pcm_result_index!=
-            std::numeric_limits<std::uint32_t>::max();
+    const bool resident_pcm=resident_pcm_material;
+    const auto pcm_capacity=resident_pcm
+        ?pcm_normal_capacity(shape0.geometry,shape1.geometry):0u;
     std::array<std::size_t,255> contact_patch_ids{};
     std::array<Vec3,max_source_patches> header_normals{};
     std::array<std::size_t,max_source_patches> used_heads{};
@@ -10921,13 +10918,11 @@ void Scene::prepare_contact_constraints(
     // Pre-witness admission reserves source windows; joined PCM uses
     // the published contact extent without materializing Gu geometry.
     if(resident_order) {
-        const auto capacity=gpu_pcm_pairs_[
-            manifold.pcm_result_index].candidate_capacity==1u?1u:4u;
-        if(manifold.count>capacity)
+        if(manifold.count>pcm_capacity)
             throw std::overflow_error("Source PCM numerical capacity overflow");
         if(source_body_order) {
             if(manifold.solver_offset!=0u ||
-               capacity>gpu_dy_prewitness_contact_rows_)
+               pcm_capacity>gpu_dy_prewitness_contact_rows_)
                 throw std::logic_error("PCM contact acquired a host normal address");
         }else {
             if(manifold.count>std::numeric_limits<std::size_t>::max()-
@@ -11058,20 +11053,14 @@ void Scene::prepare_contact_constraints(
                 ?0u:prepared_friction_rows_;
             continue;
         }
-        if(gpu_normal_prep && manifold.pcm_result_index!=
-           std::numeric_limits<std::uint32_t>::max()) {
-            // A PCM box manager publishes one common Gu normal and
-            // therefore one correlated patch. Retain the source
-            // cached anchors as input; GPU Dy grows them directly
-            // from device Gu contacts before building tangent rows.
-            const auto& source=gpu_pcm_pairs_[manifold.pcm_result_index];
+        if(resident_pcm) {
+            // A PCM manager publishes one common Gu normal and one
+            // correlated patch. GPU Dy grows anchors from resident contacts.
             if(manifold.friction_patch_count!=1u ||
-               patch.contact_count!=(source_body_order
-                   ?(source.candidate_capacity==1u?1u:4u):manifold.count))
+               patch.contact_count!=(source_body_order?pcm_capacity:manifold.count))
                 throw std::logic_error(
                     "Source GPU PCM friction is not one correlated patch");
-            const auto row_capacity=pcm_friction_row_capacity(
-                source,gpu_dy_candidate_sources_[edge]);
+            const auto row_capacity=pcm_friction_row_capacity(pcm_capacity,numerical);
             if(source_body_order) {
                 patch.row_offset=0u;
                 if(row_capacity>gpu_dy_prewitness_friction_rows_)
@@ -12034,9 +12023,10 @@ void Scene::pack_gpu_dy_contact_descriptor(
         gpu_pcm_pairs_[pcm_index].edge!=m.edge_handle ||
         m.pcm_result_index!=pcm_index))
         throw std::logic_error("GPU Dy PCM source changed after witness");
+    const auto pcm_capacity=resident_pcm?pcm_normal_capacity(
+        shapes_[m.pair.a].geometry,shapes_[m.pair.b].geometry):0u;
     const std::size_t numerical_count=resident_pcm && early_device_admission
-        ?(gpu_pcm_pairs_[pcm_index].candidate_capacity==1u
-            ?1u:4u):m.count;
+        ?pcm_capacity:m.count;
     if(m.count>numerical_count ||
        m.solver_offset>prepared_contact_rows_ ||
        numerical_count>prepared_contact_rows_-m.solver_offset)
@@ -12104,7 +12094,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
         const bool pcm_growth=resident_pcm &&
             !patch.disable_friction;
         const auto row_capacity=pcm_growth?pcm_friction_row_capacity(
-            gpu_pcm_pairs_[pcm_index],gpu_dy_candidate_sources_[m.edge_handle]):0u;
+            pcm_capacity,gpu_dy_candidate_sources_[m.edge_handle].material):0u;
         if(pcm_growth) {
             if(gpu_dy_pcm_anchor_prefix_ || patch.row_offset%2u ||
                patch.anchor_count>row_capacity/2u ||
