@@ -612,11 +612,13 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.gpu_dy_reused_pcm_seed_pairs_;
     }
     static void verify_pcm_history_source_count(const Scene& scene,std::size_t count) {
-        const auto expected=static_cast<std::size_t>(std::count_if(
-            scene.gpu_pcm_pairs_.begin(),scene.gpu_pcm_pairs_.end(),[&](const auto& request) {
-                return (scene.gpu_dy_pcm_patch_seeds_.at(request.edge).flags&
-                        gpu_dy_pcm_resident_history)!=0u;
-            }));
+        std::size_t expected=0u;
+        for(std::size_t slot=0u;slot<scene.gpu_dy_pcm_patch_reports_.size();++slot) {
+            const auto source=scene.gpu_dy_contact_prep_sources_.at(slot);
+            const auto edge=scene.active_edge_handles_.at(source);
+            expected+=(scene.gpu_dy_pcm_patch_seeds_.at(edge).flags&
+                       gpu_dy_pcm_resident_history)!=0u;
+        }
         if(count!=expected || scene.gpu_dy_pcm_history_sources_!=expected)
             throw std::runtime_error("Retained PCM history source count differs from seeds");
     }
@@ -702,11 +704,22 @@ struct GpuPcmFrictionAnchorFixture {
                 ?static_cast<std::uint32_t>(active_pcm_cursor++):0xffffffffu;
             const auto slot=scene.gpu_dy_contact_prep_slot(i);
             if(slot==0xffffffffu)continue;
+            const bool retained_pcm=expected_pcm==0xffffffffu &&
+                scene.gpu_dy_source_body_order_ &&
+                scene.island_edges_[edge].connected &&
+                scene.island_edges_[edge].pcm_cache.device_history &&
+                (scene.gpu_dy_island_edges_[
+                    scene.gpu_dy_early_joint_edges_.size()+i].kind&
+                    physx_gpu::source_sc_device_island_retained_contact_bit)!=0u;
             if(slot>=scene.gpu_dy_contact_prep_pairs_.size() ||
                slot>=scene.gpu_dy_contact_prep_sources_.size() ||
                scene.gpu_dy_contact_prep_sources_[slot]!=i ||
                seen[slot] ||
-               scene.gpu_dy_contact_prep_pairs_[slot].pcm_pair_index!=expected_pcm ||
+               (retained_pcm &&
+                (slot<scene.gpu_pcm_pairs_.size() ||
+                 slot>=scene.gpu_dy_pcm_patch_reports_.size())) ||
+               scene.gpu_dy_contact_prep_pairs_[slot].pcm_pair_index!=
+                   (retained_pcm?slot:expected_pcm) ||
                scene.gpu_dy_contact_prep_pairs_[slot].source_body0!=
                    scene.shapes_[scene.island_edges_[edge].gu_order_reversed
                        ?pair.b:pair.a].body ||
@@ -860,8 +873,14 @@ struct GpuPcmFrictionAnchorFixture {
             [](const auto& manager) {return manager.patch_count!=0u;});
         if(gu!=static_cast<std::size_t>(gu_records))
             throw std::runtime_error("Resident PCM Gu manager source ownership differs");
+        const auto retained=static_cast<std::size_t>(std::count_if(
+            scene.gpu_dy_island_edges_.begin(),scene.gpu_dy_island_edges_.end(),
+            [&](const auto& edge) {
+                return (edge.kind&physx_gpu::source_sc_device_island_retained_contact_bit)!=0u &&
+                    scene.island_edges_[edge.edge_index].connected;
+            }));
         if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size() ||
-           scene.gpu_dy_pcm_patch_reports_.size()!=scene.gpu_pcm_pairs_.size())
+           scene.gpu_dy_pcm_patch_reports_.size()!=scene.gpu_pcm_pairs_.size()+retained)
             throw std::runtime_error("Resident PCM patch sources lost producer ownership");
         std::size_t gu_patches=0u;
         for(const auto& manager:scene.gpu_dy_gu_managers_)
@@ -1140,8 +1159,16 @@ struct GpuPcmFrictionAnchorFixture {
                 };
                 constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
                 if((edge.kind&retained)!=0u) {
-                    if(scene.gpu_dy_contact_prep_indices_[candidate]!=0xffffffffu)
-                        throw std::runtime_error("Retained PCM acquired numerical ownership");
+                    const auto slot=scene.gpu_dy_contact_prep_slot(candidate);
+                    if(manager.connected && scene.gpu_dy_source_body_order_ &&
+                       !scene.gpu_pcm_pairs_.empty()) {
+                        if(slot<scene.gpu_pcm_pairs_.size() ||
+                           slot>=scene.gpu_dy_pcm_patch_reports_.size() ||
+                           scene.gpu_dy_contact_prep_sources_[slot]!=candidate ||
+                           scene.gpu_dy_contact_prep_pairs_[slot].pcm_edge!=edge.edge_index)
+                            throw std::runtime_error("Retained PCM lost its numerical reservation");
+                    }else if(slot!=0xffffffffu)
+                        throw std::runtime_error("Unreserved retained PCM acquired numerical ownership");
                     // A cached miss can remain valid through a wake. Only
                     // a retained physical touch requires sleeping endpoints.
                     if(manager.connected &&
@@ -6585,7 +6612,7 @@ void verify_retained_dormant_contact_admission(
     const auto dormant_pose=gpu.body_state(dormant_gpu);
     const auto dormant_prep=native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
         gpu,{dormant_fixed_gpu,dormant_gpu});
-    const auto dormant_seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
+    auto dormant_seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
         gpu,{dormant_fixed_gpu,dormant_gpu});
     const auto tail_pose=gpu.body_state(tail_gpu);
     const auto empty_pose=gpu.body_state(empty_gpu);
@@ -6620,10 +6647,19 @@ void verify_retained_dormant_contact_admission(
         require(native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
             gpu,{dormant_fixed_gpu,dormant_gpu})==dormant_prep,
             "PCM refresh membership displaced the dormant packed source");
-        if(frame<5u)
-            require(native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
-                gpu,{dormant_fixed_gpu,dormant_gpu})==dormant_seed,
+        if(frame<5u) {
+            const auto seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
+                gpu,{dormant_fixed_gpu,dormant_gpu});
+            if(frame==0u) {
+                // History validity may change at the first dormant reservation.
+                constexpr auto layout=0x80000000u|native::gpu_dy_pcm_single_anchor;
+                require(seed[0]==dormant_seed[0] && seed[2]==dormant_seed[2] &&
+                        seed[3]==dormant_seed[3] && (seed[1]&layout)==(dormant_seed[1]&layout),
+                    "Dormant reservation changed material or row capacity");
+                dormant_seed=seed;
+            }else require(seed==dormant_seed,
                 "PCM refresh membership displaced the dormant patch seed");
+        }
         const auto active=frame>=5u?2u:1u;
         const auto contacts=frame>=6u?2u:3u;
         const auto pairs=contacts+(frame<7u?1u:0u);
@@ -6661,7 +6697,7 @@ void verify_retained_dormant_contact_admission(
                         (frame==2u?1u:2u),
                 "Resident PCM refresh revisited dormant candidate membership");
         if(frame==2u)
-            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==1u,
+            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u,
                 "Unchanged sparse PCM reservation rebuilt numerical seeds");
         require(gpu.body_is_sleeping(empty_gpu) &&
                 gpu.body_is_sleeping(tail_gpu) &&

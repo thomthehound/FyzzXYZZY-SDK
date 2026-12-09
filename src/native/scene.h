@@ -2122,7 +2122,8 @@ private:
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false,
                                                bool reserve_pcm_rows=false,
-                                               bool retained_pcm_routing=false);
+                                               bool retained_pcm_routing=false,
+                                               bool retained_partial_membership=false);
     void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
@@ -3082,15 +3083,16 @@ private:
     void advance_gpu_dy_pcm_material_revision();
     void advance_gpu_dy_pcm_prep_revision();
     GpuDyContactSources gpu_dy_contact_sources() const noexcept {
+        const auto pcm_count=gpu_dy_pcm_patch_reports_.size();
         const bool retained=!gpu_dy_contact_preps_compacted_ &&
-            !gpu_pcm_pairs_.empty() &&
-            gpu_dy_reused_contact_preps_==gpu_pcm_pairs_.size() &&
-            gpu_dy_contact_prep_pairs_.size()==gpu_pcm_pairs_.size();
+            pcm_count!=0u &&
+            gpu_dy_reused_contact_preps_==pcm_count &&
+            gpu_dy_contact_prep_pairs_.size()==pcm_count;
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
                 gpu_dy_contact_frame_,retained,gpu_dy_contact_prep_sources_,
                 retained && gpu_dy_pcm_sparse_reservation_ &&
                     (gpu_dy_pcm_layout_retained_ ||
-                     (gpu_dy_reused_pcm_seed_pairs_==gpu_pcm_pairs_.size() &&
+                     (gpu_dy_reused_pcm_seed_pairs_==pcm_count &&
                       gpu_dy_pcm_patch_dirty_end_==0u)),
                 gpu_dy_pcm_history_sources_,
                 gpu_dy_contact_stream_ready_?GpuDyPcmContactStream{
