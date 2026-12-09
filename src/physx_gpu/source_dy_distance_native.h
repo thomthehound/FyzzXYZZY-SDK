@@ -875,7 +875,9 @@ public:
             (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
             !pcm_stream.preps.empty();
         if(authored_pcm &&
-           (pcm_stream.preps.size()!=prep_count || pcm_stream.materials.empty() ||
+           (pcm_stream.preps.size()<prep_count || pcm_stream.materials.empty() ||
+            contact_sources.candidate_edges.size()!=manifolds.size() ||
+            device_admission->contact_manager_capacity!=manifolds.size() ||
             pcm_stream.material_revision==0u || pcm_stream.prep_revision==0u ||
             pcm_stream.bounds.history_end>pcm_edge_capacity))
             throw std::logic_error("Sc PCM numerical input stream has invalid extent");
@@ -2190,7 +2192,8 @@ public:
             if(authored_pcm && (manager_index>=manifolds.size() ||
                resident_managers.source_indices[manager_index]==invalid ||
                (resident_managers.source_indices[manager_index]&0x7fffffffu)!=i ||
-               pcm_stream.preps[i].pcm_edge!=invalid))
+               contact_sources.candidate_edges[manager_index]>=pcm_stream.preps.size() ||
+               pcm_stream.preps[contact_sources.candidate_edges[manager_index]].pcm_edge!=invalid))
                 throw std::logic_error("Sc Gu numerical source lost its manager");
             if(resident_pcm_sources && !authored_pcm) {
                 ++last_schedule_.fused_pcm_source_visits;
@@ -2215,7 +2218,7 @@ public:
                     "Source Dy contact preparation has invalid source bounds");
             if(device_admission && !authored_pcm)
                 pack_manager(manager,manager_index,invalid,invalid);
-            const auto& pair=authored_pcm?pcm_stream.preps[manager.prep_index]:
+            const auto& pair=authored_pcm?pcm_stream.preps[contact_sources.candidate_edges[manager_index]]:
                 packed_.at(manager.prep_index);
             const bool pcm=pair.pcm_edge!=invalid;
             if(pcm && (manager.patch_count!=1u ||
@@ -2841,7 +2844,16 @@ public:
                        (2u*sizeof(std::uint32_t))))
                 throw std::out_of_range(
                     "Source Sc device admission capacity exceeds its typed stream");
+            if(authored_pcm &&
+               (std::uint64_t(device_admission->joint_source_count)+manifolds.size())*
+                   sizeof(SourceScDeviceIslandAdmission)>layout.tasks-layout.admissions)
+                throw std::out_of_range("Sc contact admission exceeds its edge stream");
         }
+        // Sc admission records follow the joint prefix in candidate order.
+        const auto admission_contact_begin=authored_pcm
+            ?device_admission->layout.admissions+
+                std::size_t(device_admission->joint_source_count)*sizeof(SourceScDeviceIslandAdmission)
+            :0u;
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
                 std::uint64_t(host_token_count)*4ull+
@@ -2906,7 +2918,7 @@ public:
             descriptor_capacity,partition_count,
             ordinal_capacity,task_capacity,materialized_normal_rows,friction_count,
             patches.size(),manifolds.size(),contact_order.size(),
-            prep_count,integration.size(),compact_anchor_count,
+            authored_pcm?pcm_stream.preps.size():prep_count,integration.size(),compact_anchor_count,
             tiles_.size(),device_partitions?1u:0u,bodies.size(),0u};
         const std::array<const void*,count> sources{
             bodies.data(),rows.data(),
@@ -3764,7 +3776,9 @@ public:
             history_bytes?history_bytes:total,alignment_,history_slot,
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
         std::array<std::uint32_t,6> contact_source_biases{
-            0u,0u,retained_bias,narrow(retained_source_count),0u,0u};
+            0u,0u,retained_bias,narrow(retained_source_count),0u,
+            authored_pcm?narrow(std::size_t(resident_ordinal_bias)-
+                device_admission->layout.body_order+admission_contact_begin):0u};
         dispatch.buffers.push_back(source_native_view(addresses_,
             packed_bytes?contact_prep_sources_.getDevicePtr():address,
             packed_bytes?packed_bytes:total,alignment_,11u,compute::BufferAccess::Read,
@@ -4010,6 +4024,8 @@ public:
                     sc_region(layout.tasks,task_bytes,
                         task_writes?A::ReadWrite:A::Read);
                 if(expands) {
+                    if(authored_pcm)sc_region(admission_contact_begin,
+                        manifolds.size()*sizeof(SourceScDeviceIslandAdmission),A::Read);
                     const auto response_bytes=descriptor_capacity*sizeof(std::uint32_t);
                     sc_region(layout.response_tokens,response_bytes,A::Read);
                     sc_region(layout.response_extents,response_bytes,A::Read);
@@ -4620,6 +4636,8 @@ public:
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
+            .candidate_edges=authored_pcm?contact_sources.candidate_edges:std::span<const std::uint32_t>{},
+            .source_ordinals=authored_pcm?contact_sources.source_ordinals:std::span<const std::uint32_t>{},
             .compact_contact_sources=!compact_contact_prep.empty(),
             .pcm_anchor_prefix=contact_sources.prefix_count,
             .pcm_pair_count=pcm_pair_count,
@@ -4725,9 +4743,11 @@ public:
                 const auto& seed=seeds[i];
                 const auto capacity=seed.counts&255u;
                 if(!capacity)continue;
-                const auto& pair=frame_packed_[i];
+                const auto prep=pending.candidate_edges.empty()?i:
+                    pending.candidate_edges[pending.source_ordinals[i]];
                 const auto count=witnesses[i].count();
-                if(count>capacity || witnesses[i].edge!=pair.pcm_edge)
+                if(prep>=frame_packed_.size() || count>capacity ||
+                   witnesses[i].edge!=frame_packed_[prep].pcm_edge)
                     throw std::logic_error("Dy witness result exceeds PCM source");
                 pcm_contact_end+=capacity;
                 if(!count)continue;
@@ -4934,8 +4954,10 @@ public:
             if(manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
-            const auto origin=manager.prep_index<prep_count
-                ?frame_packed_[manager.prep_index]:SourceDyPackedContactPrepNative{};
+            const auto prep=pending.candidate_edges.empty()?manager.prep_index:
+                pending.candidate_edges[source];
+            const auto origin=prep<prep_count
+                ?frame_packed_[prep]:SourceDyPackedContactPrepNative{};
             const bool resident=origin.pcm_edge!=0xffffffffu;
             const bool resident_extent=pending.source_descriptors &&
                 manager.patch_count==1u && resident;
@@ -5647,6 +5669,7 @@ private:
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
+        std::span<const std::uint32_t> candidate_edges{},source_ordinals{};
         bool compact_contact_sources=false;
         std::size_t pcm_anchor_prefix=0u,pcm_pair_count=0u;
 

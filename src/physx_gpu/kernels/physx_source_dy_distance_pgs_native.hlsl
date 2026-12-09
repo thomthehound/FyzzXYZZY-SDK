@@ -1076,32 +1076,41 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             const uint2 gu=arena.Load2(seeds);
             const bool implicitPcm=gu.x==p.manifoldCount && gu.y==0u;
             const uint slot=implicitPcm?index:arena.Load(seeds+8u+index*4u);
-            const uint prepIndex=slot&0x7fffffffu;
+            const uint scheduleIndex=slot&0x7fffffffu;
+            uint prepIndex=scheduleIndex;
+            const uint edgeBase=arena.Load(p.prepBias+60u);
+            if(edgeBase!=0u) {
+                const uint2 identity=scIslandWork.Load2(edgeBase+index*24u);
+                if(identity.x!=index) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                prepIndex=identity.y;
+            }
             if(slot==invalidBody || prepIndex>=p.prepCount) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
             const uint edge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
             if(edge==invalidBody) {
-                if(implicitPcm || (slot&0x80000000u)!=0u || prepIndex<gu.x ||
-                   prepIndex-gu.x>=gu.y) {
+                if(implicitPcm || (slot&0x80000000u)!=0u || scheduleIndex<gu.x ||
+                   scheduleIndex-gu.x>=gu.y) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint source=seeds+8u+p.manifoldCount*4u+(prepIndex-gu.x)*24u;
+                const uint source=seeds+8u+p.manifoldCount*4u+(scheduleIndex-gu.x)*24u;
                 const uint4 head=arena.Load4(source);
                 const uint2 tail=arena.Load2(source+16u);
-                if(head.y==0u || tail.x!=prepIndex) {
+                if(head.y==0u || tail.x!=scheduleIndex) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
                 arena.Store4(manager,head);
-                arena.Store2(manager+16u,tail);
+                arena.Store2(manager+16u,uint2(prepIndex,tail.y));
                 if(!sourceDyAuthorGuPatches(head.x,head.y,errorAddress))return false;
             }else {
-                // Resident patch seeds follow preparation order; explicit
-                // sources own the patch index in the manager.
-                uint patch=prepIndex,begin=0u;
+                // Patch seeds follow the refresh schedule, not EdgeIndex.
+                uint patch=scheduleIndex,begin=0u;
                 if(gu.x==0u) {
                     if(prepIndex>=gu.y) {
                         sourceDyTaskErrorOr(errorAddress,65536u);

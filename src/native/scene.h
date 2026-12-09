@@ -715,7 +715,7 @@ struct GpuDyPcmEndpointBounds {
     bool pending_refs=false;
 };
 struct GpuDyPcmContactStream {
-    std::span<const GpuDyPackedContactPrep> preps{};
+    std::span<const GpuDyPackedContactPrep> preps{}; // EdgeIndex slots
     std::span<const GpuDyNumericalMaterial> materials{};
     GpuDyPcmEndpointBounds bounds{};
     std::uint64_t material_revision=0u,prep_revision=0u;
@@ -3059,7 +3059,8 @@ private:
     bool gpu_dy_contact_stream_ready_=false;
     void release_gpu_dy_pcm_material(std::uint32_t slot);
     void resize_gpu_dy_pcm_preps(std::size_t count);
-    void author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep& prep,
+    void retire_gpu_dy_pcm_prep(EdgeIndex edge);
+    void author_gpu_dy_pcm_prep(EdgeIndex edge,const GpuDyCompactContactPrep& prep,
                                const GpuDyPairMaterial& material,bool count_endpoints,
                                bool response=true);
     void finish_gpu_dy_pcm_materials();

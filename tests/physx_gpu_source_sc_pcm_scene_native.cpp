@@ -48,7 +48,7 @@ struct SourceScDeviceIslandFixture {
             throw std::runtime_error("Dy resident actor numerical properties differ from Sc ownership");
     }
     static void verify_contact_material(const SourceScOwnedGpuBroadphaseNative& owner,
-            std::size_t prep,const native::GpuDyPairMaterial& source,
+            std::size_t prep,std::uint32_t edge,const native::GpuDyPairMaterial& source,
             const native::GpuDyPcmContactStream& pcm_stream) {
         const auto& dy=*owner.dy_distance_;
         const SourceDyContactMaterialNative expected{
@@ -60,6 +60,7 @@ struct SourceScDeviceIslandFixture {
             static_cast<std::uint32_t>(source.acceleration_spring),
             std::bit_cast<std::uint32_t>(source.max_contact_impulse)};
         const bool authored=dy.last_schedule_.sc_pcm_preps;
+        if(authored)prep=edge;
         const auto records=dy.frame_packed_;
         const auto materials=authored?pcm_stream.materials:
             std::span<const SourceDyContactMaterialNative>{dy.contact_materials_};
@@ -68,7 +69,8 @@ struct SourceScDeviceIslandFixture {
            records.size()!=pcm_stream.preps.size() ||
            dy.resident_pcm_material_revision_!=pcm_stream.material_revision))
             throw std::runtime_error("Dy did not borrow the Sc PCM numerical stream");
-        if(prep>=records.size() || records[prep].material>=materials.size() ||
+        if(prep>=records.size() || (authored && records[prep].pcm_edge!=edge) ||
+           records[prep].material>=materials.size() ||
            materials[records[prep].material]!=expected)
             throw std::runtime_error("Dy contact material differs from Sc ownership");
     }
@@ -576,7 +578,7 @@ struct GpuPcmFrictionAnchorFixture {
             scene.active_edge_handles_.begin(),scene.active_edge_handles_.end(),
             [&](auto edge) {return !scene.gpu_dy_candidate_sources_.at(edge).material.prepared;}));
     }
-    static void verify_retained_numerical_material(const Scene& scene,Pair pair) {
+    static GpuDyPackedContactPrep verify_retained_numerical_material(const Scene& scene,Pair pair) {
         const auto edge=scene.contact_edge_index(pair);
         const auto& material=scene.gpu_dy_candidate_sources_.at(edge).material;
         const auto reversed=scene.island_edges_[edge].gu_order_reversed;
@@ -586,6 +588,10 @@ struct GpuPcmFrictionAnchorFixture {
            material.static_friction!=expected.static_friction ||
            material.dynamic_friction!=expected.dynamic_friction)
             throw std::runtime_error("Dormant manager lost authored numerical material");
+        const auto& prep=scene.gpu_dy_pcm_preps_.at(edge);
+        if(prep.pcm_edge!=edge || prep.material>=scene.gpu_dy_pcm_materials_.size())
+            throw std::runtime_error("Dormant manager lost its packed numerical source");
+        return prep;
     }
     static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
         return scene.gpu_dy_skipped_pcm_preps_;
@@ -746,7 +752,7 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Resident PCM numerical preparation lost its source");
             physx_gpu::SourceScDeviceIslandFixture::verify_contact_material(
                 static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
-                    *scene.gpu_broadphase_),prep_index,material,
+                    *scene.gpu_broadphase_),prep_index,manifold.edge_handle,material,
                     scene.gpu_dy_contact_sources().pcm_stream);
         }
     }
@@ -6530,6 +6536,8 @@ void verify_retained_dormant_contact_admission(
             cpu.pairs().size()==3u && gpu.pairs().size()==3u,
         "Sparse PCM fixture requires dormant touching and separated managers");
     const auto dormant_pose=gpu.body_state(dormant_gpu);
+    const auto dormant_prep=native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
+        gpu,{dormant_fixed_gpu,dormant_gpu});
     const auto tail_pose=gpu.body_state(tail_gpu);
     const auto empty_pose=gpu.body_state(empty_gpu);
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
@@ -6560,8 +6568,9 @@ void verify_retained_dormant_contact_admission(
         const auto stats=producer->dy_launch_stats();
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
-        native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
-            gpu,{dormant_fixed_gpu,dormant_gpu});
+        require(native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
+            gpu,{dormant_fixed_gpu,dormant_gpu})==dormant_prep,
+            "PCM refresh membership displaced the dormant packed source");
         const auto active=frame>=5u?2u:1u;
         const auto contacts=frame>=6u?2u:3u;
         const auto pairs=contacts+(frame<7u?1u:0u);
