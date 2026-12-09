@@ -267,12 +267,6 @@ uint responseExtent(uint edgeIndex) {
     const uint address=p.admissionBias+edgeIndex*24u;
     const uint kind=work.Load(address+20u);
     if((kind&jointEdge)!=0u)return 0u;
-    if((kind&retainedContact)!=0u) {
-        // A retained dormant witness cannot supply an admitted response.
-        reject(256u);
-        invalidateDispatch();
-        return 0u;
-    }
     const uint edge=work.Load(address+4u);
     if(edge>=p.edgeCapacity) {
         reject(1u);
@@ -283,6 +277,11 @@ uint responseExtent(uint edgeIndex) {
     // journal; CPU Gu supports the full 255-contact source range.
     const bool pcm=(touch&0x10000u)!=0u;
     const bool gu=(touch&0x20000u)!=0u;
+    if((kind&retainedContact)!=0u && !pcm) {
+        reject(256u);
+        invalidateDispatch();
+        return 0u;
+    }
     if(!pcm && !gu)return 0u;
     const uint emitted=pcm?(touch>>8u)&7u:(touch>>8u)&255u;
     if((pcm && gu) || (pcm && emitted>4u) ||

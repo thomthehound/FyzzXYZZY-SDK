@@ -978,7 +978,7 @@ struct GpuDyContactPrepPair {
     float seconds=0.0f,rigid_contact_bias=0.0f;
     float bounce_threshold=0.0f;
     std::uint32_t acceleration_spring=0u;
-    // Source Sc PCM pair ordinal, or no device Gu contact producer.
+    // Numerical PCM source slot and persistent Gu EdgeIndex.
     std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u;
     // Source extractContacts's body-level contact impulse limit.
     float max_contact_impulse=0.0f;

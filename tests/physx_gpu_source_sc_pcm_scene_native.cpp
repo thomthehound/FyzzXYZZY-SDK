@@ -2789,6 +2789,23 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
         "PCM scratch retirement lost the resident contact on reuse");
 
+    // A committed PCM edge can supply a response without a Gu refresh.
+    auto retained_edges=source_edges;
+    retained_edges[0].kind|=physx_gpu::source_sc_device_island_retained_contact_bit;
+    producer->enqueue_gpu_pcm_box_contacts({}, {},history_capacity);
+    producer->enqueue_gpu_dy_island_admission(retained_edges,source_nodes,
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+    const auto retained_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
+    require(retained_graph.errors==0u &&
+            retained_graph.admitted_edges==1u &&
+            (physx_gpu::SourceScDeviceIslandFixture::extent(*producer,0u)&0x80000007u)==
+                (0x80000000u|repeated[0].count()) &&
+            producer->device_pcm_contact_count()==0u &&
+            producer->pcm_pair_upload_bytes()==0u &&
+            producer->pcm_contact_readback_bytes()==0u,
+        "Retained PCM admission required a new Gu witness");
+    producer->commit_gpu_step();
+
     // A corrupted resident transform must invalidate the actual GPU PCM
     // producer, even if the pair's cached contact would otherwise vanish.
     const float original_x=physx_gpu::SourceScDeviceIslandFixture::
