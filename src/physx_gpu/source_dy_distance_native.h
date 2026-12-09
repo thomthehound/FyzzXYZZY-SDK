@@ -808,8 +808,12 @@ public:
           std::uint32_t pcm_edge_capacity=0u) {
         if(pcm_pair_count && (!pcm_contacts || pcm_pair_count>pcm_edge_capacity))
             throw std::invalid_argument("Dy PCM witness stream lacks its EdgeIndex extent");
-        if(pcm_patches.seeds.size()!=pcm_patches.reports.size() ||
-           (!pcm_patches.seeds.empty() && pcm_patches.seeds.size()!=pcm_pair_count))
+        if(pcm_patches.seeds.empty()!=(pcm_patches.size()==0u) ||
+           (!pcm_patches.seeds.empty() &&
+            (pcm_patches.size()!=pcm_pair_count ||
+             pcm_patches.source_ordinals.size()<pcm_pair_count ||
+             pcm_patches.candidate_edges.size()!=resident_managers.source_indices.size() ||
+             pcm_patches.seeds.size()<pcm_pair_count)))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
         const native::GpuDyContactPatchView patches{dense_patches,pcm_patches};
         if((!dense_manifolds.empty() && !resident_managers.source_indices.empty()) ||
@@ -817,7 +821,10 @@ public:
             (!resident_managers.pcm.empty() || !resident_managers.gu.empty())) ||
            (!resident_managers.source_indices.empty() &&
             (resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
-             resident_managers.pcm.size()!=pcm_patches.seeds.size())))
+             resident_managers.pcm.size()!=pcm_patches.seeds.size() ||
+             resident_managers.pcm_count!=pcm_patches.size() ||
+             resident_managers.candidate_edges.size()!=pcm_patches.candidate_edges.size() ||
+             resident_managers.candidate_edges.data()!=pcm_patches.candidate_edges.data())))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
         if(pending_solve_ || motion_result_lease_ || history_relocation_pending_)
@@ -862,7 +869,7 @@ public:
             throw std::overflow_error("Source Dy contact prep descriptor overflow");
         const bool resident_contact_sources=pcm_pair_count!=0u &&
             compact_contact_prep.size()>=pcm_pair_count &&
-            pcm_patches.seeds.size()==pcm_pair_count &&
+            pcm_patches.size()==pcm_pair_count &&
             !resident_managers.source_indices.empty() &&
             device_admission && device_partitions && device_initial_bodies &&
             device_world_motion && integration.source_indexed(bodies.size()) &&
@@ -2463,8 +2470,8 @@ public:
         const auto gu_base=direct_manager_sources?pcm_pair_count:0u;
         const std::size_t manager_header_bytes=device_manager_sources?8u:0u;
         const auto pcm_patch_seed_bytes=device_manager_sources
-            ?pcm_pair_count*(direct_pcm_patches?sizeof(SourceDyPcmPatchSeedNative):
-                sizeof(SourceDyExplicitPcmPatchNative)):0u;
+            ?(direct_pcm_patches?pcm_patches.seeds.size_bytes():
+                pcm_pair_count*sizeof(SourceDyExplicitPcmPatchNative)):0u;
         const auto gu_patch_seed_bytes=device_manager_sources
             ?(patches.size()-pcm_pair_count)*sizeof(native::GpuDyContactPatch):0u;
         const auto inline_pcm_patch_bytes=direct_pcm_patches?0u:pcm_patch_seed_bytes;

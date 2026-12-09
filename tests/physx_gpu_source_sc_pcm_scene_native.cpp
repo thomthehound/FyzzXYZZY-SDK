@@ -593,6 +593,12 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Dormant manager lost its packed numerical source");
         return prep;
     }
+    static std::array<std::uint32_t,5> retained_patch_seed(const Scene& scene,Pair pair) {
+        const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(scene.contact_edge_index(pair));
+        if((seed.counts&255u)==0u)
+            throw std::runtime_error("Dormant manager lost its patch seed");
+        return std::bit_cast<std::array<std::uint32_t,5>>(seed);
+    }
     static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
         return scene.gpu_dy_skipped_pcm_preps_;
     }
@@ -600,10 +606,10 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.gpu_dy_reused_pcm_seed_pairs_;
     }
     static void verify_pcm_history_source_count(const Scene& scene,std::size_t count) {
-        const auto& seeds=scene.gpu_dy_pcm_patch_seeds_;
         const auto expected=static_cast<std::size_t>(std::count_if(
-            seeds.begin(),seeds.end(),[](const auto& seed) {
-                return (seed.flags&gpu_dy_pcm_resident_history)!=0u;
+            scene.gpu_pcm_pairs_.begin(),scene.gpu_pcm_pairs_.end(),[&](const auto& request) {
+                return (scene.gpu_dy_pcm_patch_seeds_.at(request.edge).flags&
+                        gpu_dy_pcm_resident_history)!=0u;
             }));
         if(count!=expected || scene.gpu_dy_pcm_history_sources_!=expected)
             throw std::runtime_error("Retained PCM history source count differs from seeds");
@@ -842,13 +848,13 @@ struct GpuPcmFrictionAnchorFixture {
         std::size_t gu=0u;
         for(std::size_t i=0u;i<resident.source_indices.size();++i) {
             const auto manager=scene.gpu_dy_contact_managers()[i];
-            if(manager.patch_count && manager.prep_index>=resident.pcm.size())++gu;
+            if(manager.patch_count && manager.prep_index>=resident.pcm_count)++gu;
         }
         const auto gu_records=std::count_if(resident.gu.begin(),resident.gu.end(),
             [](const auto& manager) {return manager.patch_count!=0u;});
         if(gu!=static_cast<std::size_t>(gu_records))
             throw std::runtime_error("Resident PCM Gu manager source ownership differs");
-        if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.gpu_pcm_pairs_.size() ||
+        if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size() ||
            scene.gpu_dy_pcm_patch_reports_.size()!=scene.gpu_pcm_pairs_.size())
             throw std::runtime_error("Resident PCM patch sources lost producer ownership");
         std::size_t gu_patches=0u;
@@ -1672,7 +1678,7 @@ struct GpuPcmFrictionAnchorFixture {
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
             const auto& request=scene.gpu_pcm_pairs_[i];
             const auto& material=scene.gpu_dy_candidate_sources_.at(request.edge).material;
-            const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(i);
+            const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(request.edge);
             const auto manager=scene.gpu_dy_contact_managers()[request.candidate_ordinal];
             if(material.max_contact_impulse==0.f) {
                 if(seed.counts!=0u || manager.patch_count!=0u)
@@ -6541,6 +6547,8 @@ void verify_retained_dormant_contact_admission(
     const auto dormant_pose=gpu.body_state(dormant_gpu);
     const auto dormant_prep=native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
         gpu,{dormant_fixed_gpu,dormant_gpu});
+    const auto dormant_seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
+        gpu,{dormant_fixed_gpu,dormant_gpu});
     const auto tail_pose=gpu.body_state(tail_gpu);
     const auto empty_pose=gpu.body_state(empty_gpu);
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
@@ -6574,6 +6582,10 @@ void verify_retained_dormant_contact_admission(
         require(native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
             gpu,{dormant_fixed_gpu,dormant_gpu})==dormant_prep,
             "PCM refresh membership displaced the dormant packed source");
+        if(frame<5u)
+            require(native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
+                gpu,{dormant_fixed_gpu,dormant_gpu})==dormant_seed,
+                "PCM refresh membership displaced the dormant patch seed");
         const auto active=frame>=5u?2u:1u;
         const auto contacts=frame>=6u?2u:3u;
         const auto pairs=contacts+(frame<7u?1u:0u);
@@ -7486,7 +7498,9 @@ void verify_sparse_large_device_response_graph(
             schedule.device_manager_seed_bytes==0u &&
             schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
             schedule.device_manager_authored_count==2u &&
-            schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
+            schedule.device_patch_seed_bytes==
+                native::GpuPcmFrictionAnchorFixture::packed_contact_prep_count(gpu,true)*
+                    sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
             schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch) &&
             schedule.host_descriptor_inputs==0u &&
             schedule.device_task_readback_bytes==0u &&
@@ -7729,7 +7743,9 @@ void verify_low_degree_resident_schedule(
     require(schedule.device_manager_seed_bytes==0u &&
             schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
             schedule.device_manager_authored_count==count &&
-            schedule.device_patch_seed_bytes==gpu.pairs().size()*sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
+            schedule.device_patch_seed_bytes==
+                native::GpuPcmFrictionAnchorFixture::packed_contact_prep_count(gpu,true)*
+                    sizeof(physx_gpu::SourceDyPcmPatchSeedNative) &&
             schedule.device_patch_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactPatch),
         "Resident PCM numerical managers retained full host upload");
     require(schedule.omitted_pcm_anchor_reservation_bytes>0u &&

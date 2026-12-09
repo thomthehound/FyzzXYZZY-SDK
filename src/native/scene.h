@@ -866,6 +866,7 @@ struct GpuDyIslandSources {
     bool pcm_layout_retained=false;
     // Retired speculative endpoint pairs follow the wake flag words.
     std::uint32_t speculative_bridge_count=0u;
+    std::size_t pcm_count=0u;
 };
 
 struct GpuDyPcmPatchSources {
@@ -875,29 +876,35 @@ struct GpuDyPcmPatchSources {
     std::uint64_t sequence=0u;
     std::size_t dirty_end=std::numeric_limits<std::size_t>::max();
     std::span<const std::uint32_t> dirty_slots{};
+    // The working PCM prefix selects persistent EdgeIndex seeds.
+    std::span<const std::uint32_t> source_ordinals{},candidate_edges{};
+    std::size_t size() const noexcept {return reports.size();}
+    GpuDyPcmPatchSeed& seed(std::size_t i) const noexcept {
+        return seeds[candidate_edges[source_ordinals[i]]];
+    }
 };
 
 struct GpuDyContactPatchView {
     std::span<GpuDyContactPatch> dense{};
     GpuDyPcmPatchSources pcm{};
 
-    std::size_t size() const noexcept {return pcm.seeds.size()+dense.size();}
+    std::size_t size() const noexcept {return pcm.size()+dense.size();}
     std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactPatch);}
     GpuDyContactPatch operator[](std::size_t i) const noexcept {
-        return i<pcm.seeds.size()?pcm.seeds[i].source():dense[i-pcm.seeds.size()];
+        return i<pcm.size()?pcm.seed(i).source():dense[i-pcm.size()];
     }
     void set_flags(std::size_t i,std::uint32_t flags) const noexcept {
-        if(i<pcm.seeds.size())pcm.seeds[i].flags=flags;
-        else dense[i-pcm.seeds.size()].broken=flags;
+        if(i<pcm.size())pcm.seed(i).flags=flags;
+        else dense[i-pcm.size()].broken=flags;
     }
     void set_reserved(std::size_t i,std::uint32_t value) const noexcept {
-        if(i<pcm.seeds.size())pcm.seeds[i].retained=value;
-        else dense[i-pcm.seeds.size()].reserved=value;
+        if(i<pcm.size())pcm.seed(i).retained=value;
+        else dense[i-pcm.size()].reserved=value;
     }
     void publish(std::size_t i,const GpuDyContactPatch& patch,
                  std::uint32_t report) const noexcept {
-        if(i<pcm.seeds.size())pcm.reports[i]=report;
-        else dense[i-pcm.seeds.size()]=patch;
+        if(i<pcm.size())pcm.reports[i]=report;
+        else dense[i-pcm.size()]=patch;
     }
 };
 struct GpuDyContactManifold {
@@ -918,6 +925,8 @@ struct GpuDyResidentManagerSources {
     std::span<const GpuDyPcmPatchSeed> pcm{};
     // CPU Gu records use the preparation suffix after the PCM prefix.
     std::span<const GpuDyContactManifold> gu{};
+    std::span<const std::uint32_t> candidate_edges{};
+    std::size_t pcm_count=0u;
 };
 
 struct GpuDyContactManagerView {
@@ -934,13 +943,13 @@ struct GpuDyContactManagerView {
         const auto slot=resident.source_indices[index];
         if(slot==0xffffffffu)return {};
         const auto prep=slot&0x7fffffffu;
-        if(prep<resident.pcm.size()) {
-            const auto& patch=resident.pcm[prep];
+        if(prep<resident.pcm_count) {
+            const auto& patch=resident.pcm[resident.candidate_edges[index]];
             if((patch.counts&255u)==0u)return {};
             return {prep,1u,0xffffffffu,0u,prep,0u};
         }
         if(slot&0x80000000u)return {};
-        const auto gu=prep-resident.pcm.size();
+        const auto gu=prep-resident.pcm_count;
         if(gu>=resident.gu.size() || resident.gu[gu].prep_index!=prep ||
            !resident.gu[gu].patch_count)
             throw std::logic_error("Resident Dy Gu manager lost its preparation slot");
@@ -3094,23 +3103,26 @@ private:
     std::size_t gpu_dy_pcm_patch_dirty_end_=0u;
     std::vector<std::uint32_t> gpu_dy_pcm_patch_dirty_slots_;
     GpuDyPcmPatchSources gpu_dy_pcm_patch_sources() noexcept {
+        if(gpu_dy_pcm_patch_reports_.empty())return {};
         return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_,
                 gpu_dy_pcm_patch_sequence_,gpu_dy_pcm_patch_dirty_end_,
-                gpu_dy_pcm_patch_dirty_slots_};
+                gpu_dy_pcm_patch_dirty_slots_,gpu_dy_contact_prep_sources_,
+                active_edge_handles_};
     }
     std::size_t gpu_dy_patch_count() const noexcept {
-        return gpu_dy_pcm_patch_seeds_.size()+gpu_dy_patches_.size();
+        return gpu_dy_pcm_patch_reports_.size()+gpu_dy_patches_.size();
     }
-    GpuDyContactPatch gpu_dy_patch_result(std::size_t i) const noexcept {
-        return i<gpu_dy_pcm_patch_seeds_.size()
-            ?gpu_dy_pcm_patch_seeds_[i].published(gpu_dy_pcm_patch_reports_[i])
-            :gpu_dy_patches_[i-gpu_dy_pcm_patch_seeds_.size()];
+    GpuDyContactPatch gpu_dy_patch_result(EdgeIndex edge,std::size_t i) const noexcept {
+        return i<gpu_dy_pcm_patch_reports_.size()
+            ?gpu_dy_pcm_patch_seeds_[edge].published(gpu_dy_pcm_patch_reports_[i])
+            :gpu_dy_patches_[i-gpu_dy_pcm_patch_reports_.size()];
     }
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
     std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
     GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
-        if(gpu_dy_pcm_patch_seeds_.empty())return {};
-        return {gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_};
+        if(gpu_dy_pcm_patch_reports_.empty())return {};
+        return {gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_,
+                active_edge_handles_,gpu_dy_pcm_patch_reports_.size()};
     }
     GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
         return {gpu_dy_manifolds_,gpu_dy_resident_managers()};

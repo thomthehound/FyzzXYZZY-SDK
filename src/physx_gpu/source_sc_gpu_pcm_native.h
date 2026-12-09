@@ -847,14 +847,14 @@ public:
             throw std::logic_error("Sc PCM capacity lacks source identity");
         const bool retain_pcm_capacity=pcm_capacity && same_edges &&
             sources.pcm_layout_retained &&
-            island_pcm_capacity_.sources==sources.pcm_seeds.size();
+            island_pcm_capacity_.sources==sources.pcm_count;
         if(!retain_pcm_capacity)island_pcm_capacity_={};
-        const auto count_pcm=[&](std::size_t source,bool exclusive) {
-            const auto index=sources.pcm_source_indices[source];
-            if(index==invalid)return;
-            const auto slot=index&0x7fffffffu;
-            if(slot>=sources.pcm_seeds.size())return;
-            island_pcm_capacity_.add(sources.pcm_seeds[slot],exclusive);
+        const auto count_pcm=[&](const SourceScDeviceIslandEdge& edge,bool exclusive) {
+            const auto slot=sources.pcm_source_indices[edge.source_index]&0x7fffffffu;
+            if(slot>=sources.pcm_count)return;
+            if(edge.edge_index>=sources.pcm_seeds.size())
+                throw std::logic_error("Sc PCM patch seed has no edge slot");
+            island_pcm_capacity_.add(sources.pcm_seeds[edge.edge_index],exclusive);
         };
         std::uint32_t response_capacity=island_response_capacity_;
         bool singleton_contacts=island_edge_singleton_;
@@ -907,7 +907,7 @@ public:
                     (edge.node_a==invalid || island_node_degree_[edge.node_a]==1u) &&
                     (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u);
                 if(exclusive)island_exclusive_contacts_[edge.source_index]=1u;
-                if(pcm_capacity)count_pcm(edge.source_index,exclusive);
+                if(pcm_capacity)count_pcm(edge,exclusive);
             }
             island_edge_singleton_=singleton_contacts;
             if(sources.edge_revision==0u)
@@ -917,10 +917,12 @@ public:
             island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
         }else if(pcm_capacity && !retain_pcm_capacity) {
-            for(std::size_t source=0u;source<sources.contact_managers;++source)
-                count_pcm(source,island_exclusive_contacts_[source]!=0u);
+            for(const auto& edge:edges)
+                if((edge.kind&source_sc_device_island_joint_bit)==0u &&
+                   edge.source_index<sources.contact_managers)
+                    count_pcm(edge,island_exclusive_contacts_[edge.source_index]!=0u);
         }
-        if(pcm_capacity && island_pcm_capacity_.sources!=sources.pcm_seeds.size())
+        if(pcm_capacity && island_pcm_capacity_.sources!=sources.pcm_count)
             throw std::logic_error("Sc PCM capacity omitted a patch source");
         const bool same_nodes=committed && sources.node_revision!=0u &&
             sources.node_revision==island_node_revision_ &&

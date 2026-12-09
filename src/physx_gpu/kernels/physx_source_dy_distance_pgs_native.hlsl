@@ -1109,7 +1109,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 arena.Store2(manager+16u,uint2(prepIndex,tail.y));
                 if(!sourceDyAuthorGuPatches(head.x,head.y,errorAddress))return false;
             }else {
-                // Patch seeds follow the refresh schedule, not EdgeIndex.
+                // Working patch ordinals are independent of persistent seed slots.
                 uint patch=scheduleIndex,begin=0u;
                 if(gu.x==0u) {
                     if(prepIndex>=gu.y) {
@@ -1135,7 +1135,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 uint rowOffset=0u;
                 [branch]
                 if(gu.x!=0u) {
-                    const uint seed=arena.Load(p.prepBias+56u)+patch*20u;
+                    const uint seed=arena.Load(p.prepBias+56u)+edge*20u;
                     head=pcmPatchSeeds.Load4(seed);
                     retained=pcmPatchSeeds.Load(seed+16u);
                 }else {

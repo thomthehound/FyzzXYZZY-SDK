@@ -3268,6 +3268,12 @@ void Scene::retire_destroyed_contact_edges() {
     for(EdgeIndex id:retired_edge_handles_) {
         step_checkpoint_.save_edge(*this,id);
         retire_gpu_dy_pcm_prep(id);
+        if(id<gpu_dy_pcm_patch_seeds_.size() && gpu_dy_pcm_patch_seeds_[id].counts!=0u) {
+            if(gpu_dy_pcm_patch_sequence_==std::numeric_limits<std::uint64_t>::max())
+                throw std::overflow_error("Sc PCM patch sequence exhausted");
+            gpu_dy_pcm_patch_seeds_[id]={};
+            ++gpu_dy_pcm_patch_sequence_;
+        }
         auto& edge=island_edges_[id];
         edge={};
         free_edge_handles_.push_back(id);
@@ -4720,7 +4726,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         ?std::min(gpu_dy_contact_prep_pairs_.size(),
                    gpu_dy_contact_prep_sources_.size()):0u;
     const auto prior_manager_count=gpu_dy_contact_prep_indices_.size();
-    const auto prior_patch_count=gpu_dy_pcm_patch_seeds_.size();
+    const auto prior_patch_count=gpu_dy_pcm_patch_reports_.size();
     const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
         prior_sparse_reservation && reusable_count>=gpu_pcm_pairs_.size() &&
         prior_patch_count==gpu_pcm_pairs_.size() &&
@@ -4758,17 +4764,18 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         for(const auto id:gpu_dy_pcm_immovable_sources_)
             append_gpu_dy_actor_source(id,true);
     if(reserve_pcm_rows) {
-        // Patch slots follow the PCM producer; manager slots follow Sc candidates.
+        // Only report slots follow the PCM refresh schedule.
         gpu_dy_patches_.clear();
         gpu_dy_friction_anchors_.clear();
         gpu_dy_pcm_patch_dirty_end_=
-            gpu_dy_pcm_patch_seeds_.size()==gpu_pcm_pairs_.size()
-                ?0u:gpu_pcm_pairs_.size();
+            gpu_dy_pcm_patch_seeds_.size()==island_edges_.size()
+                ?0u:island_edges_.size();
         if(gpu_dy_pcm_patch_sequence_==std::numeric_limits<std::uint64_t>::max())
             throw std::overflow_error("Sc PCM patch sequence exhausted");
         ++gpu_dy_pcm_patch_sequence_;
         gpu_dy_pcm_patch_dirty_slots_.clear();
-        gpu_dy_pcm_patch_seeds_.resize(gpu_pcm_pairs_.size());
+        if(!gpu_pcm_pairs_.empty() || !gpu_dy_pcm_patch_seeds_.empty())
+            gpu_dy_pcm_patch_seeds_.resize(island_edges_.size());
         gpu_dy_pcm_patch_reports_.resize(gpu_pcm_pairs_.size());
         std::fill(gpu_dy_pcm_patch_reports_.begin(),gpu_dy_pcm_patch_reports_.end(),0u);
         gpu_dy_gu_managers_.clear();
@@ -4776,16 +4783,18 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
         else gpu_dy_manifolds_.clear();
     }
-    const auto author_patch=[&](std::size_t pcm,const GpuDyPcmPatchSeed& seed) {
-        auto& prior=gpu_dy_pcm_patch_seeds_[pcm];
+    const auto author_patch=[&](EdgeIndex edge,const GpuDyPcmPatchSeed& seed) {
+        auto& prior=gpu_dy_pcm_patch_seeds_[edge];
         if(std::memcmp(&prior,&seed,sizeof(seed))==0)return;
         constexpr auto layout_flags=0x80000000u|gpu_dy_pcm_single_anchor;
         retained_layout &= prior.counts==seed.counts &&
             (prior.flags&layout_flags)==(seed.flags&layout_flags);
         prior=seed;
-        gpu_dy_pcm_patch_dirty_end_=std::max(gpu_dy_pcm_patch_dirty_end_,pcm+1u);
-        gpu_dy_pcm_patch_dirty_slots_.push_back(static_cast<std::uint32_t>(pcm));
+        gpu_dy_pcm_patch_dirty_end_=std::max(gpu_dy_pcm_patch_dirty_end_,std::size_t(edge)+1u);
+        gpu_dy_pcm_patch_dirty_slots_.push_back(edge);
     };
+    if(reserve_pcm_rows && !gpu_dy_pcm_patch_seeds_.empty())
+        for(const auto edge:retired_edge_handles_)author_patch(edge,{});
     std::uint32_t next_source=0u;
     [[maybe_unused]] std::size_t recomputed=0u,history_candidates=0u,resident_history_candidates=0u;
     std::size_t recheck=0u;
@@ -4864,7 +4873,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(reserve_pcm_rows) {
             const bool stable_source=retained &&
                 pcm<prior_patch_count && source<prior_manager_count;
-            auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
+            auto& seed=gpu_dy_pcm_patch_seeds_[request.edge];
             if(sparse) {
                 const auto prior_capacity=seed.counts&255u;
                 const auto prior_friction=(seed.flags&0x80000000u)==0u?0u:
@@ -4882,7 +4891,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             if(material.max_contact_impulse==0.f) {
                 if(stable_source && seed.counts==0u)
                     ++gpu_dy_reused_pcm_seed_pairs_;
-                else author_patch(pcm,{});
+                else author_patch(request.edge,{});
             }else {
                 const auto capacity=request.candidate_capacity==1u?1u:4u;
                 const auto friction_capacity=pcm_friction_row_capacity(request,candidate);
@@ -4905,7 +4914,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                    seed.flags==stable_flags && seed.retained==0u) {
                     ++gpu_dy_reused_pcm_seed_pairs_;
                 }else {
-                    author_patch(pcm,{
+                    author_patch(request.edge,{
                         capacity,
                         stable_flags|
                             (select?0x10000000u|(candidate.retained_count<<8u)|
@@ -4938,6 +4947,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_pcm_normal_capacity_=contacts;
         gpu_dy_pcm_friction_capacity_=friction;
         gpu_dy_pcm_history_sources_=history_sources;
+        std::sort(gpu_dy_pcm_patch_dirty_slots_.begin(),gpu_dy_pcm_patch_dirty_slots_.end());
         gpu_dy_pcm_layout_retained_=retained_layout;
         gpu_dy_prewitness_contact_rows_=contacts;
         gpu_dy_prewitness_friction_rows_=friction;
@@ -5868,8 +5878,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
                      static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
                      gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
-                     gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,
-                     gpu_dy_pcm_layout_retained_,speculative_bridge_count},
+                     gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_sources().seeds,
+                     gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_pcm_pairs_.size()},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6433,8 +6443,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
              static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
              gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
-             gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,
-             gpu_dy_pcm_layout_retained_,speculative_bridge_count},
+             gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_sources().seeds,
+             gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_pcm_pairs_.size()},
             true);
         gpu_dy_early_islands_=true;
     }
@@ -10429,10 +10439,10 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     if(!gpu_dy_candidate_sources_[edge].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
     if(source>=gpu_dy_contact_prep_indices_.size() ||
-       pcm>=gpu_dy_pcm_patch_seeds_.size() ||
+       pcm>=gpu_dy_pcm_patch_reports_.size() ||
        gpu_dy_contact_prep_slot(source)!=pcm)
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
-    const auto& seed=gpu_dy_pcm_patch_seeds_[pcm];
+    const auto& seed=gpu_dy_pcm_patch_seeds_[edge];
     const auto capacity=seed.counts&255u;
     const auto friction_capacity=(seed.flags&0x80000000u)==0u?0u:
         (seed.flags&gpu_dy_pcm_single_anchor)!=0u?2u:4u;
@@ -10603,9 +10613,9 @@ void Scene::prepare_contact_constraints(
     if(pair_max_impulse==0.0f)return;
     if(source_body_order && resident_pcm_material) {
         if(source>=gpu_dy_contact_prep_indices_.size() ||
-           manifold.pcm_result_index>=gpu_dy_pcm_patch_seeds_.size())
+           manifold.pcm_result_index>=gpu_dy_pcm_patch_reports_.size())
             throw std::logic_error("PCM manager lacks pre-witness source");
-        const auto& seed=gpu_dy_pcm_patch_seeds_[manifold.pcm_result_index];
+        const auto& seed=gpu_dy_pcm_patch_seeds_[manifold.edge_handle];
         if(gpu_dy_contact_prep_slot(source)!=prep_slot ||
            prep_slot!=manifold.pcm_result_index ||
            !(seed.counts&255u) ||
@@ -12065,8 +12075,8 @@ void Scene::pack_gpu_dy_contact_descriptor(
         if(manager.patch_count!=1u || manager.patch_offset!=pcm_index ||
            manager.prep_index!=prep_index ||
            manager.source_order_offset!=0u || m.solver_offset!=0u ||
-           pcm_index>=gpu_dy_pcm_patch_seeds_.size() ||
-           (gpu_dy_pcm_patch_seeds_[pcm_index].counts&255u)!=numerical_count)
+           pcm_index>=gpu_dy_pcm_patch_reports_.size() ||
+           (gpu_dy_pcm_patch_seeds_[m.edge_handle].counts&255u)!=numerical_count)
             throw std::logic_error("PCM publication changed numerical source descriptor");
         return;
     }
@@ -12080,8 +12090,8 @@ void Scene::pack_gpu_dy_contact_descriptor(
         resident_pcm?0xffffffffu:narrow(m.solver_offset),
         resident_pcm?0u:narrow(numerical_count),
         prep_index,narrow(m.solver_offset)};
-    if(!gpu_dy_pcm_patch_seeds_.empty()) {
-        const auto pcm_count=gpu_dy_pcm_patch_seeds_.size();
+    if(!gpu_dy_pcm_patch_reports_.empty()) {
+        const auto pcm_count=gpu_dy_pcm_patch_reports_.size();
         if(!early_device_admission || resident_pcm || prep_index<pcm_count ||
            gpu_dy_contact_prep_indices_[source]!=prep_index)
             throw std::logic_error("CPU Gu manager aliases a resident source");
@@ -12139,7 +12149,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
            (pcm_growth && patch.anchor_count!=0u && !resident_history))
             throw std::logic_error("PCM history input has conflicting ownership");
         gpu_dy_patches_[patch_begin+i-m.friction_patch_offset-
-            gpu_dy_pcm_patch_seeds_.size()]={
+            gpu_dy_pcm_patch_reports_.size()]={
             narrow(patch.row_offset),
             narrow(resident_pcm?numerical_count:patch.contact_count),
             pcm_growth?0u:patch.anchor_count,(patch.broken?1u:0u)|
@@ -12258,13 +12268,12 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
     // Early PCM descriptors already occupy their source slots.
     // CPU Gu appends correlated patches; host tasks retain compact order.
     if(!early_device_admission) {
-        gpu_dy_pcm_patch_seeds_.clear();
         gpu_dy_pcm_patch_reports_.clear();
         gpu_dy_patches_.resize(friction_patches_.size());
         gpu_dy_gu_managers_.clear();
         gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
     }else if(!gpu_dy_patches_.empty() ||
-             gpu_dy_pcm_patch_seeds_.size()!=gpu_pcm_pairs_.size() ||
+             (!gpu_pcm_pairs_.empty() && gpu_dy_pcm_patch_seeds_.size()!=island_edges_.size()) ||
              gpu_dy_pcm_patch_reports_.size()!=gpu_pcm_pairs_.size() ||
              gpu_dy_contact_managers().size()!=previous_pairs_.size())
         throw std::logic_error("Early PCM numerical descriptors lost source capacity");
@@ -12464,7 +12473,7 @@ void Scene::validate_gpu_integration(std::size_t integrated) {
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         std::size_t patch_index,std::size_t patch_begin) {
     auto& patch=friction_patches_[patch_index];
-    const auto returned=gpu_dy_patch_result(
+    const auto returned=gpu_dy_patch_result(m.edge_handle,
         patch_begin+patch_index-m.friction_patch_offset);
     patch.broken=returned.broken!=0u;
     if(m.pcm_result_index==0xffffffffu)return;
