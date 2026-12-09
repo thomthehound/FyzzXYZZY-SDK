@@ -628,11 +628,11 @@ struct GpuPcmFrictionAnchorFixture {
         std::size_t persistent_probes=0u;
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
             const auto transition=scene.gpu_pcm_results_[i].touch_transition();
-            const auto slot=static_cast<std::uint32_t>(i);
+            const auto source=scene.gpu_pcm_pairs_[i].candidate_ordinal;
             const bool queued=std::binary_search(scene.gpu_dy_pcm_recheck_.begin(),
-                scene.gpu_dy_pcm_recheck_.end(),slot);
+                scene.gpu_dy_pcm_recheck_.end(),source);
             const bool special=std::binary_search(scene.gpu_dy_pcm_special_sources_.begin(),
-                scene.gpu_dy_pcm_special_sources_.end(),slot);
+                scene.gpu_dy_pcm_special_sources_.end(),source);
             if(transition==GpuPcmTouchTransition::Found ||
                transition==GpuPcmTouchTransition::Lost || special) {
                 if(!queued)

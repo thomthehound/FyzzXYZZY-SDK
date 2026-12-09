@@ -4395,7 +4395,7 @@ void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope
         source.material.prepared=false;
         if(complete) {
             const auto slot=gpu_dy_contact_prep_indices_[i]&~unadmitted_dy_prep;
-            if(slot<gpu_pcm_pairs_.size())changed.push_back(slot);
+            if(slot<gpu_dy_pcm_patch_reports_.size())changed.push_back(static_cast<std::uint32_t>(i));
         }
     }
     if(changed.size()!=prior_count) {
@@ -4763,7 +4763,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         for(const auto id:gpu_dy_pcm_immovable_sources_)
             append_gpu_dy_actor_source(id,true);
     if(reserve_pcm_rows) {
-        // Only report slots follow the PCM refresh schedule.
+        // Report slots follow the numerical PCM prefix.
         gpu_dy_patches_.clear();
         gpu_dy_friction_anchors_.clear();
         gpu_dy_pcm_patch_dirty_end_=
@@ -4799,12 +4799,19 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     std::size_t recheck=0u;
     for(std::size_t pcm=0u;pcm<gpu_pcm_pairs_.size();++pcm) {
         if(sparse) {
-            while(recheck<gpu_dy_pcm_recheck_.size() &&
-                  gpu_dy_pcm_recheck_[recheck]<pcm)++recheck;
-            const auto end=recheck<gpu_dy_pcm_recheck_.size()
-                ?std::size_t(gpu_dy_pcm_recheck_[recheck]):gpu_pcm_pairs_.size();
+            std::size_t end=prior_patch_count;
+            if(recheck<gpu_dy_pcm_recheck_.size()) {
+                const auto source=gpu_dy_pcm_recheck_[recheck];
+                if(source>=prior_manager_count)
+                    throw std::logic_error("PCM recheck lost its Sc candidate");
+                end=gpu_dy_contact_prep_slot(source);
+                if(end<pcm || end>=prior_patch_count ||
+                   gpu_dy_contact_prep_sources_[end]!=source)
+                    throw std::logic_error("PCM recheck lost its numerical slot");
+                if(end==pcm)++recheck;
+            }
             if(pcm<end) {
-                const auto last_source=gpu_pcm_pairs_[end-1u].candidate_ordinal;
+                const auto last_source=gpu_dy_contact_prep_sources_[end-1u];
                 gpu_dy_reused_contact_preps_+=end-pcm;
                 gpu_dy_reused_pcm_seed_pairs_+=end-pcm;
                 gpu_dy_skipped_pcm_preps_+=end-pcm;
@@ -4813,11 +4820,16 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 continue;
             }
         }
-        const auto& request=gpu_pcm_pairs_[pcm];
-        const auto source=request.candidate_ordinal;
+        const auto source=sparse?gpu_dy_contact_prep_sources_[pcm]:
+            gpu_pcm_pairs_[pcm].candidate_ordinal;
         if(source>=previous_pairs_.size() || source<next_source)
             throw std::logic_error(
                 "Pre-witness PCM numerical source lost its Sc ordinal");
+        const auto edge=active_edge_handles_[source];
+        const auto& owner=island_edges_[edge];
+        const auto pair=previous_pairs_[source];
+        if(!(owner.shapes==pair) || (!sparse && gpu_pcm_pairs_[pcm].edge!=edge))
+            throw std::logic_error("PCM numerical source lost its Sc owner");
         if(!sparse && next_source<source) {
             std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
                       gpu_dy_contact_prep_indices_.begin()+source,0xffffffffu);
@@ -4825,34 +4837,29 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         next_source=source+1u;
         const auto dense=static_cast<std::uint32_t>(pcm);
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
-        auto& candidate=gpu_dy_candidate_sources_[request.edge];
-        // A completed early solve leaves authored source records intact.
-        // Retained routing identifies the same finite manager and endpoints.
-        const bool retained=pcm<reusable_count && request.routing_retained &&
-            prep.pcm_pair_index==dense && prep.pcm_edge==request.edge &&
+        auto& candidate=gpu_dy_candidate_sources_[edge];
+        // A completed early solve leaves authored numerical sources intact.
+        const bool retained=pcm<reusable_count &&
+            (sparse || gpu_pcm_pairs_[pcm].routing_retained) &&
+            prep.pcm_pair_index==dense && prep.pcm_edge==edge &&
             gpu_dy_contact_prep_sources_[dense]==source &&
             candidate.material.prepared &&
-            candidate.material_shapes==Pair{request.first,request.second};
+            candidate.material_shapes==(owner.gu_order_reversed?Pair{pair.b,pair.a}:pair);
         if(retained) {
             if(gpu_dy_contact_prep_indices_[source]!=(dense|unadmitted_dy_prep))
                 throw std::logic_error("Retained PCM numerical source lost its mapping");
             ++gpu_dy_reused_contact_preps_;
         }else {
-            if(request.edge!=active_edge_handles_[source] ||
-               request.edge>=island_edges_.size() ||
-               !(island_edges_[request.edge].shapes==previous_pairs_[source]))
-                throw std::logic_error("PCM numerical source lost its Sc owner");
             prep.pcm_pair_index=dense;
-            prep.pcm_edge=request.edge;
+            prep.pcm_edge=edge;
             prep.cpu_gu_offset=0xffffffffu;
-            recomputed+=prepare_gpu_dy_contact_source(previous_pairs_[source],
-                request.edge,prep,candidate);
+            recomputed+=prepare_gpu_dy_contact_source(pair,edge,prep,candidate);
             gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
             gpu_dy_contact_prep_sources_[dense]=source;
         }
         const auto& material=candidate.material;
         if(author_pcm && (!sparse || !retained))
-            author_gpu_dy_pcm_prep(request.edge,prep,material,!sparse);
+            author_gpu_dy_pcm_prep(edge,prep,material,!sparse);
         // Only changed ownership, host imports and authored sources enter
         // this loop on a retained reservation. Public patch ordinals are not inputs.
         candidate.retained_first=0u;
@@ -4862,8 +4869,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         candidate.resident_history=false;
         candidate.retained_full=false;
         candidate.probe_history=false;
-        if(!retained || request.previously_touching) {
-            prepare_pcm_friction_source(request.edge,retained);
+        if(!retained || owner.connected) {
+            prepare_pcm_friction_source(edge,retained);
             ++history_candidates;
             resident_history_candidates+=candidate.resident_history;
         }
@@ -4874,7 +4881,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(reserve_pcm_rows) {
             const bool stable_source=retained &&
                 pcm<prior_patch_count && source<prior_manager_count;
-            auto& seed=gpu_dy_pcm_patch_seeds_[request.edge];
+            auto& seed=gpu_dy_pcm_patch_seeds_[edge];
             if(sparse) {
                 const auto prior_capacity=seed.counts&255u;
                 const auto prior_friction=(seed.flags&0x80000000u)==0u?0u:
@@ -4892,9 +4899,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             if(material.max_contact_impulse==0.f) {
                 if(stable_source && seed.counts==0u)
                     ++gpu_dy_reused_pcm_seed_pairs_;
-                else author_patch(request.edge,{});
+                else author_patch(edge,{});
             }else {
-                const auto pair=previous_pairs_[source];
                 const auto capacity=pcm_normal_capacity(
                     shapes_[pair.a].geometry,shapes_[pair.b].geometry);
                 const auto friction_capacity=pcm_friction_row_capacity(capacity,material);
@@ -4917,7 +4923,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                    seed.flags==stable_flags && seed.retained==0u) {
                     ++gpu_dy_reused_pcm_seed_pairs_;
                 }else {
-                    author_patch(request.edge,{
+                    author_patch(edge,{
                         capacity,
                         stable_flags|
                             (select?0x10000000u|(candidate.retained_count<<8u)|
@@ -4930,7 +4936,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         if(reserve_pcm_rows &&
            (material.max_contact_impulse==0.f ||
             candidate.retained_count!=0u))
-            gpu_dy_pcm_special_sources_.push_back(dense);
+            gpu_dy_pcm_special_sources_.push_back(source);
         if(collect_immovable && !sparse && material.max_contact_impulse!=0.f) {
             const auto stage=[&](BodyId id) {
                 if(gpu_dy_actor_source_selected(id))return;
@@ -5284,15 +5290,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         auto& request=gpu_pcm_pairs_[pcm];
         const auto edge=request.edge;
         const Pair pair=island_edges_[edge].shapes;
+        const auto source=request.candidate_ordinal;
         while(prior_special<gpu_dy_pcm_special_sources_.size() &&
-              gpu_dy_pcm_special_sources_[prior_special]<pcm)++prior_special;
+              gpu_dy_pcm_special_sources_[prior_special]<source)++prior_special;
         request.reset_cache=false;
         request.previously_touching=previously_touching;
         request.host_generated=false;
         request.early_host_normal=false;
         request.routing_retained=true;
         const bool special=prior_special<gpu_dy_pcm_special_sources_.size() &&
-            gpu_dy_pcm_special_sources_[prior_special]==pcm;
+            gpu_dy_pcm_special_sources_[prior_special]==source;
         if(edge>=gpu_dy_candidate_sources_.size())return true;
         auto& numerical=gpu_dy_candidate_sources_[edge];
         numerical.friction_history_mask=0u;
@@ -5322,13 +5329,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         auto& changed=gpu_dy_pcm_recheck_;
         FYZZ_PROFILE_COUNTER("pcm.touch_source_visits",changed.size());
         std::size_t write=0u;
-        for(const auto pcm:changed) {
+        for(const auto source:changed) {
+            if(source>=active_edge_handles_.size())
+                throw std::logic_error("PCM touch publication lost its candidate");
+            const auto pcm=gpu_dy_contact_prep_slot(source);
             if(pcm>=prior_pcm_count ||
-               gpu_pcm_pairs_[pcm].candidate_ordinal>=active_edge_handles_.size() ||
-               gpu_pcm_pairs_[pcm].edge!=active_edge_handles_[gpu_pcm_pairs_[pcm].candidate_ordinal])
-                throw std::logic_error("PCM touch publication lost its source");
-            if(refresh_retained_source(pcm,island_edges_[gpu_pcm_pairs_[pcm].edge].connected))
-                changed[write++]=pcm;
+               gpu_pcm_pairs_[pcm].candidate_ordinal!=source ||
+               gpu_pcm_pairs_[pcm].edge!=active_edge_handles_[source])
+                throw std::logic_error("Complete PCM schedule lost its refresh source");
+            if(refresh_retained_source(pcm,island_edges_[active_edge_handles_[source]].connected))
+                changed[write++]=source;
         }
         changed.resize(write);
         pcm_count=retained_descriptors=prior_pcm_count;
@@ -5398,7 +5408,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 !gpu_pcm_pairs_[pcm_count].plane_pair;
             if(retain) {
                 if(refresh_retained_source(pcm_count,previously_touching))
-                    gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(pcm_count));
+                    gpu_dy_pcm_recheck_.push_back(ordinal);
                 ++retained_descriptors;
             }else {
                 const bool single=pcm_normal_capacity(a.geometry,b.geometry)==1u;
@@ -6781,14 +6791,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const auto record_pcm_recheck=[&](std::size_t index) {
             if(!publish_complete_schedule)return;
             auto& request=gpu_pcm_pairs_[index];
+            const auto source=request.candidate_ordinal;
             const bool special=special_cursor<gpu_dy_pcm_special_sources_.size() &&
-                gpu_dy_pcm_special_sources_[special_cursor]==index;
+                gpu_dy_pcm_special_sources_[special_cursor]==source;
             special_cursor+=special;
             auto& numerical=gpu_dy_candidate_sources_[request.edge];
             const bool probe=numerical.probe_history;
             const bool touching=gpu_pcm_results_[index].count()!=0u;
             if(special || touching!=request.previously_touching || (touching && !probe))
-                gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(index));
+                gpu_dy_pcm_recheck_.push_back(source);
             if(probe) {
                 numerical.friction_history_mask=0u;
                 numerical.friction_eligible_mask=0u;
