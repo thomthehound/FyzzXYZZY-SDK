@@ -1079,8 +1079,9 @@ struct GpuPcmFrictionAnchorFixture {
                     joint.kind==Scene::JointKind::Fixed?6u:5u;
             } else {
                 const auto candidate=i-joints;
-                const auto reversed=scene.island_edges_[
-                    scene.active_edge_handles_[candidate]].gu_order_reversed;
+                const auto& manager=scene.island_edges_[
+                    scene.active_edge_handles_[candidate]];
+                const auto reversed=manager.gu_order_reversed;
                 const auto pair=scene.previous_pairs_[candidate];
                 const auto a=scene.shapes_[pair.a].body;
                 const auto b=scene.shapes_[pair.b].body;
@@ -1097,13 +1098,18 @@ struct GpuPcmFrictionAnchorFixture {
                         :node==0xffffffffu;
                 };
                 constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
-                if((edge.kind&retained)!=0u &&
-                   (scene.gpu_dy_contact_prep_indices_[candidate]!=0xffffffffu ||
-                    (scene.actors_[a].motion==Scene::Motion::Dynamic &&
-                     !scene.actors_[a].sleeping) ||
-                    (scene.actors_[b].motion==Scene::Motion::Dynamic &&
-                     !scene.actors_[b].sleeping)))
-                    throw std::runtime_error("Dormant retained contact acquired numerical ownership");
+                if((edge.kind&retained)!=0u) {
+                    if(scene.gpu_dy_contact_prep_indices_[candidate]!=0xffffffffu)
+                        throw std::runtime_error("Retained PCM acquired numerical ownership");
+                    // A cached miss can remain valid through a wake. Only
+                    // a retained physical touch requires sleeping endpoints.
+                    if(manager.connected &&
+                       ((scene.actors_[a].motion==Scene::Motion::Dynamic &&
+                         !scene.actors_[a].sleeping) ||
+                        (scene.actors_[b].motion==Scene::Motion::Dynamic &&
+                         !scene.actors_[b].sleeping)))
+                        throw std::runtime_error("Retained PCM touch lost wake admission");
+                }
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
                    edge.source_index!=candidate || (edge.kind&~(veto|retained))!=expected_kind ||
                    !check_node(a,edge.node_a) || !check_node(b,edge.node_b))
