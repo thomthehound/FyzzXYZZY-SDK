@@ -909,10 +909,10 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
 }
 
 uint sourceDyPrepAddress(uint index) {
-    return arena.Load(p.prepBias+48u)+index*24u;
+    return arena.Load(p.prepBias+48u)+index*20u;
 }
 uint sourceDyPcmWitnessIndex(uint pair) {
-    const uint edge=contactPreps.Load(pair+16u);
+    const uint edge=contactPreps.Load(pair+12u);
     const uint3 map=arena.Load3(p.prepBias+36u);
     return edge<map.y?pcmContacts.Load(p.pcmBias+map.x+edge*4u):invalidBody;
 }
@@ -1085,8 +1085,8 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
-            const uint patch=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
-            if(patch==invalidBody) {
+            const uint edge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
+            if(edge==invalidBody) {
                 if(implicitPcm || (slot&0x80000000u)!=0u || prepIndex<gu.x ||
                    prepIndex-gu.x>=gu.y) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
@@ -1103,6 +1103,24 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                 arena.Store2(manager+16u,tail);
                 if(!sourceDyAuthorGuPatches(head.x,head.y,errorAddress))return false;
             }else {
+                // Resident patch seeds follow preparation order; explicit
+                // sources own the patch index in the manager.
+                uint patch=prepIndex,begin=0u;
+                if(gu.x==0u) {
+                    if(prepIndex>=gu.y) {
+                        sourceDyTaskErrorOr(errorAddress,65536u);
+                        return false;
+                    }
+                    const uint explicitManager=seeds+8u+p.manifoldCount*4u+prepIndex*24u;
+                    const uint2 identity=arena.Load2(explicitManager);
+                    const uint2 address=arena.Load2(explicitManager+16u);
+                    if(identity.y!=1u || address.x!=prepIndex) {
+                        sourceDyTaskErrorOr(errorAddress,65536u);
+                        return false;
+                    }
+                    patch=identity.x;
+                    begin=address.y;
+                }
                 if(patch>=p.patchCount || patch>=arena.Load(p.prepBias+32u)) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
@@ -1122,22 +1140,6 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
                     retained=arena.Load(seed+20u);
                 }
                 const uint capacity=head.x&255u,anchors=head.x>>8u;
-                // Resident PCM uses a patch-local coordinate; explicit callers retain their output window.
-                uint begin=0u;
-                if(gu.x==0u) {
-                    if(prepIndex>=gu.y) {
-                        sourceDyTaskErrorOr(errorAddress,65536u);
-                        return false;
-                    }
-                    const uint explicitManager=seeds+8u+p.manifoldCount*4u+prepIndex*24u;
-                    const uint2 identity=arena.Load2(explicitManager);
-                    const uint2 address=arena.Load2(explicitManager+16u);
-                    if(identity.x!=patch || identity.y!=1u || address.x!=prepIndex) {
-                        sourceDyTaskErrorOr(errorAddress,65536u);
-                        return false;
-                    }
-                    begin=address.y;
-                }
                 const uint publicationCount=sourceDyContactPublicationCount();
                 if(capacity==0u || capacity>4u || anchors>2u ||
                    begin>publicationCount || capacity>publicationCount-begin) {
@@ -1201,7 +1203,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             }
             if(contactPreps.Load(prep+12u)!=invalidBody) {
                 // The seed selects the patch; PCM's inverse map selects its witness.
-                const uint edge=contactPreps.Load(prep+16u);
+                const uint edge=contactPreps.Load(prep+12u);
                 const uint3 map=arena.Load3(p.prepBias+36u);
                 if(edge>=map.y) {
                     sourceDyTaskErrorOr(errorAddress,65536u);

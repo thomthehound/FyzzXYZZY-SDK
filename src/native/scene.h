@@ -696,10 +696,10 @@ inline constexpr std::uint32_t gpu_dy_actor_local_stride=144u;
 inline constexpr std::uint32_t gpu_dy_pending_contact_body=0xfffffffdu;
 struct GpuDyPackedContactPrep {
     std::uint32_t body0_source=0xffffffffu,body1_source=0xffffffffu,material=0xffffffffu;
-    std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u,cpu_gu_offset=0xffffffffu;
+    std::uint32_t pcm_edge=0xffffffffu,cpu_gu_offset=0xffffffffu;
     bool operator==(const GpuDyPackedContactPrep&) const noexcept=default;
 };
-static_assert(sizeof(GpuDyPackedContactPrep)==24u);
+static_assert(sizeof(GpuDyPackedContactPrep)==20u);
 using GpuDyNumericalMaterial=std::array<std::uint32_t,7>;
 struct GpuDyNumericalMaterialHash {
     std::size_t operator()(const GpuDyNumericalMaterial& key) const noexcept {

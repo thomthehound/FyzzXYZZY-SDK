@@ -4517,7 +4517,8 @@ void verify_device_sc_dy_compact_contact_ranges(
         "Coupled PCM compaction requires two live contact edges");
     constexpr std::uint32_t capacity=5u;
     constexpr float seconds=1.f/120.f;
-    // PCM witness ordering differs from Dy's patch and force reservations.
+    // Witness order, preparation slots and explicit patch ownership
+    // are independent of the force reservation order.
     const std::array<native::GpuPcmBoxPair,2> requests{{
         {moving,right,edge1,false},{moving,left,edge0,false}
     }};
@@ -4544,8 +4545,8 @@ void verify_device_sc_dy_compact_contact_ranges(
         {4u,capacity,0u,0x80000000u,0.5f,0.5f,0u,0u}
     }};
     const std::array<native::GpuDyContactManifold,2> managers{{
-        {0u,1u,0xffffffffu,0u,0u,reverse_source?capacity:0u},
-        {1u,1u,0xffffffffu,0u,1u,reverse_source?0u:capacity}
+        {0u,1u,0xffffffffu,0u,reverse_source?1u:0u,reverse_source?capacity:0u},
+        {1u,1u,0xffffffffu,0u,reverse_source?0u:1u,reverse_source?0u:capacity}
     }};
     std::array<native::GpuDyContactPrepPair,2> preparation{};
     for(std::uint32_t i=0u;i<preparation.size();++i) {
@@ -4561,6 +4562,7 @@ void verify_device_sc_dy_compact_contact_ranges(
         pair.seconds=seconds;
         pair.max_contact_impulse=std::numeric_limits<float>::max();
     }
+    if(reverse_source)std::swap(preparation[0],preparation[1]);
     std::array<native::GpuDyBodyIntegrationInput,1> input{};
     input[0].active=1u;
     input[0].source_actor=moving;

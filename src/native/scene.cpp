@@ -4640,8 +4640,8 @@ void Scene::author_gpu_dy_pcm_prep(std::size_t pcm,const GpuDyCompactContactPrep
     const auto b=response?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
     if(count_endpoints && a==gpu_dy_pending_contact_body && b==gpu_dy_pending_contact_body)
         ++bounds.dynamic_pairs;
-    const GpuDyPackedContactPrep record{a,b,slot,prep.pcm_pair_index,prep.pcm_edge,
-                                       prep.cpu_gu_offset};
+    const GpuDyPackedContactPrep record{a,b,slot,
+        prep.pcm_pair_index==invalid?invalid:prep.pcm_edge,prep.cpu_gu_offset};
     if(target!=record) {
         target=record;
         advance_gpu_dy_pcm_prep_revision();

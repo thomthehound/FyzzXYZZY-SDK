@@ -202,7 +202,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         }
         span.pcmNormal=asfloat(pcmContacts.Load3(p.pcmBias+pcmIndex*84u+8u));
     }else {
-        const uint cpuOffset=contactPreps.Load(pair+20u);
+        const uint cpuOffset=contactPreps.Load(pair+16u);
         if(cpuOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,64u);
             return false;
@@ -555,7 +555,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             arena.Store(reportAddress,(report&~1u)|(broken?1u:0u));
             if(gpuGrowth && broken) {
                 const uint prep=arena.Load(p.manifoldBias+descriptor.x*24u+16u);
-                const uint edge=contactPreps.Load(sourceDyPrepAddress(prep)+16u);
+                const uint edge=contactPreps.Load(sourceDyPrepAddress(prep)+12u);
                 const uint history=sourceDyHistoryAddress(edge);
                 frictionHistory.Store(history,
                     frictionHistory.Load(history)|sourceDyHistoryBroken);
@@ -743,7 +743,7 @@ bool sourceDyEnsureContactFrame(uint pair,uint2 refs,uint contactCount,uint erro
         const uint source=p.pcmBias+pcmIndex*84u;
         const uint packed=pcmContacts.Load(source+4u);
         if(contactCount>4u ||
-           pcmContacts.Load(source)!=contactPreps.Load(pair+16u) ||
+           pcmContacts.Load(source)!=contactPreps.Load(pair+12u) ||
            ((packed>>3u)&7u)!=0u ||
            contactCount!=((packed>>10u)&7u)) {
             sourceDyTaskErrorOr(errorAddress,65536u);
@@ -752,7 +752,7 @@ bool sourceDyEnsureContactFrame(uint pair,uint2 refs,uint contactCount,uint erro
         frame.geometryBase=source+20u;
         frame.pcmNormal=asfloat(pcmContacts.Load3(source+8u));
     }else {
-        const uint cpuOffset=contactPreps.Load(pair+20u);
+        const uint cpuOffset=contactPreps.Load(pair+16u);
         if(cpuOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,131072u);
             return false;
@@ -947,14 +947,14 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
     uint stream=p.pcmBias+pcmIndex*84u;
     uint packed=pcmContacts.Load(stream+4u);
     if(((packed>>3u)&7u)!=0u || ((packed>>10u)&7u)!=patch.y ||
-       pcmContacts.Load(stream)!=contactPreps.Load(pair+16u)) {
+       pcmContacts.Load(stream)!=contactPreps.Load(pair+12u)) {
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }
     const uint body0=refs.x;
     const uint body1=refs.y;
     // The edge record supplies both correlation and tangent preparation.
-    const uint edge=contactPreps.Load(pair+16u);
+    const uint edge=contactPreps.Load(pair+12u);
     const uint history=sourceDyHistoryAddress(edge);
     // A reserved contact manager can resolve to no physical touch.
     // Discard its previous anchors before any friction-row preparation.
@@ -1135,7 +1135,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
     }
     if(count>0u) {
         if((patch.w&0x40000000u)!=0u) {
-            uint backward=contactPreps.Load(pair+20u);
+            uint backward=contactPreps.Load(pair+16u);
             if(backward==0xffffffffu || backward==0u ||
                backward>p.contactBias-p.writebackBias) {
                 sourceDyTaskErrorOr(errorAddress,262144u);
@@ -1350,7 +1350,7 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
     uint anchorBase;
     const bool residentAnchors=contactPreps.Load(pair+12u)!=invalidBody;
     if(residentAnchors) {
-        uint history=sourceDyHistoryAddress(contactPreps.Load(pair+16u));
+        uint history=sourceDyHistoryAddress(contactPreps.Load(pair+12u));
         if((frictionHistory.Load(history)&sourceDyHistoryCountMask)<patch.z) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
