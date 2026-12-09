@@ -108,6 +108,7 @@ struct GpuDyCandidateSource {
     GpuDyPairMaterial material{};
     Pair material_shapes{};
     std::uint32_t retained_first=0u,retained_count=0u;
+    std::uint32_t friction_history_mask=0u,friction_eligible_mask=0u;
     bool resident_history=false,retained_full=false,probe_history=false;
 };
 // Gu PCM contacts remain keyed by Sc's original contact-manager EdgeIndex.
@@ -129,8 +130,6 @@ struct GpuPcmBoxPair {
     // general managers in the same batch remain GPU-owned.
     bool candidate_complete=false;
     bool host_generated=false;
-    // Host history imports carry eligibility masks; resident geometry is tested on the device.
-    std::uint32_t friction_history_mask=0u,friction_eligible_mask=0u;
     // Stable source candidate identity precedes Gu contact publication.
     std::uint32_t candidate_ordinal=0xffffffffu;
     bool early_host_normal=false;
@@ -2117,7 +2116,7 @@ private:
                                                bool reuse_submitted_sources=false,
                                                bool reserve_pcm_rows=false,
                                                bool retained_pcm_routing=false);
-    void prepare_pcm_friction_source(std::size_t index,bool retained_material=false);
+    void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
     // Original contact-manager addEdge/setEdgeConnected/removeConnection

@@ -4708,7 +4708,7 @@ public:
         // Touching sources retain their full anchor capacity until solve publication.
         if(pending.compact_contact_admission && pending.source_indexed_integration &&
            !pending.readback_device_task_records && !pending.readback_body_ordinals &&
-           pending.patches.pcm.seeds.size()==pending.pcm_pair_count &&
+           pending.patches.pcm.size()==pending.pcm_pair_count &&
            pending.pcm_pair_count!=0u &&
            (pending.compact_friction || pending.friction_count==0u) &&
            pending.compact_contact_sources &&
@@ -4718,7 +4718,7 @@ public:
                 throw std::logic_error("Dy result DMA lost its PCM witness table");
             const auto whole=deferred_result_downloads_.front();
             const auto& offsets=pending.result_offsets;
-            const auto& seeds=pending.patches.pcm.seeds;
+            const auto& pcm=pending.patches.pcm;
             // Bound copy fragmentation independently of candidate count.
             // The three contact sections share one source traversal.
             constexpr std::size_t merge_gap=256u,max_section_spans=32u;
@@ -4746,8 +4746,8 @@ public:
             };
             const auto report_stride=pending.patch_report_stride;
             std::size_t pcm_contact_end=0u,emitted_pcm_rows=0u,emitted_anchor_bound=0u;
-            for(std::size_t i=0u;i<seeds.size();++i) {
-                const auto& seed=seeds[i];
+            for(std::size_t i=0u;i<pcm.size();++i) {
+                const auto& seed=pcm.seed(i);
                 const auto capacity=seed.counts&255u;
                 if(!capacity)continue;
                 const auto prep=pending.candidate_edges.empty()?i:
@@ -4777,7 +4777,7 @@ public:
                 throw std::logic_error("Dy anchor publication exceeds witness bound");
             const auto anchor_bound=emitted_anchor_bound+anchor_capacity-pending.pcm_anchor_prefix;
             add_range(1u,offsets[3],offsets[3]+anchor_bound*pending.anchor_result_stride);
-            add_range(2u,offsets[4]+seeds.size()*report_stride,offsets[5]);
+            add_range(2u,offsets[4]+pcm.size()*report_stride,offsets[5]);
             if(offsets[2])result_download_ranges_.push_back({0u,offsets[2]});
             for(std::size_t section=0u;section<sections.size();++section)
                 result_download_ranges_.insert(result_download_ranges_.end(),

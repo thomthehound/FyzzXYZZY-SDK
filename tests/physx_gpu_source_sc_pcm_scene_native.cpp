@@ -1920,26 +1920,28 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static bool had_early_friction_history(const Scene& scene) {
         return std::any_of(scene.gpu_pcm_pairs_.begin(),
-            scene.gpu_pcm_pairs_.end(),[](const auto& request) {
-                return request.friction_history_mask!=0u;
+            scene.gpu_pcm_pairs_.end(),[&](const auto& request) {
+                return scene.gpu_dy_candidate_sources_.at(request.edge).friction_history_mask!=0u;
             });
     }
     static bool had_compatible_friction_history(const Scene& scene) {
         return std::any_of(scene.gpu_pcm_pairs_.begin(),
-            scene.gpu_pcm_pairs_.end(),[](const auto& request) {
-                if((request.friction_eligible_mask&
-                    ~request.friction_history_mask)!=0u)
+            scene.gpu_pcm_pairs_.end(),[&](const auto& request) {
+                const auto& source=scene.gpu_dy_candidate_sources_.at(request.edge);
+                if((source.friction_eligible_mask&
+                    ~source.friction_history_mask)!=0u)
                     throw std::runtime_error(
                         "Sc admitted a friction patch with invalid history");
-                return request.friction_eligible_mask!=0u;
+                return source.friction_eligible_mask!=0u;
             });
     }
     static bool single_eligible_history_on_device(const Scene& scene,
                                                   std::uint32_t eligible_bit=1u) {
         return std::any_of(scene.gpu_pcm_pairs_.begin(),
             scene.gpu_pcm_pairs_.end(),[&](const auto& request) {
-                if(request.friction_history_mask!=3u ||
-                   request.friction_eligible_mask!=eligible_bit ||
+                const auto& selected=scene.gpu_dy_candidate_sources_.at(request.edge);
+                if(selected.friction_history_mask!=3u ||
+                   selected.friction_eligible_mask!=eligible_bit ||
                    request.early_host_normal ||
                    !std::has_single_bit(eligible_bit) ||
                    request.candidate_ordinal>=
@@ -1949,7 +1951,6 @@ struct GpuPcmFrictionAnchorFixture {
                 const auto slot=scene.gpu_dy_contact_prep_slot(request.candidate_ordinal);
                 if(slot>=scene.gpu_dy_contact_prep_pairs_.size())
                     return false;
-                const auto& selected=scene.gpu_dy_candidate_sources_.at(request.edge);
                 return selected.retained_count==1u &&
                        !selected.resident_history &&
                        selected.retained_first<scene.gpu_dy_history_candidates_.size() &&
@@ -1960,11 +1961,13 @@ struct GpuPcmFrictionAnchorFixture {
     static std::string friction_history_state(const Scene& scene) {
         std::string state="requests="+
             std::to_string(scene.gpu_pcm_pairs_.size());
-        for(const auto& request:scene.gpu_pcm_pairs_)
-            state+=" [valid="+std::to_string(request.friction_history_mask)+
-                " eligible="+std::to_string(request.friction_eligible_mask)+
+        for(const auto& request:scene.gpu_pcm_pairs_) {
+            const auto& source=scene.gpu_dy_candidate_sources_.at(request.edge);
+            state+=" [valid="+std::to_string(source.friction_history_mask)+
+                " eligible="+std::to_string(source.friction_eligible_mask)+
                 " normal="+std::to_string(request.early_host_normal)+
                 " source="+std::to_string(request.candidate_ordinal)+"]";
+        }
         return state;
     }
     static void reverse_first_retained_normal(Scene& scene,Pair shapes) {
@@ -7687,6 +7690,26 @@ void verify_sparse_large_device_response_graph(
                 "Free-flight retirement changed surviving actor motion");
         }
     }
+    // Retire a middle non-touching manager without contracting EdgeIndex
+    // storage. The remaining witnesses must still bound numerical DMA.
+    cpu.set_shape_simulation_enabled(cpu_candidates[inactive/2u],false);
+    gpu.set_shape_simulation_enabled(gpu_candidates[inactive/2u],false);
+    cpu.step(dt);
+    gpu.step(dt);
+    const auto sparse=device->dy_launch_stats();
+    require(gpu.pairs().size()==inactive+1u &&
+            gpu.contacts().size()==2u &&
+            cpu.contacts().size()==gpu.contacts().size() &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            sparse.device_patch_seed_bytes>
+                gpu.pairs().size()*sizeof(native::GpuDyPcmPatchSeed) &&
+            sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
+            sparse.contact_result_download_spans<=6u,
+        "Sparse EdgeIndex patch storage disabled compact numerical DMA");
+    for(std::size_t i=0u;i<cpu_responders.size();++i)
+        test::compound_compare_state(gpu.body_state(gpu_responders[i]),
+            cpu.body_state(cpu_responders[i]),0.03f,
+            "Sparse EdgeIndex numerical publication changed contact response");
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks

@@ -4858,11 +4858,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         // this loop on a retained reservation. Public patch ordinals are not inputs.
         candidate.retained_first=0u;
         candidate.retained_count=0u;
+        candidate.friction_history_mask=0u;
+        candidate.friction_eligible_mask=0u;
         candidate.resident_history=false;
         candidate.retained_full=false;
         candidate.probe_history=false;
         if(!retained || request.previously_touching) {
-            prepare_pcm_friction_source(pcm,retained);
+            prepare_pcm_friction_source(request.edge,retained);
             ++history_candidates;
             resident_history_candidates+=candidate.resident_history;
         }
@@ -4977,13 +4979,9 @@ void Scene::finish_gpu_dy_pcm_materials() {
     gpu_dy_pcm_dirty_preps_.erase(std::unique(gpu_dy_pcm_dirty_preps_.begin(),
         gpu_dy_pcm_dirty_preps_.end()),gpu_dy_pcm_dirty_preps_.end());
 }
-void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
-    auto& request=gpu_pcm_pairs_[i];
-    request.friction_history_mask=0u;
-    request.friction_eligible_mask=0u;
-    if(friction_patches_.empty())return;
-    const EdgeIndex edge=request.edge;
-    if(edge>=friction_by_edge_.size())return;
+void Scene::prepare_pcm_friction_source(EdgeIndex edge,bool retained_material) {
+    if(friction_patches_.empty() || edge>=friction_by_edge_.size())return;
+    auto& source=gpu_dy_candidate_sources_[edge];
     const Pair pair=island_edges_[edge].shapes;
     const auto& history=friction_by_edge_[edge];
     if(history.epoch!=friction_cache_epoch_ ||
@@ -4994,14 +4992,12 @@ void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     if(history.count>32u)
         throw std::logic_error(
             "Source friction history exceeds patch correlation limit");
-    const GpuDyPairMaterial empty{};
-    const auto& material=edge<gpu_dy_candidate_sources_.size()
-        ?gpu_dy_candidate_sources_[edge].material:empty;
-    if(material.prepared && (material.disable_strong_friction || material.disable_friction))return;
+    const auto& material=source.material;
+    if(material.disable_strong_friction || material.disable_friction)return;
     const auto& owner=island_edges_[edge];
     const bool reversed=owner.gu_order_reversed;
     // Zero-response material preparation omits the friction flags.
-    if(!material.prepared || material.max_contact_impulse==0.0f) {
+    if(material.max_contact_impulse==0.0f) {
         const auto& m0=shapes_[reversed?pair.b:pair.a].material;
         const auto& m1=shapes_[reversed?pair.a:pair.b].material;
         if(m0.disable_friction || m1.disable_friction ||
@@ -5010,8 +5006,7 @@ void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
     }
     const Actor& actor0=actors_[reversed?owner.pair.b:owner.pair.a];
     const Actor& actor1=actors_[reversed?owner.pair.a:owner.pair.b];
-    const bool response_eligible=material.prepared &&
-        material.max_contact_impulse!=0.0f;
+    const bool response_eligible=material.max_contact_impulse!=0.0f;
     const auto compatible=[&](const FrictionPatch& old) {
         // A current single PCM patch carries the committed material of
         // its retained numerical source. Changed sources correlate by
@@ -5030,9 +5025,8 @@ void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
         if(history.count!=1u)
             throw std::logic_error("Resident PCM history has multiple source patches");
         const auto& old=friction_patches_[history.offset];
-        if(!old.disable_strong_friction && compatible(old) &&
-           edge<gpu_dy_candidate_sources_.size())
-            gpu_dy_candidate_sources_[edge].resident_history=true;
+        if(!old.disable_strong_friction && compatible(old))
+            source.resident_history=true;
         return;
     }
     FrictionCorrelationFrame frame;
@@ -5043,15 +5037,12 @@ void Scene::prepare_pcm_friction_source(std::size_t i,bool retained_material) {
         valid|=1u<<j;
         if(compatible(old))eligible|=1u<<j;
     }
-    request.friction_history_mask=valid;
-    request.friction_eligible_mask=eligible;
+    source.friction_history_mask=valid;
+    source.friction_eligible_mask=eligible;
     if(eligible==0u)return;
-    if(edge>=gpu_dy_candidate_sources_.size())
-        throw std::logic_error("Retained friction has no original Sc numerical source");
     if(gpu_dy_history_candidates_.size()>
        std::numeric_limits<std::uint32_t>::max()-std::popcount(eligible))
         throw std::overflow_error("Retained PCM friction source range overflow");
-    auto& source=gpu_dy_candidate_sources_[edge];
     source.retained_first=static_cast<std::uint32_t>(gpu_dy_history_candidates_.size());
     source.retained_full=valid==std::numeric_limits<std::uint32_t>::max();
     for(auto bits=eligible;bits;bits&=bits-1u) {
@@ -5297,15 +5288,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         request.reset_cache=false;
         request.previously_touching=previously_touching;
         request.host_generated=false;
-        request.friction_history_mask=0u;
-        request.friction_eligible_mask=0u;
         request.early_host_normal=false;
         request.routing_retained=true;
         const bool special=prior_special<gpu_dy_pcm_special_sources_.size() &&
             gpu_dy_pcm_special_sources_[prior_special]==pcm;
-        if(edge>=gpu_dy_candidate_sources_.size() ||
-           !gpu_dy_candidate_sources_[edge].material.prepared)return true;
-        const auto& numerical=gpu_dy_candidate_sources_[edge];
+        if(edge>=gpu_dy_candidate_sources_.size())return true;
+        auto& numerical=gpu_dy_candidate_sources_[edge];
+        numerical.friction_history_mask=0u;
+        numerical.friction_eligible_mask=0u;
+        if(!numerical.material.prepared)return true;
         const bool probe=numerical.probe_history;
         if(probe && reuse_submitted_sources && gpu_dy_materials_valid_ &&
            gpu_dy_pcm_sparse_reservation_)return special;
@@ -5520,9 +5511,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(gpu_results_pending && !gpu_dy_history_candidates_.empty())
             gpu_broadphase_->enqueue_gpu_dy_retained_friction_sources(
                 gpu_dy_history_candidates_);
-    }else if(gpu_results_pending && step_seconds>0.0f) {
-        for(std::size_t i=0u;i<gpu_pcm_pairs_.size();++i)
-            prepare_pcm_friction_source(i);
     }
     FYZZ_PROFILE_COUNTER("pcm.early_numerical_materials",
         early_device_materials?gpu_pcm_pairs_.size():0u);
@@ -6796,13 +6784,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const bool special=special_cursor<gpu_dy_pcm_special_sources_.size() &&
                 gpu_dy_pcm_special_sources_[special_cursor]==index;
             special_cursor+=special;
-            const bool probe=gpu_dy_candidate_sources_[request.edge].probe_history;
+            auto& numerical=gpu_dy_candidate_sources_[request.edge];
+            const bool probe=numerical.probe_history;
             const bool touching=gpu_pcm_results_[index].count()!=0u;
             if(special || touching!=request.previously_touching || (touching && !probe))
                 gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(index));
             if(probe) {
-                request.friction_history_mask=0u;
-                request.friction_eligible_mask=0u;
+                numerical.friction_history_mask=0u;
+                numerical.friction_eligible_mask=0u;
             }
         };
         if(direct_pcm_publication) {
@@ -10394,9 +10383,8 @@ void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
     const auto& candidate_source=gpu_dy_candidate_sources_[manifold.edge_handle];
     const auto& material=candidate_source.material;
     const bool device_select=candidate_source.retained_count!=0u;
-    const auto& request=gpu_pcm_pairs_[manifold.pcm_result_index];
     if(!candidate_source.resident_history && !device_select &&
-       std::popcount(request.friction_history_mask)==32)
+       std::popcount(candidate_source.friction_history_mask)==32)
         throw std::overflow_error(
             "Native source friction correlation exceeds 32 patches");
     FrictionPatch patch{};
@@ -10408,9 +10396,8 @@ void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
     patch.acceleration_spring=material.acceleration_spring;
     patch.disable_friction=material.disable_friction;
     patch.disable_strong_friction=material.disable_strong_friction;
-    const auto& source=gpu_pcm_pairs_[manifold.pcm_result_index];
     patch.contact_count=static_cast<std::uint16_t>(source_body_order
-        ?(source.candidate_capacity==1u?1u:4u):manifold.count);
+        ?(gpu_dy_pcm_patch_seeds_[manifold.edge_handle].counts&255u):manifold.count);
     patch.contact_ids.fill(0xffff);
     patch.bounds_min={};
     patch.bounds_max={};
@@ -10425,11 +10412,11 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
         std::uint64_t next_cache_epoch) {
     const auto edge=manifold.edge_handle;
     const auto source=manifold.candidate_ordinal;
-    const auto pcm=manifold.pcm_result_index;
-    if(!gpu_dy_source_body_order_ || edge>=island_edges_.size() ||
-       pcm>=gpu_pcm_pairs_.size() || gpu_pcm_pairs_[pcm].edge!=edge ||
-       gpu_pcm_pairs_[pcm].candidate_ordinal!=source ||
-       edge>=gpu_dy_candidate_sources_.size())
+    if(!gpu_dy_source_body_order_ || source>=active_edge_handles_.size() ||
+       source>=gpu_dy_contact_prep_indices_.size() ||
+       active_edge_handles_[source]!=edge ||
+       edge>=gpu_dy_candidate_sources_.size() ||
+       edge>=gpu_dy_pcm_patch_seeds_.size())
         throw std::logic_error("Submitted PCM publication lost its Sc candidate");
     manifold.prepared_friction_epoch=next_cache_epoch;
     manifold.solver_offset=prepared_contact_rows_;
@@ -10438,9 +10425,9 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     // The admitted candidate addresses its submitted numerical manager.
     if(!gpu_dy_candidate_sources_[edge].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
-    if(source>=gpu_dy_contact_prep_indices_.size() ||
-       pcm>=gpu_dy_pcm_patch_reports_.size() ||
-       gpu_dy_contact_prep_slot(source)!=pcm)
+    const auto slot=gpu_dy_contact_prep_slot(source);
+    if(slot>=gpu_dy_pcm_patch_reports_.size() ||
+       gpu_dy_contact_prep_sources_[slot]!=source)
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
     const auto& seed=gpu_dy_pcm_patch_seeds_[edge];
     const auto capacity=seed.counts&255u;
@@ -12476,26 +12463,26 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
     const auto returned=gpu_dy_patch_result(m.edge_handle,
         patch_begin+patch_index-m.friction_patch_offset);
     patch.broken=returned.broken!=0u;
-    if(m.pcm_result_index==0xffffffffu)return;
-    const auto prep_index=gpu_dy_source_body_order_
-        ?m.pcm_result_index:gpu_dy_contact_prep_slot(m.candidate_ordinal);
+    const bool pcm=gpu_dy_source_body_order_
+        ?patch_begin<gpu_dy_pcm_patch_reports_.size():m.pcm_result_index!=0xffffffffu;
+    if(!pcm)return;
+    const auto prep_index=gpu_dy_contact_prep_slot(m.candidate_ordinal);
     if(prep_index>=gpu_dy_contact_prep_pairs_.size() ||
        m.edge_handle>=gpu_dy_candidate_sources_.size() ||
        m.edge_handle>=friction_by_edge_.size())
         throw std::logic_error("GPU Dy returned an unowned friction source");
-    const auto& source=gpu_dy_candidate_sources_[m.edge_handle];
-    auto& request=gpu_pcm_pairs_[m.pcm_result_index];
+    auto& source=gpu_dy_candidate_sources_[m.edge_handle];
     const auto report=returned.reserved;
     if(source.retained_count!=0u) {
         const auto choice=(report>>19u)&63u;
         if(choice!=0u && (choice>32u ||
-           (request.friction_eligible_mask&(1u<<(choice-1u)))==0u))
+           (source.friction_eligible_mask&(1u<<(choice-1u)))==0u))
             throw std::logic_error("GPU retained PCM friction selected an invalid source");
     }
     if(source.resident_history) {
         const auto accepted=(report&gpu_dy_pcm_history_retained_report)!=0u?1u:0u;
-        request.friction_history_mask=accepted;
-        request.friction_eligible_mask=accepted;
+        source.friction_history_mask=accepted;
+        source.friction_eligible_mask=accepted;
     }
     if(returned.contact_count!=m.count || returned.anchor_count>2u ||
        (patch.disable_friction && returned.anchor_count!=0u))
@@ -12997,7 +12984,6 @@ void Scene::prepare_submitted_friction_publication() {
     for(const auto index:indexed_managers_) {
         auto& manager=manifolds_[index];
         step_checkpoint_.save_manifold_solver_metadata(*this,index);
-        const bool pcm=manager.pcm_result_index!=0xffffffffu;
         if(!admits_contact_source(admitted,manager.candidate_ordinal)) {
             if(manager.edge_handle>=next_friction_by_edge_.size())
                 throw std::logic_error("Excluded friction source has no edge");
@@ -13008,6 +12994,8 @@ void Scene::prepare_submitted_friction_publication() {
             manager.friction_patch_offset=destination;
             continue;
         }
+        const bool pcm=gpu_dy_contact_prep_slot(manager.candidate_ordinal)<
+            gpu_dy_pcm_patch_reports_.size();
         if(pcm)publish_submitted_pcm_contact(manager,epoch);
         else if(manager.prepared_friction_epoch!=epoch || !manager.friction_patch_count)
             throw std::logic_error("Admitted Gu manager lacks correlated numerical sources");
@@ -13042,7 +13030,7 @@ void Scene::prepare_submitted_friction_publication() {
         // The original Gu offsets identify selected ranges even after
         // their public offsets have been assigned. Unselected Gu history
         // has no public owner, including late accurate-island deactivation.
-        for(std::size_t i=gpu_pcm_pairs_.size();i<gpu_dy_contact_prep_sources_.size();++i) {
+        for(std::size_t i=gpu_dy_pcm_patch_reports_.size();i<gpu_dy_contact_prep_sources_.size();++i) {
             const auto source=gpu_dy_contact_prep_sources_[i];
             const auto edge=active_edge_handles_[source];
             const auto& lookup=manifold_by_edge_[edge];
@@ -13148,7 +13136,7 @@ Scene::ContactPublication Scene::publish_contact_range(
         const std::size_t friction_rows=gpu_dy_pose_ready_
             ?prepared_friction_rows_:solver_friction_rows_.size();
         const bool resident_pcm=gpu_dy_pose_ready_ && gpu_dy_source_body_order_ &&
-            manifold.pcm_result_index!=0xffffffffu;
+            patch_begin<gpu_dy_pcm_patch_reports_.size();
         const Actor* actor0=nullptr;
         if(!gpu_dy_pose_ready_) {
             const auto& owner=island_edges_[manifold.edge_handle];
