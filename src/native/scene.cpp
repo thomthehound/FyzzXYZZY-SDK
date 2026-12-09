@@ -4696,7 +4696,7 @@ void Scene::finalize_gpu_dy_contact_stream() {
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
     bool reserve_pcm_rows,bool retained_pcm_routing,
-    bool retained_partial_membership) {
+    bool retained_partial_membership,bool retained_only_epoch) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_contact_stream_ready_=false;
     gpu_dy_pcm_material_base_revision_=gpu_dy_pcm_material_revision_;
@@ -4759,7 +4759,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_candidate_sources_.resize(island_edges_.size());
     gpu_dy_contact_preps_compacted_=false;
     gpu_dy_contact_prep_sources_.resize(sparse?prior_patch_count:refresh_count);
-    if(!sparse && reserve_pcm_rows && refresh_count && !complete_membership) {
+    if(!sparse && reserve_pcm_rows && (refresh_count || retained_only_epoch) &&
+       !complete_membership) {
         // Retained touching managers reserve numerical slots after
         // refreshed PCM, without creating additional Gu requests.
         std::size_t refresh=0u;
@@ -5281,14 +5282,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         return owner<speculative.active_island_seen.size() &&
             speculative.active_island_seen[owner]==possible_wake_stamp;
     };
-    const auto dormant_pcm=[&](Pair pair,EdgeIndex edge) {
-        if(!dormant_geometry(pair,edge))return false;
-        // A possible physical wake does not change geometry. Retain its
-        // committed witness and let device admission select the response.
-        if(!island_edges_[edge].connected)return true;
-        const auto a=shapes_[pair.a].body,b=shapes_[pair.b].body;
-        return !speculative_wake(a) && !speculative_wake(b);
-    };
     const auto unprojected_sleep=[&](BodyId id) {
         return actors_[id].motion==Motion::Dynamic && actors_[id].sleeping &&
             !speculative_wake(id) && !possible_wake(id);
@@ -5321,7 +5314,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::size_t pcm_count=0u,prior_special=0u;
     std::size_t retained_descriptors=0u;
     [[maybe_unused]] bool overlap_legacy_gu=false;
-    bool device_pcm_seen=false,host_pcm_seen=false;
+    bool device_pcm_seen=false,host_pcm_seen=false,retained_touch_seen=false;
     // Without a topology or wake event, omitted resident managers
     // cannot reenter the refresh stream. Compact the existing requests
     // in place; the write cursor never overtakes the read cursor.
@@ -5425,13 +5418,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(may_have_dormant && early_contacts_eligible)
                     early_contacts_eligible=!unprojected_contact(pair);
                 if(device_pcm_seen && !overlap_legacy_gu &&
-                   !dormant_pcm(pair,edge))overlap_legacy_gu=true;
+                   !dormant_geometry(pair,edge))overlap_legacy_gu=true;
                 continue;
             }
-            if(dormant_pcm(pair,edge)) {
+            if(dormant_geometry(pair,edge)) {
                 const bool retained=may_have_dormant &&
                     island_edges_[edge].pcm_cache.device_history;
                 if(may_have_dormant && !retained)early_contacts_eligible=false;
+                retained_touch_seen|=retained && island_edges_[edge].connected;
                 update_retained_kind(i,retained);
                 continue;
             }
@@ -5519,6 +5513,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
         source_gpu_pcm && !gpu_pcm_pairs_.empty();
+    const bool retained_only_epoch=!gpu_results_pending && projected_wake &&
+        retained_touch_seen;
     const bool gu_only_device_epoch=!gpu_results_pending &&
         gpu_dy_device_admission_enabled_ && gpu_dy_active() &&
         gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
@@ -5547,7 +5543,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // A lone CPU-authored source needs no device island graph. GPU PCM
     // still admits its resident touch response before the host witness join.
     const bool early_device_graph=defer_device_points &&
-        (gpu_results_pending ||
+        (gpu_results_pending || retained_only_epoch ||
          previous_pairs_.size()+active_constraint_handles_.size()>1u) &&
         gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
         (gpu_results_pending || gu_only_device_epoch ||
@@ -5572,8 +5568,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points,
                                                reuse_submitted_sources,early_device_graph,
                                                retained_descriptors==gpu_pcm_pairs_.size(),
-                                               reuse_refresh_membership && retained_pcm_schedule);
-        if(gpu_results_pending && !gpu_dy_history_candidates_.empty())
+                                               reuse_refresh_membership && retained_pcm_schedule,
+                                               retained_only_epoch);
+        if((gpu_results_pending || retained_only_epoch) && !gpu_dy_history_candidates_.empty())
             gpu_broadphase_->enqueue_gpu_dy_retained_friction_sources(
                 gpu_dy_history_candidates_);
     }
@@ -6016,7 +6013,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // physical touch. Only actual CPU Gu producers need the Gu pass.
     const bool sparse_pcm_publication=gpu_dy_early_islands_ &&
         !legacy_gu_present && gpu_pcm_pairs_.size()!=previous_pairs_.size();
-    const bool direct_pcm_publication=defer_device_points && gpu_results_pending &&
+    const bool direct_pcm_publication=defer_device_points &&
+        (gpu_results_pending || retained_only_epoch) &&
         (gpu_pcm_pairs_.size()==previous_pairs_.size() || sparse_pcm_publication);
     const bool split_mixed_publication=defer_device_points && gpu_results_pending &&
         complete_mixed_membership && all_dynamic_available && early_contacts_eligible &&
@@ -6490,7 +6488,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // dispatch. Mixed GPU PCM also requires source-ordered Gu history,
     // independent of where CPU managers occur in the candidate stream.
     const bool early_gu_history=early_device_graph_awaits_gu ||
-        (source_device_gu_history && gpu_results_pending);
+        (source_device_gu_history && (gpu_results_pending || retained_only_epoch));
     if(early_gu_history)
         publish_cpu_gu_touch_history(next_lost_contacts_,manifolds_);
     if(early_device_graph_awaits_gu) {
@@ -6545,7 +6543,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             !actor.sleeping && !actor.ready_for_sleep &&
             actor.angular_inertia_available;
     };
-    bool prewitness_ready=gpu_results_pending && gpu_dy_early_islands_ &&
+    bool prewitness_ready=(gpu_results_pending || retained_only_epoch) &&
+       gpu_dy_early_islands_ &&
        (gpu_dy_prewitness_contact_rows_ || !gpu_dy_joint_sources_.empty() ||
         gu_numerical_prepared) &&
        !early_host_pcm && early_actor_inputs_valid;
@@ -6797,9 +6796,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
         gpu_dy_prewitness_solve_?gpu_dy_early_actor_ids_.size():0u);
     FYZZ_PROFILE_COUNTER("dy.prewitness_solve",gpu_dy_prewitness_solve_?1u:0u);
-    if(gpu_results_pending) {
+    if(gpu_results_pending || direct_pcm_publication) {
         FYZZ_PROFILE_SCOPE("sc.pcm_witness_join");
-        {
+        if(gpu_results_pending) {
             FYZZ_PROFILE_SCOPE("sc.pcm_witness_wait");
             gpu_broadphase_->finish_gpu_pcm_box_contacts();
         }
@@ -15316,7 +15315,10 @@ void Scene::advance_collision_internal(
     if (dirty_ || force_update ||
         (gpu_broadphase_ &&
          (broadphase_pair_membership_changed_ ||
-          gpu_broadphase_->needs_gpu_contact_rebuild()))) {
+          gpu_broadphase_->needs_gpu_contact_rebuild() ||
+          (defer_device_points && gpu_dy_active() && gpu_dy_device_admission_enabled_ &&
+           !enhanced_determinism_ && gpu_broadphase_->has_gpu_pcm_box() &&
+           authored_activation_pending_ && !manifolds_.empty())))) {
         if(!gpu_broadphase_) {
             update_bounds();
             update_pairs();

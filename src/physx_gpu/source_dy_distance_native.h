@@ -883,7 +883,7 @@ public:
         if(resident_contact_sources && defer_result_dma && compact_contact_admission &&
            !device_admission->admission_in_witness)
             throw std::logic_error("Resident PCM DMA requires joined device admission");
-        const bool authored_pcm=resident_contact_sources && defer_result_dma &&
+        const bool authored_pcm=resident_contact_sources &&
             device_admission->pcm_capacity.sources!=0u &&
             (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
             !pcm_stream.preps.empty();

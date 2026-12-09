@@ -858,7 +858,7 @@ struct GpuPcmFrictionAnchorFixture {
         verify_resident_manager_sources(scene);
     }
     static void verify_resident_manager_sources(const Scene& scene) {
-        if(!scene.gpu_dy_source_body_order_ || scene.gpu_pcm_pairs_.empty())return;
+        if(!scene.gpu_dy_source_body_order_ || scene.gpu_dy_pcm_patch_reports_.empty())return;
         const auto resident=scene.gpu_dy_resident_managers();
         if(!scene.gpu_dy_manifolds_.empty() ||
            resident.source_indices.data()!=scene.gpu_dy_contact_prep_indices_.data() ||
@@ -1161,7 +1161,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if((edge.kind&retained)!=0u) {
                     const auto slot=scene.gpu_dy_contact_prep_slot(candidate);
                     if(manager.connected && scene.gpu_dy_source_body_order_ &&
-                       !scene.gpu_pcm_pairs_.empty()) {
+                       !scene.gpu_dy_pcm_patch_reports_.empty()) {
                         if(slot<scene.gpu_pcm_pairs_.size() ||
                            slot>=scene.gpu_dy_pcm_patch_reports_.size() ||
                            scene.gpu_dy_contact_prep_sources_[slot]!=candidate ||
@@ -6768,6 +6768,56 @@ void verify_retained_dormant_contact_admission(
     test::compound_compare_state(gpu.body_state(dormant_gpu),
         cpu.body_state(dormant_cpu),0.03f,
         "Resident physical wake diverged from CPU PGS");
+
+    // Wake a dormant contact through its joint partner, without moving
+    // either contact endpoint or generating any new geometry witnesses.
+    native::Scene joint_cpu,joint_gpu;
+    auto joint_owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
+        backend,load_native_gpu_sap_shaders(backend,sap),128u,128u,std::nullopt,
+        load_native_gpu_pcm_shaders(backend,pcm),
+        load_native_gpu_dy_shaders(backend,dy_shader));
+    auto* joint_producer=joint_owner.get();
+    joint_gpu.set_gpu_broadphase(std::move(joint_owner));
+    joint_gpu.set_gpu_dy_device_admission_enabled(true);
+    const auto make_joint_contact=[&](native::Scene& scene) {
+        scene.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
+        const auto contact=scene.add_dynamic_box({0.5f,0.5f,0.5f},{1.f,0.f,0.f},1.f);
+        const auto partner=scene.add_dynamic_box({0.5f,0.5f,0.5f},{4.f,0.f,0.f},1.f);
+        scene.set_dynamics(contact,dynamics);
+        scene.set_dynamics(partner,dynamics);
+        scene.create_center_distance_constraint(contact,partner,3.f);
+        return std::array{contact,partner};
+    };
+    const auto jc=make_joint_contact(joint_cpu),jg=make_joint_contact(joint_gpu);
+    for(unsigned frame=0u;frame<40u;++frame) {
+        joint_cpu.step(1.f/30.f);
+        joint_gpu.step(1.f/30.f);
+        if(joint_cpu.body_is_sleeping(jc[0]) && joint_cpu.body_is_sleeping(jc[1]) &&
+           joint_gpu.body_is_sleeping(jg[0]) && joint_gpu.body_is_sleeping(jg[1]))break;
+    }
+    require(joint_cpu.body_is_sleeping(jc[0]) && joint_cpu.body_is_sleeping(jc[1]) &&
+            joint_gpu.body_is_sleeping(jg[0]) && joint_gpu.body_is_sleeping(jg[1]) &&
+            joint_cpu.contacts().size()==1u && joint_gpu.contacts().size()==1u,
+        "Zero-refresh fixture lacks a dormant physical contact");
+    joint_cpu.set_velocity(jc[1],{-0.1f,0.f,0.f});
+    joint_gpu.set_velocity(jg[1],{-0.1f,0.f,0.f});
+    joint_cpu.step(1.f/120.f);
+    joint_gpu.step(1.f/120.f);
+    const auto joint_stats=joint_producer->dy_launch_stats();
+    require(joint_gpu.contacts().size()==1u && joint_cpu.contacts().size()==1u &&
+            native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(joint_gpu)==0u &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(joint_gpu) &&
+            joint_stats.sc_pcm_preps && joint_stats.device_admitted_descriptors==2u &&
+            joint_producer->dy_cpu_gu_geometry_bytes()==0u &&
+            joint_producer->dy_gpu_integrated_body_count()==2u &&
+            !joint_gpu.body_is_sleeping(jg[0]) && !joint_cpu.body_is_sleeping(jc[0]),
+        "Retained contact did not execute in a zero-refresh numerical epoch");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(joint_gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(joint_gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_admitted_contact_sources(joint_gpu);
+    for(std::size_t i=0u;i<jc.size();++i)
+        test::compound_compare_state(joint_gpu.body_state(jg[i]),joint_cpu.body_state(jc[i]),
+            0.003f,"Zero-refresh joint wake diverged from CPU PGS");
 }
 
 // A newly touching GPU PCM pair can wake a sleeping solver body without
