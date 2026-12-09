@@ -865,7 +865,7 @@ struct GpuDyIslandSources {
     bool pcm_layout_retained=false;
     // Retired speculative endpoint pairs follow the wake flag words.
     std::uint32_t speculative_bridge_count=0u;
-    std::size_t pcm_count=0u;
+    std::size_t pcm_count=0u; // numerical PCM prefix, not the refresh extent
 };
 
 struct GpuDyPcmPatchSources {

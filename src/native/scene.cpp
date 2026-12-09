@@ -4667,7 +4667,7 @@ void Scene::author_gpu_dy_pcm_prep(EdgeIndex edge,const GpuDyCompactContactPrep&
 }
 void Scene::finalize_gpu_dy_contact_stream() {
     if(!gpu_dy_pcm_sparse_reservation_)return;
-    const auto prefix=gpu_pcm_pairs_.size();
+    const auto prefix=gpu_dy_pcm_patch_reports_.size();
     const auto count=gpu_dy_contact_prep_pairs_.size();
     if(!prefix || prefix>count || gpu_dy_pcm_preps_.size()!=island_edges_.size() ||
        count!=gpu_dy_contact_prep_sources_.size())
@@ -5864,7 +5864,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
                      gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
                      gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_sources().seeds,
-                     gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_pcm_pairs_.size()},
+                     gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_dy_pcm_patch_reports_.size()},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6429,7 +6429,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
              gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
              gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_sources().seeds,
-             gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_pcm_pairs_.size()},
+             gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_dy_pcm_patch_reports_.size()},
             true);
         gpu_dy_early_islands_=true;
     }
@@ -6442,7 +6442,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 "Early device contact graph lost Sc candidate order");
         // The PCM prefix was validated during graph construction.
         // Only the subsequently appended CPU Gu sources need this join.
-        for(std::size_t dense=gpu_pcm_pairs_.size();
+        for(std::size_t dense=gpu_dy_pcm_patch_reports_.size();
             dense<gpu_dy_contact_prep_sources_.size();++dense) {
             const auto source=gpu_dy_contact_prep_sources_[dense];
             if(source>=previous_pairs_.size() ||
@@ -6684,7 +6684,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_gu_inputs_.clear();
         gpu_dy_contact_order_.clear();
         std::size_t explicit_order_cursor=0u;
-        for(std::size_t i=gpu_pcm_pairs_.size();
+        for(std::size_t i=gpu_dy_pcm_patch_reports_.size();
             i<gpu_dy_contact_prep_sources_.size();++i) {
             auto& manager=gu_manager(i);
             manager.points={next_contact_points_.data()+manager.contact_offset,
