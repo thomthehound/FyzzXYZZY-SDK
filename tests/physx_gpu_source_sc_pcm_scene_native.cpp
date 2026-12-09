@@ -205,6 +205,12 @@ struct SourceScDeviceIslandFixture {
                                 state.data(),sizeof(state));
         return state;
     }
+    static std::span<const std::uint32_t> joined_admissions(
+            SourceScOwnedGpuBroadphaseNative& owner) {
+        if(!owner.pcm_ || !owner.pcm_->device_island_admission_in_witness())
+            throw std::runtime_error("Sc admission was not joined with its witness");
+        return owner.pcm_->device_island_admission_words();
+    }
     static std::vector<std::uint32_t> contact_admissions(
             SourceScOwnedGpuBroadphaseNative& owner) {
         if(!owner.pcm_ || !owner.pcm_->device_island_work_address())
@@ -2666,11 +2672,23 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
             "Stable Sc PCM manager unexpectedly re-uploaded source pair input");
     // A same-sized edge edit changes response admission independently of touch.
+    const auto join_admission=[&](std::uint32_t expected) {
+        const auto before=producer->stream_submission_stats();
+        producer->finish_gpu_pcm_box_contacts();
+        const auto after=producer->stream_submission_stats();
+        const auto words=physx_gpu::SourceScDeviceIslandFixture::joined_admissions(*producer);
+        require(words.size()==2u && words[0]==expected &&
+                after.fetch_batches==before.fetch_batches+1u &&
+                after.fetch_spans==before.fetch_spans+2u &&
+                after.fetch_bytes==before.fetch_bytes+4u*sizeof(std::uint32_t),
+            "PCM headers and Sc admission did not share one publication");
+        producer->finish_deferred_gpu_pcm_points();
+    };
     auto capped_edges=source_edges;
     capped_edges[0].kind|=physx_gpu::source_sc_device_island_no_response_bit;
-    producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->enqueue_gpu_pcm_box_contacts(request,repeated,0u,true,false,true);
     producer->enqueue_gpu_dy_island_admission(capped_edges,source_nodes,
-        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u},true);
     const auto capped_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
     require(capped_graph.errors==0u &&
             capped_graph.admitted_edges==0u &&
@@ -2679,17 +2697,17 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 producer->sc_island_source_upload_bytes()==
                     sizeof(source_edges)+sizeof(source_nodes),
         "Same-sized candidate edit retained stale island response");
-    producer->finish_gpu_pcm_box_contacts();
+    join_admission(0u);
     producer->commit_gpu_step();
-    producer->enqueue_gpu_pcm_box_contacts(request,repeated);
+    producer->enqueue_gpu_pcm_box_contacts(request,repeated,0u,true,false,true);
     producer->enqueue_gpu_dy_island_admission(source_edges,source_nodes,
-        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u});
+        physx_gpu::SourceScDeviceIslandSources{1u,0u,0u},true);
     const auto restored_graph=physx_gpu::SourceScDeviceIslandFixture::read(*producer);
     require(restored_graph.errors==0u &&
             restored_graph.admitted_edges==graph.admitted_edges &&
             producer->sc_island_source_retained_bytes()==0u,
         "Restored candidate did not republish island response");
-    producer->finish_gpu_pcm_box_contacts();
+    join_admission(1u);
     producer->commit_gpu_step();
     const auto scratch_capacity=physx_gpu::SourceScDeviceIslandFixture::
         pcm_scratch_capacity(*producer);

@@ -5477,6 +5477,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_candidate_sources_.clear();
         gpu_dy_contact_preps_compacted_=false;
     }
+    // A lone CPU-authored source needs no device island graph. GPU PCM
+    // still admits its resident touch response before the host witness join.
+    const bool early_device_graph=defer_device_points &&
+        (gpu_results_pending ||
+         previous_pairs_.size()+active_constraint_handles_.size()>1u) &&
+        gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
+        (gpu_results_pending || gu_only_device_epoch ||
+         joint_only_device_admission) &&
+        gpu_broadphase_->gpu_dy_direct_task_limit()!=0u;
     gpu_dy_history_candidates_.clear();
     // PCM depends only on geometry and the Sc contact identity.
     // Numerical materials and retained friction are CPU work concurrent
@@ -5489,16 +5498,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_broadphase_->has_gpu_dy_distance() &&
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
-            defer_device_points,retained_pcm_schedule);
-    // A lone CPU-authored source needs no device island graph. GPU PCM
-    // still admits its resident touch response before the host witness join.
-    const bool early_device_graph=defer_device_points &&
-        (gpu_results_pending ||
-         previous_pairs_.size()+active_constraint_handles_.size()>1u) &&
-        gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
-        (gpu_results_pending || gu_only_device_epoch ||
-         joint_only_device_admission) &&
-        gpu_broadphase_->gpu_dy_direct_task_limit()!=0u;
+            defer_device_points,retained_pcm_schedule,early_device_graph);
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {

@@ -1050,8 +1050,10 @@ public:
     virtual void enqueue_gpu_pcm_box_contacts(
         std::span<const GpuPcmBoxPair>,
         std::span<GpuPcmBoxResult>,
-        std::uint32_t=0u,bool=false,bool retained_schedule=false) {
+        std::uint32_t=0u,bool=false,bool retained_schedule=false,
+        bool join_island_admission=false) {
         (void)retained_schedule;
+        (void)join_island_admission;
         throw std::logic_error("Source GPU PCM stages are not installed");
     }
     virtual void finish_gpu_pcm_box_contacts() {

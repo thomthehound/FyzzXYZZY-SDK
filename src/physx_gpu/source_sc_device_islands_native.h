@@ -244,6 +244,8 @@ struct SourceScDeviceIslandDyView {
     bool singleton_contact_topology=false;
     bool retained_edges=false;
     native::GpuDyPcmNumericalCapacity pcm_capacity{};
+    std::span<std::uint32_t> admission_words{};
+    bool admission_in_witness=false;
 };
 class SourceScDeviceIslandsNativeStage final {
 public:

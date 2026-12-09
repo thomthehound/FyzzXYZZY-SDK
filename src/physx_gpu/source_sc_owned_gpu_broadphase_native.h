@@ -392,7 +392,11 @@ public:
                                         pcm_->device_island_exclusive_contacts(),
                                         pcm_->device_island_singleton_contact_topology(),
                                         pcm_->device_island_edges_reused(),
-                                        pcm_->device_island_pcm_capacity()}}
+                                        pcm_->device_island_pcm_capacity(),
+                                        compact_contact_admission
+                                            ?pcm_->device_island_admission_words()
+                                            :std::span<std::uint32_t>{},
+                                        pcm_->device_island_admission_in_witness()}}
                                 :std::nullopt,
                             deferred_points,readback_device_task_records,
                             compact_contact_admission,compact_contact_prep,
@@ -711,11 +715,12 @@ public:
             std::span<const native::GpuPcmBoxPair> requests,
             std::span<native::GpuPcmBoxResult> results,
             std::uint32_t edge_capacity=0u,
-            bool defer_points=false,bool retained_schedule=false) override {
+            bool defer_points=false,bool retained_schedule=false,
+            bool join_island_admission=false) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
         pcm_->enqueue(requests,results,aabb_->capacity(),edge_capacity,
-                      defer_points,retained_schedule);
+                      defer_points,retained_schedule,join_island_admission);
     }
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)

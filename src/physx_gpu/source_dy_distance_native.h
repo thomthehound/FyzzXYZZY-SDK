@@ -377,6 +377,8 @@ public:
         contact_materials_.clear();
         resident_pcm_layout_={};
         pending_solve_.reset();
+        admitted_source_words_={};
+        admitted_contact_word_count_=0u;
         deferred_result_downloads_.clear();
         result_download_ranges_.clear();
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
@@ -878,6 +880,9 @@ public:
         const bool resident_pcm_sources=resident_contact_sources &&
             compact_contact_prep.size()==pcm_source_count && resident_managers.gu.empty();
         const auto& pcm_stream=contact_sources.pcm_stream;
+        if(resident_contact_sources && defer_result_dma && compact_contact_admission &&
+           !device_admission->admission_in_witness)
+            throw std::logic_error("Resident PCM DMA requires joined device admission");
         const bool authored_pcm=resident_contact_sources && defer_result_dma &&
             device_admission->pcm_capacity.sources!=0u &&
             (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
@@ -4602,7 +4607,7 @@ public:
         result_download_ranges_.clear();
         append_download(address,readback_bytes,nullptr);
         admitted_response_tokens_.clear();
-        admitted_source_words_.clear();
+        admitted_source_words_={};
         admitted_contact_word_count_=0u;
         if(device_admission) {
             const auto& view=*device_admission;
@@ -4612,11 +4617,14 @@ public:
             if(compact_contact_admission) {
                 admitted_contact_word_count_=
                     (std::size_t(view.contact_manager_capacity)+31u)/32u;
-                admitted_source_words_.resize(admitted_contact_word_count_+
-                    (std::size_t(view.layout.node_count)+31u)/32u);
-                append_download(view.work+view.layout.contact_admissions,
-                    admitted_source_words_.size()*sizeof(std::uint32_t),
-                    admitted_source_words_.data());
+                admitted_source_words_=view.admission_words;
+                if(admitted_source_words_.size()!=admitted_contact_word_count_+
+                    (std::size_t(view.layout.node_count)+31u)/32u)
+                    throw std::logic_error("Sc compact admission lacks its publication extent");
+                if(view.admission_in_witness)
+                    download_bytes+=admitted_source_words_.size_bytes();
+                else append_download(view.work+view.layout.contact_admissions,
+                    admitted_source_words_.size_bytes(),admitted_source_words_.data());
             }else {
                 admitted_response_tokens_.resize(descriptor_capacity);
                 append_download(view.work+view.layout.response_tokens,
@@ -4705,8 +4713,9 @@ public:
         if(!pending_solve_ || deferred_result_downloads_.empty())
             throw std::logic_error("Source Dy result DMA has no submitted solve");
         auto& pending=*pending_solve_;
-        // The witness join excludes non-touching PCM without waiting for Dy.
-        // Touching sources retain their full anchor capacity until solve publication.
+        // The Sc admission join selects numerical owners before Dy completes.
+        // Refreshed witnesses give exact counts; admitted retained contacts
+        // are bounded by their existing numerical reservation.
         if(pending.compact_contact_admission && pending.source_indexed_integration &&
            !pending.readback_device_task_records && !pending.readback_body_ordinals &&
            pending.patches.pcm.size()!=0u &&
@@ -4715,8 +4724,9 @@ public:
            frame_packed_.size()>=pending.patches.pcm.size() &&
            !pending.manifolds.resident.source_indices.empty()) {
             const auto& pcm=pending.patches.pcm;
-            if(witnesses.size()!=pending.pcm_refresh_count || witnesses.size()!=pcm.size())
-                throw std::logic_error("Dy result DMA requires one witness per PCM numerical source");
+            if(witnesses.size()!=pending.pcm_refresh_count)
+                throw std::logic_error("Dy result DMA lost its refresh witnesses");
+            const auto admitted=admitted_contact_sources();
             const auto whole=deferred_result_downloads_.front();
             const auto& offsets=pending.result_offsets;
             // Bound copy fragmentation independently of candidate count.
@@ -4746,18 +4756,24 @@ public:
             };
             const auto report_stride=pending.patch_report_stride;
             std::size_t pcm_contact_end=0u,emitted_pcm_rows=0u,emitted_anchor_bound=0u;
+            std::size_t refresh=0u;
             for(std::size_t i=0u;i<pcm.size();++i) {
-                const auto& seed=pcm.seed(i);
+                const auto source=pcm.source_ordinals[i];
+                const auto edge=pcm.candidate_edges[source];
+                const auto& seed=pcm.seeds[edge];
                 const auto capacity=seed.counts&255u;
+                const bool refreshed=refresh<witnesses.size() &&
+                    witnesses[refresh].edge==edge;
+                const auto count=refreshed?witnesses[refresh++].count():capacity;
                 if(!capacity)continue;
-                const auto prep=pending.candidate_edges.empty()?i:
-                    pending.candidate_edges[pending.source_ordinals[i]];
-                const auto count=witnesses[i].count();
+                const auto prep=pending.candidate_edges.empty()?i:edge;
                 if(prep>=frame_packed_.size() || count>capacity ||
-                   witnesses[i].edge!=frame_packed_[prep].pcm_edge)
-                    throw std::logic_error("Dy witness result exceeds PCM source");
+                   frame_packed_[prep].pcm_edge!=edge || source/32u>=admitted.size())
+                    throw std::logic_error("Dy numerical result exceeds PCM source");
                 pcm_contact_end+=capacity;
-                if(!count)continue;
+                if((admitted[source/32u]&(1u<<(source%32u)))==0u)continue;
+                if(!count)
+                    throw std::logic_error("Dy admitted PCM source has no physical touch");
                 emitted_pcm_rows+=count;
                 if((seed.flags&0x80000000u)!=0u) {
                     const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
@@ -4765,7 +4781,9 @@ public:
                 }
                 add_range(2u,offsets[4]+i*report_stride,offsets[4]+(i+1u)*report_stride);
             }
-            // Exact device publication is a prefix of the physical witness bound.
+            if(refresh!=witnesses.size())
+                throw std::logic_error("Dy refresh witnesses lost numerical ownership");
+            // Exact device publication is a prefix of the admitted source bound.
             const auto normal_capacity=(offsets[3]-offsets[2])/sizeof(float);
             if(pcm_contact_end>normal_capacity || emitted_pcm_rows>pcm_contact_end)
                 throw std::logic_error("Dy normal publication exceeds witness bound");
@@ -6371,7 +6389,7 @@ private:
                     friction_map_working_set_,integration_working_set_,
                     velocity_working_set_,force_working_set_,pose_working_set_;
     std::vector<std::uint32_t> admitted_response_tokens_;
-    std::vector<std::uint32_t> admitted_source_words_;
+    std::span<std::uint32_t> admitted_source_words_{};
     std::size_t admitted_contact_word_count_=0u;
     std::span<const SourceDyPackedContactPrepNative> frame_packed_;
     std::uint64_t resident_pcm_material_revision_=0u;

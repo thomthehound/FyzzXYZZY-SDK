@@ -140,6 +140,8 @@ public:
             journal_pair_count_=0u;
         host_upload_pending_=false;
         result_pending_=false;
+        witness_awaits_islands_=false;
+        island_admission_in_witness_=false;
         island_work_ready_=false;
         island_roots_committed_=false;
         island_deferred_body_remap_=false;
@@ -303,12 +305,15 @@ public:
                   std::span<native::GpuPcmBoxResult> output,
                   std::uint32_t shape_capacity,
                   std::uint32_t minimum_edge_capacity=0u,
-                  bool defer_points=false,bool retained_schedule=false) {
+                  bool defer_points=false,bool retained_schedule=false,
+                  bool join_island_admission=false) {
         if(requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(pcm_transaction_pending_)
             throw std::logic_error("Sc PCM frame advanced before its prior epoch committed");
         restore_rejected_epoch();
+        witness_awaits_islands_=false;
+        island_admission_in_witness_=false;
         // The contact result extent is independent of retained routing.
         published_pair_count_=0u;
         last_retained_pair_routing_=0u;
@@ -708,10 +713,11 @@ public:
         journal_host_only_=!has_device_witnesses;
         pending_host_inputs_=has_host_witnesses;
         pending_edge_span_bytes_=std::size_t(edge_capacity)*240u;
-        // The DMA follows the last PCM shader immediately, while Sc
-        // independently admits speculative topology and CPU Gu.
-        // No host wait occurs until the first GPU witness consumer.
-        if(!gpu_downloads_.empty())stream_.begin_fetch(gpu_downloads_);
+        // Early device admission shares the witness join. Start Gu now;
+        // the island submission appends the compact admission bitmap.
+        witness_awaits_islands_=join_island_admission && deferred_points_pending_;
+        if(witness_awaits_islands_)stream_.submit();
+        else if(!gpu_downloads_.empty())stream_.begin_fetch(gpu_downloads_);
         // Host-only PCM journals its touch words with the actual Gu upload.
     }
     // Source Sc produces bounded primitive witnesses independently of
@@ -814,6 +820,7 @@ public:
         if(island_work_ready_ || !device_contact_ready())
             throw std::logic_error(
                 "Device island admission requires one complete queued Gu epoch");
+        island_admission_in_witness_=false;
         if(edges.size()>std::numeric_limits<std::uint32_t>::max() ||
            node_flags.size()>std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Device Sc island input exceeds 32-bit view");
@@ -1035,7 +1042,18 @@ public:
         // submission remains ordered with PCM and later Dy remapping,
         // without creating another CPU observation or host fence.
         island_work_ready_=true;
-        if(early)stream_.submit();
+        if(early && witness_awaits_islands_) {
+            const auto words=device_island_admission_words();
+            const auto mapped=addresses_.resolve(
+                island_work_.getDevicePtr()+island_layout_.contact_admissions,
+                words.size_bytes());
+            gpu_downloads_.push_back({mapped.buffer,mapped.offset,words.data(),
+                                     words.size_bytes()});
+            stream_.begin_fetch(gpu_downloads_);
+            gpu_downloads_.pop_back();
+            island_admission_in_witness_=true;
+            witness_awaits_islands_=false;
+        }else if(early)stream_.submit();
     }
     void discard_device_islands() noexcept {
         island_work_ready_=false;
@@ -1085,6 +1103,16 @@ public:
     native::GpuDyPcmNumericalCapacity device_island_pcm_capacity() const noexcept {
         return island_work_ready_?island_pcm_capacity_:native::GpuDyPcmNumericalCapacity{};
     }
+    std::span<std::uint32_t> device_island_admission_words() {
+        if(!island_work_ready_)
+            throw std::logic_error("Sc admission publication has no device graph");
+        island_admission_words_.resize((std::size_t(island_contact_count_)+31u)/32u+
+                                       (std::size_t(island_node_count_)+31u)/32u);
+        return island_admission_words_;
+    }
+    bool device_island_admission_in_witness() const noexcept {
+        return island_work_ready_ && island_admission_in_witness_;
+    }
     std::uint32_t device_island_contact_capacity() const noexcept {
         return island_work_ready_?island_contact_count_:0u;
     }
@@ -1132,6 +1160,10 @@ public:
         // witness DMA; only the earlier GPU result is a host dependency.
         // CPU-origin witnesses are already available to Sc. Their
         // device upload and touch journal remain ordered for Dy and commit.
+        if(witness_awaits_islands_) {
+            stream_.begin_fetch(gpu_downloads_);
+            witness_awaits_islands_=false;
+        }
         const auto defer=deferred_points_pending_;
         std::optional<compute::Context::ReadbackLease> headers;
         if(!gpu_downloads_.empty()) {
@@ -1526,6 +1558,8 @@ private:
     bool island_edges_reused_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
     native::GpuDyPcmNumericalCapacity island_pcm_capacity_{};
+    std::vector<std::uint32_t> island_admission_words_;
+    bool witness_awaits_islands_=false,island_admission_in_witness_=false;
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;
