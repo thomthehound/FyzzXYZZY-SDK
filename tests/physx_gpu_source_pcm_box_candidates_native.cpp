@@ -265,7 +265,7 @@ void verify(Context& context,const char* transform_shader,
     const auto download_publication=[&](std::size_t count) {
         context.download(root,output_offset,published.data(),
                          count*sizeof(published[0]));
-        std::array<std::array<std::uint32_t,2>,pairs.size()> headers{};
+        std::vector<std::array<std::uint32_t,2>> headers(count);
         context.download(root,result_offset+count*sizeof(results[0]),
                          headers.data(),count*sizeof(headers[0]));
         for(std::size_t i=0u;i<count;++i)
