@@ -5674,10 +5674,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         throw std::logic_error("Early Sc node lacks responding actor");
                     return static_cast<std::uint32_t>(index);
                 };
-                gpu_dy_early_graph_has_dynamic_links_=false;
+                gpu_dy_early_graph_dynamic_links_=0u;
                 for(std::size_t i=0u;i<gpu_dy_island_edges_.size();++i) {
                     auto& edge=gpu_dy_island_edges_[i];
-                    gpu_dy_early_graph_has_dynamic_links_|=
+                    gpu_dy_early_graph_dynamic_links_+=
                         edge.node_a!=invalid && edge.node_b!=invalid;
                     const auto pair=island_edges_[edge.edge_index].pair;
                     if(actors_[pair.a].motion==Motion::Kinematic ||
@@ -5702,7 +5702,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_;
             bool groups_changed=false;
             const bool wake_graph=wake_inputs_pending &&
-                (gpu_dy_early_graph_has_dynamic_links_ || has_preloss_bridge);
+                (gpu_dy_early_graph_dynamic_links_!=0u || has_preloss_bridge);
             gpu_dy_island_node_flags_.resize(wake_graph?count*2u:count,0u);
             if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
@@ -5818,11 +5818,22 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_joint_kinematic_ids_.clear();
     }
     FYZZ_PROFILE_COUNTER("pcm.legacy_gu_overlap",overlap_legacy_gu?1u:0u);
-    // The speculative IslandSim consumes SAP membership, never Gu
-    // witness geometry. Admit its first/second-pass topology on the CPU
-    // while the same scene stream executes general GPU PCM. Accurate
-    // IslandSim admission remains dependent on the real Gu touch result.
-    if((gpu_results_pending || gpu_dy_early_islands_ || early_device_graph_awaits_gu) &&
+    const bool early_graph_admitted=gpu_dy_early_islands_ || early_device_graph_awaits_gu;
+    // A wide responding component requires enough dynamic links to
+    // connect its minimum body population, regardless of static contacts.
+    const bool wide_envelope_needed=early_graph_admitted &&
+        gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
+        gpu_dy_island_edges_.size()>=gpu_dy_wide_task_threshold &&
+        gpu_dy_early_graph_dynamic_links_>=gpu_dy_wide_task_threshold-1u;
+    const bool retained_wide_envelope=gpu_dy_early_graph_valid_ &&
+        gpu_dy_wide_bounds_cache_.valid;
+    // CPU publication precedes device execution only when it supplies
+    // a wide command envelope or newly admitted free-flight sources.
+    // The host numerical path retains overlap with PCM generation.
+    if((gpu_results_pending || early_graph_admitted) &&
+       (!early_graph_admitted ||
+        (wide_envelope_needed && !retained_wide_envelope) ||
+        (island_topology_dirty_ && gpu_dy_early_actor_ids_.size()!=live_dynamic_count_)) &&
        !speculative_connectivity_prepared_ &&
        (island_topology_dirty_ || !found_.empty() || !lost_.empty()))
         update_island_connectivity(true);
@@ -6408,17 +6419,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
        !early_host_pcm && early_actor_inputs_valid;
     GpuDyWideScheduleBounds wide_bounds{};
     auto& bounds_cache=gpu_dy_wide_bounds_cache_;
-    // The envelope bounds candidate connectivity and authored iterations,
-    // independently of current wake labels or accurate touch admission.
+    // Candidate membership and authored iteration edits invalidate the
+    // envelope. Accurate touch transitions cannot enlarge its bounds.
     const bool cacheable_bounds=prewitness_ready && gpu_dy_early_graph_valid_ &&
         !island_topology_dirty_ && found_.empty() && lost_.empty();
-    const bool reuse_bounds=cacheable_bounds && bounds_cache.valid &&
-        bounds_cache.topology_revision==island_topology_revision_;
+    const bool reuse_bounds=prewitness_ready && retained_wide_envelope;
     if(reuse_bounds)
         wide_bounds=bounds_cache.bounds;
-    else if(prewitness_ready &&
-       gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
-       gpu_dy_island_edges_.size()>=gpu_dy_wide_task_threshold) {
+    else if(prewitness_ready && wide_envelope_needed) {
         const auto nodes=gpu_dy_early_actor_ids_.size();
         auto& widths=gpu_dy_candidate_widths_;
         auto& slots=gpu_dy_candidate_width_slots_;
@@ -6527,10 +6535,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     }
     if(!reuse_bounds) {
         bounds_cache.valid=cacheable_bounds && prewitness_ready;
-        if(bounds_cache.valid) {
-            bounds_cache.topology_revision=island_topology_revision_;
-            bounds_cache.bounds=wide_bounds;
-        }
+        if(bounds_cache.valid)bounds_cache.bounds=wide_bounds;
     }
     FYZZ_PROFILE_COUNTER("sc.wide_bounds_reused",reuse_bounds?1u:0u);
     const bool staged_free_sources=prewitness_ready && all_dynamic_available &&

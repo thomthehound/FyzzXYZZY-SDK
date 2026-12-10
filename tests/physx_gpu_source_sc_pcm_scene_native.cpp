@@ -949,6 +949,9 @@ struct GpuPcmFrictionAnchorFixture {
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
+    static bool has_early_speculative_publication(const Scene& scene) noexcept {
+        return scene.speculative_connectivity_prepared_;
+    }
     static auto island_activity_identity(const Scene& scene) noexcept {
         return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
             scene.speculative_islands_.active_island_visit_stamp,
@@ -6462,6 +6465,9 @@ void verify_single_pcm_joint_island_admission(
             verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::
             verify_device_numerical_response_ownership(gpu);
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
+            "Compact mixed device graph depended on host speculative publication");
         const auto stats=producer->dy_launch_stats();
         require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==
                     (frame==0u?2u:0u),
@@ -6894,6 +6900,7 @@ void verify_retired_bridge_wake_admission(
             bridge_gpu.contacts().size()==1u &&
             bridge_gpu.pairs().size()==2u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(bridge_gpu) &&
+            !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(bridge_gpu) &&
             bridge_schedule.device_admitted_tasks==1u &&
             bridge_schedule.device_admitted_bodies==1u &&
             bridge_schedule.device_admitted_descriptors==1u &&
