@@ -30,6 +30,11 @@
 
 namespace fyzz::physx_gpu {
 struct SourceScDeviceIslandFixture {
+    static bool finite_membership_contains(const SourceScOwnedGpuBroadphaseNative& owner,
+                                           native::Pair shapes) {
+        const auto membership=owner.finite_pairs_->membership();
+        return std::binary_search(membership.begin(),membership.end(),shapes);
+    }
     static void verify_actor_numerical(const SourceScOwnedGpuBroadphaseNative& owner,
             const native::GpuDySourceIdentity& source,float inverse_mass,
             std::uint32_t locks,ShapeId first_shape,std::uint32_t shape_count) {
@@ -1655,8 +1660,8 @@ struct GpuPcmFrictionAnchorFixture {
     static std::uint32_t contact_manager_edge(const Scene& scene,Pair shapes) {
         return scene.contact_edge_index(shapes);
     }
-    static bool source_bp_contains(const Scene& scene,Pair shapes) {
-        return scene.sap_pairs_.find(shapes)!=Scene::SapPairManager::invalid;
+    static bool source_bp_empty(const Scene& scene) {
+        return scene.sap_pairs_.active_pairs.empty();
     }
     static void release_pcm_point_scratch(Scene& scene) {
         std::vector<ContactPoint>{}.swap(scene.next_contact_points_);
@@ -8717,7 +8722,7 @@ void verify_gpu_coupled_solver(
 
         // Refiltering a previously ineligible finite BP overlap does
         // not require invalidating or rebuilding the device SAP history.
-        // Sc's sparse BP membership index retains that overlap while its
+        // The device finite-pair roster retains that overlap while Sc's
         // shared contact EdgeIndex follows the source motion-class rules.
         const Vec3 left{60.f,2.f,0.f},right{60.75f,2.f,0.f};
         const auto left_cpu=cpu.add_dynamic_box(extents,left,1.f);
@@ -8736,8 +8741,9 @@ void verify_gpu_coupled_solver(
         cpu.advance_collision();
         gpu.advance_collision();
         require(!admitted(cpu) && !admitted(gpu) &&
-                native::GpuPcmFrictionAnchorFixture::source_bp_contains(gpu,pair),
-            "Sc BP registry lost a kinematic overlap before refiltering");
+                physx_gpu::SourceScDeviceIslandFixture::finite_membership_contains(*producer,pair) &&
+                native::GpuPcmFrictionAnchorFixture::source_bp_empty(gpu),
+            "Device BP membership or Sc ownership incorrect before refiltering");
         const auto projection_count=producer->source_handle_projection_count();
         cpu.set_kinematic(left_cpu,false);
         gpu.set_kinematic(left_gpu,false);
@@ -8770,8 +8776,9 @@ void verify_gpu_coupled_solver(
         cpu.advance_collision();
         gpu.advance_collision();
         require(!admitted(cpu) && !admitted(gpu) &&
-                native::GpuPcmFrictionAnchorFixture::source_bp_contains(gpu,pair),
-            "Kinematic-only refilter lost retained BP overlap membership");
+                physx_gpu::SourceScDeviceIslandFixture::finite_membership_contains(*producer,pair) &&
+                native::GpuPcmFrictionAnchorFixture::source_bp_empty(gpu),
+            "Kinematic-only refilter lost device BP membership or populated the Sc hash");
         require(producer->source_handle_projection_count()==projection_count,
             "Motion-class refilter rebuilt source SAP handles");
     }
