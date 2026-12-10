@@ -5125,7 +5125,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                actors_[pair.b].motion==Motion::Dynamic &&
                (!actors_[pair.a].sleeping || !actors_[pair.b].sleeping);
     };
-    const bool device_wake_sources=defer_device_points && source_gpu_pcm &&
+    const bool device_wake_sources=defer_device_points && gpu_broadphase_ &&
+        gpu_broadphase_->has_gpu_pcm_box() &&
         gpu_dy_device_admission_enabled_ && !enhanced_determinism_;
     // Awake dynamics are selected during SAP overlap; PCM selects
     // immovable endpoints after the responding sources are known.
@@ -5134,7 +5135,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool may_have_dormant=device_wake_sources && !all_dynamic_available;
     if(may_have_dormant)
         wake_inputs_pending=!speculative.activating_nodes.empty() ||
-            std::any_of(found_.begin(),found_.end(),sap_wake_seed);
+            std::any_of(found_.begin(),found_.end(),sap_wake_seed) ||
+            (!source_gpu_pcm && std::any_of(active_edge_handles_.begin(),
+                active_edge_handles_.end(),[&](EdgeIndex edge) {
+                    return !island_edges_[edge].connected;
+                }));
     // A resolved PCM cache remains geometrically current while both
     // endpoints are immobile. Authored shape edits invalidate that cache.
     const auto dormant_geometry=[&](Pair pair,EdgeIndex edge) noexcept {
@@ -5178,13 +5183,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // Cache invalidation and published activation invalidate membership.
     // Compact the existing refresh requests without revisiting dormant
     // managers whose geometry remains current.
-    const bool reuse_refresh_membership=device_wake_sources &&
+    const bool reuse_refresh_membership=source_gpu_pcm && device_wake_sources &&
         gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
         !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
         gpu_pcm_pairs_.size()<previous_pairs_.size();
     // A complete awake finite schedule needs no new membership selection.
     // Its last witness publication identifies the only mutable numerical sources.
-    const bool reuse_complete_schedule=device_wake_sources && all_dynamic_available &&
+    const bool reuse_complete_schedule=source_gpu_pcm && device_wake_sources &&
+        all_dynamic_available &&
         gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
         gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
@@ -5362,7 +5368,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     gpu_pcm_pairs_.resize(pcm_count);
     const bool complete_mixed_membership=legacy_gu_present && !host_pcm_seen &&
         pcm_count!=0u && pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
-    gpu_dy_pcm_refresh_membership_valid_=device_wake_sources &&
+    gpu_dy_pcm_refresh_membership_valid_=source_gpu_pcm && device_wake_sources &&
         early_contacts_eligible && (!legacy_gu_present || complete_mixed_membership);
     FYZZ_PROFILE_COUNTER("pcm.route_candidate_visits",gpu_dy_pcm_route_visits_);
     FYZZ_PROFILE_COUNTER("pcm.retained_pair_descriptors",retained_descriptors);
@@ -5455,15 +5461,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         };
         prepare_gpu_dy_joint_order();
         gpu_dy_early_joint_edges_=gpu_dy_ordered_joint_edges_;
-        if(!source_gpu_pcm && !all_dynamic_available)
-            early_contacts_eligible=std::none_of(
-                previous_pairs_.begin(),previous_pairs_.end(),[&](Pair pair) {
-                    const auto sleeping=[&](ShapeId shape) {
-                        const auto& actor=actors_[shapes_[shape].body];
-                        return actor.motion==Motion::Dynamic && actor.sleeping;
-                    };
-                    return sleeping(pair.a) || sleeping(pair.b);
-                });
         const bool reuse_graph=early_contacts_eligible && gpu_dy_early_graph_valid_ &&
             gpu_dy_island_edges_.size()==previous_pairs_.size()+gpu_dy_early_joint_edges_.size() &&
             gpu_dy_early_actor_ids_.size()<=gpu_broadphase_->gpu_dy_direct_task_limit();
