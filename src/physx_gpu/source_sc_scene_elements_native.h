@@ -220,12 +220,12 @@ public:
             const auto handle=handles_[actor];
             if(element.aggregate_id!=PX_INVALID_U32)
                 aabb_.admit_aggregate_member(
-                    element.aggregate_id,handle,actor,
+                    element.aggregate_id,handle,actor,element.actor,
                     element.contact_distance,group,&element);
             else {
                 const bool canceled_removed=
                     aabb_.source_removed().boundedTest(handle)!=0;
-                aabb_.admit(handle,actor,element.contact_distance,group,&element);
+                aabb_.admit(handle,actor,element.actor,element.contact_distance,group,&element);
                 // Re-admission of a previously published single volume
                 // requires bounds refresh even when its remove was canceled.
                 if(canceled_removed)
@@ -284,13 +284,13 @@ public:
                 if(element.aggregate_id!=PX_INVALID_U32) {
                     aabb_.remove_aggregate_member(handle);
                     aabb_.admit_aggregate_member(
-                        element.aggregate_id,handle,shape,
+                        element.aggregate_id,handle,shape,actor,
                         element.contact_distance,group,&element);
                     aabb_.mark_aggregate_member_changed(
                         handle,element.contact_distance);
                 }else {
                     aabb_.remove(handle);
-                    aabb_.admit(handle,shape,element.contact_distance,group,&element);
+                    aabb_.admit(handle,shape,actor,element.contact_distance,group,&element);
                     aabb_.mark_changed(handle,element.contact_distance);
                 }
             }
@@ -426,7 +426,7 @@ private:
                     element.motion==native::GpuBroadphaseBox::Motion::Static,
                     element.rigid_id,
                     element.motion==native::GpuBroadphaseBox::Motion::Kinematic);
-                aabb_.admit(new_handle,actor,element.contact_distance,
+                aabb_.admit(new_handle,actor,element.actor,element.contact_distance,
                             group,&element);
             }
         }catch(...) {
@@ -470,7 +470,7 @@ private:
                         rigid_id,
                         motion==native::GpuBroadphaseBox::Motion::Kinematic);
                     aabb_.admit_aggregate_member(
-                        *aggregate,handle,shape,contact_distance,group,
+                        *aggregate,handle,shape,actor,contact_distance,group,
                         &records_.back());
                 }catch(...) {
                     elements_.releaseID(handle);
@@ -479,7 +479,7 @@ private:
                 handles_.push_back(handle);
             }else {
                 const auto handle=SourceScElementLifecycleNative::admit(
-                    elements_,aabb_,shape,rigid_id,contact_distance,motion,
+                    elements_,aabb_,shape,actor,rigid_id,contact_distance,motion,
                     &records_.back());
                 handles_.push_back(handle);
             }

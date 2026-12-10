@@ -144,6 +144,11 @@ void run(Backend backend) {
                     owner.volume_to_actor()[h1]==1u &&
                     owner.volume_to_actor()[h2]==2u,
                     "Compound Sc actor collapsed independent shape elements");
+            const auto volumes=owner.actor_lifetime().volume_data;
+            require(volumes[h0].getNativeBodyId()==0u &&
+                    volumes[h1].getNativeBodyId()==0u &&
+                    volumes[h2].getNativeBodyId()==1u,
+                    "Compound volume did not retain its native rigid body");
             const auto& groups=owner.scene_bounds().groups;
             require(groups[h0]==groups[h1] &&
                     groups[h0]!=groups[h2] &&
@@ -413,6 +418,9 @@ void run(Backend backend) {
             const auto original_group=owner.scene_bounds().groups[first];
             require(owner.scene_bounds().groups[second]==original_group,
                     "Compound aggregate siblings do not share rigid filtering");
+            require(owner.actor_lifetime().volume_data[first].getNativeBodyId()==3u &&
+                    owner.actor_lifetime().volume_data[second].getNativeBodyId()==3u,
+                    "Compound aggregate volume lost shared native body identity");
             sc.set_actor_motion(3u,Motion::Kinematic);
             require((owner.scene_bounds().groups[first]&BP_FILTERING_TYPE_MASK)==
                         physx::Bp::FilterType::KINEMATIC &&
@@ -430,6 +438,8 @@ void run(Backend backend) {
             require(sc.handle(5u)!=second &&
                     owner.source_aggregated().boundedTest(second)==0u,
                     "Compound aggregate release lost surviving shape ownership");
+            require(owner.actor_lifetime().volume_data[sc.handle(5u)].getNativeBodyId()==3u,
+                    "Remapped compound volume lost native body identity");
             sc.retire(5u);
 
             // Detached Sc aggregate roots still carry their user-data
