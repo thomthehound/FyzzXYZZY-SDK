@@ -12176,15 +12176,17 @@ void verify_gpu_zero_response_wide_island(
             gpu_island>=joint_bodies+zero_contact_bodies,
         "Zero-response fixture did not form the intended accurate island");
     if(joint_bodies-1u<native::gpu_dy_wide_task_threshold) {
-        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-                !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu) &&
-                !schedule.resident_wide_schedule && schedule.wide_tasks==0u &&
-                schedule.device_partition_indirect_dispatches==0u &&
-                schedule.device_admitted_descriptors==joint_bodies-1u,
-            "Sparse response island required speculative host scheduling: prewitness="+
+        if(!native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) ||
+           native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu) ||
+           schedule.resident_wide_schedule || schedule.wide_tasks!=0u ||
+           schedule.device_partition_indirect_dispatches!=0u ||
+           schedule.device_admitted_descriptors!=joint_bodies-1u)
+            throw std::runtime_error(
+                "Sparse response island required speculative host scheduling: prewitness="+
                 std::to_string(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu))+
                 " speculative="+std::to_string(native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu))+
                 " resident_wide="+std::to_string(schedule.resident_wide_schedule)+
+                " wide_tasks="+std::to_string(schedule.wide_tasks)+
                 " partition_dispatches="+std::to_string(schedule.device_partition_indirect_dispatches)+
                 " admitted="+std::to_string(schedule.device_admitted_descriptors));
     }else {
