@@ -443,15 +443,6 @@ void verify(Context& context,const char* filename) {
             if((record.kind&source_sc_device_island_joint_bit)==0u) {
                 contact_bits[record.source_index/32u]|=
                     1u<<(record.source_index%32u);
-                const auto offset=result.first.contact_endpoints+
-                    std::size_t(record.source_index)*8u;
-                const bool reversed=(record.kind&
-                    source_sc_device_island_reverse_contact_bit)!=0u;
-                require(load<std::uint32_t>(result.second,offset)==
-                            (reversed?record.node_b:record.node_a) &&
-                        load<std::uint32_t>(result.second,offset+4u)==
-                            (reversed?record.node_a:record.node_b),
-                    "Device Sc numerical endpoints lost interaction ordering");
             }
         }
         for(std::size_t word=0u;word<contact_bits.size();++word)
@@ -695,6 +686,8 @@ void verify(Context& context,const char* filename) {
                 "Sc response extent followed connectivity-only edges");
         const auto aligned=(std::size_t(capacity)*4u+15u)&~std::size_t(15u);
         require(result.first.body_order-result.first.response_order==aligned &&
+                result.first.response_tokens-result.first.body_order==
+                    ((std::size_t(nodes)*4u+15u)&~std::size_t(15u)) &&
                 result.first.response_extents-result.first.response_tokens==aligned &&
                 result.first.response_prefixes-result.first.response_extents==aligned &&
                 result.first.contact_admissions-result.first.response_prefixes==

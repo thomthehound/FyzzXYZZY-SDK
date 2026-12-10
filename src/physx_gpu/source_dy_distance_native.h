@@ -2835,17 +2835,17 @@ public:
                    layout.admissions-layout.counts ||
                (source_indexed_integration && active_prefix_end>layout.node_count) ||
                layout.tasks>layout.block_offsets ||
-               layout.block_offsets>layout.body_order ||
-               layout.body_order>layout.contact_endpoints ||
-               layout.contact_endpoints>layout.response_tokens ||
+               layout.block_offsets>layout.response_order ||
+               layout.response_order>layout.body_order ||
+               layout.body_order>layout.response_tokens ||
                layout.response_tokens>layout.response_extents ||
                layout.response_extents>layout.response_prefixes ||
                layout.response_prefixes>layout.contact_admissions ||
                layout.contact_admissions>layout.bytes ||
                task_bytes>layout.block_offsets-layout.tasks ||
-               ordinal_bytes>layout.contact_endpoints-layout.body_order ||
-               std::size_t(device_admission->contact_manager_capacity)*8u>
-                   layout.response_tokens-layout.contact_endpoints ||
+               ordinal_bytes>layout.response_tokens-layout.body_order ||
+               descriptor_capacity>
+                   (layout.body_order-layout.response_order)/sizeof(std::uint32_t) ||
                descriptor_capacity>
                    (layout.response_extents-layout.response_tokens)/
                        sizeof(std::uint32_t) ||
@@ -2858,16 +2858,8 @@ public:
                        (2u*sizeof(std::uint32_t))))
                 throw std::out_of_range(
                     "Source Sc device admission capacity exceeds its typed stream");
-            if(authored_pcm &&
-               (std::uint64_t(device_admission->joint_source_count)+manifolds.size())*
-                   sizeof(SourceScDeviceIslandAdmission)>layout.tasks-layout.admissions)
-                throw std::out_of_range("Sc contact admission exceeds its edge stream");
         }
-        // Sc admission records follow the joint prefix in candidate order.
-        const auto admission_contact_begin=authored_pcm
-            ?device_admission->layout.admissions+
-                std::size_t(device_admission->joint_source_count)*sizeof(SourceScDeviceIslandAdmission)
-            :0u;
+        const bool resolve_contact_admission=authored_pcm || pending_device_contact_references;
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
                 std::uint64_t(host_token_count)*4ull+
@@ -3385,11 +3377,11 @@ public:
                                 &counts,sizeof(counts));
                     const std::array<std::uint32_t,2> epoch_errors{
                         0u,std::numeric_limits<std::uint32_t>::max()};
-                    const std::array<std::uint32_t,2> error_and_endpoints{
+                    const std::array<std::uint32_t,2> error_and_response_order{
                         narrow(device_error_offset),
-                        pending_device_contact_references
-                            ?narrow(device_admission->layout.contact_endpoints-
-                                    device_admission->layout.body_order):0u};
+                        resolve_contact_admission
+                            ?narrow(device_admission->layout.response_order-
+                                    device_admission->layout.tasks):0u};
                     write_input(device_error_offset,
                                 epoch_errors.data(),sizeof(epoch_errors));
                     if(resident_wide) {
@@ -3398,7 +3390,7 @@ public:
                         write_input(readback_bytes,wide_header.data(),sizeof(wide_header));
                     }
                     write_input(offsets[15]+36u,
-                                error_and_endpoints.data(),sizeof(error_and_endpoints));
+                                error_and_response_order.data(),sizeof(error_and_response_order));
                 }
                 const auto table=offsets[15]+partition_header_bytes+
                     host_token_count*4u;
@@ -3792,8 +3784,10 @@ public:
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
         std::array<std::uint32_t,6> contact_source_biases{
             0u,0u,retained_bias,narrow(retained_source_count),0u,
-            authored_pcm?narrow(std::size_t(resident_ordinal_bias)-
-                device_admission->layout.body_order+admission_contact_begin):0u};
+            // The aligned admission base carries the EdgeIndex addressing bit.
+            resolve_contact_admission
+                ?narrow(std::size_t(resident_task_bias)-device_admission->layout.tasks+
+                    device_admission->layout.admissions)|(authored_pcm?1u:0u):0u};
         dispatch.buffers.push_back(source_native_view(addresses_,
             packed_bytes?contact_prep_sources_.getDevicePtr():address,
             packed_bytes?packed_bytes:total,alignment_,11u,compute::BufferAccess::Read,
@@ -4039,17 +4033,16 @@ public:
                     sc_region(layout.tasks,task_bytes,
                         task_writes?A::ReadWrite:A::Read);
                 if(expands) {
-                    if(authored_pcm)sc_region(admission_contact_begin,
-                        manifolds.size()*sizeof(SourceScDeviceIslandAdmission),A::Read);
                     const auto response_bytes=descriptor_capacity*sizeof(std::uint32_t);
+                    if(resolve_contact_admission) {
+                        sc_region(layout.admissions,layout.tasks-layout.admissions,A::Read);
+                        sc_region(layout.response_order,response_bytes,A::Read);
+                    }
                     sc_region(layout.response_tokens,response_bytes,A::Read);
                     sc_region(layout.response_extents,response_bytes,A::Read);
                     if(layout.device_contact_prefix)
                         sc_region(layout.response_prefixes,response_bytes*2u,A::Read);
                 }
-                if(expands && pending_device_contact_references)
-                    sc_region(layout.contact_endpoints,
-                        manifolds.size()*2u*sizeof(std::uint32_t),A::Read);
                 if(expands && device_admission->deferred_joint_remap)
                     sc_region(layout.joint_remap,
                         device_admission->joint_source_count*sizeof(std::uint32_t),

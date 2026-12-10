@@ -1058,7 +1058,7 @@ groupshared uint dyCapacityScan[128];
 
 // The resident source token has one authoritative decoding rule for
 // colored and scalar tasks.
-bool sourceDyExpandDescriptor(uint token,uint extent,
+bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                               uint sourceCount,uint sourceTable,
                               uint errorAddress,out uint4 desc) {
     const uint kind=token>>30u;
@@ -1069,6 +1069,30 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             return false;
         }
         const uint manager=p.manifoldBias+index*24u;
+        const uint admissionWord=sourceDyDeviceAdmission() && p.prepCount!=0u
+            ?arena.Load(p.prepBias+60u):0u;
+        uint4 identity=uint4(invalidBody,invalidBody,invalidBody,invalidBody);
+        uint admission=0u;
+        if(admissionWord!=0u) {
+            const uint scratch=arena.Load(p.integrationBias+28u);
+            const uint orderOffset=arena.Load(scratch+40u);
+            const uint base=admissionWord&~1u;
+            if(orderOffset==0u || responseIndex>=arena.Load(p.integrationBias+20u)) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+            const uint edge=scIslandWork.Load(p.taskBias+orderOffset+responseIndex*4u);
+            if(base>=p.taskBias || edge>=(p.taskBias-base)/24u) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+            admission=base+edge*24u;
+            identity=scIslandWork.Load4(admission);
+            if(identity.x!=index) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+        }
         const uint seedOffset=sourceDyDeviceAdmission() && p.prepCount!=0u
             ?arena.Load(p.prepBias+20u):0u;
         if(seedOffset!=0u) {
@@ -1078,16 +1102,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             gu.x&=0x7fffffffu;
             const uint slot=implicitPcm?index:arena.Load(seeds+8u+index*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
-            uint prepIndex=scheduleIndex;
-            const uint edgeBase=arena.Load(p.prepBias+60u);
-            if(edgeBase!=0u) {
-                const uint2 identity=scIslandWork.Load2(edgeBase+index*24u);
-                if(identity.x!=index) {
-                    sourceDyTaskErrorOr(errorAddress,65536u);
-                    return false;
-                }
-                prepIndex=identity.y;
-            }
+            const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
             if(slot==invalidBody || prepIndex>=p.prepCount) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
@@ -1179,18 +1194,12 @@ bool sourceDyExpandDescriptor(uint token,uint extent,
             const bool pendingA=refs.x==0xfffffffdu;
             const bool pendingB=refs.y==0xfffffffdu;
             if(pendingA || pendingB) {
-                if(!sourceDyDeviceAdmission()) {
+                if(admission==0u) {
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     return false;
                 }
-                const uint scratch=arena.Load(p.integrationBias+28u);
-                const uint endpointOffset=arena.Load(scratch+40u);
-                if(endpointOffset==0u) {
-                    sourceDyTaskErrorOr(errorAddress,1048576u);
-                    return false;
-                }
-                const uint2 endpoints=scIslandWork.Load2(
-                    p.ordinalBias+endpointOffset+index*8u);
+                const uint kind=scIslandWork.Load(admission+20u);
+                const uint2 endpoints=(kind&4u)!=0u?identity.wz:identity.zw;
                 if((pendingA && endpoints.x>=p.bodyCount) ||
                    (pendingB && endpoints.y>=p.bodyCount)) {
                     sourceDyTaskErrorOr(errorAddress,1048576u);
@@ -1560,7 +1569,7 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
         if(sourceDescriptors) {
             const uint token=sourceDyResponseToken(scratch,colors,i);
             if(!sourceDyExpandDescriptor(
-                    token,sourceDyResponseExtent(scratch,i),
+                    token,sourceDyResponseExtent(scratch,i),i,
                     sourceCount,sourceTable,errorAddress,desc))
                 continue;
             if(compareEndpoints) {
@@ -2357,7 +2366,7 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
         if(contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u)==invalidBody)
             continue;
         uint4 resolved;
-        sourceDyExpandDescriptor(0xc0000000u|desc.x,0u,0u,0u,
+        sourceDyExpandDescriptor(0xc0000000u|desc.x,0u,invalidBody,0u,0u,
                                  endError,resolved);
     }
 }
@@ -3176,7 +3185,7 @@ void sourceDySolvePackedTask(uint taskId,bool precolored) {
         const uint token=sourceDyResponseToken(scratch,colors,ranges.x);
         if(mixed && (token>>30u!=3u)!=packedJoint)return;
         if(!sourceDyExpandDescriptor(
-                token,sourceDyResponseExtent(scratch,ranges.x),
+                token,sourceDyResponseExtent(scratch,ranges.x),ranges.x,
                 arena.Load(sourceTable),sourceTable,
                                      errorAddress,desc)) {
             publishTaskError(taskId,sourceDyTaskLoad(errorAddress));

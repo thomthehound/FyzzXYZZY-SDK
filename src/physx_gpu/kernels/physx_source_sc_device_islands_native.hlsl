@@ -315,7 +315,7 @@ uint itemKey(uint item) {
     // in descending Constraint.index order.
     return root*3u+((kind&jointEdge)!=0u?1u:2u);
 }
-// Sc publishes numerical endpoint ordinals in interaction order.
+// Admission bits retain the source identities of runnable responses.
 void publishContactSource(uint edge) {
     const uint address=p.admissionBias+edge*24u;
     const uint kind=work.Load(address+20u);
@@ -334,10 +334,6 @@ void publishContactSource(uint edge) {
         reject(64u);
         return;
     }
-    const uint endpointBase=p.bodyOrderBias+
-        ((p.nodeCount*4u+15u)&~15u)+source*8u;
-    work.Store2(endpointBase,(kind&reverseContact)!=0u
-        ?uint2(nodeB,nodeA):uint2(nodeA,nodeB));
     work.InterlockedOr(p.contactAdmissionBias+(source>>5u)*4u,
         1u<<(source&31u),unused);
 }
