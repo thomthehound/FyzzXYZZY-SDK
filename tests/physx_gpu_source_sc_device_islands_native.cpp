@@ -103,11 +103,12 @@ void verify(Context& context,const char* filename) {
             }));
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,static_cast<std::uint32_t>(edges.size()),
-            sources.contact_managers,responses);
+            sources.contact_managers,responses,
+            sources.actor_ids.empty()?0u:std::uint64_t(sources.actor_ids.back())+1u);
         const auto input_bytes=std::max<std::size_t>(
             sizeof(SourceScDeviceIslandEdge),
             edges.size()*sizeof(SourceScDeviceIslandEdge)+
-                sources.actor_ordinals.size_bytes());
+                sources.actor_ids.size_bytes());
         const auto edge_buffer=context.create_buffer(
             input_bytes,MemoryPlacement::DeviceLocal);
         const auto touch_bytes=std::max<std::size_t>(
@@ -137,9 +138,9 @@ void verify(Context& context,const char* filename) {
         if(!edges.empty())
             context.upload(edge_buffer,0u,edges.data(),
                            edges.size()*sizeof(edges[0]));
-        if(!sources.actor_ordinals.empty())
+        if(!sources.actor_ids.empty())
             context.upload(edge_buffer,edges.size()*sizeof(edges[0]),
-                sources.actor_ordinals.data(),sources.actor_ordinals.size_bytes());
+                sources.actor_ids.data(),sources.actor_ids.size_bytes());
         if(!node_flags.empty())
             context.upload(node_buffer,0u,node_flags.data(),
                            node_flags.size()*sizeof(node_flags[0]));
@@ -468,13 +469,11 @@ void verify(Context& context,const char* filename) {
         // Sparse authored actor slots project into the same compact graph
         // on both admission schedules. Touch changes retain the projection;
         // replacing membership at equal capacity must rebuild it.
-        std::vector<std::uint32_t> ordinals(202u,invalid);
-        ordinals[9u]=0u;
-        ordinals[57u]=1u;
-        ordinals[201u]=2u;
+        std::vector<fyzz::BodyId> ids{9u,57u,201u};
+        while(ids.size()<nodes)ids.push_back(ids.back()+3u);
         SourceScDeviceIslandSources sources{};
         sources.contact_managers=2u;
-        sources.actor_ordinals=ordinals;
+        sources.actor_ids=ids;
         std::vector<SourceScDeviceIslandEdge> edges{
             {0u,9u,57u,0u,0u},{1u,57u,201u,1u,0u}};
         const std::vector<std::uint32_t> flags(nodes,
@@ -491,7 +490,15 @@ void verify(Context& context,const char* filename) {
                 admitted(initial,1u).node_a==1u &&
                 admitted(initial,1u).node_b==2u,
                 "Stable actor endpoints were not projected into device ordinals");
-        const auto retained=next(&initial,true,{0x10101u,0x10000u});
+        // Rebuild a projection with unchanged topology, then retain it
+        // across a physical-touch change.
+        const auto projected=next(&initial,false,{0x10101u,0x10101u});
+        no_errors(projected);
+        check_task_mapping(projected);
+        require(header(projected).connectivity_reused==1u &&
+                header(projected).ordering_reused(),
+                "Actor projection rebuild discarded unchanged numerical roots");
+        const auto retained=next(&projected,true,{0x10101u,0x10000u});
         no_errors(retained);
         check_task_mapping(retained);
         require(root(retained,2u)==2u &&
@@ -505,6 +512,13 @@ void verify(Context& context,const char* filename) {
                 admitted(replaced,1u).node_a==1u &&
                 admitted(replaced,1u).node_b==0u,
                 "Replaced stable endpoint retained its old device ordinal");
+        // A retired identity must not inherit a different actor's
+        // ordinal from a previous use of the shared remap scratch.
+        ids[1]=58u;
+        const auto missing=next(&replaced,false,{0x10101u,0x10101u});
+        require((header(missing).errors&2u)!=0u &&
+                header(missing).dispatch_x==0u,
+                "Absent stable endpoint acquired another actor's ordinal");
     }
 
     for(const std::uint32_t nodes:{3u,257u}) {

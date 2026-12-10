@@ -62,6 +62,7 @@ static const uint reuseOrdering=1u,reuseTaskRanges=2u;
 static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact|
     kinematicAwake|retainedContact;
 static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
+static const uint isolatedContact=128u;
 
 // The existing admission record retains the endpoint projection. Only
 // a changed graph or a replaced work allocation needs to resolve BodyIds.
@@ -76,15 +77,25 @@ uint4 graphEdge(uint item,out uint kind) {
     kind=scEdges.Load(input+16u);
     return scEdges.Load4(input);
 }
+uint actorId(uint ordinal) {
+    return scEdges.Load(p.edgeBias+p.edgeCount*20u+ordinal*4u);
+}
+// The canonical actor list and inverse projection share one ordering.
+void scatterActorOrdinal(uint ordinal) {
+    work.Store(p.histBias+actorId(ordinal)*4u,ordinal);
+}
 uint actorOrdinal(uint id) {
     if(id==invalid)return invalid;
-    return scEdges.Load(p.edgeBias+p.edgeCount*20u+id*4u);
+    if(id>actorId(p.nodeCount-1u))return p.nodeCount;
+    const uint ordinal=work.Load(p.histBias+id*4u);
+    if(ordinal>=p.nodeCount)return p.nodeCount;
+    return actorId(ordinal)==id?ordinal:p.nodeCount;
 }
 uint4 projectGraphEdge(uint item,out uint kind) {
     if((p.radixFlags&projectEndpoints)==0u)return graphEdge(item,kind);
     const uint input=p.edgeBias+item*20u;
     uint4 edge=scEdges.Load4(input);
-    kind=scEdges.Load(input+16u);
+    kind=scEdges.Load(input+16u)&~isolatedContact;
     edge.yz=uint2(actorOrdinal(edge.y),actorOrdinal(edge.z));
     return edge;
 }
@@ -256,6 +267,11 @@ bool currentUnion(uint4 edge,uint kind) {
     // Full source and history validation belongs to admission after
     // initialization has finished publishing the current error word.
     return (edgeHistory.Load(p.touchBias+edge.x*240u+72u)&1u)!=0u;
+}
+bool unionChanged(uint item,uint4 edge,uint kind) {
+    const bool connected=currentUnion(edge,kind);
+    return connected!=retainedUnion(item) ||
+        (connected && any(edge.yz!=work.Load2(p.admissionBias+item*24u+8u)));
 }
 
 // The same prefix owns runnable task, response and body ranges.
@@ -480,14 +496,10 @@ static const uint speculativeWakeSleeping=1u,speculativeWakeSeed=2u;
 uint speculativeFlags(uint node) {
     return nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
 }
-void connectSpeculative(uint item) {
-    if(item<p.edgeCount) {
-        uint kind;
-        const uint2 nodes=graphEdge(item,kind).yz;
-        if(validNode(nodes.x) && validNode(nodes.y) &&
-           respondingNode(nodes.x) && respondingNode(nodes.y))
-            connectNodes(nodes.x,nodes.y,p.responseBiasA);
-    }
+void connectSpeculative(uint item,uint2 endpoints) {
+    if(validNode(endpoints.x) && validNode(endpoints.y) &&
+       respondingNode(endpoints.x) && respondingNode(endpoints.y))
+        connectNodes(endpoints.x,endpoints.y,p.responseBiasA);
     // In wake-union phases blockTilesBias carries the retired edge count.
     if(item<p.blockTilesBias) {
         const uint2 nodes=nodeFlags.Load2(p.nodeBias+(2u*p.nodeCount+2u*item)*4u);
@@ -548,7 +560,9 @@ void admitCompact(uint lane,bool speculativeWake) {
     }
     for(uint word=lane;word<admissionWords();word+=128u)
         work.Store(p.contactAdmissionBias+word*4u,0u);
+    const bool project=(p.radixFlags&projectEndpoints)!=0u;
     for(uint node=lane;node<p.nodeCount;node+=128u) {
+        if(project)scatterActorOrdinal(node);
         if(!retained)work.Store(p.rootBias+node*4u,node);
         const uint count=p.countBias+node*24u;
         work.Store4(count,uint4(0u,0u,0u,0u));
@@ -558,21 +572,14 @@ void admitCompact(uint lane,bool speculativeWake) {
     }
     AllMemoryBarrierWithGroupSync();
 
-    const bool project=(p.radixFlags&projectEndpoints)!=0u;
     if(retained || project) {
         // Compare before replacing the committed endpoint projection.
         for(uint item=lane;item<p.edgeCount;item+=128u) {
             uint kind;
             const uint4 edge=projectGraphEdge(item,kind);
-            if(retained) {
-                const bool connected=currentUnion(edge,kind);
-                const bool oldConnected=retainedUnion(item);
-                if(connected!=oldConnected ||
-                   (connected && any(edge.yz!=work.Load2(
-                       p.admissionBias+item*24u+8u)))) {
-                    uint previous;
-                    InterlockedOr(compactTopologyChanged,1u,previous);
-                }
+            if(retained && unionChanged(item,edge,kind)) {
+                uint previous;
+                InterlockedOr(compactTopologyChanged,1u,previous);
             }
             if(project)storeGraphEdge(item,edge,kind);
         }
@@ -596,8 +603,12 @@ void admitCompact(uint lane,bool speculativeWake) {
     }
     if(lane==0u)work.Store(p.workBias+36u,uint(compactTopologyChanged==0u));
     if(speculativeWake) {
-        for(uint item=lane;item<max(p.edgeCount,p.blockTilesBias);item+=128u)
-            connectSpeculative(item);
+        for(uint item=lane;item<max(p.edgeCount,p.blockTilesBias);item+=128u) {
+            uint kind;
+            uint2 endpoints=uint2(invalid,invalid);
+            if(item<p.edgeCount)endpoints=graphEdge(item,kind).yz;
+            connectSpeculative(item,endpoints);
+        }
         AllMemoryBarrierWithGroupSync();
     }
 
@@ -611,7 +622,7 @@ void admitCompact(uint lane,bool speculativeWake) {
             const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
             const uint position=flags&255u;
             const bool responds=(flags&nonrespondingNode)==0u;
-            if((flags&0xfff00000u)!=0u ||
+            if((flags&0xfff80000u)!=0u ||
                (responds && position==0u))
                 reject(16u);
             const uint count=p.countBias+root*24u;
@@ -1078,7 +1089,9 @@ void main(uint3 thread:SV_DispatchThreadID,
         }
         if(index<admissionWords())
             work.Store(p.contactAdmissionBias+index*4u,0u);
+        const bool project=(p.radixFlags&projectEndpoints)!=0u;
         if(index<p.nodeCount) {
+            if(project)scatterActorOrdinal(index);
             work.Store(unionParentBias()+index*4u,index);
             const uint count=p.countBias+index*24u;
             work.Store4(count,uint4(0u,0u,0u,0u));
@@ -1087,29 +1100,39 @@ void main(uint3 thread:SV_DispatchThreadID,
             if(p.phase==42u || p.phase==44u)
                 work.Store(p.responseBiasA+index*4u,index);
         }
-        const bool project=(p.radixFlags&projectEndpoints)!=0u;
-        if((retained || project) && index<p.edgeCount) {
+        if(retained && !project && index<p.edgeCount) {
             uint kind;
-            const uint4 edge=projectGraphEdge(index,kind);
-            if(retained) {
-                const bool connected=currentUnion(edge,kind);
-                const bool previous=retainedUnion(index);
-                if(connected!=previous ||
-                   (connected && any(edge.yz!=work.Load2(
-                       p.admissionBias+index*24u+8u)))) {
-                    uint unused;
-                    work.InterlockedOr(p.workBias+40u,1u,unused);
-                }
+            const uint4 edge=graphEdge(index,kind);
+            if(unionChanged(index,edge,kind)) {
+                uint unused;
+                work.InterlockedOr(p.workBias+40u,1u,unused);
             }
-            if(project)storeGraphEdge(index,edge,kind);
         }
         return;
     }
     if(p.phase==1u || p.phase==45u) {
-        if(p.phase==45u)connectSpeculative(index);
-        if(index>=p.edgeCount || work.Load(p.workBias+40u)==0u)return;
+        const bool speculativeWake=p.phase==45u;
+        if(index>=p.edgeCount) {
+            if(speculativeWake)connectSpeculative(index,uint2(invalid,invalid));
+            return;
+        }
+        const bool project=(p.radixFlags&projectEndpoints)!=0u;
+        if(!project && !speculativeWake && work.Load(p.workBias+40u)==0u)return;
         uint kind;
-        const uint4 edge=graphEdge(index,kind);
+        const uint4 edge=projectGraphEdge(index,kind);
+        if(project) {
+            // The inverse scatter is complete. Build new parents while
+            // comparing with committed admissions; unchanged roots can
+            // still retain their ordering and task ranges.
+            if((work.Load(p.workBias+44u)&reuseOrdering)!=0u &&
+               unionChanged(index,edge,kind)) {
+                uint unused;
+                work.InterlockedOr(p.workBias+40u,1u,unused);
+            }
+            storeGraphEdge(index,edge,kind);
+        }
+        if(speculativeWake)connectSpeculative(index,edge.yz);
+        if(!project && work.Load(p.workBias+40u)==0u)return;
         if(!validNode(edge.y) || !validNode(edge.z) ||
            !edgeConnected(edge.x,kind))return;
         if(!validSource(edge.w,kind))return;
@@ -1132,7 +1155,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 const uint position=flags&255u;
                 const uint velocity=(flags>>8u)&255u;
                 const bool responds=(flags&nonrespondingNode)==0u;
-                if((flags&0xfff00000u)!=0u ||
+                if((flags&0xfff80000u)!=0u ||
                    (responds && !position))reject(16u);
                 const uint count=p.countBias+root*24u;
                 uint previous;

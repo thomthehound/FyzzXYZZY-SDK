@@ -833,10 +833,11 @@ public:
         const auto node_count=static_cast<std::uint32_t>(
             (node_flags.size()-bridge_words)/node_stride);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
-        const auto edge_bytes=edges.size_bytes()+sources.actor_ordinals.size_bytes();
+        const auto edge_bytes=edges.size_bytes()+sources.actor_ids.size_bytes();
         const bool complete_candidates=sources.edge_revision!=0u;
-        if(complete_candidates!=!sources.actor_ordinals.empty())
-            throw std::invalid_argument("Complete Sc graph lacks stable actor projection");
+        if(complete_candidates!=!sources.actor_ids.empty() ||
+           (complete_candidates && sources.actor_ids.size()!=node_count))
+            throw std::invalid_argument("Complete Sc graph lacks canonical actor identities");
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
@@ -868,36 +869,32 @@ public:
             singleton_contacts=true;
             if(!complete_candidates)island_node_degree_.assign(node_count,0u);
             island_exclusive_contacts_.assign(sources.contact_managers,0u);
-            const auto ordinal=[&](std::uint32_t node) {
-                if(node==invalid || sources.actor_ordinals.empty())return node;
-                return node<sources.actor_ordinals.size()
-                    ?sources.actor_ordinals[node]:node_count;
-            };
-            const auto single=[&](std::uint32_t node) {
-                return complete_candidates
-                    ?(node_flags[node]&native::gpu_dy_island_single_interaction_bit)!=0u
-                    :island_node_degree_[node]==1u;
-            };
-            const auto classify=[&](const auto& edge,std::uint32_t node_a,
-                                    std::uint32_t node_b) {
-                const bool a=node_a!=invalid,b=node_b!=invalid;
+            const auto classify=[&](const auto& edge) {
+                const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
                 const bool contact=(edge.kind&source_sc_device_island_joint_bit)==0u;
-                const bool isolated=(a || b) &&
-                    (!a || single(node_a)) && (!b || single(node_b));
+                const bool isolated=complete_candidates
+                    ?(edge.kind&native::gpu_dy_island_isolated_contact_bit)!=0u
+                    :(a || b) &&
+                      (!a || island_node_degree_[edge.node_a]==1u) &&
+                      (!b || island_node_degree_[edge.node_b]==1u);
                 singleton_contacts &= contact && a!=b && isolated;
                 if(contact && edge.source_index<sources.contact_managers && isolated &&
                    (edge.kind&source_sc_device_island_no_response_bit)==0u)
                     island_exclusive_contacts_[edge.source_index]=1u;
             };
+            const auto last_actor=complete_candidates?sources.actor_ids.back():0u;
             for(const auto& edge:edges) {
-                const auto node_a=ordinal(edge.node_a),node_b=ordinal(edge.node_b);
                 if(edge.edge_index==invalid ||
                    (edge.kind&~(source_sc_device_island_joint_bit|
                                  source_sc_device_island_no_response_bit|
                                  source_sc_device_island_reverse_contact_bit|
                                  source_sc_device_island_device_joint_bit|
                                  source_sc_device_island_kinematic_awake_bit|
-                                 source_sc_device_island_retained_contact_bit))!=0u ||
+                                 source_sc_device_island_retained_contact_bit|
+                                 (complete_candidates?native::gpu_dy_island_isolated_contact_bit:0u)))!=0u ||
+                   ((edge.kind&native::gpu_dy_island_isolated_contact_bit)!=0u &&
+                    ((edge.kind&source_sc_device_island_joint_bit)!=0u ||
+                     (edge.node_a==invalid && edge.node_b==invalid))) ||
                    ((edge.kind&source_sc_device_island_retained_contact_bit)!=0u &&
                     (edge.kind&(source_sc_device_island_joint_bit|
                                 source_sc_device_island_kinematic_awake_bit))!=0u) ||
@@ -909,12 +906,14 @@ public:
                     (edge.kind&source_sc_device_island_joint_bit)!=0u) ||
                    ((edge.kind&source_sc_device_island_joint_bit)==0u &&
                     edge.edge_index>=edge_capacity) ||
-                   (edge.node_a!=invalid && node_a>=node_count) ||
-                   (edge.node_b!=invalid && node_b>=node_count))
+                   (edge.node_a!=invalid &&
+                    (complete_candidates?edge.node_a>last_actor:edge.node_a>=node_count)) ||
+                   (edge.node_b!=invalid &&
+                    (complete_candidates?edge.node_b>last_actor:edge.node_b>=node_count)))
                     throw std::invalid_argument("Device Sc island edge is not admitted");
                 if((edge.kind&source_sc_device_island_no_response_bit)==0u)
                     ++response_capacity;
-                if(complete_candidates)classify(edge,node_a,node_b);
+                if(complete_candidates)classify(edge);
                 else {
                     // Explicit subgraphs do not contain every counted interaction.
                     if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
@@ -925,7 +924,7 @@ public:
                 }
             }
             if(!complete_candidates)
-                for(const auto& edge:edges)classify(edge,edge.node_a,edge.node_b);
+                for(const auto& edge:edges)classify(edge);
             island_edge_singleton_=singleton_contacts;
             if(sources.edge_revision==0u)
                 island_edge_snapshot_.assign(edges.begin(),edges.end());
@@ -954,7 +953,7 @@ public:
         if(!same_nodes) {
             bool singleton_nodes=true;
             for(const auto word:node_flags.first(node_count)) {
-                if((word&0xfff00000u)!=0u ||
+                if((word&0xfff80000u)!=0u ||
                    ((word&source_sc_device_island_nonresponding_bit)==0u &&
                     (word&0xffu)==0u))
                     throw std::invalid_argument("Device Sc node iterations invalid");
@@ -983,7 +982,8 @@ public:
             sources.contact_managers==island_contact_count_ &&
             response_capacity==island_response_capacity_;
         island_layout_=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,sources.contact_managers,response_capacity);
+            node_count,edge_count,sources.contact_managers,response_capacity,
+            complete_candidates?std::uint64_t(sources.actor_ids.back())+1u:0u);
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
@@ -1007,8 +1007,8 @@ public:
                     last_island_source_retained_bytes_=edge_bytes;
                 }else {
                     source_edges=island_edge_input_.write_pair(
-                        edges.data(),edges.size_bytes(),sources.actor_ordinals.data(),
-                        sources.actor_ordinals.size_bytes(),edges.size_bytes());
+                        edges.data(),edges.size_bytes(),sources.actor_ids.data(),
+                        sources.actor_ids.size_bytes(),edges.size_bytes());
                     last_island_source_direct_bytes_+=edge_bytes;
                 }
             }else island_edge_input_.observe_idle();
@@ -1036,9 +1036,9 @@ public:
                 else {
                     if(!edges.empty())uploads.push_back({
                         source_edges,edges.data(),edges.size_bytes()});
-                    if(!sources.actor_ordinals.empty())uploads.push_back({
-                        source_edges+edges.size_bytes(),sources.actor_ordinals.data(),
-                        sources.actor_ordinals.size_bytes()});
+                    if(!sources.actor_ids.empty())uploads.push_back({
+                        source_edges+edges.size_bytes(),sources.actor_ids.data(),
+                        sources.actor_ids.size_bytes()});
                     last_island_source_upload_bytes_+=edge_bytes;
                 }
             }

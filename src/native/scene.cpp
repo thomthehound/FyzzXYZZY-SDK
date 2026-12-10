@@ -5630,9 +5630,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     nodes[side]=id;
                 }
                 if(!admitted)break;
+                const bool isolated=(nodes[0]!=invalid || nodes[1]!=invalid) &&
+                    (nodes[0]==invalid || actors_[id0].num_counted_interactions==1u) &&
+                    (nodes[1]==invalid || actors_[id1].num_counted_interactions==1u);
                 append_graph_edge({
                     edge,nodes[0],nodes[1],
                     static_cast<std::uint32_t>(i),
+                    (isolated?gpu_dy_island_isolated_contact_bit:0u)|
                     (responding?0u:2u)|
                         (reversed?4u:0u)|
                         (retained_contact?gpu_dy_island_retained_contact_bit:0u)|
@@ -5772,8 +5776,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
                      gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-                     std::span<const std::uint32_t>{gpu_dy_source_ordinals_}.first(
-                         std::size_t(gpu_dy_early_actor_ids_.back())+1u)},
+                     gpu_dy_early_actor_ids_},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6340,8 +6343,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
              gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-             std::span<const std::uint32_t>{gpu_dy_source_ordinals_}.first(
-                 std::size_t(gpu_dy_early_actor_ids_.back())+1u)},
+             gpu_dy_early_actor_ids_},
             true);
         gpu_dy_early_islands_=true;
     }
@@ -11446,8 +11448,7 @@ std::uint32_t Scene::gpu_dy_candidate_node_word(
     const auto& dynamics=actor.dynamics;
     return (!actor.sleeping && !actor.ready_for_sleep?(1u<<16u):0u)|
         (1u<<18u)|dynamics.position_iterations|
-        (std::uint32_t(dynamics.velocity_iterations)<<8u)|
-        (actor.num_counted_interactions==1u?gpu_dy_island_single_interaction_bit:0u);
+        (std::uint32_t(dynamics.velocity_iterations)<<8u);
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {

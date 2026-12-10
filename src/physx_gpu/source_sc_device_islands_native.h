@@ -141,7 +141,8 @@ struct SourceScDeviceIslandLayout {
     }
     static SourceScDeviceIslandLayout for_counts(
         std::uint32_t node_count,std::uint32_t edge_count,
-        std::uint32_t contact_manager_count,std::uint32_t response_capacity) {
+        std::uint32_t contact_manager_count,std::uint32_t response_capacity,
+        std::uint64_t actor_slot_end=0u) {
         if(response_capacity>edge_count)
             throw std::invalid_argument("Device Sc response capacity exceeds source edges");
         const auto align=[](std::uint64_t value) {
@@ -214,8 +215,9 @@ struct SourceScDeviceIslandLayout {
         result.body_remap=static_cast<std::size_t>(bytes);
         result.joint_remap=static_cast<std::size_t>(
             align(bytes+std::uint64_t(node_count)*4u));
+        // Actor projection precedes numerical remapping and shares its scratch.
         bytes=align(std::uint64_t(result.joint_remap)+
-                    std::uint64_t(edge_count)*4u);
+                    std::max(std::uint64_t(edge_count),actor_slot_end)*4u);
         if(bytes>std::numeric_limits<std::uint32_t>::max())
             throw std::out_of_range("Device Sc island work exceeds 32-bit view");
         result.bytes=static_cast<std::size_t>(bytes);
@@ -299,7 +301,13 @@ public:
         // preceding frame's nonzero task admission.
         if(layout.node_count!=node_count || layout.response_capacity>edge_count)
             throw std::invalid_argument("Device Sc island layout disagrees with its source");
-        const bool stable_endpoints=!sources.actor_ordinals.empty();
+        const bool stable_endpoints=!sources.actor_ids.empty();
+        const auto actor_slots=stable_endpoints
+            ?std::uint64_t(sources.actor_ids.back())+1u:0u;
+        if(stable_endpoints && (sources.actor_ids.size()!=node_count ||
+           layout.joint_remap>layout.bytes ||
+           actor_slots>(layout.bytes-layout.joint_remap)/4u))
+            throw std::invalid_argument("Device Sc actor projection extent invalid");
         if(!output || !task_dispatch || (node_count && !node_flags) ||
            ((edge_count || stable_endpoints) && !edges) ||
            (edge_capacity && !touch_history))
@@ -310,7 +318,7 @@ public:
         // an edge, node, or contact-history allocation exists.
         const auto edge_bytes=edge_count || stable_endpoints
             ?std::size_t(edge_count)*sizeof(SourceScDeviceIslandEdge)+
-                sources.actor_ordinals.size_bytes()
+                sources.actor_ids.size_bytes()
             :node_count?source_allocation_bytes(node_count,4u)
             :edge_capacity?source_allocation_bytes(edge_capacity,240u)
             :layout.bytes;
@@ -363,8 +371,10 @@ public:
         args[16]=offset(layout.response_primary,args[3]);
         args[17]=layout.response_scratch
             ?offset(layout.response_scratch,args[3]):args[16];
-        args[18]=layout.radix_histogram
+        const auto histogram_bias=layout.radix_histogram
             ?offset(layout.radix_histogram,args[3]):args[16];
+        const auto projection_bias=offset(layout.joint_remap,args[3]);
+        args[18]=histogram_bias;
         args[20]=offset(layout.response_tokens,args[3]);
         const auto radix_passes=SourceScDeviceIslandLayout::radix_passes(node_count);
         const bool project_endpoints=stable_endpoints && !retain_projection;
@@ -389,6 +399,7 @@ public:
         if(node_count<=256u && edge_count<=256u) {
             args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
+            if(project_endpoints)args[18]=projection_bias;
             if(sources.speculative_wake)args[27]=sources.speculative_bridge_count;
             dispatch.groups={1u,1u,1u};
             std::memcpy(dispatch.push_constants.data(),
@@ -403,9 +414,13 @@ public:
             if(!count)return;
             args[12]=phase;
             args[27]=phase==45u?sources.speculative_bridge_count:block_tiles_bias;
+            args[18]=project_endpoints &&
+                (phase==0u || phase==1u || (phase>=42u && phase<=45u))
+                ?projection_bias:histogram_bias;
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
-                                   0u,retain_roots,stable_endpoints,project_endpoints);
+                                   0u,retain_roots,stable_endpoints,
+                                   project_endpoints?static_cast<std::size_t>(actor_slots):0u);
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -423,7 +438,7 @@ public:
             :(sources.speculative_wake?42u:0u);
         launch(initialize,std::max(
             std::max(std::max(1u,node_count),
-                retain_roots || project_endpoints?edge_count:0u),
+                retain_roots && !project_endpoints?edge_count:0u),
             static_cast<std::uint32_t>(
                 (std::uint64_t(sources.contact_managers)+31u)/32u+
                 (std::uint64_t(node_count)+31u)/32u)));
@@ -580,7 +595,7 @@ private:
             std::size_t nodes,std::size_t edges,std::size_t contacts,
             std::size_t edge_capacity,std::uint32_t phase,
             std::size_t joint_sources=0u,bool retain_roots=false,
-            bool stable_endpoints=false,bool project_endpoints=false) {
+            bool stable_endpoints=false,std::size_t projection_slots=0u) {
         using A=compute::BufferAccess;
         auto& accesses=dispatch.accesses;
         accesses.clear();
@@ -640,14 +655,15 @@ private:
             header(retained?A::ReadWrite:A::Write);
             counts(retained?A::ReadWrite:A::Write);contact_bits(A::Write);
             work(layout.body_remap,nodes*4u,A::Write);
-            if(retained) {
-                roots(A::Read);
-                admissions(project_endpoints?A::ReadWrite:A::Read);
+            if(projection_slots) {
+                input(0u);
+                work(layout.joint_remap,projection_slots*4u,A::Write);
+            }else if(retained) {
+                roots(A::Read);admissions(A::Read);
+                if(edges && !stable_endpoints)input(0u);
                 if(edge_capacity)input(1u);
                 if(nodes)input(2u);
-            }else if(project_endpoints)admissions(A::Write);
-            if(edges && (project_endpoints || (retained && !stable_endpoints)))
-                input(0u);
+            }
             if(phase==42u || phase==44u)wake_bits(A::Write);
         }else if(phase==1u || phase==45u || phase==2u || phase==40u) {
             header(A::ReadWrite);
@@ -658,7 +674,12 @@ private:
             if(edge_capacity)input(1u);
             if(nodes)input(2u);
             if(unions) {
-                if(stable_endpoints)admissions(A::Read);
+                if(projection_slots) {
+                    input(0u);
+                    work(layout.joint_remap,projection_slots*4u,A::Read);
+                    if(retain_roots)roots(A::Read);
+                    admissions(retain_roots?A::ReadWrite:A::Write);
+                }else if(stable_endpoints)admissions(A::Read);
             }else {
                 counts(A::ReadWrite);
                 admissions(stable_endpoints?A::ReadWrite:A::Write);

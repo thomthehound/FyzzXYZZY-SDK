@@ -1105,7 +1105,7 @@ struct GpuPcmFrictionAnchorFixture {
                 scene.gpu_broadphase_.get());
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyIslandEdge)+
-            (std::size_t(scene.gpu_dy_early_actor_ids_.back())+1u)*sizeof(std::uint32_t);
+            scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId);
         const auto bytes=edge_bytes+
             scene.gpu_dy_island_node_flags_.size()*sizeof(std::uint32_t);
         const auto direct=owner.sc_island_source_direct_bytes();
@@ -1196,7 +1196,8 @@ struct GpuPcmFrictionAnchorFixture {
                     }
                 }
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
-                   edge.source_index!=candidate || (edge.kind&~(veto|retained))!=expected_kind ||
+                   edge.source_index!=candidate ||
+                   (edge.kind&~(veto|retained|gpu_dy_island_isolated_contact_bit))!=expected_kind ||
                    !check_node(a,edge.node_a) || !check_node(b,edge.node_b))
                     throw std::runtime_error(
                         "Early device Sc graph lost its contact connectivity");
@@ -1210,11 +1211,19 @@ struct GpuPcmFrictionAnchorFixture {
                 ++candidate_degrees[ordinal];
             }
         }
-        for(std::size_t node=0u;node<candidate_degrees.size();++node)
-            if(((scene.gpu_dy_island_node_flags_[node]&
-                 gpu_dy_island_single_interaction_bit)!=0u)!=(candidate_degrees[node]==1u))
+        for(std::size_t i=joints;i<scene.gpu_dy_island_edges_.size();++i) {
+            const auto& edge=scene.gpu_dy_island_edges_[i];
+            constexpr auto invalid=0xffffffffu;
+            const auto single=[&](BodyId id) {
+                return id==invalid ||
+                    candidate_degrees[scene.gpu_dy_source_body_index(id)]==1u;
+            };
+            const bool isolated=(edge.node_a!=invalid || edge.node_b!=invalid) &&
+                single(edge.node_a) && single(edge.node_b);
+            if(((edge.kind&gpu_dy_island_isolated_contact_bit)!=0u)!=isolated)
                 throw std::runtime_error(
-                    "Early Sc lifecycle degree differs from candidate connectivity");
+                    "Early Sc capacity classification differs from candidate connectivity");
+        }
         const auto sources=integration_sources(scene);
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
             const BodyId id=scene.gpu_dy_early_actor_ids_[i];
@@ -6519,8 +6528,8 @@ void verify_single_pcm_joint_island_admission(
                     (frame==0u?2u:0u),
             "Sc rebuilt retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
-        const auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge)+
-            (std::size_t(empty_gpu)+1u)*sizeof(std::uint32_t);
+        constexpr auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge)+
+            6u*sizeof(BodyId);
         constexpr auto node_bytes=6u*sizeof(std::uint32_t);
         const auto retained=producer->sc_island_source_retained_bytes();
         const auto expected_retained=frame==0u?0u:

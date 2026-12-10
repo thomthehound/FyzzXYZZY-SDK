@@ -618,8 +618,9 @@ struct GpuDyIslandEdge {
 static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
-// Complete candidate graphs carry the actor's lifecycle-owned degree-one classification.
-inline constexpr std::uint32_t gpu_dy_island_single_interaction_bit=1u<<19u;
+// Complete candidate contact edges carry the lifecycle-owned isolation
+// classification for host capacity reservation, not numerical admission.
+inline constexpr std::uint32_t gpu_dy_island_isolated_contact_bit=128u;
 // CPU Gu uses the shared EdgeIndex journal. Bits 0–1 record touch,
 // bits 8–15 encode exact contact count, and bit 17 marks that extent.
 struct GpuGuTouchRecord {
@@ -878,8 +879,7 @@ struct GpuDyIslandSources {
     std::uint32_t joint_sources=0u;
     std::uint32_t full_descriptors=0u;
     bool speculative_wake=false;
-    // Nonzero edge revisions identify complete Sc candidate graphs whose
-    // node words carry the lifecycle-owned degree-one classification.
+    // Nonzero edge revisions identify complete Sc candidate graphs.
     std::uint64_t edge_revision=0u;
     std::uint64_t node_revision=0u;
     // Only the numerical PCM reservation prefix participates in capacity.
@@ -889,9 +889,9 @@ struct GpuDyIslandSources {
     bool pcm_layout_retained=false;
     // Retired speculative endpoint pairs follow the wake flag words.
     std::uint32_t speculative_bridge_count=0u;
-    // Stable BodyId -> transient graph-node ordinal. The complete graph
-    // references only participating actors; explicit subgraphs omit this view.
-    std::span<const std::uint32_t> actor_ordinals{};
+    // Canonical participating BodyIds in integration order. Admission
+    // constructs the inverse projection on the device.
+    std::span<const BodyId> actor_ids{};
 };
 
 struct GpuDyPcmPatchSources {
