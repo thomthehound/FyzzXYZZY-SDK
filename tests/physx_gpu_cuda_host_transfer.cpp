@@ -904,13 +904,13 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
         alignas(4) int actorA=1,actorB=2;
         add_source_sap_single_volume_actor_native(
             manager,identity,36u,0.04f,
-            physx::Bp::FilterGroup::eSTATICS,&actorA,36u);
+            physx::Bp::FilterGroup::eSTATICS,&actorA,36u,36u);
         add_source_sap_single_volume_actor_native(
             manager,identity,2u,0.02f,
-            physx::Bp::getFilterGroup_Dynamics(99u,false),&actorB,2u);
+            physx::Bp::getFilterGroup_Dynamics(99u,false),&actorB,2u,2u);
         add_source_sap_single_volume_actor_native(
             manager,identity,7u,0.03f,
-            physx::Bp::FilterGroup::eSTATICS,&actorA,7u);
+            physx::Bp::FilterGroup::eSTATICS,&actorA,7u,7u);
         if(!remove_source_sap_single_volume_actor_native(manager,identity,7u) ||
            sourceActorIds[7]!=std::numeric_limits<fyzz::BodyId>::max())
             throw std::runtime_error(
@@ -918,7 +918,7 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
         bool rejected=false;
         try {add_source_sap_single_volume_actor_native(
             manager,identity,2u,0.04f,
-            physx::Bp::FilterGroup::eSTATICS,&actorA,2u);}
+            physx::Bp::FilterGroup::eSTATICS,&actorA,2u,2u);}
         catch(const std::invalid_argument&){rejected=true;}
         if(!rejected || !volumes[2].isSingleActor() ||
            groups[2]!=physx::Bp::getFilterGroup_Dynamics(99u,false))
@@ -1085,7 +1085,7 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
             throw std::runtime_error("Previously admitted volume was cancelled");
         add_source_sap_single_volume_actor_native(
             manager,identity,2u,0.05f,
-            physx::Bp::getFilterGroup_Dynamics(99u,false),&actorB,2u);
+            physx::Bp::getFilterGroup_Dynamics(99u,false),&actorB,2u,2u);
         if(remove_source_sap_single_volume_actor_native(manager,identity,36u))
             throw std::runtime_error("Previously published volume was not retired");
         if(sourceActorIds[36]!=36u)
@@ -1094,7 +1094,7 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
         bool blockedReuse=false;
         try {add_source_sap_single_volume_actor_native(
             manager,identity,36u,0.04f,
-            physx::Bp::FilterGroup::eSTATICS,&actorA,99u);}
+            physx::Bp::FilterGroup::eSTATICS,&actorA,99u,99u);}
         catch(const std::logic_error&){blockedReuse=true;}
         if(!blockedReuse || groups[36]!=physx::Bp::FilterGroup::eINVALID)
             throw std::runtime_error(
@@ -1224,7 +1224,7 @@ void exercise_source_single_volume_bitmap_lifecycle_native(Context& context) {
                 "Source GPU fetch did not release only completed removed handles");
         add_source_sap_single_volume_actor_native(
             manager,identity,36u,0.04f,
-            physx::Bp::FilterGroup::eSTATICS,&actorA,99u);
+            physx::Bp::FilterGroup::eSTATICS,&actorA,99u,99u);
         if(sourceActorIds[36]!=99u || !added.boundedTest(36u))
             throw std::runtime_error(
                 "Source AABB manager did not admit recycled handle after fetch");
@@ -1273,10 +1273,10 @@ void exercise_persistent_source_aabb_manager_native(Context& context) {
             throw std::runtime_error(
                 "Source PxgAABBManager original member storage was not initialized");
         alignas(4) physx::PxU32 shapeA=100u,shapeB=200u,shapeC=300u;
-        owner.admit(36u,36u,0.04f,physx::Bp::FilterGroup::eSTATICS,&shapeA);
-        owner.admit(2u,2u,0.02f,
+        owner.admit(36u,36u,36u,0.04f,physx::Bp::FilterGroup::eSTATICS,&shapeA);
+        owner.admit(2u,2u,2u,0.02f,
             physx::Bp::getFilterGroup_Dynamics(99u,false),&shapeB);
-        owner.admit(7u,7u,0.03f,physx::Bp::FilterGroup::eSTATICS,&shapeC);
+        owner.admit(7u,7u,7u,0.03f,physx::Bp::FilterGroup::eSTATICS,&shapeC);
         if(!owner.remove(7u) ||
            owner.volume_to_actor()[7u]!=
                std::numeric_limits<fyzz::BodyId>::max())
@@ -1385,7 +1385,7 @@ void exercise_persistent_source_aabb_manager_native(Context& context) {
                 "Published source AABB removal lost pre-fetch actor identity");
         bool prematureReuse=false;
         try {
-            owner.admit(36u,99u,0.04f,
+            owner.admit(36u,99u,99u,0.04f,
                 physx::Bp::FilterGroup::eSTATICS,&shapeC);
         }catch(const std::logic_error&){prematureReuse=true;}
         if(!prematureReuse)
@@ -1434,7 +1434,7 @@ void exercise_persistent_source_aabb_manager_native(Context& context) {
            owner.volume_to_actor()[2u]!=2u)
             throw std::runtime_error(
                 "Persistent source fetch retired wrong actor identity");
-        owner.admit(36u,99u,0.04f,
+        owner.admit(36u,99u,99u,0.04f,
             physx::Bp::FilterGroup::eSTATICS,&shapeC);
         if(owner.volume_to_actor()[36u]!=99u ||
            !owner.source_added().boundedTest(36u))
@@ -1480,13 +1480,13 @@ void exercise_source_sc_element_id_lifecycle_native(Context& context) {
         alignas(4) physx::PxU32 elementA=17u,elementB=18u,
             elementCanceled=19u,elementD=20u,elementE=21u;
         const auto shapeA=SourceScElementLifecycleNative::admit(
-            scElements,manager,300u,rigidA,0.04f,
+            scElements,manager,300u,300u,rigidA,0.04f,
             Box::Motion::Static,&elementA);
         const auto shapeB=SourceScElementLifecycleNative::admit(
-            scElements,manager,900u,rigidB,0.02f,
+            scElements,manager,900u,900u,rigidB,0.02f,
             Box::Motion::Dynamic,&elementB);
         const auto canceled=SourceScElementLifecycleNative::admit(
-            scElements,manager,450u,rigidC,0.03f,
+            scElements,manager,450u,450u,rigidC,0.03f,
             Box::Motion::Static,&elementCanceled);
         if(manager.single_volumes().groups[shapeB]!=
                physx::Bp::getFilterGroup(false,rigidB,false) ||
@@ -1547,7 +1547,7 @@ void exercise_source_sc_element_id_lifecycle_native(Context& context) {
             throw std::runtime_error(
                 "Published Sc element removal lost pre-fetch volume identity");
         const auto shapeD=SourceScElementLifecycleNative::admit(
-            scElements,manager,650u,rigidD,0.035f,
+            scElements,manager,650u,650u,rigidD,0.035f,
             Box::Motion::Static,&elementD);
         if(shapeD==shapeB || manager.volume_to_actor()[shapeD]!=650u ||
            manager.volume_to_actor()[shapeB]!=900u)
@@ -1604,7 +1604,7 @@ void exercise_source_sc_element_id_lifecycle_native(Context& context) {
         // source AABB manager admits it for a DIFFERENT actor only after
         // the fetched lost report and postReportsCleanup completed.
         const auto shapeE=SourceScElementLifecycleNative::admit(
-            scElements,manager,1200u,rigidE,0.05f,
+            scElements,manager,1200u,1200u,rigidE,0.05f,
             Box::Motion::Dynamic,&elementE);
         if(shapeE!=shapeB ||
            manager.volume_to_actor()[shapeE]!=1200u ||
