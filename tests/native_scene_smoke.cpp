@@ -675,6 +675,8 @@ struct GpuSapSceneAdmissionFixture {
             throw std::runtime_error(
                 "Bulk GPU SAP found reports did not publish ordered Sc pairs");
 
+        std::vector<std::uint32_t> handles;
+        for(const Pair pair:overlaps)handles.push_back(scene.contact_edge_index(pair));
         std::vector<Pair> removed;
         for(std::size_t i=0;i<count;i+=2u) {
             const float x=static_cast<float>(i)*4.0f;
@@ -688,9 +690,10 @@ struct GpuSapSceneAdmissionFixture {
             throw std::runtime_error(
                 "Bulk GPU SAP lost reports failed sorted Sc retirement");
         for(std::size_t i=0;i<count/2u;++i)
-            if(scene.pairs()[i]!=overlaps[2u*i+1u])
+            if(scene.pairs()[i]!=overlaps[2u*i+1u] ||
+               scene.contact_edge_index(overlaps[2u*i+1u])!=handles[2u*i+1u])
                 throw std::runtime_error(
-                    "Bulk GPU SAP retirement changed surviving pair order");
+                    "Bulk GPU SAP retirement changed surviving manager identity");
 
         // Reinsert a retired low-ID pair and remove a surviving pair
         // in one sparse fetch; the two sorted streams stay independent.
@@ -709,6 +712,11 @@ struct GpuSapSceneAdmissionFixture {
                               overlaps[1]))
             throw std::runtime_error(
                 "Sparse mixed GPU SAP found/lost admission lost pair identity");
+        for(std::size_t i=3u;i<count;i+=2u)
+            if(scene.pairs()[i/2u]!=overlaps[i] ||
+               scene.contact_edge_index(overlaps[i])!=handles[i])
+                throw std::runtime_error(
+                    "Sparse GPU SAP publication changed retained manager identity");
 
         gpu->set({overlaps[0]},{});
         bool rejected=false;
@@ -14444,6 +14452,7 @@ void verify_smoke_dynamics_recovery_and_thresholds() {
         const auto [cf,ca,cb]=make(reference_scene);
         const fyzz::native::Pair old_pair{rf,ra}, new_pair{rf,rb};
         const auto old_handle=rollback_scene.contact_edge_index(old_pair);
+        const auto old_pairs=rollback_scene.pairs();
         const auto old_count=rollback_scene.active_contact_edge_count();
         const auto invalid=std::numeric_limits<std::uint32_t>::max();
         auto exploding=fyzz::Material{};
@@ -14457,6 +14466,7 @@ void verify_smoke_dynamics_recovery_and_thresholds() {
         catch(const std::overflow_error&) {rejected=true;}
         expect(rejected &&
                rollback_scene.active_contact_edge_count()==old_count &&
+               rollback_scene.pairs().data()==old_pairs.data() &&
                rollback_scene.contact_edge_index(old_pair)==old_handle &&
                rollback_scene.contact_edge_index(new_pair)==invalid &&
                rollback_scene.contact_edge_connected(old_pair),

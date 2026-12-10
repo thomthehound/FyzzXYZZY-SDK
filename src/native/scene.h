@@ -2116,9 +2116,14 @@ private:
     void prepare_unconstrained_velocities(float seconds);
     void publish_kinematic_targets();
     void update_pairs();
-    void update_gpu_pairs(bool force_update,
-                          const std::function<void()>& independent_sc_work);
-    void publish_pairs();
+    struct GpuPairEdit {
+        Pair pair;
+        std::size_t prior_index;
+        bool found;
+    };
+    std::span<const GpuPairEdit> update_gpu_pairs(
+        bool force_update,const std::function<void()>& independent_sc_work);
+    void publish_pairs(std::span<const GpuPairEdit> edits);
     void reset_pcm_cache(std::uint32_t edge);
     void invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope);
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
@@ -2746,7 +2751,6 @@ private:
         std::uint64_t speculative_hint_epoch=1, accurate_hint_epoch=1;
         std::size_t initial_speculative_heads=0;
         std::size_t initial_accurate_heads=0;
-        std::vector<EdgeIndex> active_handles;
         std::vector<EdgeIndex> retired_handles, free_handles;
         bool handles_saved=false;
         // These prior caches remain in scene-owned scratch on rotation.
@@ -3259,6 +3263,7 @@ private:
     bool plane_pair_membership_dirty_=false;
     bool broadphase_pair_membership_changed_=true;
     std::vector<Pair> sap_created_pairs_,sap_deleted_pairs_;
+    std::vector<GpuPairEdit> gpu_pair_edits_;
     std::vector<Pair> previous_pairs_;
     // Authored coefficients follow the contact manager's EdgeIndex lifetime.
     std::vector<GpuDyCandidateSource> gpu_dy_candidate_sources_;

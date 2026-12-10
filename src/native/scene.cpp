@@ -2478,7 +2478,7 @@ void Scene::set_gpu_dy_enabled(bool enabled) {
 // Source GPU fetch -> Sc pair stream. This is the same pending pair and
 // contact-edge publication used by the native CPU branch, but it never
 // calls BpBroadPhaseSap or reads that implementation's endpoint registry.
-void Scene::update_gpu_pairs(
+std::span<const Scene::GpuPairEdit> Scene::update_gpu_pairs(
     bool force_update,const std::function<void()>& independent_sc_work) {
     FYZZ_PROFILE_SCOPE("sap.update_fetch");
     // Full input rebuilds are required for Sc admission/shape edits.
@@ -2672,7 +2672,7 @@ void Scene::update_gpu_pairs(
                shapes_[pair.b].motion==Motion::Dynamic)
                 pending_pairs_.push_back(pair);
         append_plane_managers(false,true);
-        return;
+        return {};
     }
 
     // Delta-only producers leave finite BP membership to Sc. Aggregate
@@ -2719,78 +2719,64 @@ void Scene::update_gpu_pairs(
             std::sort(pending_pairs_.begin(),pending_pairs_.end());
         append_plane_managers(false,true);
         gpu_pair_refilter_dirty_=false;
-        return;
+        return {};
     }
 
-    // On ordinary frames Sc consumes only source found/lost deltas.
-    // Lost reports retire previously admitted contacts; reports for
-    // non-dynamic BP overlaps have no contact managers to retire.
-    const auto admit=[&](std::span<const Pair> raw,
-                         std::vector<Pair>& kept,bool new_pair) {
-        kept.clear();
-        std::size_t previous_index=0;
-        const bool bulk=raw.size()>previous_pairs_.size()/16u;
-        for(const Pair pair:raw) {
-            if(new_pair &&
-               shapes_[pair.a].motion!=Motion::Dynamic &&
-               shapes_[pair.b].motion!=Motion::Dynamic)
-                continue;
-            bool existing;
-            if(bulk) {
-                while(previous_index<previous_pairs_.size() &&
-                      previous_pairs_[previous_index]<pair)
-                    ++previous_index;
-                existing=previous_index<previous_pairs_.size() &&
-                    previous_pairs_[previous_index]==pair;
-            }else {
-                existing=std::binary_search(
-                    previous_pairs_.begin(),previous_pairs_.end(),pair);
-            }
-            if(!new_pair && !existing)continue;
-            if(existing==new_pair)
-                throw std::invalid_argument(
-                    "GPU SAP pair report contradicts Sc overlap history");
-            kept.push_back(pair);
+    // Resolve sorted deltas against the prior manager order once. The
+    // publication consumes these positions without another pair lookup.
+    gpu_pair_edits_.clear();
+    std::size_t found=0,lost=0,prior=0;
+    const bool bulk=reports.found.size()+reports.lost.size()>
+        previous_pairs_.size()/16u;
+    while(found<reports.found.size() || lost<reports.lost.size()) {
+        const bool added=lost==reports.lost.size() ||
+            (found<reports.found.size() && reports.found[found]<reports.lost[lost]);
+        const Pair pair=added?reports.found[found++]:reports.lost[lost++];
+        if(added && shapes_[pair.a].motion!=Motion::Dynamic &&
+                    shapes_[pair.b].motion!=Motion::Dynamic)
+            continue;
+        if(bulk) {
+            while(prior<previous_pairs_.size() && previous_pairs_[prior]<pair)
+                ++prior;
+        } else {
+            prior=static_cast<std::size_t>(std::lower_bound(
+                previous_pairs_.begin()+prior,previous_pairs_.end(),pair)-
+                previous_pairs_.begin());
         }
-    };
-    admit(reports.found,sap_created_pairs_,true);
-    admit(reports.lost,sap_deleted_pairs_,false);
-    const auto& found=sap_created_pairs_;
-    const auto& lost=sap_deleted_pairs_;
+        const bool existing=prior<previous_pairs_.size() &&
+            previous_pairs_[prior]==pair;
+        if(!added && !existing)continue;
+        if(existing==added)
+            throw std::invalid_argument(
+                "GPU SAP pair report contradicts Sc overlap history");
+        gpu_pair_edits_.push_back({pair,prior,added});
+    }
 
-    // A quiet Sc pair stream needs no merge even when the source GPU
-    // reports non-dynamic overlaps or updates existing PCM contacts.
-    if(found.empty() && lost.empty()) {
-        // Motion dirties Gu/PCM, not Sc plane candidate membership.
-        if(!plane_pair_membership_dirty_) {
-            broadphase_pair_membership_changed_=false;
-            return;
-        }
-        pending_pairs_.clear();
-        for(const Pair pair:previous_pairs_)
+    if(!plane_pair_membership_dirty_) {
+        broadphase_pair_membership_changed_=!gpu_pair_edits_.empty();
+        return gpu_pair_edits_;
+    }
+
+    // Authored plane membership changes rebuild the combined finite and
+    // plane stream; ordinary geometric crossings do not visit plane managers.
+    pending_pairs_.clear();
+    prior=0;
+    const auto retain_finite=[&](std::size_t end) {
+        for(;prior<end;++prior) {
+            const Pair pair=previous_pairs_[prior];
             if(shapes_[pair.a].geometry!=Geometry::Plane &&
                shapes_[pair.b].geometry!=Geometry::Plane)
                 pending_pairs_.push_back(pair);
-        append_plane_managers(false,true);
-        return;
+        }
+    };
+    for(const auto& edit:gpu_pair_edits_) {
+        retain_finite(edit.prior_index);
+        if(edit.found)pending_pairs_.push_back(edit.pair);
+        else ++prior;
     }
-
-    pending_pairs_.clear();
-    pending_pairs_.reserve(previous_pairs_.size()+found.size());
-    std::size_t new_index=0,lost_index=0;
-    for(const Pair prior:previous_pairs_) {
-        if(plane_pair_membership_dirty_ &&
-           (shapes_[prior.a].geometry==Geometry::Plane ||
-            shapes_[prior.b].geometry==Geometry::Plane))continue;
-        while(new_index<found.size() && found[new_index]<prior)
-            pending_pairs_.push_back(found[new_index++]);
-        if(lost_index<lost.size() && lost[lost_index]==prior)
-            ++lost_index;
-        else pending_pairs_.push_back(prior);
-    }
-    while(new_index<found.size())
-        pending_pairs_.push_back(found[new_index++]);
-    append_plane_managers(true,plane_pair_membership_dirty_);
+    retain_finite(previous_pairs_.size());
+    append_plane_managers(!gpu_pair_edits_.empty(),true);
+    return {};
 }
 
 void Scene::update_pairs() {
@@ -3487,7 +3473,7 @@ void Scene::reset_pcm_cache(EdgeIndex edge) {
     island_edges_[edge].pcm_cache={};
 }
 
-void Scene::publish_pairs() {
+void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     FYZZ_PROFILE_SCOPE("sc.publish_pairs");
     // Graph node heads must grow on actor admission even with no BP delta.
     speculative_node_first_.resize(actors_.size(),invalid_instance);
@@ -3500,59 +3486,83 @@ void Scene::publish_pairs() {
         ++quiet_event_epoch_;
         return;
     }
-    // Source SAP's sorted prior/new overlap streams drive one linear
-    // merge. Edges and found/lost events are published together; do not
-    // perform binary searches per pair or construct a second graph map.
     next_found_.clear();
     next_lost_.clear();
     next_edge_handles_.clear();
-    next_edge_handles_.reserve(pending_pairs_.size());
-    // Grow before linking any edge. List insertion/removal then has no
-    // allocation, including in the source edge-retirement continuation.
-    speculative_node_first_.resize(actors_.size(),invalid_instance);
-    accurate_node_first_.resize(actors_.size(),invalid_instance);
-    std::size_t old_index=0,new_index=0;
-    while(old_index<previous_pairs_.size() ||
-          new_index<pending_pairs_.size()) {
-        if(new_index==pending_pairs_.size() ||
-           (old_index<previous_pairs_.size() &&
-            previous_pairs_[old_index]<pending_pairs_[new_index])) {
-            step_checkpoint_.save_handle_lists(*this);
-            const EdgeIndex id=active_edge_handles_[old_index];
-            unlink_contact_edge(id,true);
-            unlink_contact_edge(id,false);
-            change_counted_interactions(island_edges_[id].pair,false);
-            step_checkpoint_.save_edge(*this,id);
-            island_edges_[id].retiring=true;
-            island_edges_[id].connected=false;
-            retired_edge_handles_.push_back(id);
-            next_lost_.push_back(previous_pairs_[old_index++]);
-        } else if(old_index==previous_pairs_.size() ||
-                  pending_pairs_[new_index]<previous_pairs_[old_index]) {
-            step_checkpoint_.save_handle_lists(*this);
-            const Pair pair=pending_pairs_[new_index++];
-            const EdgeIndex id=allocate_contact_edge(body_pair(pair),pair);
-            // ScNPhaseCore::shouldSwapBodies puts static or kinematic
-            // participants second. Two ordinary dynamics are ordered by
-            // descending ActorID, but a later-created kinematic is not
-            // swapped ahead of an earlier ordinary dynamic. BodyIds
-            // preserve admission order for the supported rigid actors.
-            // The manager retains this orientation for its lifetime.
-            const Motion a=shapes_[pair.a].motion;
-            const Motion b=shapes_[pair.b].motion;
-            const bool a_static=!rigid_node(a);
-            const bool both_rigid=rigid_node(a) && rigid_node(b);
-            island_edges_[id].gu_order_reversed =
-                a_static ||
-                (both_rigid && (a==Motion::Kinematic ||
-                    (shapes_[pair.a].body<shapes_[pair.b].body && b==Motion::Dynamic)));
-            link_contact_edge(id,false);
-            next_edge_handles_.push_back(id);
-            next_found_.push_back(pair);
-        } else {
-            next_edge_handles_.push_back(active_edge_handles_[old_index]);
-            ++old_index;
-            ++new_index;
+    const auto retire=[&](std::size_t old_index) {
+        step_checkpoint_.save_handle_lists(*this);
+        const EdgeIndex id=active_edge_handles_[old_index];
+        unlink_contact_edge(id,true);
+        unlink_contact_edge(id,false);
+        change_counted_interactions(island_edges_[id].pair,false);
+        step_checkpoint_.save_edge(*this,id);
+        island_edges_[id].retiring=true;
+        island_edges_[id].connected=false;
+        retired_edge_handles_.push_back(id);
+        next_lost_.push_back(previous_pairs_[old_index]);
+    };
+    const auto create=[&](Pair pair) {
+        step_checkpoint_.save_handle_lists(*this);
+        const EdgeIndex id=allocate_contact_edge(body_pair(pair),pair);
+        // ScNPhaseCore::shouldSwapBodies puts static or kinematic
+        // participants second. Two ordinary dynamics are ordered by
+        // descending ActorID, but a later-created kinematic is not
+        // swapped ahead of an earlier ordinary dynamic. BodyIds
+        // preserve admission order for the supported rigid actors.
+        // The manager retains this orientation for its lifetime.
+        const Motion a=shapes_[pair.a].motion;
+        const Motion b=shapes_[pair.b].motion;
+        const bool a_static=!rigid_node(a);
+        const bool both_rigid=rigid_node(a) && rigid_node(b);
+        island_edges_[id].gu_order_reversed =
+            a_static ||
+            (both_rigid && (a==Motion::Kinematic ||
+                (shapes_[pair.a].body<shapes_[pair.b].body && b==Motion::Dynamic)));
+        link_contact_edge(id,false);
+        next_edge_handles_.push_back(id);
+        next_found_.push_back(pair);
+    };
+    if(!edits.empty()) {
+        // Only changed managers execute lifecycle work. Surviving ranges
+        // preserve their current ordinal order and stable EdgeIndices.
+        const auto created=static_cast<std::size_t>(std::count_if(
+            edits.begin(),edits.end(),[](const auto& edit){return edit.found;}));
+        const auto count=previous_pairs_.size()-(edits.size()-created)+created;
+        pending_pairs_.clear();
+        pending_pairs_.reserve(count);
+        next_edge_handles_.reserve(count);
+        std::size_t prior=0;
+        const auto retain=[&](std::size_t end) {
+            pending_pairs_.insert(pending_pairs_.end(),
+                previous_pairs_.begin()+prior,previous_pairs_.begin()+end);
+            next_edge_handles_.insert(next_edge_handles_.end(),
+                active_edge_handles_.begin()+prior,active_edge_handles_.begin()+end);
+            prior=end;
+        };
+        for(const auto& edit:edits) {
+            retain(edit.prior_index);
+            if(edit.found) {
+                pending_pairs_.push_back(edit.pair);
+                create(edit.pair);
+            } else retire(prior++);
+        }
+        retain(previous_pairs_.size());
+    } else {
+        // CPU SAP and authored GPU rebuilds supply complete ordered membership.
+        next_edge_handles_.reserve(pending_pairs_.size());
+        std::size_t old_index=0,new_index=0;
+        while(old_index<previous_pairs_.size() || new_index<pending_pairs_.size()) {
+            if(new_index==pending_pairs_.size() ||
+               (old_index<previous_pairs_.size() &&
+                previous_pairs_[old_index]<pending_pairs_[new_index])) {
+                retire(old_index++);
+            } else if(old_index==previous_pairs_.size() ||
+                      pending_pairs_[new_index]<previous_pairs_[old_index]) {
+                create(pending_pairs_[new_index++]);
+            } else {
+                next_edge_handles_.push_back(active_edge_handles_[old_index++]);
+                ++new_index;
+            }
         }
     }
     // Contact managers removed above remain allocated until the
@@ -13369,11 +13379,8 @@ void Scene::StepCheckpoint::save_head(
 }
 void Scene::StepCheckpoint::save_handle_lists(const Scene& scene) {
     if(handles_saved)return;
-    // Existing source handle arrays are copied only when overlap
-    // membership or deferred retirement actually changes. Gu-only
-    // accurate touch edits need only the small per-edge undo journal.
-    active_handles.assign(scene.active_edge_handles_.begin(),
-                          scene.active_edge_handles_.end());
+    // The active handle order rotates with the pair arena. Only the
+    // mutable retirement and free lists require a checkpoint copy.
     retired_handles.assign(scene.retired_edge_handles_.begin(),
                            scene.retired_edge_handles_.end());
     free_handles.assign(scene.free_edge_handles_.begin(),
@@ -13742,11 +13749,11 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     while(scene.accurate_node_first_.size()>initial_accurate_heads)
         scene.accurate_node_first_.pop_back();
     if(handles_saved) {
-        scene.active_edge_handles_.swap(active_handles);
         scene.retired_edge_handles_.swap(retired_handles);
         scene.free_edge_handles_.swap(free_handles);
     }
-    // This merge buffer is scratch, cleared before every publication.
+    if(scene.pair_epoch_!=pair_epoch)
+        scene.active_edge_handles_.swap(scene.next_edge_handles_);
     scene.next_edge_handles_.clear();
     // Swaps cannot allocate or fail with the standard vector allocator.
     // In particular, pending angular impulses and the authoritative
@@ -15075,12 +15082,13 @@ void Scene::advance_collision_internal(
     // when selected. CPU SAP must not even prepare its endpoint state.
     // SAP executes its required final bounds/history convergence after
     // motion, then skips unchanged quiet frames.
+    std::span<const GpuPairEdit> pair_edits;
     if(gpu_broadphase_) {
         gpu_broadphase_->configure_gpu_dy_candidate_envelope(
             defer_device_points && step_seconds>0.f && gpu_dy_active() &&
             gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
             live_dynamic_count_>=gpu_dy_wide_task_threshold,active_plane_count_);
-        update_gpu_pairs(force_update,prepare_sc_publication);
+        pair_edits=update_gpu_pairs(force_update,prepare_sc_publication);
     } else
         prepare_sc_publication();
     if (dirty_ || force_update ||
@@ -15094,7 +15102,7 @@ void Scene::advance_collision_internal(
             update_bounds();
             update_pairs();
         }
-        publish_pairs();
+        publish_pairs(pair_edits);
         update_contacts(defer_device_points && gpu_dy_active(),
             step_seconds,reuse_submitted_sources);
     } else {
