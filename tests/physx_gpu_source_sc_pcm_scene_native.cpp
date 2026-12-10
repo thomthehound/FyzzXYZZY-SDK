@@ -12107,12 +12107,12 @@ void verify_gpu_wide_island_solver(
 // must still have a tile, including those actors' contact managers.
 void verify_gpu_zero_response_wide_island(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
-    const char* dy_shader,unsigned joint_bodies) {
+    const char* dy_shader,unsigned joint_bodies,bool enhanced_determinism) {
     using namespace fyzz;
     auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
-    cpu.set_enhanced_determinism(true);
-    gpu.set_enhanced_determinism(true);
+    cpu.set_enhanced_determinism(enhanced_determinism);
+    gpu.set_enhanced_determinism(enhanced_determinism);
     auto owner=std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
         backend,load_native_gpu_sap_shaders(backend,sap),8192u,128u,
         std::nullopt,load_native_gpu_pcm_shaders(backend,pcm),
@@ -12175,13 +12175,18 @@ void verify_gpu_zero_response_wide_island(
     require(cpu_island>=joint_bodies+zero_contact_bodies &&
             gpu_island>=joint_bodies+zero_contact_bodies,
         "Zero-response fixture did not form the intended accurate island");
-    if(joint_bodies<native::gpu_dy_cross_group_color_min) {
+    if(joint_bodies-1u<native::gpu_dy_wide_task_threshold) {
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
                 !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu) &&
                 !schedule.resident_wide_schedule && schedule.wide_tasks==0u &&
                 schedule.device_partition_indirect_dispatches==0u &&
                 schedule.device_admitted_descriptors==joint_bodies-1u,
-            "Sparse response island required speculative host scheduling");
+            "Sparse response island required speculative host scheduling: prewitness="+
+                std::to_string(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu))+
+                " speculative="+std::to_string(native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu))+
+                " resident_wide="+std::to_string(schedule.resident_wide_schedule)+
+                " partition_dispatches="+std::to_string(schedule.device_partition_indirect_dispatches)+
+                " admitted="+std::to_string(schedule.device_admitted_descriptors));
     }else {
         require(schedule.wide_tasks==1u &&
                 schedule.device_colored_descriptors>=
@@ -13195,9 +13200,10 @@ int main(int argc,char** argv) {
             fyzz::tests::measure_gpu_case("sc_pcm","zero_response_wide",
                 [&]{
                     verify_gpu_zero_response_wide_island(
-                        backend,argv[1],argv[2],argv[3],2u);
+                        backend,argv[1],argv[2],argv[3],
+                        fyzz::native::gpu_dy_cross_group_color_min+1u,false);
                     verify_gpu_zero_response_wide_island(
-                        backend,argv[1],argv[2],argv[3],640u);
+                        backend,argv[1],argv[2],argv[3],640u,true);
                 });
         if(scenario=="all" || scenario=="wide_islands")
             fyzz::tests::measure_gpu_case("sc_pcm","multiwave_coloring",

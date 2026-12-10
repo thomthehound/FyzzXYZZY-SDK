@@ -5822,12 +5822,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     }
     FYZZ_PROFILE_COUNTER("pcm.legacy_gu_overlap",overlap_legacy_gu?1u:0u);
     const bool early_graph_admitted=gpu_dy_early_islands_ || early_device_graph_awaits_gu;
-    // Physical connectivity includes zero-response contacts, but a wide
-    // color requires at least one responding source per occupied lane.
+    // Physical connectivity includes zero-response contacts. Wide Dy
+    // requires the minimum task extent in both bodies and responses.
     const bool wide_envelope_needed=early_graph_admitted &&
         gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
-        gpu_dy_island_edges_.size()>=gpu_dy_wide_task_threshold &&
-        gpu_dy_early_graph_response_edges_>=gpu_dy_cross_group_color_min &&
+        gpu_dy_early_graph_response_edges_>=gpu_dy_wide_task_threshold &&
         gpu_dy_early_graph_dynamic_links_>=gpu_dy_wide_task_threshold-1u;
     const bool retained_wide_envelope=gpu_dy_early_graph_valid_ &&
         gpu_dy_wide_bounds_cache_.valid;
@@ -6444,7 +6443,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     const auto wide_eligible=[](const GpuDyCandidateWidth& width) {
         return width.nodes>=gpu_dy_wide_task_threshold &&
-               width.responses>=gpu_dy_cross_group_color_min &&
+               width.responses>=gpu_dy_wide_task_threshold &&
                width.cover>=gpu_dy_cross_group_color_min;
     };
     if(reuse_bounds) {
