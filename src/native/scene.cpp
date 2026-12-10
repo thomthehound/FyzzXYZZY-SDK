@@ -5779,8 +5779,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
                      static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
                      gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
-                     gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_sources().seeds,
-                     gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_dy_pcm_patch_reports_.size()},
+                     std::span<const std::uint32_t>{gpu_dy_contact_prep_sources_}.first(gpu_dy_pcm_patch_reports_.size()),
+                     std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
+                     gpu_dy_pcm_patch_sources().seeds,
+                     gpu_dy_pcm_layout_retained_,speculative_bridge_count},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6343,8 +6345,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
              static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
              gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
-             gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_sources().seeds,
-             gpu_dy_pcm_layout_retained_,speculative_bridge_count,gpu_dy_pcm_patch_reports_.size()},
+             std::span<const std::uint32_t>{gpu_dy_contact_prep_sources_}.first(gpu_dy_pcm_patch_reports_.size()),
+             std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
+             gpu_dy_pcm_patch_sources().seeds,
+             gpu_dy_pcm_layout_retained_,speculative_bridge_count},
             true);
         gpu_dy_early_islands_=true;
     }

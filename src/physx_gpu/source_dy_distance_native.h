@@ -828,7 +828,8 @@ public:
             (resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
              resident_managers.pcm.size()!=pcm_patches.seeds.size() ||
              resident_managers.pcm_count!=pcm_patches.size() ||
-             resident_managers.candidate_edges.size()!=resident_managers.source_indices.size())))
+             resident_managers.preps.size()!=compact_contact_prep.size() ||
+             resident_managers.preps.data()!=compact_contact_prep.data())))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
         if(pending_solve_ || motion_result_lease_ || history_relocation_pending_)
@@ -4653,8 +4654,7 @@ public:
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
-            .candidate_edges=authored_pcm?resident_managers.candidate_edges:std::span<const std::uint32_t>{},
-            .source_ordinals=authored_pcm?contact_sources.source_ordinals:std::span<const std::uint32_t>{},
+            .edge_indexed_preps=authored_pcm,
             .compact_contact_sources=!compact_contact_prep.empty(),
             .pcm_anchor_prefix=contact_sources.prefix_count,
             .pcm_refresh_count=pcm_refresh_count,
@@ -4767,7 +4767,7 @@ public:
                     witnesses[refresh].edge==edge;
                 const auto count=refreshed?witnesses[refresh++].count():capacity;
                 if(!capacity)continue;
-                const auto prep=pending.candidate_edges.empty()?i:edge;
+                const auto prep=pending.edge_indexed_preps?edge:i;
                 if(prep>=frame_packed_.size() || count>capacity ||
                    frame_packed_[prep].pcm_edge!=edge || source/32u>=admitted.size())
                     throw std::logic_error("Dy numerical result exceeds PCM source");
@@ -4980,8 +4980,9 @@ public:
             if(manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
-            const auto prep=pending.candidate_edges.empty()?manager.prep_index:
-                pending.candidate_edges[source];
+            const auto prep=pending.edge_indexed_preps
+                ?manifolds.resident.preps[manager.prep_index].manager_edge
+                :manager.prep_index;
             const auto origin=prep<prep_count
                 ?frame_packed_[prep]:SourceDyPackedContactPrepNative{};
             const bool resident=origin.pcm_edge!=0xffffffffu;
@@ -5336,8 +5337,8 @@ public:
         // task results and their lifetime checks were published.
         for(const auto slot:joint_source_dirty_)
             joint_source_valid_[slot]=1u;
-        const auto source_count=pending.candidate_edges.empty()
-            ?prep_count:pending.source_ordinals.size();
+        const auto source_count=pending.edge_indexed_preps
+            ?manifolds.resident.preps.size():prep_count;
         last_contact_prep_upload_saving_=
             static_cast<std::int64_t>(source_count*
                 sizeof(native::GpuDyContactPrepPair))-
@@ -5697,8 +5698,7 @@ private:
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
-        std::span<const std::uint32_t> candidate_edges{},source_ordinals{};
-        bool compact_contact_sources=false;
+        bool edge_indexed_preps=false,compact_contact_sources=false;
         std::size_t pcm_anchor_prefix=0u,pcm_refresh_count=0u;
 
         std::array<std::size_t,6> result_offsets{};

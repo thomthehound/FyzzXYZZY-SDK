@@ -855,22 +855,6 @@ struct GpuDyPcmNumericalCapacity {
         }else shared_bases+=friction==4u;
     }
 };
-struct GpuDyIslandSources {
-    std::uint32_t contact_managers=0u;
-    std::uint32_t joint_sources=0u;
-    std::uint32_t full_descriptors=0u;
-    bool speculative_wake=false;
-    // Nonzero revisions identify immutable Sc-owned edge records.
-    std::uint64_t edge_revision=0u;
-    std::uint64_t node_revision=0u;
-    std::span<const std::uint32_t> pcm_source_indices{};
-    std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
-    bool pcm_layout_retained=false;
-    // Retired speculative endpoint pairs follow the wake flag words.
-    std::uint32_t speculative_bridge_count=0u;
-    std::size_t pcm_count=0u; // numerical PCM prefix, not the refresh extent
-};
-
 // The Scene numerical path borrows every actor frame from Dy's resident
 // pool. Source identities and inverse masses address the candidate material arena.
 // Device admission resolves this responding-body reference after upload.
@@ -885,6 +869,23 @@ struct GpuDyCompactContactPrep {
 static_assert(sizeof(GpuDyCompactContactPrep)==36u &&
               offsetof(GpuDyCompactContactPrep,pcm_pair_index)==24u &&
               offsetof(GpuDyCompactContactPrep,cpu_gu_offset)==32u);
+
+struct GpuDyIslandSources {
+    std::uint32_t contact_managers=0u;
+    std::uint32_t joint_sources=0u;
+    std::uint32_t full_descriptors=0u;
+    bool speculative_wake=false;
+    // Nonzero revisions identify immutable Sc-owned edge records.
+    std::uint64_t edge_revision=0u;
+    std::uint64_t node_revision=0u;
+    // Only the numerical PCM reservation prefix participates in capacity.
+    std::span<const std::uint32_t> pcm_source_ordinals{};
+    std::span<const GpuDyCompactContactPrep> pcm_preps{};
+    std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
+    bool pcm_layout_retained=false;
+    // Retired speculative endpoint pairs follow the wake flag words.
+    std::uint32_t speculative_bridge_count=0u;
+};
 
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
@@ -943,7 +944,7 @@ struct GpuDyResidentManagerSources {
     std::span<const GpuDyPcmPatchSeed> pcm{};
     // CPU Gu records use the preparation suffix after the PCM prefix.
     std::span<const GpuDyContactManifold> gu{};
-    std::span<const std::uint32_t> candidate_edges{};
+    std::span<const GpuDyCompactContactPrep> preps{};
     std::size_t pcm_count=0u;
 };
 
@@ -962,7 +963,7 @@ struct GpuDyContactManagerView {
         if(slot==0xffffffffu)return {};
         const auto prep=slot&0x7fffffffu;
         if(prep<resident.pcm_count) {
-            const auto& patch=resident.pcm[resident.candidate_edges[index]];
+            const auto& patch=resident.pcm[resident.preps[prep].manager_edge];
             if((patch.counts&255u)==0u)return {};
             return {prep,1u,0xffffffffu,0u,prep,0u};
         }
@@ -3128,7 +3129,7 @@ private:
     GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
         if(gpu_dy_pcm_patch_reports_.empty())return {};
         return {gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_,
-                active_edge_handles_,gpu_dy_pcm_patch_reports_.size()};
+                gpu_dy_contact_prep_pairs_,gpu_dy_pcm_patch_reports_.size()};
     }
     GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
         return {gpu_dy_manifolds_,gpu_dy_resident_managers()};

@@ -867,12 +867,17 @@ struct GpuPcmFrictionAnchorFixture {
         const auto resident=scene.gpu_dy_resident_managers();
         if(!scene.gpu_dy_manifolds_.empty() ||
            resident.source_indices.data()!=scene.gpu_dy_contact_prep_indices_.data() ||
-           resident.source_indices.size()!=scene.previous_pairs_.size())
+           resident.source_indices.size()!=scene.previous_pairs_.size() ||
+           resident.preps.data()!=scene.gpu_dy_contact_prep_pairs_.data() ||
+           resident.preps.size()!=scene.gpu_dy_contact_prep_pairs_.size())
             throw std::runtime_error("Resident PCM does not borrow Sc preparation identity");
         std::size_t gu=0u;
         for(std::size_t i=0u;i<resident.source_indices.size();++i) {
             const auto manager=scene.gpu_dy_contact_managers()[i];
-            if(manager.patch_count && manager.prep_index>=resident.pcm_count)++gu;
+            if(!manager.patch_count)continue;
+            if(resident.preps[manager.prep_index].manager_edge!=scene.active_edge_handles_[i])
+                throw std::runtime_error("Resident manager lost its EdgeIndex");
+            if(manager.prep_index>=resident.pcm_count)++gu;
         }
         const auto gu_records=std::count_if(resident.gu.begin(),resident.gu.end(),
             [](const auto& manager) {return manager.patch_count!=0u;});
