@@ -2107,9 +2107,7 @@ private:
     void update_gpu_pairs(bool force_update,
                           const std::function<void()>& independent_sc_work);
     void publish_pairs();
-    void nominate_gpu_dy_wake_edge(std::uint32_t edge,bool present);
     void reset_pcm_cache(std::uint32_t edge);
-    void prepare_gpu_dy_wake_candidates();
     void invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope);
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
                                              ShapeId second) const;
@@ -3007,11 +3005,6 @@ private:
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     bool gpu_dy_pcm_complete_schedule_valid_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
-    // Refreshable non-touching managers; dormant resolved misses leave
-    // the stream until cache invalidation or endpoint activation.
-    std::vector<EdgeIndex> gpu_dy_wake_candidates_;
-    std::vector<std::uint32_t> gpu_dy_wake_candidate_indices_;
-    bool gpu_dy_wake_candidates_valid_=false;
     struct GpuDyWideBoundsCache {
         std::uint64_t topology_revision=0u;
         GpuDyWideScheduleBounds bounds{};
