@@ -11378,10 +11378,7 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
             gpu_broadphase_->discard_gpu_dy_island_admission();
             return;
         }
-        const auto nodes=gpu_dy_early_actor_ids_.size();
-        const auto words=gpu_dy_island_node_flags_.size();
-        if((words!=nodes && (words<2u*nodes || words%2u!=0u)) ||
-           task_capacity>gpu_broadphase_->gpu_dy_direct_task_limit())
+        if(task_capacity>gpu_broadphase_->gpu_dy_direct_task_limit())
             throw std::logic_error(
                 "Early Sc accurate islands lost their node capacity");
         if(!gpu_dy_source_body_order_)

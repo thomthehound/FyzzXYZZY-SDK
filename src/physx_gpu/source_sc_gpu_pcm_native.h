@@ -1400,6 +1400,7 @@ public:
             island_node_input_.capacity();
     }
 private:
+    friend struct SourceScDeviceIslandFixture;
     void invalidate_pair_route(std::uint32_t edge) noexcept {
         retained_route_plan_={};
         if(edge<pair_host_.size())pair_host_[edge].edge_handle=0xffffffffu;

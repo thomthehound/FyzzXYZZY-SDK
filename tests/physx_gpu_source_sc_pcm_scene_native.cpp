@@ -90,6 +90,13 @@ struct SourceScDeviceIslandFixture {
            !dy.result_download_ranges_.empty() || !dy.mapped_result_dense_.empty())
             throw std::runtime_error("Sc retained mapped Dy motion after task completion");
     }
+    static void verify_island_source_extent(
+            const SourceScOwnedGpuBroadphaseNative& owner,
+            std::size_t nodes,std::size_t words) {
+        if(!owner.pcm_ || owner.pcm_->island_node_count_!=nodes ||
+           owner.pcm_->island_node_words_!=words)
+            throw std::runtime_error("Device Sc admission decoded a different actor or wake extent");
+    }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
@@ -1086,11 +1093,6 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
            scene.gpu_dy_early_actor_ids_.empty() ||
-           (scene.gpu_dy_island_node_flags_.size()!=
-                scene.gpu_dy_early_actor_ids_.size() &&
-            (scene.gpu_dy_island_node_flags_.size()<
-                2u*scene.gpu_dy_early_actor_ids_.size() ||
-             scene.gpu_dy_island_node_flags_.size()%2u!=0u)) ||
            !std::is_sorted(scene.gpu_dy_early_actor_ids_.begin(),
                            scene.gpu_dy_early_actor_ids_.end()) ||
            selected!=scene.gpu_dy_selected_actor_count_ ||
@@ -1103,6 +1105,9 @@ struct GpuPcmFrictionAnchorFixture {
         const auto& owner=*static_cast<const
             physx_gpu::SourceScOwnedGpuBroadphaseNative*>(
                 scene.gpu_broadphase_.get());
+        physx_gpu::SourceScDeviceIslandFixture::verify_island_source_extent(
+            owner,scene.gpu_dy_early_actor_ids_.size(),
+            scene.gpu_dy_island_node_flags_.size());
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyIslandEdge)+
             scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId);
