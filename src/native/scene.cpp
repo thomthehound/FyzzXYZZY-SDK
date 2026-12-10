@@ -2561,18 +2561,18 @@ void Scene::update_gpu_pairs(
             gpu_broadphase_boxes_,force_update,dirty_,[&] {
                 independent_sc_work();
                 if(preflight_planes)prepare_plane_candidates();
-            });
+            },gpu_pair_refilter_dirty_);
     }();
     if(reports.overflow)
         throw std::overflow_error(
             "Source GPU SAP found/lost report capacity overflow");
 
-    // GPU reports describe original Bp membership, which includes
-    // overlaps that are currently ineligible for Sc contact managers.
-    // The existing source BP pair hash retains those memberships for
-    // ScShapeSim/ScBodySim refiltering. This is NOT another CPU SAP:
-    // only GPU found/lost reports can insert an overlap.
-    if(sap_pair_registry_dirty_ && !reports.full_rebuild) {
+    // The device producer owns finite BP membership, including overlaps
+    // that are currently ineligible for Sc contact managers. Delta-only
+    // producers retain the existing Sc overlap hash contract.
+    if(reports.device_finite_membership) {
+        sap_pair_registry_dirty_=false;
+    } else if(sap_pair_registry_dirty_ && !reports.full_rebuild) {
         // Scripted GPU fixtures may resume after a rejected Sc frame.
         // Their delta-only report contract retains Sc's last published
         // contacts. The real source owner returns a full GPU rebuild.
@@ -2622,7 +2622,7 @@ void Scene::update_gpu_pairs(
             prepare_plane_candidates();
             // The GPU plane candidates were sorted during SAP execution.
             // Merge them into the Sc finite-pair stream in linear time.
-            if(gpu_pair_refilter_dirty_)
+            if(gpu_pair_refilter_dirty_ && !reports.device_finite_membership)
                 std::sort(pending_pairs_.begin(),pending_pairs_.end());
             const auto finite_count=pending_pairs_.size();
             const auto plane_count=gpu_plane_pair_candidates_.size();
@@ -2654,7 +2654,7 @@ void Scene::update_gpu_pairs(
         // This is the COMPLETE initial source GPU BP membership, including
         // overlaps previously ineligible for Sc contacts. Re-seeding from
         // previous_pairs_ would permanently lose those memberships.
-        sap_pairs_.seed(reports.found);
+        if(!reports.device_finite_membership)sap_pairs_.seed(reports.found);
         sap_pair_registry_dirty_=false;
         gpu_pair_refilter_dirty_=false;
         pending_pairs_.clear();
@@ -2667,36 +2667,31 @@ void Scene::update_gpu_pairs(
         return;
     }
 
-    // Keep the original BP overlap hash in sync with GPU membership,
-    // including static/kinematic pairs ignored by Sc's contact filter.
-    // The original SapPairManager coalesces created/removed handles and
-    // compacts them only after the GPU report streams are validated.
-    // An Sc actor reinserted from an aggregate has a new ElementSim
-    // handle. Its old aggregate reports may retire the same actor pair
-    // that its new standalone SAP handle reports as found. When source
-    // authoring requests refiltering, consume retirements before found
-    // admissions so the final Sc overlap retains its canonical identity.
-    if(gpu_pair_refilter_dirty_) {
-        for(const Pair pair:reports.lost)sap_pairs_.remove(pair);
-        for(const Pair pair:reports.found)sap_pairs_.add(pair);
-    } else {
-        for(const Pair pair:reports.found)sap_pairs_.add(pair);
-        for(const Pair pair:reports.lost)sap_pairs_.remove(pair);
-    }
-
-    // GPU volume removal emits no geometric crossing/lost pair. Retire
-    // the BP membership here after an explicit Sc actor/shape edit,
-    // before it can be carried forward as an active contact manager.
-    if(gpu_pair_refilter_dirty_)
-        for(const Pair pair:sap_pairs_.active_pairs) {
-            const Shape& a=shapes_[pair.a];
-            const Shape& b=shapes_[pair.b];
-            if(!a.alive || !b.alive ||
-               !a.simulation_shape_enabled || !b.simulation_shape_enabled)
-                sap_pairs_.remove(pair);
+    // Delta-only producers leave finite BP membership to Sc. Aggregate
+    // remapping retires the old handle before admitting its replacement.
+    if(!reports.device_finite_membership) {
+        if(gpu_pair_refilter_dirty_) {
+            for(const Pair pair:reports.lost)sap_pairs_.remove(pair);
+            for(const Pair pair:reports.found)sap_pairs_.add(pair);
+        } else {
+            for(const Pair pair:reports.found)sap_pairs_.add(pair);
+            for(const Pair pair:reports.lost)sap_pairs_.remove(pair);
         }
-    // Sc consumes the original sorted GPU reports below.
-    sap_pairs_.finish();
+
+        // GPU volume removal emits no geometric crossing/lost pair. Retire
+        // the BP membership here after an explicit Sc actor/shape edit,
+        // before it can be carried forward as an active contact manager.
+        if(gpu_pair_refilter_dirty_)
+            for(const Pair pair:sap_pairs_.active_pairs) {
+                const Shape& a=shapes_[pair.a];
+                const Shape& b=shapes_[pair.b];
+                if(!a.alive || !b.alive ||
+                   !a.simulation_shape_enabled || !b.simulation_shape_enabled)
+                    sap_pairs_.remove(pair);
+            }
+        // Sc consumes the original sorted GPU reports below.
+        sap_pairs_.finish();
+    }
 
     // PhysX ScShapeSim::updateBPGroup refilters existing overlap
     // interactions without requiring another endpoint crossing.
@@ -2704,14 +2699,15 @@ void Scene::update_gpu_pairs(
     // quiet frames and ordinary found/lost reports remain sparse.
     if(gpu_pair_refilter_dirty_) {
         pending_pairs_.clear();
-        pending_pairs_.reserve(sap_pairs_.active_pairs.size());
-        for(const Pair pair:sap_pairs_.active_pairs)
+        const auto membership=reports.device_finite_membership
+            ?reports.finite_membership:std::span<const Pair>(sap_pairs_.active_pairs);
+        pending_pairs_.reserve(membership.size());
+        for(const Pair pair:membership)
             if(shapes_[pair.a].motion==Motion::Dynamic ||
                shapes_[pair.b].motion==Motion::Dynamic)
                 pending_pairs_.push_back(pair);
-        // The source BP hash has unordered storage; finite-only Sc
-        // refiltering still needs sorted contact-manager identities.
-        if(!active_plane_count_)
+        // Device membership is already in Sc shape order.
+        if(!active_plane_count_ && !reports.device_finite_membership)
             std::sort(pending_pairs_.begin(),pending_pairs_.end());
         append_plane_managers(false,true);
         gpu_pair_refilter_dirty_=false;

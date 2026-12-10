@@ -134,11 +134,13 @@ public:
               ? std::make_unique<SourceSapAggregateOwnedStagesNative>(
                   context_,std::move(*aggregate_shaders))
               : nullptr),
+          finite_pairs_(std::make_unique<SourceSapFinitePairsNative>(
+              context_,allocators_.deviceAlloc,take_shader(shaders,NativeGpuSapStage::FinitePairs))),
           producer_(std::make_unique<SourceScGpuBroadphaseProducerNative>(
               *aabb_,*sap_,stream_,stages_,addresses_,context_,filter_,
               fill_,mapped_roots_,
               aggregate_stages_?&aggregate_stages_->borrowed():nullptr,
-              &box_owners_)) {
+              &box_owners_,finite_pairs_.get())) {
         if(pcm_shaders)
             pcm_=std::make_unique<SourceScGpuPcmNative>(
                 context_,addresses_,stream_,allocators_.deviceAlloc,
@@ -182,6 +184,7 @@ public:
         dy_distance_.reset();
         pcm_.reset();
         producer_.reset();
+        finite_pairs_.reset();
         box_input_.deallocate();
         box_cache_.deallocate();
         box_geometry_.deallocate();
@@ -264,11 +267,12 @@ public:
     native::GpuBroadphaseReports advance_overlapping(
         std::span<const native::GpuBroadphaseBox> live,
         bool force_update,bool geometry_dirty,
-        const std::function<void()>& independent_sc_work) override {
+        const std::function<void()>& independent_sc_work,
+        bool refilter_finite_membership=false) override {
         if(aborted_)
             throw std::runtime_error("Original GPU SAP heap aborted");
         return producer_->advance_overlapping(
-            live,force_update,geometry_dirty,independent_sc_work);
+            live,force_update,geometry_dirty,independent_sc_work,refilter_finite_membership);
     }
     bool has_gpu_pcm_box() const noexcept override { return bool(pcm_); }
     bool has_gpu_dy_distance() const noexcept override {
@@ -945,6 +949,7 @@ private:
     SourceSapUpdateNativeStages stages_;
     physx::Bp::BpFilter filter_;
     std::unique_ptr<SourceSapAggregateOwnedStagesNative> aggregate_stages_;
+    std::unique_ptr<SourceSapFinitePairsNative> finite_pairs_;
     std::unique_ptr<SourceScGpuBroadphaseProducerNative> producer_;
     std::unique_ptr<SourceScGpuPcmNative> pcm_;
     std::unique_ptr<SourceDyDistanceNativeStage> dy_distance_;

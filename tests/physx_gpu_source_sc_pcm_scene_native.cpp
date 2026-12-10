@@ -2469,7 +2469,12 @@ void verify_compound_shape_gpu_pairs(
     gpu.set_actor_motion(0u,Motion::Kinematic);
     shapes[0].motion=Motion::Kinematic;
     shapes[1].motion=Motion::Kinematic;
-    const auto kinematic=gpu.advance(shapes,false,true);
+    const auto kinematic=gpu.advance_overlapping(shapes,false,true,{},true);
+    require(kinematic.device_finite_membership &&
+            kinematic.finite_membership.size()==2u &&
+            contains(kinematic.finite_membership,{0u,2u}) &&
+            contains(kinematic.finite_membership,{1u,2u}),
+        "Device finite membership lost non-dynamic compound overlaps");
     require(gpu.source_sap_fetch_count()==initial_fetches+2u,
         "Motion-class refilter did not advance source GPU SAP");
     require(kinematic.found.empty() && kinematic.lost.empty(),
@@ -2492,9 +2497,26 @@ void verify_compound_shape_gpu_pairs(
     gpu.retire_shape(0u);
     const std::array<native::GpuBroadphaseBox,2> survivors{{
         shapes[1],shapes[2]}};
-    const auto retired=gpu.advance(survivors,false,true);
-    require(retired.found.empty() && retired.lost.empty(),
+    const auto retired=gpu.advance_overlapping(survivors,false,true,{},true);
+    require(retired.found.empty() && retired.lost.empty() &&
+            retired.finite_membership.size()==1u &&
+            contains(retired.finite_membership,{1u,2u}),
         "Retiring one shape disturbed surviving source GPU pair history");
+    gpu.post_reports_cleanup();
+    gpu.invalidate_after_rollback();
+    const auto rebuilt=gpu.advance(survivors,false,true);
+    require(rebuilt.full_rebuild && rebuilt.found.size()==1u &&
+            contains(rebuilt.found,{1u,2u}),
+        "Finite device membership did not rebuild from source geometry");
+    const auto rebuilt_membership=gpu.advance_overlapping(survivors,false,true,{},true);
+    require(rebuilt_membership.finite_membership.size()==1u &&
+            contains(rebuilt_membership.finite_membership,{1u,2u}),
+        "Rebuilt device membership retained rejected history");
+    gpu.retire_shape(1u);
+    const std::array<native::GpuBroadphaseBox,1> remaining{{shapes[2]}};
+    const auto removed=gpu.advance_overlapping(remaining,false,true,{},true);
+    require(removed.lost.empty() && removed.finite_membership.empty(),
+        "Explicit volume retirement retained a finite device pair");
     gpu.post_reports_cleanup();
 }
 

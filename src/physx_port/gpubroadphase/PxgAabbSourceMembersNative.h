@@ -958,6 +958,9 @@ public:
 
     // Retired GPU slots remain allocated for ID reuse, but do not imply
     // active aggregate work after the last report has been fetched.
+    bool has_removed_aggregate_members() const noexcept {
+        return !removed_aggregate_members_.empty();
+    }
     bool aggregate_gpu_work_pending() const noexcept {
         return num_nonempty_aggregates_!=0u ||
             !dirty_aggregate_indices_.empty() ||

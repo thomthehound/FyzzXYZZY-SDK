@@ -4,6 +4,7 @@
 
 #include "physx_gpu/source_sap_scene_frame_native.h"
 #include "physx_port/gpubroadphase/PxgAabbSourceMembersNative.h"
+#include "physx_gpu/source_sap_finite_pairs_native.h"
 #include "physx_port/gpubroadphase/PxgSapSourceMembersNative.h"
 #include "physx_gpu/source_sc_scene_elements_native.h"
 
@@ -18,8 +19,8 @@ namespace fyzz::physx_gpu {
 // Native Scene's GPU broadphase continuation over the original source
 // PxgAABBManager/PxgCudaBroadPhaseSap owners. Sc retains the actor->element
 // handle association and authors all AABB admission/removal/changed bits.
-// This producer owns only transient ordered handles and fetched pair streams;
-// it allocates no GPU histories, shape IDs, alternative reports or scheduler.
+// Sc borrows the finite-pair store and fetched reports from this producer;
+// the original AABB and SAP owners retain geometry and endpoint histories.
 class SourceScGpuBroadphaseProducerNative final
     : public native::GpuBroadphaseProducer {
 public:
@@ -56,12 +57,13 @@ public:
         const SourceFillD32NativeStage& bitmap_fill,
         SourceSapMappedReportView& mapped_reports,
         const SourceSapAggregateStagesNative* aggregate_stages=nullptr,
-        const SourceSapGpuBoxTransformOwnersNative* gpu_box_owners=nullptr)
+        const SourceSapGpuBoxTransformOwnersNative* gpu_box_owners=nullptr,
+        SourceSapFinitePairsNative* finite_pairs=nullptr)
         : aabb_(aabb),sap_(sap),stream_(stream),stages_(stages),
           addresses_(addresses),context_(context),filter_(filter),
           bitmap_fill_(bitmap_fill),mapped_reports_(mapped_reports),
           aggregate_stages_(aggregate_stages),
-          gpu_box_owners_(gpu_box_owners),
+          gpu_box_owners_(gpu_box_owners),finite_pairs_(finite_pairs),
           source_sc_elements_(std::make_unique<SourceScSceneElementsNative>(aabb)) {
         if(!stream_.bound_to(context_,addresses_))
             throw std::invalid_argument(
@@ -78,18 +80,20 @@ public:
     native::GpuBroadphaseReports advance_overlapping(
         std::span<const native::GpuBroadphaseBox> live_boxes,
         bool force_update, bool /*geometry_dirty*/,
-        const std::function<void()>& independent_sc_work) override {
+        const std::function<void()>& independent_sc_work,
+        bool refilter_finite_membership=false) override {
         // Sc ElementSim owns geometry changes and source AABB dirty bits.
         // Scene contact or constraint bookkeeping does not dirty bounds.
         if(source_sc_elements_ && last_frame_ && !invalidated_ &&
            !handles_dirty_ && !pending_bounds_ &&
            !force_update && !sap_.force_update() &&
-           !aabb_.aggregate_gpu_work_pending()) {
+           !aabb_.aggregate_gpu_work_pending() &&
+           !(finite_pairs_ && refilter_finite_membership)) {
             if(independent_sc_work)independent_sc_work();
             found_.clear();
             lost_.clear();
             last_frame_=SourceSapSceneFrameNativeResult{};
-            return {found_,lost_,false,false};
+            return {found_,lost_,false,false,finite_pairs_!=nullptr,{}};
         }
         // A rejected Sc/Dy frame may have advanced the source GPU
         // endpoint histories before Sc's transaction was rolled back.
@@ -101,6 +105,7 @@ public:
             stream_.wait_submitted();
             aabb_.reset_for_source_rebuild();
             sap_.reset_for_source_rebuild();
+            if(finite_pairs_)finite_pairs_->reset();
             handles_dirty_=true;
             rebuilt=true;
         }
@@ -145,7 +150,8 @@ public:
                 {live_boxes,handles_,filter_,source_frame,found_,lost_,
                  bitmap_fill_,mapped_reports_,false,aggregate_stages_,
                  gpu_box_owners_,source_sc_elements_.get(),
-                 independent_sc_work,live_handle_slots_},
+                 independent_sc_work,live_handle_slots_,finite_pairs_,
+                 refilter_finite_membership && !rebuilt},
                 stream_,stages_,addresses_,context_);
         } catch(...) {
             // The source GPU submission and fetch may already have advanced.
@@ -156,7 +162,9 @@ public:
         invalidated_=false;
         pending_bounds_=false;
         ++source_sap_fetch_count_;
-        return {found_,lost_,false,rebuilt};
+        return {found_,lost_,false,rebuilt,finite_pairs_!=nullptr,
+            finite_pairs_ && refilter_finite_membership && !rebuilt
+                ?finite_pairs_->membership():std::span<const native::Pair>{}};
     }
 
     bool has_authorized_device_cached_pose(BodyId actor) const noexcept {
@@ -330,6 +338,7 @@ private:
     SourceSapMappedReportView& mapped_reports_;
     const SourceSapAggregateStagesNative* aggregate_stages_=nullptr;
     const SourceSapGpuBoxTransformOwnersNative* gpu_box_owners_=nullptr;
+    SourceSapFinitePairsNative* finite_pairs_=nullptr;
     std::unique_ptr<SourceScSceneElementsNative> source_sc_elements_;
     const std::vector<physx::Bp::ShapeHandle>* sc_actor_element_ids_=nullptr;
     std::vector<physx::Bp::ShapeHandle> handles_;

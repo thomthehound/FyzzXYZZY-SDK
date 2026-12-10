@@ -53,6 +53,7 @@ enum class NativeGpuSapStage : std::size_t {
     BoxTransformBounds,
     RadixCountWave,
     RadixScatterWave,
+    FinitePairs,
     Count
 };
 using NativeGpuSapShaders = std::array<

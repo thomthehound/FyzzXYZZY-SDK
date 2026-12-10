@@ -93,6 +93,10 @@ struct GpuBroadphaseReports {
     // 'found' is the COMPLETE original BP overlap membership, not a
     // delta against previous Sc contacts (which omit non-dynamic pairs).
     bool full_rebuild=false;
+    // A resident producer publishes complete finite membership on authored
+    // refiltering. Ordinary frames retain the original delta contract.
+    bool device_finite_membership=false;
+    std::span<const Pair> finite_membership{};
 };
 // Source-ordered numerical coefficients depend on authored inputs, not
 // on the current GPU PCM witness or physical touch.
@@ -1033,7 +1037,8 @@ public:
     virtual GpuBroadphaseReports advance_overlapping(
         std::span<const GpuBroadphaseBox> live_boxes,
         bool force_update,bool geometry_dirty,
-        const std::function<void()>& independent_sc_work) {
+        const std::function<void()>& independent_sc_work,
+        bool /*refilter_finite_membership*/=false) {
         if(independent_sc_work)independent_sc_work();
         return advance(live_boxes,force_update,geometry_dirty);
     }

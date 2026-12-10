@@ -57,6 +57,7 @@ constexpr std::array<std::string_view,
     "BoxTransformBounds",
     "RadixCountWave",
     "RadixScatterWave",
+    "FinitePairs",
 }};
 constexpr std::array<std::string_view,
     static_cast<std::size_t>(NativeGpuPcmStage::Count)> pcm_stage_names{{

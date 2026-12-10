@@ -835,6 +835,8 @@ if(FYZZXYZZY_BUILD_VULKAN)
       fyzzxyzzy_owned_source_sap_shaders
       fyzzxyzzy_owned_report_shaders
       fyzzxyzzy_owned_clear_new_shader)
+    set(FYZZXYZZY_SOURCE_FINITE_PAIRS_SPV "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sap_finite_pairs_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_FINITE_PAIRS_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sap_finite_pairs_native.hlsl" cs_6_0 main)
     set(FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES
       "${FYZZXYZZY_OWNED_TRANSLATE_AABBS_SPV}"
       "${FYZZXYZZY_OWNED_CREATED_SPV}"
@@ -868,10 +870,11 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_OWNED_CLEAR_NEW_SPV}"
       "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}"
       "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}"
-      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}")
+      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}"
+      "${FYZZXYZZY_SOURCE_FINITE_PAIRS_SPV}")
     list(LENGTH FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES _sap_shader_count)
-    if(NOT _sap_shader_count EQUAL 37)
-      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 37 stages")
+    if(NOT _sap_shader_count EQUAL 38)
+      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 38 stages")
     endif()
     set(_sap_names
       TranslateAabbs
@@ -911,9 +914,10 @@ if(FYZZXYZZY_BUILD_VULKAN)
       BoxTransformBounds
       RadixCountWave
       RadixScatterWave
+      FinitePairs
     )
     set(_sap_manifest "FYZZXYZZY_SOURCE_SAP_1 SPIRV\n")
-    foreach(_idx RANGE 0 36)
+    foreach(_idx RANGE 0 37)
       list(GET _sap_names ${_idx} _stage)
       list(GET FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES ${_idx} _binary)
       get_filename_component(_filename "${_binary}" NAME)
