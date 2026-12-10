@@ -1017,6 +1017,8 @@ if(FYZZXYZZY_BUILD_D3D12)
       fyzzxyzzy_owned_clear_new_shader_d3d12)
     set(FYZZXYZZY_SOURCE_FINITE_PAIRS_DXIL "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sap_finite_pairs_native.dxil")
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_FINITE_PAIRS_DXIL}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sap_finite_pairs_native.hlsl" cs_6_0 main)
+    set(FYZZXYZZY_SOURCE_CANDIDATE_ENVELOPE_DXIL "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sap_candidate_envelope_native.dxil")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_CANDIDATE_ENVELOPE_DXIL}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sap_candidate_envelope_native.hlsl" cs_6_0 main)
     set(FYZZXYZZY_NATIVE_GPU_SAP_DXIL_BINARIES
       "${FYZZXYZZY_OWNED_TRANSLATE_AABBS_DXIL}"
       "${FYZZXYZZY_OWNED_CREATED_DXIL}"
@@ -1051,10 +1053,11 @@ if(FYZZXYZZY_BUILD_D3D12)
       "${FYZZXYZZY_SC_BOX_BOUNDS_DXIL}"
       "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_DXIL}"
       "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_DXIL}"
-      "${FYZZXYZZY_SOURCE_FINITE_PAIRS_DXIL}")
+      "${FYZZXYZZY_SOURCE_FINITE_PAIRS_DXIL}"
+      "${FYZZXYZZY_SOURCE_CANDIDATE_ENVELOPE_DXIL}")
     list(LENGTH FYZZXYZZY_NATIVE_GPU_SAP_DXIL_BINARIES _sap_shader_count)
-    if(NOT _sap_shader_count EQUAL 38)
-      message(FATAL_ERROR "Native DXIL SAP shader bundle does not contain 38 stages")
+    if(NOT _sap_shader_count EQUAL 39)
+      message(FATAL_ERROR "Native DXIL SAP shader bundle does not contain 39 stages")
     endif()
     set(_sap_names
       TranslateAabbs
@@ -1095,9 +1098,10 @@ if(FYZZXYZZY_BUILD_D3D12)
       RadixCountWave
       RadixScatterWave
       FinitePairs
+      CandidateEnvelope
     )
     set(_sap_manifest "FYZZXYZZY_SOURCE_SAP_1 DXIL\n")
-    foreach(_idx RANGE 0 37)
+    foreach(_idx RANGE 0 38)
       list(GET _sap_names ${_idx} _stage)
       list(GET FYZZXYZZY_NATIVE_GPU_SAP_DXIL_BINARIES ${_idx} _binary)
       get_filename_component(_filename "${_binary}" NAME)

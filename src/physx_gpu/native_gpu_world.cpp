@@ -58,6 +58,7 @@ constexpr std::array<std::string_view,
     "RadixCountWave",
     "RadixScatterWave",
     "FinitePairs",
+    "CandidateEnvelope",
 }};
 constexpr std::array<std::string_view,
     static_cast<std::size_t>(NativeGpuPcmStage::Count)> pcm_stage_names{{

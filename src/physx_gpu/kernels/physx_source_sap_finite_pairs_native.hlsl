@@ -146,7 +146,9 @@ void main(uint3 thread:SV_DispatchThreadID) {
     const uint foundSize=hashSize(found),lostSize=hashSize(lost);
     const bool compact=p.forceCompact!=0u || lost!=0u;
     if(p.phase==0u) {
-        if(i==0u)result.Store3(p.resultBias,uint3(compact?0u:p.priorCount,compact?1u:0u,0u));
+        if(i==0u)result.Store4(p.resultBias,uint4(
+            compact?0u:p.priorCount,compact?1u:0u,0u,
+            (found!=0u || lost!=0u || p.forceCompact!=0u)?1u:0u));
         for(uint j=i;j<foundSize;j+=p.gridStride)
             deltaIndex.Store(hashAddress(false,j),0u);
         for(uint j=i;j<lostSize;j+=p.gridStride)

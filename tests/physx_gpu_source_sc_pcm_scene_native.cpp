@@ -957,9 +957,8 @@ struct GpuPcmFrictionAnchorFixture {
     static bool has_early_speculative_publication(const Scene& scene) noexcept {
         return scene.speculative_connectivity_prepared_;
     }
-    static bool has_retained_wide_topology(const Scene& scene) noexcept {
-        return scene.gpu_dy_wide_bounds_cache_.valid &&
-               scene.gpu_dy_wide_bounds_cache_.bounds.stages!=0u;
+    static bool has_retained_wide_topology(const Scene& scene) {
+        return scene.gpu_broadphase_->gpu_dy_candidate_wide_bounds().stages!=0u;
     }
     static auto island_activity_identity(const Scene& scene) noexcept {
         return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
@@ -8156,6 +8155,8 @@ void verify_resident_wide_device_response(
                 schedule.device_initialized_bodies*12u,
         "Resident Dy input or result staging includes redundant host storage");
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu) &&
+            producer->gpu_dy_candidate_wide_bounds().stages!=0u &&
             schedule.resident_wide_schedule &&
             schedule.wide_tasks==1u &&
             schedule.resident_wide_task_list_bytes>=sizeof(std::uint32_t) &&
@@ -8312,6 +8313,32 @@ void verify_resident_wide_device_response(
     for(std::size_t i=0u;i<b.size();++i)
         test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
             0.03f,"Edited resident wide iteration budget changed body motion");
+    // A far plane changes only candidate membership. The actual star
+    // remains narrow, but a possible plane response at every leaf
+    // requires the producer to include that component in its envelope.
+    const auto plane_cpu=cpu.add_static_floor(-100.f);
+    const auto plane_gpu=gpu.add_static_floor(-100.f);
+    reset(cpu,a);
+    reset(gpu,b);
+    cpu.step(dt);
+    gpu.step(dt);
+    const auto plane_bounds=producer->gpu_dy_candidate_wide_bounds();
+    require(plane_bounds.nodes==2u*count && plane_bounds.iterations==5u &&
+            producer->dy_launch_stats().wide_tasks==1u &&
+            !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
+        "Implicit plane candidates did not expand the device command envelope");
+    check_impulses();
+    cpu.remove(plane_cpu);
+    gpu.remove(plane_gpu);
+    reset(cpu,a);
+    reset(gpu,b);
+    cpu.step(dt);
+    gpu.step(dt);
+    const auto retired_bounds=producer->gpu_dy_candidate_wide_bounds();
+    require(retired_bounds.nodes==count && retired_bounds.iterations==2u &&
+            !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
+        "Plane retirement retained an obsolete device command envelope");
+    check_impulses();
     std::cout<<"FYZZXYZZY_METRIC resident_wide tasks="
              <<schedule.device_admitted_tasks
              <<" tiled="<<schedule.wide_tasks

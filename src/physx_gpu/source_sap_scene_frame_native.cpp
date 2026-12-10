@@ -199,7 +199,7 @@ SourceSapSceneFrameNativeResult fetch_source_sap_scene_frame_native(
     }
     {
         FYZZ_PROFILE_SCOPE("sap.descriptor_fetch_enqueue");
-        std::array<compute::DownloadSpan,3> readbacks{readback};
+        std::array<compute::DownloadSpan,4> readbacks{readback};
         const auto count=members.finite_pairs
             ?members.finite_pairs->append_readbacks(addresses,readbacks)
             :1u;

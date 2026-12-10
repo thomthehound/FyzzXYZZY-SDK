@@ -88,7 +88,8 @@ public:
            !handles_dirty_ && !pending_bounds_ &&
            !force_update && !sap_.force_update() &&
            !aabb_.aggregate_gpu_work_pending() &&
-           !(finite_pairs_ && refilter_finite_membership)) {
+           !(finite_pairs_ && (refilter_finite_membership ||
+                               finite_pairs_->candidate_envelope_pending()))) {
             if(independent_sc_work)independent_sc_work();
             found_.clear();
             lost_.clear();
@@ -115,6 +116,7 @@ public:
         // signal and retains the original per-frame projection.
         if(!source_sc_elements_ || handles_dirty_ ||
            handles_.size()!=live_boxes.size()) {
+            if(finite_pairs_)finite_pairs_->candidate_volume_membership_changed();
             const auto source_actors=aabb_.volume_to_actor();
             handles_.clear();
             handles_.reserve(live_boxes.size());

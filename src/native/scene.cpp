@@ -211,7 +211,11 @@ BodyId Scene::add(Actor actor) {
     }
     if(actors_.size()==actors_.capacity())
         actors_.reserve(actors_.capacity()+std::max<std::size_t>(actors_.capacity(),8));
-    if(gpu_broadphase_)gpu_broadphase_->retain_rigid_actor(id);
+    if(gpu_broadphase_) {
+        gpu_broadphase_->retain_rigid_actor(id);
+        gpu_broadphase_->set_gpu_dy_candidate_actor(id,
+            gpu_dy_authored_candidate_word(actor.motion,actor.dynamics));
+    }
     actor.alive=true;
     actors_.push_back(actor);
     if(actor.motion==Motion::Dynamic) {
@@ -1110,6 +1114,8 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         actor.sleep_angular_acc={};
         authored_activation_pending_=true;
     }
+    if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
+        gpu_dy_authored_candidate_word(actor.motion,actor.dynamics));
     for(ShapeId shape=actor.first_shape;shape!=invalid_shape;shape=shapes_[shape].next)
         shapes_[shape].motion=actor.motion;
     refresh_kinematic_node(id,false);
@@ -1271,9 +1277,8 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_pcm_sparse_reservation_=false;
     }
-    if(actor.dynamics.position_iterations!=d.position_iterations ||
-       actor.dynamics.velocity_iterations!=d.velocity_iterations)
-        gpu_dy_wide_bounds_cache_.iterations_dirty=true;
+    if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
+        gpu_dy_authored_candidate_word(actor.motion,d));
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     mark_gpu_dy_actor_edit(id);
@@ -1354,7 +1359,10 @@ void Scene::remove(BodyId id) {
             remove_constraint_edge(edge);
         else ++cursor;
     }
-    if(gpu_broadphase_)gpu_broadphase_->release_rigid_actor(id);
+    if(gpu_broadphase_) {
+        gpu_broadphase_->set_gpu_dy_candidate_actor(id,0u);
+        gpu_broadphase_->release_rigid_actor(id);
+    }
     if(actor.contact_report_threshold!=std::numeric_limits<float>::max())
         --threshold_reporter_count_;
     actor.alive = false;
@@ -3373,6 +3381,7 @@ Scene::EdgeIndex Scene::add_joint(BodyId a,BodyId b,ConstraintRecord record) {
         constraint_records_[id]=record;
     }
     island_edges_[edge].constraint_id=id;
+    if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_joint(id,ordered_pair(a,b));
     return edge;
 }
 Scene::EdgeIndex Scene::add_constraint_edge(BodyId a, BodyId b) {
@@ -3456,6 +3465,8 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
             throw std::logic_error("Source constraint owner/index mismatch");
         // Retain the slot generation across IDTracker recycling.
         // The next admitted World token will have a different identity.
+        if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_joint(
+            constraint_id,{invalid_edge,invalid_edge});
         record.edge=invalid_edge;
         record.distance_length=0.0f;
         record.live=false;
@@ -5495,7 +5506,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(changed)advance_graph_revision();
         }else if(admitted) {
-            gpu_dy_wide_bounds_cache_.valid=false;
             gpu_dy_early_actor_ids_.clear();
             gpu_dy_island_edges_.clear();
             gpu_dy_joint_kinematic_ids_.clear();
@@ -5671,13 +5681,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     return static_cast<std::uint32_t>(index);
                 };
                 gpu_dy_early_graph_dynamic_links_=0u;
-                gpu_dy_early_graph_response_edges_=0u;
                 for(std::size_t i=0u;i<gpu_dy_island_edges_.size();++i) {
                     auto& edge=gpu_dy_island_edges_[i];
                     gpu_dy_early_graph_dynamic_links_+=
                         edge.node_a!=invalid && edge.node_b!=invalid;
-                    gpu_dy_early_graph_response_edges_+=
-                        (edge.kind&2u)==0u && (edge.node_a!=invalid || edge.node_b!=invalid);
                     const auto pair=island_edges_[edge.edge_index].pair;
                     if(actors_[pair.a].motion==Motion::Kinematic ||
                        actors_[pair.b].motion==Motion::Kinematic)
@@ -5818,30 +5825,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     }
     FYZZ_PROFILE_COUNTER("pcm.legacy_gu_overlap",overlap_legacy_gu?1u:0u);
     const bool early_graph_admitted=gpu_dy_early_islands_ || early_device_graph_awaits_gu;
-    // Physical connectivity includes zero-response contacts. Wide Dy
-    // requires the minimum task extent in both bodies and responses.
-    const bool wide_envelope_needed=early_graph_admitted &&
-        gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold &&
-        gpu_dy_early_graph_response_edges_>=gpu_dy_wide_task_threshold &&
-        gpu_dy_early_graph_dynamic_links_>=gpu_dy_wide_task_threshold-1u;
-    const bool retained_wide_envelope=gpu_dy_early_graph_valid_ &&
-        gpu_dy_wide_bounds_cache_.valid;
-    // The committed speculative components already bound current candidates
-    // unless a structural edit or a new dynamic bridge changes ownership.
-    // Lost edges and internal chords cannot enlarge a responding component.
-    const bool wide_ownership_changed=wide_envelope_needed &&
-        !retained_wide_envelope &&
-        (island_topology_dirty_ ||
-         std::any_of(found_.begin(),found_.end(),[&](Pair shapes) {
-             const auto pair=body_pair(shapes);
-             return actors_[pair.a].motion==Motion::Dynamic &&
-                    actors_[pair.b].motion==Motion::Dynamic &&
-                    speculative.node_island[pair.a]!=speculative.node_island[pair.b];
-         }));
-    if(!speculative_connectivity_prepared_ &&
-       (wide_ownership_changed ||
-        (gpu_results_pending && !early_graph_admitted &&
-         (island_topology_dirty_ || !found_.empty() || !lost_.empty()))))
+    if(!speculative_connectivity_prepared_ && gpu_results_pending &&
+       !early_graph_admitted &&
+       (island_topology_dirty_ || !found_.empty() || !lost_.empty()))
         update_island_connectivity(true);
     // Active Sc bodies have authored mass frames and motion inputs
     // independently of this frame's PCM touch results. Stage them while
@@ -6423,155 +6409,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
        (gpu_dy_prewitness_contact_rows_ || !gpu_dy_joint_sources_.empty() ||
         gu_numerical_prepared) &&
        !early_host_pcm && early_actor_inputs_valid;
-    GpuDyWideScheduleBounds wide_bounds{};
-    auto& bounds_cache=gpu_dy_wide_bounds_cache_;
-    // Candidate membership owns the topology envelope. Iteration edits
-    // change only the per-component iteration maxima.
-    const bool cacheable_bounds=prewitness_ready && gpu_dy_early_graph_valid_ &&
-        (!wide_envelope_needed || speculative_dirty_nodes_.empty());
-    const bool reuse_bounds=prewitness_ready && retained_wide_envelope;
-    const auto accumulate_iterations=[&](GpuDyCandidateWidth& width,BodyId id) {
-        const auto& dynamics=actors_[id].dynamics;
-        width.position=std::max(width.position,
-            std::uint32_t(dynamics.position_iterations));
-        width.velocity=std::max(width.velocity,
-            std::uint32_t(dynamics.velocity_iterations));
-    };
-    const auto wide_eligible=[](const GpuDyCandidateWidth& width) {
-        return width.nodes>=gpu_dy_wide_task_threshold &&
-               width.responses>=gpu_dy_wide_task_threshold &&
-               width.cover>=gpu_dy_cross_group_color_min;
-    };
-    if(reuse_bounds) {
-        wide_bounds=bounds_cache.bounds;
-        if(bounds_cache.iterations_dirty) {
-            if(wide_bounds.stages!=0u) {
-                auto& widths=gpu_dy_candidate_widths_;
-                const auto& slots=gpu_dy_candidate_width_slots_;
-                for(auto& width:widths)width.position=width.velocity=0u;
-                for(const auto id:gpu_dy_early_actor_ids_) {
-                    const auto owner=speculative.node_island[id];
-                    if(owner>=slots.size())continue;
-                    const auto slot=slots[owner];
-                    if(slot<widths.size() && widths[slot].owner==owner &&
-                       wide_eligible(widths[slot]))
-                        accumulate_iterations(widths[slot],id);
-                }
-                wide_bounds.iterations=0u;
-                for(const auto& width:widths)
-                    if(wide_eligible(width))
-                        wide_bounds.iterations=std::max(wide_bounds.iterations,
-                            width.position+std::max(width.velocity,1u));
-            }
-            bounds_cache.bounds=wide_bounds;
-            bounds_cache.iterations_dirty=false;
-        }
-    }else if(prewitness_ready && wide_envelope_needed) {
-        const auto nodes=gpu_dy_early_actor_ids_.size();
-        auto& widths=gpu_dy_candidate_widths_;
-        auto& slots=gpu_dy_candidate_width_slots_;
-        widths.clear();
-        // Only components large enough for wide scheduling need bounds.
-        // The compact records validate the reusable island-to-slot index.
-        for(const auto id:gpu_dy_early_actor_ids_) {
-            if(id>=speculative.node_island.size())
-                throw std::logic_error("Sc wide candidate has no published node");
-            const auto owner=speculative.node_island[id];
-            if(owner>=speculative.islands.size() ||
-               !speculative.islands[owner].live)
-                throw std::logic_error("Sc wide candidate has no live component");
-            if(speculative.islands[owner].count<gpu_dy_wide_task_threshold)
-                continue;
-            if(slots.size()<speculative.islands.size())
-                slots.resize(speculative.islands.size());
-            auto& slot=slots[owner];
-            if(slot>=widths.size() || widths[slot].owner!=owner) {
-                slot=static_cast<std::uint32_t>(widths.size());
-                widths.push_back({owner});
-            }
-            auto& width=widths[slot];
-            ++width.nodes;
-            accumulate_iterations(width,id);
-        }
-        if(!widths.empty()) {
-            // A conflict-free color uses each dynamic endpoint at most
-            // once. Mandatory static endpoints and a maximal matching
-            // cover every candidate response, including later touch subsets.
-            constexpr std::uint32_t invalid=0xffffffffu;
-            auto& covered=gpu_dy_candidate_covered_;
-            covered.assign(nodes,0u);
-            auto& degrees=gpu_dy_candidate_degrees_;
-            degrees.assign(nodes,0u);
-            const auto owner_of=[&](std::uint32_t node) {
-                if(node>=nodes)
-                    throw std::logic_error("Sc candidate endpoint is invalid");
-                return speculative.node_island[gpu_dy_early_actor_ids_[node]];
-            };
-            const auto wide_component=[&](IslandGraph::IslandId owner)
-                -> GpuDyCandidateWidth* {
-                const auto slot=slots[owner];
-                if(slot>=widths.size() || widths[slot].owner!=owner ||
-                   widths[slot].nodes<gpu_dy_wide_task_threshold)
-                    return nullptr;
-                return &widths[slot];
-            };
-            const auto cover=[&](std::uint32_t node,GpuDyCandidateWidth& width) {
-                if(!covered[node]) {
-                    covered[node]=1u;
-                    ++width.cover;
-                }
-            };
-            for(const auto& edge:gpu_dy_island_edges_) {
-                if(edge.kind&2u)continue;
-                const auto a=edge.node_a,b=edge.node_b;
-                const auto node=a!=invalid?a:b;
-                if(node==invalid)continue;
-                const auto owner=owner_of(node);
-                if(a!=invalid && b!=invalid && owner_of(b)!=owner)
-                    throw std::logic_error("Sc response crosses speculative components");
-                if(auto* width=wide_component(owner)) {
-                    ++width->responses;
-                    if(a!=invalid)
-                        width->max_degree=std::max(width->max_degree,++degrees[a]);
-                    if(b!=invalid)
-                        width->max_degree=std::max(width->max_degree,++degrees[b]);
-                    if(a==invalid || b==invalid)cover(node,*width);
-                }
-            }
-            for(const auto& edge:gpu_dy_island_edges_) {
-                const auto a=edge.node_a,b=edge.node_b;
-                if((edge.kind&2u) || a==invalid || b==invalid ||
-                   covered[a] || covered[b])continue;
-                if(auto* width=wide_component(owner_of(a))) {
-                    cover(a,*width);
-                    cover(b,*width);
-                }
-            }
-            for(const auto& width:widths) {
-                if(wide_eligible(width)) {
-                    wide_bounds.nodes+=width.nodes;
-                    // Greedy dynamic colors consume distinct incident edges.
-                    // Static reservations extend a body's dynamic prefix,
-                    // so the total color count is at most 2*degree-1.
-                    const auto color_limit=2ull*width.max_degree-1u;
-                    const auto stage_limit=2ull*
-                        (width.responses/gpu_dy_cross_group_color_min)+1u;
-                    wide_bounds.stages=std::max(wide_bounds.stages,
-                        static_cast<std::uint32_t>(std::min(color_limit,stage_limit)));
-                    wide_bounds.iterations=std::max(wide_bounds.iterations,
-                        width.position+std::max(width.velocity,1u));
-                }
-            }
-        }
-    }
-    if(!reuse_bounds) {
-        bounds_cache.valid=cacheable_bounds;
-        if(bounds_cache.valid) {
-            bounds_cache.bounds=wide_bounds;
-            bounds_cache.iterations_dirty=false;
-        }
-    }
-    FYZZ_PROFILE_COUNTER("sc.wide_bounds_reused",reuse_bounds?1u:0u);
+    const GpuDyWideScheduleBounds wide_bounds=prewitness_ready &&
+        gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold
+        ?gpu_broadphase_->gpu_dy_candidate_wide_bounds():GpuDyWideScheduleBounds{};
     const bool staged_free_sources=prewitness_ready && all_dynamic_available &&
         gpu_dy_early_graph_valid_ && gpu_dy_staged_integration_prefix_.graph_revision!=0u &&
         gpu_dy_staged_integration_prefix_.graph_revision==gpu_dy_early_graph_revision_;
@@ -11608,6 +11448,12 @@ void Scene::begin_gpu_dy_actor_staging() {
     gpu_dy_actor_stage_count_=0u;
     gpu_dy_actor_stage_slot_end_=0u;
 }
+std::uint32_t Scene::gpu_dy_authored_candidate_word(
+        Motion motion,const RigidBodyDynamics& dynamics) noexcept {
+    return (1u<<18u)|(motion==Motion::Dynamic?(1u<<16u):0u)|
+        (dynamics.max_contact_impulse!=0.f?(1u<<17u):0u)|
+        dynamics.position_iterations|(std::uint32_t(dynamics.velocity_iterations)<<8u);
+}
 std::uint32_t Scene::gpu_dy_candidate_node_word(
         const RigidBodyDynamics& dynamics,bool awake) noexcept {
     return (awake?(1u<<16u):0u)|(1u<<18u)|dynamics.position_iterations|
@@ -14182,7 +14028,6 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_joint_snapshot_valid_=false;
     scene.gpu_dy_early_joint_sources_valid_=false;
     scene.gpu_dy_joint_sources_={};
-    scene.gpu_dy_wide_bounds_cache_.valid=false;
     scene.gpu_dy_actor_metadata_view_={};
     scene.plane_pair_membership_dirty_=plane_pair_membership_dirty;
     scene.authored_activation_pending_=authored_activation_pending;
@@ -15230,9 +15075,13 @@ void Scene::advance_collision_internal(
     // when selected. CPU SAP must not even prepare its endpoint state.
     // SAP executes its required final bounds/history convergence after
     // motion, then skips unchanged quiet frames.
-    if(gpu_broadphase_)
+    if(gpu_broadphase_) {
+        gpu_broadphase_->configure_gpu_dy_candidate_envelope(
+            defer_device_points && step_seconds>0.f && gpu_dy_active() &&
+            gpu_dy_device_admission_enabled_ && !enhanced_determinism_ &&
+            live_dynamic_count_>=gpu_dy_wide_task_threshold,active_plane_count_);
         update_gpu_pairs(force_update,prepare_sc_publication);
-    else
+    } else
         prepare_sc_publication();
     if (dirty_ || force_update ||
         (gpu_broadphase_ &&

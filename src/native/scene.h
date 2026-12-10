@@ -1202,6 +1202,13 @@ public:
     virtual void set_device_shape_pose_cache_enabled(BodyId,bool) {
         throw std::logic_error("Source GPU owner cannot set shape pose cache admission");
     }
+    // Authored candidate inputs are independent of activity and PCM touch.
+    virtual void set_gpu_dy_candidate_actor(BodyId,std::uint32_t) {}
+    virtual void set_gpu_dy_candidate_joint(std::uint32_t,Pair) {}
+    virtual void configure_gpu_dy_candidate_envelope(bool,std::size_t) {}
+    virtual GpuDyWideScheduleBounds gpu_dy_candidate_wide_bounds() const {
+        throw std::logic_error("Device candidate envelope is unavailable");
+    }
     virtual void retain_rigid_actor(BodyId) {}
     virtual void release_rigid_actor(BodyId) {}
     // Sc::ActorSim/ElementSim own original actor and element IDs.
@@ -2278,6 +2285,8 @@ private:
     void load_gpu_dy_integration_input(const GpuDyIntegrationSource& source,
         float seconds,bool staging,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
+    static std::uint32_t gpu_dy_authored_candidate_word(
+        Motion,const RigidBodyDynamics&) noexcept;
     static std::uint32_t gpu_dy_candidate_node_word(
         const RigidBodyDynamics& dynamics,bool awake) noexcept;
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
@@ -3007,23 +3016,9 @@ private:
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     bool gpu_dy_early_graph_valid_=false;
     std::size_t gpu_dy_early_graph_dynamic_links_=0u;
-    std::size_t gpu_dy_early_graph_response_edges_=0u;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     bool gpu_dy_pcm_complete_schedule_valid_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
-    struct GpuDyWideBoundsCache {
-        GpuDyWideScheduleBounds bounds{};
-        bool valid=false,iterations_dirty=false;
-    } gpu_dy_wide_bounds_cache_;
-    struct GpuDyCandidateWidth {
-        IslandGraph::IslandId owner=IslandGraph::invalid;
-        std::uint32_t nodes=0u,responses=0u,cover=0u,max_degree=0u;
-        std::uint32_t position=0u,velocity=0u;
-    };
-    std::vector<GpuDyCandidateWidth> gpu_dy_candidate_widths_;
-    std::vector<std::uint32_t> gpu_dy_candidate_width_slots_;
-    std::vector<std::uint8_t> gpu_dy_candidate_covered_;
-    std::vector<std::uint32_t> gpu_dy_candidate_degrees_;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;

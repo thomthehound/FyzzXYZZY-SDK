@@ -3,6 +3,7 @@
 #pragma once
 
 #include "physx_gpu/source_aggregate_report_copy_native.h"
+#include "physx_gpu/source_sap_candidate_envelope_native.h"
 #include "physx_gpu/source_native_view.h"
 #include "physx_gpu/source_sap_dma_native.h"
 #include "physx_port/gpucommon/PxgCudaBuffer.h"
@@ -19,6 +20,8 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -33,7 +36,8 @@ namespace fyzz::physx_gpu {
 class SourceSapFinitePairsNative final {
 public:
     SourceSapFinitePairsNative(compute::Context& context,
-        physx::PxgHeapMemoryAllocator& allocator,compute::ShaderBinary shader)
+        physx::PxgHeapMemoryAllocator& allocator,compute::ShaderBinary shader,
+        std::optional<compute::ShaderBinary> candidate_shader=std::nullopt)
         :context_(context),
          current_(allocator,physx::PxsHeapStats::eBROADPHASE),
          next_(allocator,physx::PxsHeapStats::eBROADPHASE),
@@ -53,6 +57,8 @@ public:
         desc.storage_buffer_binding_count=11u;
         desc.storage_buffer_views.assign(11u,compute::StorageBufferViewKind::RawReadWrite);
         desc.push_constant_bytes=96u;
+        if(candidate_shader)candidate_=std::make_unique<SourceSapCandidateEnvelopeNative>(
+            context,allocator,std::move(*candidate_shader));
         pipeline_=context_.create_compute_pipeline(desc);
     }
     ~SourceSapFinitePairsNative() {
@@ -65,6 +71,28 @@ public:
         count_=0u;
         queued_=false;
         membership_.clear();
+        if(candidate_)candidate_->reset();
+    }
+
+    void set_candidate_actor(BodyId id,std::uint32_t word) {
+        if(candidate_)candidate_->set_actor(id,word);
+    }
+    void set_candidate_joint(std::uint32_t id,native::Pair pair) {
+        if(candidate_)candidate_->set_joint(id,pair);
+    }
+    void configure_candidate_envelope(bool enabled,std::size_t planes) {
+        if(candidate_)candidate_->configure(enabled,planes);
+        else if(enabled)throw std::logic_error("Device candidate envelope is unavailable");
+    }
+    void candidate_volume_membership_changed() noexcept {
+        if(candidate_)candidate_->volume_membership_changed();
+    }
+    bool candidate_envelope_pending() const noexcept {
+        return candidate_ && candidate_->pending();
+    }
+    native::GpuDyWideScheduleBounds candidate_wide_bounds() const {
+        if(!candidate_)throw std::logic_error("Device candidate envelope is unavailable");
+        return candidate_->bounds();
     }
 
     void append(SourceSapDmaNative& stream,const CudaDeviceAddressMap& addresses,
@@ -75,7 +103,8 @@ public:
         queued_=false;
         refilter_=refilter;
         membership_.clear();
-        if(!actor_reports && !aggregate.report_capacity && !retire && !refilter)return;
+        const bool envelope=candidate_ && candidate_->enabled();
+        if(!actor_reports && !aggregate.report_capacity && !retire && !refilter && !envelope)return;
         const std::uint64_t reports=std::uint64_t(source.max_found_lost_pairs)+
             aggregate.report_capacity;
         // Hash indices are 32-bit report ordinals. Each direction has
@@ -90,7 +119,7 @@ public:
         current_.allocateCopyPrefixAsync(bytes,std::size_t(count_)*8u,stream,PX_FL);
         next_.allocate(bytes,PX_FL);
         index_.allocate(std::uint64_t(hash_capacity)*8u,PX_FL);
-        result_.allocate(12u,PX_FL);
+        result_.allocate(16u,PX_FL);
         capacity_=required;
         if(refilter_)snapshot_.resize(capacity_);
 
@@ -136,7 +165,7 @@ public:
             view(next_.getDevicePtr(),bytes,8u,compute::BufferAccess::ReadWrite),
             view(index_.getDevicePtr(),std::uint64_t(hash_capacity)*8u,
                 9u,compute::BufferAccess::ReadWrite),
-            view(result_.getDevicePtr(),12u,10u,compute::BufferAccess::ReadWrite)};
+            view(result_.getDevicePtr(),16u,10u,compute::BufferAccess::ReadWrite)};
         for(std::uint32_t phase=0u;phase<3u;++phase) {
             params[0]=phase;
             compute::DispatchCommand command{};
@@ -147,19 +176,25 @@ public:
             std::memcpy(command.push_constants.data(),params.data(),sizeof(params));
             stream.commands().emplace_back(std::move(command));
         }
+        if(envelope)candidate_->append(stream,addresses,volumes,volume_capacity,
+            current_.getDevicePtr(),next_.getDevicePtr(),capacity_,result_.getDevicePtr());
         queued_=true;
     }
 
     std::size_t append_readbacks(const CudaDeviceAddressMap& addresses,
-        std::array<compute::DownloadSpan,3>& readbacks) {
+        std::array<compute::DownloadSpan,4>& readbacks) {
         if(!queued_)return 1u;
         const auto result=addresses.resolve(result_.getDevicePtr(),sizeof(fetched_));
         readbacks[1]={result.buffer,result.offset,fetched_.data(),sizeof(fetched_)};
-        if(!refilter_)return 2u;
-        const auto bytes=std::size_t(capacity_)*8u;
-        const auto pairs=addresses.resolve(next_.getDevicePtr(),bytes);
-        readbacks[2]={pairs.buffer,pairs.offset,snapshot_.data(),bytes};
-        return 3u;
+        std::size_t count=2u;
+        if(refilter_) {
+            const auto bytes=std::size_t(capacity_)*8u;
+            const auto pairs=addresses.resolve(next_.getDevicePtr(),bytes);
+            readbacks[count++]={pairs.buffer,pairs.offset,snapshot_.data(),bytes};
+        }
+        if(candidate_ && candidate_->enabled())
+            readbacks[count++]=candidate_->readback(addresses);
+        return count;
     }
 
     void complete_fetch(std::span<const BodyId> volume_to_shape) {
@@ -184,6 +219,7 @@ public:
             membership_.erase(std::unique(membership_.begin(),membership_.end()),membership_.end());
         }
         if(fetched_[1])physx::PxgCudaBuffer::swapBuffer(current_,next_);
+        if(candidate_ && candidate_->enabled())candidate_->complete_fetch();
         queued_=false;
     }
 
@@ -197,7 +233,8 @@ private:
     std::uint64_t max_view_=0;
     std::uint32_t count_=0u,capacity_=0u;
     bool queued_=false,refilter_=false;
-    std::array<std::uint32_t,3> fetched_{};
+    std::array<std::uint32_t,4> fetched_{};
+    std::unique_ptr<SourceSapCandidateEnvelopeNative> candidate_;
     std::vector<physx::PxgBroadPhasePair> snapshot_;
     std::vector<native::Pair> membership_;
 };

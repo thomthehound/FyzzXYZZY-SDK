@@ -135,7 +135,10 @@ public:
                   context_,std::move(*aggregate_shaders))
               : nullptr),
           finite_pairs_(std::make_unique<SourceSapFinitePairsNative>(
-              context_,allocators_.deviceAlloc,take_shader(shaders,NativeGpuSapStage::FinitePairs))),
+              context_,allocators_.deviceAlloc,take_shader(shaders,NativeGpuSapStage::FinitePairs),
+              pcm_shaders && dy_shader
+                ?std::optional<compute::ShaderBinary>(take_shader(shaders,NativeGpuSapStage::CandidateEnvelope))
+                :std::nullopt)),
           producer_(std::make_unique<SourceScGpuBroadphaseProducerNative>(
               *aabb_,*sap_,stream_,stages_,addresses_,context_,filter_,
               fill_,mapped_roots_,
@@ -771,6 +774,18 @@ public:
     }
     void set_device_shape_pose_cache_enabled(BodyId id,bool enabled) override {
         producer_->set_device_shape_pose_cache_enabled(id,enabled);
+    }
+    void set_gpu_dy_candidate_actor(BodyId id,std::uint32_t word) override {
+        finite_pairs_->set_candidate_actor(id,word);
+    }
+    void set_gpu_dy_candidate_joint(std::uint32_t id,native::Pair pair) override {
+        finite_pairs_->set_candidate_joint(id,pair);
+    }
+    void configure_gpu_dy_candidate_envelope(bool enabled,std::size_t planes) override {
+        finite_pairs_->configure_candidate_envelope(enabled,planes);
+    }
+    native::GpuDyWideScheduleBounds gpu_dy_candidate_wide_bounds() const override {
+        return finite_pairs_->candidate_wide_bounds();
     }
     void retain_rigid_actor(BodyId body) override {producer_->retain_rigid_actor(body);}
     void release_rigid_actor(BodyId body) override {
