@@ -1064,11 +1064,16 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
     const uint kind=token>>30u;
     const uint index=token&0x3fffffffu;
     if(kind==3u && FYZZXYZZY_DY_STAGE!=6) {
-        if(index>=p.manifoldCount) {
+        const uint seedOffset=sourceDyDeviceAdmission() && p.prepCount!=0u
+            ?arena.Load(p.prepBias+20u):0u;
+        const uint seeds=p.prepBias+seedOffset;
+        const uint candidateCount=seedOffset!=0u?arena.Load(seeds+8u):p.manifoldCount;
+        if(index>=candidateCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
         }
-        const uint manager=p.manifoldBias+index*24u;
+        uint managerIndex=index;
+        uint manager=p.manifoldBias+managerIndex*24u;
         const uint admissionWord=sourceDyDeviceAdmission() && p.prepCount!=0u
             ?arena.Load(p.prepBias+60u):0u;
         uint4 identity=uint4(invalidBody,invalidBody,invalidBody,invalidBody);
@@ -1093,20 +1098,21 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 return false;
             }
         }
-        const uint seedOffset=sourceDyDeviceAdmission() && p.prepCount!=0u
-            ?arena.Load(p.prepBias+20u):0u;
         if(seedOffset!=0u) {
-            const uint seeds=p.prepBias+seedOffset;
             uint2 gu=arena.Load2(seeds);
             const bool implicitPcm=(gu.x&0x80000000u)!=0u;
             gu.x&=0x7fffffffu;
-            const uint slot=implicitPcm?index:arena.Load(seeds+8u+index*4u);
+            const uint slot=implicitPcm?index:arena.Load(seeds+12u+index*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
             const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
-            if(slot==invalidBody || prepIndex>=p.prepCount) {
+            // A resident preparation slot owns its working manager.
+            if(gu.x!=0u)managerIndex=scheduleIndex;
+            if(slot==invalidBody || prepIndex>=p.prepCount ||
+               managerIndex>=p.manifoldCount) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
+            manager=p.manifoldBias+managerIndex*24u;
             const uint edge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
             if(edge==invalidBody) {
                 if(implicitPcm || (slot&0x80000000u)!=0u || scheduleIndex<gu.x ||
@@ -1114,7 +1120,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint source=seeds+8u+p.manifoldCount*4u+(scheduleIndex-gu.x)*24u;
+                const uint source=seeds+12u+candidateCount*4u+(scheduleIndex-gu.x)*24u;
                 const uint4 head=arena.Load4(source);
                 const uint2 tail=arena.Load2(source+16u);
                 if(head.y==0u || tail.x!=scheduleIndex) {
@@ -1132,7 +1138,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                         sourceDyTaskErrorOr(errorAddress,65536u);
                         return false;
                     }
-                    const uint explicitManager=seeds+8u+p.manifoldCount*4u+prepIndex*24u;
+                    const uint explicitManager=seeds+12u+candidateCount*4u+prepIndex*24u;
                     const uint2 identity=arena.Load2(explicitManager);
                     const uint2 address=arena.Load2(explicitManager+16u);
                     if(identity.y!=1u || address.x!=prepIndex) {
@@ -1177,7 +1183,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             }
         }
         if(arena.Load(manager+4u)==0u) {
-            desc=uint4(index,arena.Load(manager),
+            desc=uint4(managerIndex,arena.Load(manager),
                        arena.Load(manager+8u),arena.Load(manager+16u));
         }else {
             const uint prepIndex=arena.Load(manager+16u);
@@ -1287,7 +1293,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 (refB&3u)==3u?invalidBody:
                 arena.Load(p.prepBias+refB+76u);
 
-            desc=uint4(index,ordinalA,ordinalB,
+            desc=uint4(managerIndex,ordinalA,ordinalB,
                        (dynamicA?0x100u:0u)|
                        (dynamicB?0x200u:0u));
         }

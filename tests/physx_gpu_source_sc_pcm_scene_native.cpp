@@ -9706,6 +9706,11 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             const auto stats=producer->dy_launch_stats();
             const auto expected_bytes=
                 source_count*sizeof(native::GpuDyCompactContactPrep);
+            if(stats.sc_pcm_preps)
+                require(actual_count<gpu.pairs().size() &&
+                        stats.device_manager_storage_bytes==
+                            actual_count*sizeof(native::GpuDyContactManifold),
+                        "Resident Dy manager storage includes unreserved candidates");
             const auto packed_bytes=native::GpuPcmFrictionAnchorFixture::
                 packed_contact_prep_count(gpu,stats.sc_pcm_preps)*
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative);

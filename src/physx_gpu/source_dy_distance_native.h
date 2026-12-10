@@ -2475,7 +2475,11 @@ public:
         const auto manager_seed_bytes=manager_seed_view.size_bytes();
         const auto gu_manager_bytes=gu_manager_view.size_bytes();
         const auto gu_base=direct_manager_sources?pcm_source_count:0u;
-        const std::size_t manager_header_bytes=device_manager_sources?8u:0u;
+        const std::size_t manager_header_bytes=device_manager_sources?12u:0u;
+        // Resident numerical managers address the reservation slots, not
+        // the complete candidate roster used by Sc publication.
+        const auto manager_count=direct_manager_sources?prep_count:manifolds.size();
+        const auto manager_bytes=manager_count*sizeof(native::GpuDyContactManifold);
         const auto pcm_patch_seed_bytes=device_manager_sources
             ?(direct_pcm_patches?pcm_patches.seeds.size_bytes():
                 pcm_source_count*sizeof(SourceDyExplicitPcmPatchNative)):0u;
@@ -2488,7 +2492,7 @@ public:
             ?patches.size_bytes():0u;
         last_schedule_.device_manager_seed_bytes=manager_seed_bytes+gu_manager_bytes;
         last_schedule_.device_manager_storage_bytes=device_manager_sources
-            ?manifolds.size_bytes():0u;
+            ?manager_bytes:0u;
         reserve_actor_local_slots(needed_actor_slots);
         constexpr auto actor_numerical_stride=sizeof(SourceDyActorNumericalNative);
         if(actor_local_capacity_>(std::numeric_limits<std::uint32_t>::max()-127u)/
@@ -2913,7 +2917,7 @@ public:
             device_admission?0u:task_bytes,
             contact_bytes,friction_bytes,
             patches.size_bytes()+(device_manager_sources?0u:last_schedule_.friction_row_map_bytes),
-            manifolds.size_bytes(),contact_order.size_bytes(),
+            manager_bytes,contact_order.size_bytes(),
             compact_prep_bytes,
             integration_bytes,compact_anchor_bytes,
             tiles_.size()*sizeof(WorkTile),
@@ -2923,7 +2927,7 @@ public:
             bodies.size(),compact_joint_rows?joint_records.size():logical_joint_rows,
             descriptor_capacity,partition_count,
             ordinal_capacity,task_capacity,materialized_normal_rows,friction_count,
-            patches.size(),manifolds.size(),contact_order.size(),
+            patches.size(),manager_count,contact_order.size(),
             authored_pcm?pcm_stream.preps.size():prep_count,integration.size(),compact_anchor_count,
             tiles_.size(),device_partitions?1u:0u,bodies.size(),0u};
         const std::array<const void*,count> sources{
@@ -3530,9 +3534,9 @@ public:
             transfer_bytes=manager_offset-upload_begin;
             last_schedule_.retained_manager_seed_bytes=manager_seed_bytes;
         }else if(device_manager_sources) {
-            const std::array<std::uint32_t,2> header{
+            const std::array<std::uint32_t,3> header{
                 narrow(gu_base)|(implicit_pcm_managers?0x80000000u:0u),
-                narrow(gu_manager_view.size())};
+                narrow(gu_manager_view.size()),narrow(manifolds.size())};
             write_input(manager_offset,header.data(),sizeof(header));
             write_input(manager_offset+manager_header_bytes,
                         manager_seed_view.data(),manager_seed_bytes);
