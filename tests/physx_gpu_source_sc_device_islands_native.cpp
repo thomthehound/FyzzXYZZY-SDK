@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -57,7 +58,14 @@ void verify(Context& context,const char* filename) {
         std::vector<std::byte> second{};
         std::uint32_t node_count=0u,edge_count=0u,contact_count=0u;
     };
+    using Clock=std::chrono::steady_clock;
+    const auto pipeline_start=Clock::now();
+    std::cerr<<"Creating Sc admission pipeline\n";
     SourceScDeviceIslandsNativeStage stage(context,load_shader(filename));
+    std::cerr<<"Sc admission pipeline ready in "
+             <<std::chrono::duration<double>(Clock::now()-pipeline_start).count()
+             <<" s\n";
+    std::size_t case_number=0u;
     const auto evaluate=[&](std::uint32_t node_count,
                             const std::vector<SourceScDeviceIslandEdge>& edges,
                             std::vector<std::uint32_t> touches,
@@ -70,6 +78,10 @@ void verify(Context& context,const char* filename) {
                             std::uint32_t joint_row_capacity=0u,
                             const DeviceResult* previous=nullptr,
                             bool retain_projection=false) {
+        const auto start=Clock::now();
+        std::cerr<<"Sc admission case "<<++case_number<<": "<<node_count
+                 <<" nodes, "<<edges.size()<<" edges, "
+                 <<(previous?"retained":"new")<<" roots\n";
         constexpr std::size_t record_bytes=240u;
         // Joint-only scenes have no physical-touch arena. Active seeds
         // and authored iteration limits remain separate from connectivity.
@@ -135,20 +147,15 @@ void verify(Context& context,const char* filename) {
             output_buffer,0u,layout.bytes);
         const auto dispatch_addr=addresses.register_slice(
             dispatch_buffer,0u,sizeof(SourceScDeviceIslandDispatch));
-        if(!edges.empty())
-            context.upload(edge_buffer,0u,edges.data(),
-                           edges.size()*sizeof(edges[0]));
-        if(!sources.actor_ids.empty())
-            context.upload(edge_buffer,edges.size()*sizeof(edges[0]),
-                sources.actor_ids.data(),sources.actor_ids.size_bytes());
-        if(!node_flags.empty())
-            context.upload(node_buffer,0u,node_flags.data(),
-                           node_flags.size()*sizeof(node_flags[0]));
-        if(!node_count) {
-            constexpr std::array<std::uint32_t,4> prior{
-                0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
-            context.upload(output_buffer,0u,prior.data(),sizeof(prior));
-        }
+        std::vector<SourceSapUpload> uploads{
+            {edge_addr,edges.data(),edges.size()*sizeof(edges[0])},
+            {edge_addr+edges.size()*sizeof(edges[0]),
+                sources.actor_ids.data(),sources.actor_ids.size_bytes()},
+            {node_addr,node_flags.data(),node_flags.size()*sizeof(node_flags[0])}};
+        constexpr std::array<std::uint32_t,4> prior{
+            0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
+        if(!node_count)
+            uploads.push_back({output_addr,prior.data(),sizeof(prior)});
         if(prior_touches.empty())prior_touches=touches;
         require(prior_touches.size()==touches.size(),
                 "Device Sc test touch snapshots have different capacities");
@@ -157,9 +164,8 @@ void verify(Context& context,const char* filename) {
             history[i*60u+18u]=touches[i];
             history[i*60u+19u]=prior_touches[i];
         }
-        if(!history.empty())
-            context.upload(touch_buffer,0u,history.data(),
-                           history.size()*sizeof(history[0]));
+        uploads.push_back({touch_addr,history.data(),
+                           history.size()*sizeof(history[0])});
         if(previous) {
             require(previous->node_count==node_count &&
                     previous->edge_count==edges.size() &&
@@ -167,18 +173,21 @@ void verify(Context& context,const char* filename) {
                     previous->first.response_capacity==responses &&
                     previous->second.size()==layout.bytes,
                     "Retained Sc fixture layout changed");
-            context.upload(output_buffer,0u,previous->second.data(),layout.bytes);
+            uploads.push_back({output_addr,previous->second.data(),layout.bytes});
         }
         SourceSapDmaNative stream(context,addresses);
+        stream.queue_uploads(uploads);
+        const auto upload_commands=stream.commands().size();
         stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
                      previous!=nullptr,retain_projection);
+        const auto admission_commands=stream.commands().size()-upload_commands;
         if(node_count<=256u && edges.size()<=256u)
-            require(stream.commands().size()==1u,
+            require(admission_commands==1u,
                 "Compact Sc device graph dispatched more than once");
         else {
-            require(stream.commands().size()>1u,
+            require(admission_commands>1u,
                 "Large Sc device graph bypassed parallel admission");
             std::array<bool,5> prefix_phases{};
             std::array<std::uint64_t,12> radix_groups{};
@@ -278,11 +287,12 @@ void verify(Context& context,const char* filename) {
                     "Contact-only numerical remap dispatched unused response tokens");
             }
         }
-        stream.wait_at_fetch();
         std::vector<std::byte> bytes(layout.bytes);
-        context.download(output_buffer,0u,bytes.data(),bytes.size());
         SourceScDeviceIslandDispatch dispatch_args{};
-        context.download(dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args));
+        const std::array<DownloadSpan,2> outputs{{
+            {output_buffer,0u,bytes.data(),bytes.size()},
+            {dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args)}}};
+        stream.fetch(outputs);
         SourceScDeviceIslandHeader header{};
         std::memcpy(&header,bytes.data(),sizeof(header));
         const auto group_limits=source_sc_indirect_group_limits(context.device_info());
@@ -312,6 +322,9 @@ void verify(Context& context,const char* filename) {
         context.destroy_buffer(node_buffer);
         context.destroy_buffer(touch_buffer);
         context.destroy_buffer(edge_buffer);
+        std::cerr<<"Sc admission case "<<case_number<<" completed in "
+                 <<std::chrono::duration<double>(Clock::now()-start).count()
+                 <<" s\n";
         return DeviceResult{layout,std::move(bytes),node_count,
                             static_cast<std::uint32_t>(edges.size()),
                             sources.contact_managers};
