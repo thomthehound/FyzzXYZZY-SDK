@@ -778,7 +778,7 @@ struct GpuPcmFrictionAnchorFixture {
                     "Resident PCM material did not enter numerical contact prep");
             const auto& prep=scene.gpu_dy_contact_prep_pairs_[prep_index];
             if(prep.pcm_pair_index!=index ||
-               prep.pcm_edge!=manifold.edge_handle)
+               prep.manager_edge!=manifold.edge_handle)
                 throw std::runtime_error("Resident PCM numerical preparation lost its source");
             physx_gpu::SourceScDeviceIslandFixture::verify_contact_material(
                 static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
@@ -1176,7 +1176,7 @@ struct GpuPcmFrictionAnchorFixture {
                         if(slot<scene.gpu_pcm_pairs_.size() ||
                            slot>=scene.gpu_dy_pcm_patch_reports_.size() ||
                            scene.gpu_dy_contact_prep_sources_[slot]!=candidate ||
-                           scene.gpu_dy_contact_prep_pairs_[slot].pcm_edge!=edge.edge_index)
+                           scene.gpu_dy_contact_prep_pairs_[slot].manager_edge!=edge.edge_index)
                             throw std::runtime_error("Retained PCM lost its numerical reservation");
                     }else if(slot!=0xffffffffu)
                         throw std::runtime_error("Unreserved retained PCM acquired numerical ownership");
@@ -1860,7 +1860,13 @@ struct GpuPcmFrictionAnchorFixture {
            !scene.solver_friction_rows_.empty())
             throw std::runtime_error(
                 "GPU Dy duplicated CPU numerical contact rows or lost Gu order");
-        for(const auto& prep:scene.gpu_dy_contact_prep_pairs_) {
+        for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
+            const auto& prep=scene.gpu_dy_contact_prep_pairs_[i];
+            const auto source=scene.gpu_dy_contact_prep_sources_[i];
+            if(source>=scene.active_edge_handles_.size() ||
+               prep.manager_edge!=scene.active_edge_handles_[source])
+                throw std::runtime_error(
+                    "Compact GPU contact preparation lost its persistent manager");
             const auto verify=[&](BodyId id,float inverse_mass,
                                   std::uint32_t ordinal) {
                 if(id>=scene.actors_.size())

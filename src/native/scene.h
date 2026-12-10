@@ -735,7 +735,6 @@ struct GpuDyContactSources {
     bool retained_pcm_reservation=false;
     std::size_t pcm_history_sources=0u;
     GpuDyPcmContactStream pcm_stream{};
-    std::span<const std::uint32_t> candidate_edges{};
 };
 struct GpuDyRetainedFrictionCandidate {
     float body0_normal[3]{};
@@ -872,6 +871,21 @@ struct GpuDyIslandSources {
     std::size_t pcm_count=0u; // numerical PCM prefix, not the refresh extent
 };
 
+// The Scene numerical path borrows every actor frame from Dy's resident
+// pool. Source identities and inverse masses address the candidate material arena.
+// Device admission resolves this responding-body reference after upload.
+inline constexpr std::uint32_t gpu_dy_unresolved_solver_ordinal=0xfffffffeu;
+struct GpuDyCompactContactPrep {
+    std::uint32_t solver_ordinal0=0xffffffffu,solver_ordinal1=0xffffffffu;
+    BodyId source_body0=0xffffffffu,source_body1=0xffffffffu;
+    float inverse_mass0=0.0f,inverse_mass1=0.0f;
+    std::uint32_t pcm_pair_index=0xffffffffu,manager_edge=0xffffffffu;
+    std::uint32_t cpu_gu_offset=0xffffffffu;
+};
+static_assert(sizeof(GpuDyCompactContactPrep)==36u &&
+              offsetof(GpuDyCompactContactPrep,pcm_pair_index)==24u &&
+              offsetof(GpuDyCompactContactPrep,cpu_gu_offset)==32u);
+
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
     std::span<std::uint32_t> reports{};
@@ -880,10 +894,11 @@ struct GpuDyPcmPatchSources {
     std::size_t dirty_end=std::numeric_limits<std::size_t>::max();
     std::span<const std::uint32_t> dirty_slots{};
     // The working PCM prefix selects persistent EdgeIndex seeds.
-    std::span<const std::uint32_t> source_ordinals{},candidate_edges{};
+    std::span<const std::uint32_t> source_ordinals{};
+    std::span<const GpuDyCompactContactPrep> preps{};
     std::size_t size() const noexcept {return reports.size();}
     GpuDyPcmPatchSeed& seed(std::size_t i) const noexcept {
-        return seeds[candidate_edges[source_ordinals[i]]];
+        return seeds[preps[i].manager_edge];
     }
 };
 
@@ -997,20 +1012,6 @@ static_assert(sizeof(GpuDyContactPrepPair)==256u &&
               offsetof(GpuDyContactPrepPair,max_contact_impulse)==240u &&
               offsetof(GpuDyContactPrepPair,cpu_gu_offset)==244u &&
               offsetof(GpuDyContactPrepPair,source_body0)==248u);
-// The Scene numerical path borrows every actor frame from Dy's resident
-// pool. Source identities and inverse masses address the candidate material arena.
-// Device admission resolves this responding-body reference after upload.
-inline constexpr std::uint32_t gpu_dy_unresolved_solver_ordinal=0xfffffffeu;
-struct GpuDyCompactContactPrep {
-    std::uint32_t solver_ordinal0=0xffffffffu,solver_ordinal1=0xffffffffu;
-    BodyId source_body0=0xffffffffu,source_body1=0xffffffffu;
-    float inverse_mass0=0.0f,inverse_mass1=0.0f;
-    std::uint32_t pcm_pair_index=0xffffffffu,pcm_edge=0u;
-    std::uint32_t cpu_gu_offset=0xffffffffu;
-};
-static_assert(sizeof(GpuDyCompactContactPrep)==36u &&
-              offsetof(GpuDyCompactContactPrep,pcm_pair_index)==24u &&
-              offsetof(GpuDyCompactContactPrep,cpu_gu_offset)==32u);
 
 struct GpuConvexFaceSpan {
     std::uint32_t first_face=0;
@@ -3074,7 +3075,7 @@ private:
     void release_gpu_dy_pcm_material(std::uint32_t slot);
     void resize_gpu_dy_pcm_preps(std::size_t count);
     void retire_gpu_dy_pcm_prep(EdgeIndex edge);
-    void author_gpu_dy_pcm_prep(EdgeIndex edge,const GpuDyCompactContactPrep& prep,
+    void author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
                                const GpuDyPairMaterial& material,bool count_endpoints,
                                bool response=true);
     void finish_gpu_dy_pcm_materials();
@@ -3099,8 +3100,7 @@ private:
                  gpu_dy_pcm_endpoint_bounds_,gpu_dy_pcm_material_revision_,
                  gpu_dy_pcm_prep_revision_,gpu_dy_pcm_material_base_revision_,
                  gpu_dy_pcm_prep_base_revision_,gpu_dy_pcm_dirty_materials_,
-                 gpu_dy_pcm_dirty_preps_}:GpuDyPcmContactStream{},
-                active_edge_handles_};
+                 gpu_dy_pcm_dirty_preps_}:GpuDyPcmContactStream{}};
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
@@ -3113,7 +3113,7 @@ private:
         return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_,
                 gpu_dy_pcm_patch_sequence_,gpu_dy_pcm_patch_dirty_end_,
                 gpu_dy_pcm_patch_dirty_slots_,gpu_dy_contact_prep_sources_,
-                active_edge_handles_};
+                gpu_dy_contact_prep_pairs_};
     }
     std::size_t gpu_dy_patch_count() const noexcept {
         return gpu_dy_pcm_patch_reports_.size()+gpu_dy_patches_.size();

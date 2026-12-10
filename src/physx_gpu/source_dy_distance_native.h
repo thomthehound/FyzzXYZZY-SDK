@@ -816,7 +816,8 @@ public:
         if(pcm_patches.seeds.empty()!=(pcm_patches.size()==0u) ||
            (!pcm_patches.seeds.empty() &&
             (pcm_patches.source_ordinals.size()<pcm_source_count ||
-             pcm_patches.candidate_edges.size()!=resident_managers.source_indices.size() ||
+             pcm_patches.preps.size()<pcm_source_count ||
+             pcm_patches.preps.data()!=compact_contact_prep.data() ||
              pcm_patches.seeds.size()<pcm_source_count)))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
         const native::GpuDyContactPatchView patches{dense_patches,pcm_patches};
@@ -827,8 +828,7 @@ public:
             (resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
              resident_managers.pcm.size()!=pcm_patches.seeds.size() ||
              resident_managers.pcm_count!=pcm_patches.size() ||
-             resident_managers.candidate_edges.size()!=pcm_patches.candidate_edges.size() ||
-             resident_managers.candidate_edges.data()!=pcm_patches.candidate_edges.data())))
+             resident_managers.candidate_edges.size()!=resident_managers.source_indices.size())))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
         const native::GpuDyContactManagerView manifolds{dense_manifolds,resident_managers};
         if(pending_solve_ || motion_result_lease_ || history_relocation_pending_)
@@ -889,7 +889,6 @@ public:
             !pcm_stream.preps.empty();
         if(authored_pcm &&
            (pcm_stream.preps.size()<prep_count || pcm_stream.materials.empty() ||
-            contact_sources.candidate_edges.size()!=manifolds.size() ||
             device_admission->contact_manager_capacity!=manifolds.size() ||
             pcm_stream.material_revision==0u || pcm_stream.prep_revision==0u ||
             pcm_stream.bounds.history_end>pcm_edge_capacity))
@@ -941,7 +940,8 @@ public:
                 throw std::invalid_argument(
                     "Dy contact sources disagree on frame timestep coefficients");
         };
-        const auto append_source=[&](const auto& source,const auto& coefficients) {
+        const auto append_source=[&](const auto& source,const auto& coefficients,
+                                     std::uint32_t manager_edge) {
             const SourceDyContactMaterialNative material{
                 std::bit_cast<std::uint32_t>(coefficients.rest_distance),
                 std::bit_cast<std::uint32_t>(coefficients.pair_slop),
@@ -972,32 +972,31 @@ public:
                 last_material=slot->second;
             }
             packed_[prep_index++]={0xffffffffu,0xffffffffu,last_material,
-                source.pcm_pair_index==0xffffffffu?0xffffffffu:source.pcm_edge,
+                source.pcm_pair_index==0xffffffffu?0xffffffffu:manager_edge,
                 source.cpu_gu_offset};
             if(source.pcm_pair_index==0xffffffffu)return;
             if(!pcm_contacts || source.pcm_pair_index>=pcm_source_count ||
-               source.pcm_edge>=pcm_edge_capacity)
+               manager_edge>=pcm_edge_capacity)
                 throw std::logic_error(
                     "Source Dy PCM contact provenance is invalid");
             next_history_capacity_=std::max(next_history_capacity_,
-                std::size_t(source.pcm_edge)+1u);
+                std::size_t(manager_edge)+1u);
         };
         const auto append_compact_source=[&](std::size_t i) {
-            const auto source=contact_sources.source_ordinals[i];
-            if(source>=contact_sources.candidate_edges.size() ||
-               contact_sources.candidate_edges[source]>=contact_sources.candidates.size())
+            const auto& prep=compact_contact_prep[i];
+            const auto edge=prep.manager_edge;
+            if(edge>=contact_sources.candidates.size())
                 throw std::logic_error("Dy compact contact source lost its EdgeIndex");
-            const auto& material=contact_sources.candidates[
-                contact_sources.candidate_edges[source]].material;
+            const auto& material=contact_sources.candidates[edge].material;
             if(!material.prepared)
                 throw std::logic_error("Dy compact contact source lacks its material");
-            append_source(compact_contact_prep[i],material);
+            append_source(prep,material,edge);
         };
         {
         FYZZ_PROFILE_SCOPE("dy.pack_contact_materials");
         for(const auto& source:contact_prep) {
             accept_frame(source);
-            append_source(source,source);
+            append_source(source,source,source.pcm_edge);
         }
         if(!compact_contact_prep.empty()) {
             const auto& frame=contact_sources.frame;
@@ -2005,7 +2004,7 @@ public:
                 throw std::logic_error("Source Dy contact prep index invalid");
             auto& target=packed_[manager.prep_index];
             if(retain_endpoint_tags) {
-                if(target.pcm_edge!=compact_contact_prep[manager.prep_index].pcm_edge ||
+                if(target.pcm_edge!=compact_contact_prep[manager.prep_index].manager_edge ||
                    compact_contact_prep[manager.prep_index].pcm_pair_index!=manager.patch_offset ||
                    contact_sources.source_ordinals[manager.prep_index]!=manager_index)
                     throw std::logic_error("Retained PCM contact prep lost its unique manager");
@@ -2205,8 +2204,8 @@ public:
             if(authored_pcm && (manager_index>=manifolds.size() ||
                resident_managers.source_indices[manager_index]==invalid ||
                (resident_managers.source_indices[manager_index]&0x7fffffffu)!=i ||
-               contact_sources.candidate_edges[manager_index]>=pcm_stream.preps.size() ||
-               pcm_stream.preps[contact_sources.candidate_edges[manager_index]].pcm_edge!=invalid))
+               compact_contact_prep[i].manager_edge>=pcm_stream.preps.size() ||
+               pcm_stream.preps[compact_contact_prep[i].manager_edge].pcm_edge!=invalid))
                 throw std::logic_error("Sc Gu numerical source lost its manager");
             if(resident_pcm_sources && !authored_pcm) {
                 ++last_schedule_.fused_pcm_source_visits;
@@ -2231,7 +2230,7 @@ public:
                     "Source Dy contact preparation has invalid source bounds");
             if(device_admission && !authored_pcm)
                 pack_manager(manager,manager_index,invalid,invalid);
-            const auto& pair=authored_pcm?pcm_stream.preps[contact_sources.candidate_edges[manager_index]]:
+            const auto& pair=authored_pcm?pcm_stream.preps[compact_contact_prep[i].manager_edge]:
                 packed_.at(manager.prep_index);
             const bool pcm=pair.pcm_edge!=invalid;
             if(pcm && (manager.patch_count!=1u ||
@@ -4654,7 +4653,7 @@ public:
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
-            .candidate_edges=authored_pcm?contact_sources.candidate_edges:std::span<const std::uint32_t>{},
+            .candidate_edges=authored_pcm?resident_managers.candidate_edges:std::span<const std::uint32_t>{},
             .source_ordinals=authored_pcm?contact_sources.source_ordinals:std::span<const std::uint32_t>{},
             .compact_contact_sources=!compact_contact_prep.empty(),
             .pcm_anchor_prefix=contact_sources.prefix_count,
@@ -4761,7 +4760,7 @@ public:
             std::size_t refresh=0u;
             for(std::size_t i=0u;i<pcm.size();++i) {
                 const auto source=pcm.source_ordinals[i];
-                const auto edge=pcm.candidate_edges[source];
+                const auto edge=pcm.preps[i].manager_edge;
                 const auto& seed=pcm.seeds[edge];
                 const auto capacity=seed.counts&255u;
                 const bool refreshed=refresh<witnesses.size() &&
