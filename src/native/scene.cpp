@@ -5827,13 +5827,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_early_graph_dynamic_links_>=gpu_dy_wide_task_threshold-1u;
     const bool retained_wide_envelope=gpu_dy_early_graph_valid_ &&
         gpu_dy_wide_bounds_cache_.valid;
-    // CPU publication precedes device execution only when it supplies
-    // a wide command envelope or newly admitted free-flight sources.
-    // The host numerical path retains overlap with PCM generation.
+    // Only wide command reservation still needs the CPU graph before
+    // device execution. The host numerical path overlaps PCM generation.
     if((gpu_results_pending || early_graph_admitted) &&
-       (!early_graph_admitted ||
-        (wide_envelope_needed && !retained_wide_envelope) ||
-        (island_topology_dirty_ && gpu_dy_early_actor_ids_.size()!=live_dynamic_count_)) &&
+       (!early_graph_admitted || (wide_envelope_needed && !retained_wide_envelope)) &&
        !speculative_connectivity_prepared_ &&
        (island_topology_dirty_ || !found_.empty() || !lost_.empty()))
         update_island_connectivity(true);
@@ -6579,12 +6576,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_free_ids_.push_back(id);
                 return true;
             };
-            // Accurate active nodes and pending speculative admissions cover
-            // awake sources without traversing the dormant actor inventory.
+            // Published activity, authored wakes and the append-only actor
+            // suffix cover free flight before either IslandSim admits new nodes.
             prewitness_ready=std::all_of(accurate_islands_.active_nodes.begin(),
                 accurate_islands_.active_nodes.end(),append_free) &&
-                std::all_of(speculative_islands_.activating_nodes.begin(),
-                    speculative_islands_.activating_nodes.end(),append_free);
+                std::all_of(speculative.activating_nodes.begin(),
+                    speculative.activating_nodes.end(),append_free);
+            for(std::size_t id=speculative.node_island.size();
+                prewitness_ready && id<actors_.size();++id)
+                prewitness_ready=append_free(static_cast<BodyId>(id));
         }
     }else gpu_dy_free_ids_.clear();
     const auto scheduled_free_count=retained_free_sources

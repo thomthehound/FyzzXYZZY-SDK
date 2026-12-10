@@ -6052,10 +6052,10 @@ void verify_gpu_single_island_hybrid_solver(
             {0.5f,0.5f,0.5f},{5.f,0.83f,0.f},1.f);
     }
     constexpr unsigned free_count=8u;
-    std::array<BodyId,free_count> free_cpu{},free_gpu{};
+    std::array<BodyId,free_count+1u> free_cpu{},free_gpu{};
     RigidBodyDynamics free_dynamics{};
     free_dynamics.gravity_enabled=false;
-    for(unsigned i=0u;i<free_count;++i) {
+    const auto add_free=[&](unsigned i) {
         const Vec3 p{20.f+4.f*float(i),5.f,0.f};
         free_cpu[i]=cpu.add_dynamic_box({0.3f,0.3f,0.3f},p,1.f);
         free_gpu[i]=gpu.add_dynamic_box({0.3f,0.3f,0.3f},p,1.f);
@@ -6063,21 +6063,22 @@ void verify_gpu_single_island_hybrid_solver(
         gpu.set_dynamics(free_gpu[i],free_dynamics);
         cpu.set_velocity(free_cpu[i],{0.25f,0.f,0.f});
         gpu.set_velocity(free_gpu[i],{0.25f,0.f,0.f});
-    }
+    };
+    for(unsigned i=0u;i<free_count;++i)add_free(i);
     bool saw_pcm_contact=false,saw_retained_dynamic_refs=false;
     for(unsigned frame=0u;frame<6u;++frame) {
+        if(resident_admission && frame==2u)add_free(free_count);
+        const auto free_sources=free_count+unsigned(resident_admission && frame>=2u);
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto schedule=producer->dy_launch_stats();
         saw_retained_dynamic_refs|=schedule.retained_dynamic_contact_refs!=0u;
         if(resident_admission) {
-            if(native::GpuPcmFrictionAnchorFixture::
-                    has_early_device_admission(gpu))
-                native::GpuPcmFrictionAnchorFixture::
-                    verify_pre_witness_device_admission(gpu);
-            else
-                native::GpuPcmFrictionAnchorFixture::
-                    verify_device_partition_source(gpu);
+            require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                    !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
+                "Compact device integration waited for host free-flight admission");
+            native::GpuPcmFrictionAnchorFixture::
+                verify_pre_witness_device_admission(gpu);
         }
         saw_pcm_contact|=producer->dy_pcm_device_contact_rows()>0u;
         for(const auto& contact:gpu.contacts())
@@ -6092,7 +6093,7 @@ void verify_gpu_single_island_hybrid_solver(
                 cpu.contacts().size()==gpu.contacts().size() &&
                 gpu.active_accurate_island_count()>1u &&
                 producer->dy_gpu_integrated_body_count()==
-                    2u+free_count+(resident_admission?1u:0u) &&
+                    2u+free_sources+(resident_admission?1u:0u) &&
                 schedule.device_colored_tasks>0u &&
                 schedule.device_colored_descriptors>0u &&
                 schedule.host_descriptor_inputs==
@@ -6112,7 +6113,7 @@ void verify_gpu_single_island_hybrid_solver(
             test::compound_compare_state(
                 gpu.body_state(separate_gpu),cpu.body_state(separate_cpu),
                 0.03f,"Device-admitted independent contact island diverged");
-        for(unsigned i=0u;i<free_count;++i)
+        for(unsigned i=0u;i<free_sources;++i)
             test::compound_compare_state(
                 gpu.body_state(free_gpu[i]),cpu.body_state(free_cpu[i]),
                 0.003f,"Hybrid GPU free-flight integration diverged");
