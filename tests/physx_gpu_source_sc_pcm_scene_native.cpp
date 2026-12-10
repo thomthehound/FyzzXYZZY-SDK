@@ -8768,7 +8768,9 @@ void verify_cpu_gu_gpu_dy_solver(
                 verify_pre_witness_device_admission(gpu);
         const auto stats=producer->dy_launch_stats();
         const auto expected=frame<2u?2u:1u;
-        require(stats.device_packed_only==device_graph &&
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu)==device_graph &&
+                stats.device_task_readback_bytes==0u &&
+                stats.device_packed_only==device_graph &&
                 stats.device_island_indirect_dispatches==0u &&
                 stats.device_packed_indirect_dispatches==(device_graph?1u:0u) &&
                 stats.device_admitted_tasks==(device_graph?expected:0u) &&
@@ -9936,8 +9938,9 @@ void verify_joint_only_device_admission(
                     has_source_body_order(gpu)==device_graph &&
                 producer->sc_island_remap_dispatch_count()==0u,
             "Sc joint numerical admission retained a remap");
-        require(stats.host_descriptor_inputs==
-                    (device_graph?0u:responding),
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu)==device_graph &&
+                stats.device_task_readback_bytes==0u &&
+                stats.host_descriptor_inputs==(device_graph?0u:responding),
             "Joint-only Sc descriptor ownership differs from task admission");
         const auto contact_bits=producer->gpu_dy_admitted_contact_sources();
         require(stats.prewitness_joint_source_upload_bytes==
@@ -9997,7 +10000,9 @@ void verify_joint_only_device_admission(
         native::GpuPcmFrictionAnchorFixture::
             verify_kinematic_joint_source(gpu,kgpu);
         const auto stats=producer->dy_launch_stats();
-        require(stats.device_admitted_tasks==2u &&
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                stats.device_task_readback_bytes==0u &&
+                stats.device_admitted_tasks==2u &&
                 stats.device_admitted_descriptors==2u &&
                 stats.device_island_indirect_dispatches==1u &&
                 !producer->sc_island_deferred_body_remap() &&

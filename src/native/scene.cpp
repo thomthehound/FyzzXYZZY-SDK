@@ -5825,7 +5825,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // witness geometry. Admit its first/second-pass topology on the CPU
     // while the same scene stream executes general GPU PCM. Accurate
     // IslandSim admission remains dependent on the real Gu touch result.
-    if((gpu_results_pending || retained_only_epoch) && !speculative_connectivity_prepared_ &&
+    if((gpu_results_pending || gpu_dy_early_islands_ || early_device_graph_awaits_gu) &&
+       !speculative_connectivity_prepared_ &&
        (island_topology_dirty_ || !found_.empty() || !lost_.empty()))
         update_island_connectivity(true);
     // Active Sc bodies have authored mass frames and motion inputs
@@ -6398,8 +6399,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             !actor.sleeping && !actor.ready_for_sleep &&
             actor.angular_inertia_available;
     };
-    bool prewitness_ready=(gpu_results_pending || retained_only_epoch) &&
-       gpu_dy_early_islands_ &&
+    // A submitted device graph needs numerical sources, not a PCM
+    // witness batch. Gu-only and joint-only graphs already own admission.
+    bool prewitness_ready=gpu_dy_early_islands_ &&
+       (gpu_results_pending || retained_only_epoch ||
+        (gu_only_device_epoch && !source_gpu_pcm) || joint_only_device_admission) &&
        (gpu_dy_prewitness_contact_rows_ || !gpu_dy_joint_sources_.empty() ||
         gu_numerical_prepared) &&
        !early_host_pcm && early_actor_inputs_valid;
