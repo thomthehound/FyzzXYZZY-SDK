@@ -5746,12 +5746,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 for(const auto edge:retired_edge_handles_) {
                     const auto pair=island_edges_[edge].pair;
                     if(!dynamic_bridge(pair))continue;
-                    const auto first=gpu_dy_source_body_index(pair.a);
-                    const auto second=gpu_dy_source_body_index(pair.b);
                     if(speculative_bridge_count==std::numeric_limits<std::uint32_t>::max())
                         throw std::overflow_error("Sc pre-loss wake edge count overflow");
-                    gpu_dy_island_node_flags_.push_back(static_cast<std::uint32_t>(first));
-                    gpu_dy_island_node_flags_.push_back(static_cast<std::uint32_t>(second));
+                    gpu_dy_island_node_flags_.push_back(pair.a);
+                    gpu_dy_island_node_flags_.push_back(pair.b);
                     ++speculative_bridge_count;
                 }
             }

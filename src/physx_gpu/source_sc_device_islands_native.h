@@ -398,7 +398,10 @@ public:
         args[18]=histogram_bias;
         args[20]=offset(layout.response_tokens,args[3]);
         const auto radix_passes=SourceScDeviceIslandLayout::radix_passes(node_count);
-        const bool project_endpoints=stable_endpoints && !retain_projection;
+        // Retired stable endpoints also consume the inverse projection.
+        // Its scratch can have been overwritten by the preceding solve.
+        const bool project_endpoints=stable_endpoints &&
+            (!retain_projection || sources.speculative_bridge_count!=0u);
         args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
             (project_endpoints?0x200u:0u);
         args[22]=offset(layout.body_order,args[3]);

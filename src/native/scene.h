@@ -887,7 +887,8 @@ struct GpuDyIslandSources {
     std::span<const GpuDyCompactContactPrep> pcm_preps{};
     std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
     bool pcm_layout_retained=false;
-    // Retired speculative endpoint pairs follow the wake flag words.
+    // Retired endpoint pairs follow the wake flag words, using the
+    // same identity space as live graph endpoints.
     std::uint32_t speculative_bridge_count=0u;
     // Canonical participating BodyIds in integration order. Admission
     // constructs the inverse projection on the device.

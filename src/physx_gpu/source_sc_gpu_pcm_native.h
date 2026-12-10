@@ -969,10 +969,11 @@ public:
                     if(flags&~(native::gpu_dy_speculative_wake_sleeping |
                                native::gpu_dy_speculative_wake_seed))
                         throw std::invalid_argument("Device Sc wake flags invalid");
-                for(const auto node:node_flags.subspan(std::size_t(node_count)*2u))
-                    if(node>=node_count ||
-                       (node_flags[node]&source_sc_device_island_nonresponding_bit)!=0u)
-                        throw std::invalid_argument("Device Sc pre-loss edge endpoint invalid");
+                if(!complete_candidates)
+                    for(const auto node:node_flags.subspan(std::size_t(node_count)*2u))
+                        if(node>=node_count ||
+                           (node_flags[node]&source_sc_device_island_nonresponding_bit)!=0u)
+                            throw std::invalid_argument("Device Sc pre-loss edge endpoint invalid");
             }
             island_node_singleton_=singleton_nodes;
             island_node_revision_=sources.node_revision;

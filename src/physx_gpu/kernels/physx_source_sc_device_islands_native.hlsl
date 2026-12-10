@@ -502,7 +502,9 @@ void connectSpeculative(uint item,uint2 endpoints) {
         connectNodes(endpoints.x,endpoints.y,p.responseBiasA);
     // In wake-union phases blockTilesBias carries the retired edge count.
     if(item<p.blockTilesBias) {
-        const uint2 nodes=nodeFlags.Load2(p.nodeBias+(2u*p.nodeCount+2u*item)*4u);
+        uint2 nodes=nodeFlags.Load2(p.nodeBias+(2u*p.nodeCount+2u*item)*4u);
+        if((p.radixFlags&stableEndpoints)!=0u)
+            nodes=uint2(actorOrdinal(nodes.x),actorOrdinal(nodes.y));
         if(!respondingNode(nodes.x) || !respondingNode(nodes.y)) {
             reject(16u);
             return;

@@ -1475,6 +1475,46 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         }
     }
 
+    for(const auto nodes:{6u,257u}) {
+        std::vector<fyzz::BodyId> ids(nodes);
+        for(std::uint32_t i=0u;i<nodes;++i)ids[i]=9u+i*3u;
+        auto candidates=seeded_edges;
+        for(auto& edge:candidates) {
+            edge.node_a=ids[edge.node_a];
+            edge.node_b=ids[edge.node_b];
+        }
+        SourceScDeviceIslandSources sources{0u,0u,3u,true};
+        sources.actor_ids=ids;
+        sources.speculative_bridge_count=1u;
+        std::vector<std::uint32_t> flags(nodes*2u,4u);
+        std::fill(flags.begin()+nodes,flags.end(),sleeping);
+        flags[nodes]=seed;
+        flags.insert(flags.end(),{ids[1],ids[2]});
+        const auto next=[&](const DeviceResult* previous,bool retained) {
+            return evaluate(nodes,candidates,{},flags,{},sources,
+                {},std::nullopt,{},0u,previous,retained);
+        };
+        const auto initial=next(nullptr,false);
+        const auto retained=next(&initial,true);
+        for(const auto* result:{&initial,&retained}) {
+            no_errors(*result);
+            check_task_mapping(*result);
+            require(header(*result).runnable_components==2u &&
+                    header(*result).responding_nodes==4u &&
+                    header(*result).admitted_edges==2u &&
+                    count(*result,4u).active_seeds==0u &&
+                    root(*result,0u)!=root(*result,2u),
+                "Stable retired endpoint changed wake reach or accurate connectivity");
+        }
+        // An absent BodyId in the inverse projection's address range
+        // must not alias a current responding actor.
+        flags.back()=ids[2]+1u;
+        const auto missing=next(&retained,true);
+        require((header(missing).errors&16u)!=0u &&
+                header(missing).dispatch_x==0u,
+                "Absent retired BodyId acquired a speculative wake endpoint");
+    }
+
     // A new physical touch propagates through the SAP component without
     // a host wake-membership mask. Authored wake takes precedence and
     // propagates only to sleeping members; disconnected roots stay dormant.
