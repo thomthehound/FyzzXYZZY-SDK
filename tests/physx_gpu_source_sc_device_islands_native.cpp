@@ -1479,11 +1479,17 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         std::vector<fyzz::BodyId> ids(nodes);
         for(std::uint32_t i=0u;i<nodes;++i)ids[i]=9u+i*3u;
         auto candidates=seeded_edges;
+        // Place the retired bridge in a distinct workgroup on the
+        // parallel schedule, beyond an entirely dormant live chain.
+        if(nodes>128u)
+            for(std::uint32_t i=3u;i<128u;++i)
+                candidates.push_back({100u+i,i+3u,i+4u,i,1u});
         for(auto& edge:candidates) {
             edge.node_a=ids[edge.node_a];
             edge.node_b=ids[edge.node_b];
         }
-        SourceScDeviceIslandSources sources{0u,0u,3u,true};
+        SourceScDeviceIslandSources sources{0u,0u,
+            static_cast<std::uint32_t>(candidates.size()),true};
         sources.actor_ids=ids;
         sources.speculative_bridge_count=1u;
         std::vector<std::uint32_t> flags(nodes*2u,4u);

@@ -469,7 +469,7 @@ public:
                 (std::uint64_t(sources.contact_managers)+31u)/32u+
                 (std::uint64_t(node_count)+31u)/32u)));
         if(sources.speculative_wake)
-            launch(45u,std::max(edge_count,sources.speculative_bridge_count));
+            launch(45u,edge_count+sources.speculative_bridge_count);
         else launch(1u,edge_count);
         launch(sources.speculative_wake?40u:2u,
                std::max(node_count,edge_count));
