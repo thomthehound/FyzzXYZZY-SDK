@@ -8905,6 +8905,15 @@ void verify_cpu_gu_gpu_dy_solver(
             "Source GPU Dy legacy Gu contact solve diverged from CPU");
     }
     require(saw_contact,"Source legacy Gu fixture never generated a contact");
+    // Keep a non-touching SAP candidate between the responding managers.
+    const Vec3 center{16.f,1.f,0.f},other{17.08f,2.08f,0.f};
+    const Quat rotation{0.f,0.f,0.382683432f,0.923879533f};
+    const auto sparse_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},center,1.f);
+    const auto sparse_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},center,1.f);
+    const auto sparse_fixed_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},other);
+    const auto sparse_fixed_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},other);
+    cpu.set_pose(sparse_fixed_cpu,other,rotation);
+    gpu.set_pose(sparse_fixed_gpu,other,rotation);
     // Both CPU Gu contacts own exact EdgeIndex extents. The accurate
     // device graph partitions their independent response islands.
     const auto another_fixed_cpu=cpu.add_static_box(
@@ -8922,6 +8931,8 @@ void verify_cpu_gu_gpu_dy_solver(
         if(frame==2u) {
             cpu.set_position(another_cpu,{8.f,3.f,0.f});
             gpu.set_position(another_gpu,{8.f,3.f,0.f});
+            cpu.set_position(sparse_cpu,{20.f,3.f,0.f});
+            gpu.set_position(sparse_gpu,{20.f,3.f,0.f});
         }
         cpu.step(dt);
         gpu.step(dt);
@@ -8945,9 +8956,14 @@ void verify_cpu_gu_gpu_dy_solver(
                 gpu.lost_contacts().size()==cpu.lost_contacts().size() &&
                 (frame!=2u || gpu.lost_contacts().size()==1u),
             "CPU Gu-only device admission retained an invalid contact response");
-        if(device_graph)
+        if(device_graph) {
+            require(gpu.pairs().size()==expected+1u &&
+                    stats.device_manager_storage_bytes==
+                        expected*sizeof(native::GpuDyContactManifold),
+                "CPU Gu numerical manager storage includes unreserved candidates");
             native::GpuPcmFrictionAnchorFixture::
                 verify_device_admitted_contact_sources(gpu);
+        }
         test::compound_compare_state(
             gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.003f,
             "CPU Gu device island admission changed existing contact motion");

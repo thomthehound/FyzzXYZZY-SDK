@@ -1106,7 +1106,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             const uint scheduleIndex=slot&0x7fffffffu;
             const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
             // A resident preparation slot owns its working manager.
-            if(gu.x!=0u)managerIndex=scheduleIndex;
+            managerIndex=scheduleIndex;
             if(slot==invalidBody || prepIndex>=p.prepCount ||
                managerIndex>=p.manifoldCount) {
                 sourceDyTaskErrorOr(errorAddress,65536u);

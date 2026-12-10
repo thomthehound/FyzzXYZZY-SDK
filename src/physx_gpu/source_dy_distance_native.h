@@ -2478,7 +2478,7 @@ public:
         const std::size_t manager_header_bytes=device_manager_sources?12u:0u;
         // Resident numerical managers address the reservation slots, not
         // the complete candidate roster used by Sc publication.
-        const auto manager_count=direct_manager_sources?prep_count:manifolds.size();
+        const auto manager_count=device_manager_sources?prep_count:manifolds.size();
         const auto manager_bytes=manager_count*sizeof(native::GpuDyContactManifold);
         const auto pcm_patch_seed_bytes=device_manager_sources
             ?(direct_pcm_patches?pcm_patches.seeds.size_bytes():
