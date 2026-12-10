@@ -627,9 +627,8 @@ struct GpuGuTouchRecord {
     std::uint32_t edge_index=0u,touch_bits=0u;
 };
 static_assert(sizeof(GpuGuTouchRecord)==8u);
-// Actor-local sleep state and authored/SAP seeds; the device owns wake reach.
+// Actor-local sleep state; the device owns wake reach.
 inline constexpr std::uint32_t gpu_dy_speculative_wake_sleeping=1u;
-inline constexpr std::uint32_t gpu_dy_speculative_wake_seed=2u;
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
 // Compact tasks never require host endpoint-degree analysis.
 inline constexpr std::uint32_t gpu_dy_wide_task_threshold=4u*128u;
@@ -893,6 +892,8 @@ struct GpuDyIslandSources {
     // Canonical participating BodyIds in integration order. Admission
     // constructs the inverse projection on the device.
     std::span<const BodyId> actor_ids{};
+    // Authored wake source identities follow the retired endpoint pairs.
+    std::uint32_t speculative_seed_count=0u;
 };
 
 struct GpuDyPcmPatchSources {

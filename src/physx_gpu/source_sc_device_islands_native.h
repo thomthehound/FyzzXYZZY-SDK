@@ -345,11 +345,13 @@ public:
             :layout.bytes;
         const auto edge_address=edge_count || stable_endpoints?edges:
             node_count?node_flags:edge_capacity?touch_history:output;
-        if(!sources.speculative_wake && sources.speculative_bridge_count)
-            throw std::invalid_argument("Device Sc retired edges lack wake admission");
+        if((!sources.speculative_wake || !node_count) &&
+           (sources.speculative_bridge_count || sources.speculative_seed_count))
+            throw std::invalid_argument("Device Sc wake sources lack participating nodes");
         const auto node_bytes=node_count
             ?source_allocation_bytes(node_count,sources.speculative_wake?8u:4u)+
-                std::uint64_t(sources.speculative_bridge_count)*8u:edge_bytes;
+                std::uint64_t(sources.speculative_bridge_count)*8u+
+                std::uint64_t(sources.speculative_seed_count)*4u:edge_bytes;
         const auto node_address=node_count?node_flags:edge_address;
         const auto touch_bytes=edge_capacity
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
@@ -387,8 +389,9 @@ public:
         const auto limits=source_sc_indirect_group_limits(context_.device_info());
         args[14]=limits[0];
         args[29]=limits[1];
-        args[15]=static_cast<std::uint32_t>(
+        const auto block_count=static_cast<std::uint32_t>(
             (std::uint64_t(node_count)+127u)/128u);
+        args[15]=block_count;
         args[16]=offset(layout.response_primary,args[3]);
         args[17]=layout.response_scratch
             ?offset(layout.response_scratch,args[3]):args[16];
@@ -398,10 +401,11 @@ public:
         args[18]=histogram_bias;
         args[20]=offset(layout.response_tokens,args[3]);
         const auto radix_passes=SourceScDeviceIslandLayout::radix_passes(node_count);
-        // Retired stable endpoints also consume the inverse projection.
-        // Its scratch can have been overwritten by the preceding solve.
+        // Wake sources also consume the inverse projection. Its scratch
+        // can have been overwritten by the preceding solve.
         const bool project_endpoints=stable_endpoints &&
-            (!retain_projection || sources.speculative_bridge_count!=0u);
+            (!retain_projection || sources.speculative_bridge_count!=0u ||
+             sources.speculative_seed_count!=0u);
         args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
             (project_endpoints?0x200u:0u);
         args[22]=offset(layout.body_order,args[3]);
@@ -425,7 +429,10 @@ public:
             args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
             if(project_endpoints)args[18]=projection_bias;
-            if(sources.speculative_wake)args[27]=sources.speculative_bridge_count;
+            if(sources.speculative_wake) {
+                args[15]=sources.speculative_seed_count;
+                args[27]=sources.speculative_bridge_count;
+            }
             dispatch.groups={1u,1u,1u};
             std::memcpy(dispatch.push_constants.data(),
                         args.data(),sizeof(args));
@@ -438,9 +445,12 @@ public:
         const auto launch=[&](std::uint32_t phase,std::uint32_t count) {
             if(!count)return;
             args[12]=phase;
-            args[27]=phase==45u?sources.speculative_bridge_count:block_tiles_bias;
+            args[15]=phase==40u?sources.speculative_seed_count:block_count;
+            args[27]=(phase==40u || phase==45u)
+                ?sources.speculative_bridge_count:block_tiles_bias;
             args[18]=project_endpoints &&
-                (phase==0u || phase==1u || (phase>=42u && phase<=45u))
+                (phase==0u || phase==1u || phase==40u ||
+                 (phase>=42u && phase<=45u))
                 ?projection_bias:histogram_bias;
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
@@ -472,7 +482,7 @@ public:
             launch(45u,edge_count+sources.speculative_bridge_count);
         else launch(1u,edge_count);
         launch(sources.speculative_wake?40u:2u,
-               std::max(node_count,edge_count));
+               std::max({node_count,edge_count,sources.speculative_seed_count}));
         if(sources.speculative_wake)launch(41u,node_count);
         // Stable task ordinals are the exclusive prefix of runnable
         // roots. The compact block scan avoids atomic task ordering,
@@ -714,6 +724,10 @@ private:
                 admissions(stable_endpoints?A::ReadWrite:A::Write);
             }
             if(phase==45u || phase==40u)wake_bits(A::ReadWrite);
+            if(phase==40u && projection_slots) {
+                input(0u);
+                work(layout.joint_remap,projection_slots*4u,A::Read);
+            }
         }else if(phase==41u) {
             header(A::ReadWrite);roots(A::Read);counts(A::ReadWrite);
             wake_bits(A::ReadWrite);input(2u);

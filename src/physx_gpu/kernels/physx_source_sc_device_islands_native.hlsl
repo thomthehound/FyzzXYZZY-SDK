@@ -492,7 +492,7 @@ void inclusiveTaskScan(uint lane) {
 static const uint speculativeRootAuthored=0x80000000u;
 static const uint speculativeRootTouch=0x40000000u;
 static const uint speculativeRootWake=speculativeRootAuthored|speculativeRootTouch;
-static const uint speculativeWakeSleeping=1u,speculativeWakeSeed=2u;
+static const uint speculativeWakeSleeping=1u;
 uint speculativeFlags(uint node) {
     return nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
 }
@@ -518,6 +518,14 @@ void seedSpeculativeWake(uint node,uint reason) {
     if(group==invalid)return;
     uint previous;
     work.InterlockedOr(p.responseBiasA+group*4u,reason,previous);
+}
+// Wake seeds follow the retired bridges. Nonparticipating actor IDs
+// have no speculative root and require no numerical work.
+void seedAuthoredWake(uint item) {
+    uint node=nodeFlags.Load(p.nodeBias+
+        (2u*p.nodeCount+2u*p.blockTilesBias+item)*4u);
+    if((p.radixFlags&stableEndpoints)!=0u)node=actorOrdinal(node);
+    seedSpeculativeWake(node,speculativeRootAuthored);
 }
 void propagateSpeculativeWake(uint node) {
     if(!respondingNode(node))return;
@@ -614,9 +622,10 @@ void admitCompact(uint lane,bool speculativeWake) {
         AllMemoryBarrierWithGroupSync();
     }
 
+    if(speculativeWake)
+        for(uint item=lane;item<p.blockCount;item+=128u)
+            seedAuthoredWake(item);
     for(uint node=lane;node<p.nodeCount;node+=128u) {
-        if(speculativeWake && (speculativeFlags(node)&speculativeWakeSeed)!=0u)
-            seedSpeculativeWake(node,speculativeRootAuthored);
         const uint root=compactTopologyChanged!=0u
             ?findRoot(node,p.rootBias,invalid):work.Load(p.rootBias+node*4u);
         if(root<p.nodeCount) {
@@ -1013,9 +1022,8 @@ void main(uint3 thread:SV_DispatchThreadID,
     }
     if(p.phase==2u || p.phase==40u) {
         const bool rebuild=work.Load(p.workBias+40u)!=0u;
+        if(p.phase==40u && index<p.blockCount)seedAuthoredWake(index);
         if(index<p.nodeCount) {
-            if(p.phase==40u && (speculativeFlags(index)&speculativeWakeSeed)!=0u)
-                seedSpeculativeWake(index,speculativeRootAuthored);
             const uint root=rebuild?findRoot(index,unionParentBias(),invalid):
                 work.Load(p.rootBias+index*4u);
             if(root<p.nodeCount) {

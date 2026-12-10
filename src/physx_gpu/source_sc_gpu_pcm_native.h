@@ -829,12 +829,13 @@ public:
             throw std::overflow_error("Device Sc island input exceeds 32-bit view");
         const auto node_stride=sources.speculative_wake?2u:1u;
         const auto bridge_words=std::uint64_t(sources.speculative_bridge_count)*2u;
-        if((!sources.speculative_wake && bridge_words) ||
-           bridge_words>node_flags.size() ||
-           (node_flags.size()-bridge_words)%node_stride)
+        const auto wake_words=bridge_words+sources.speculative_seed_count;
+        if((!sources.speculative_wake && wake_words) ||
+           wake_words>node_flags.size() ||
+           (node_flags.size()-wake_words)%node_stride)
             throw std::invalid_argument("Device Sc wake input is truncated");
         const auto node_count=static_cast<std::uint32_t>(
-            (node_flags.size()-bridge_words)/node_stride);
+            (node_flags.size()-wake_words)/node_stride);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_bytes=edges.size_bytes()+sources.actor_ids.size_bytes();
         const bool complete_candidates=sources.edge_revision!=0u;
@@ -966,11 +967,11 @@ public:
             }
             if(sources.speculative_wake) {
                 for(const auto flags:node_flags.subspan(node_count,node_count))
-                    if(flags&~(native::gpu_dy_speculative_wake_sleeping |
-                               native::gpu_dy_speculative_wake_seed))
+                    if(flags&~native::gpu_dy_speculative_wake_sleeping)
                         throw std::invalid_argument("Device Sc wake flags invalid");
                 if(!complete_candidates)
-                    for(const auto node:node_flags.subspan(std::size_t(node_count)*2u))
+                    for(const auto node:node_flags.subspan(std::size_t(node_count)*2u,
+                                                          bridge_words))
                         if(node>=node_count ||
                            (node_flags[node]&source_sc_device_island_nonresponding_bit)!=0u)
                             throw std::invalid_argument("Device Sc pre-loss edge endpoint invalid");

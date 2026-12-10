@@ -110,7 +110,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(limits)sources=*limits;
         require(node_flags.size()==std::size_t(node_count)*
                     (sources.speculative_wake?2u:1u)+
-                    std::size_t(sources.speculative_bridge_count)*2u,
+                    std::size_t(sources.speculative_bridge_count)*2u+
+                    sources.speculative_seed_count,
                 "Device Sc test node metadata does not cover its graph");
         const auto responses=static_cast<std::uint32_t>(std::count_if(
             edges.begin(),edges.end(),[](const auto& edge) {
@@ -1446,7 +1447,6 @@ void verify(Context& context,const char* filename,const char* compact_filename,
     const std::vector<SourceScDeviceIslandEdge> seeded_edges{
         {71u,0u,1u,0u,1u},{72u,2u,3u,1u,1u},{73u,4u,5u,2u,1u}};
     constexpr auto sleeping=fyzz::native::gpu_dy_speculative_wake_sleeping;
-    constexpr auto seed=fyzz::native::gpu_dy_speculative_wake_seed;
     for(const auto nodes:{6u,257u}) {
         for(const bool retired:{false,true}) {
             auto candidates=seeded_edges;
@@ -1456,11 +1456,13 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             std::fill_n(flags.begin(),nodes,4u);
             // Sleep metadata includes unrelated components and nodes.
             std::fill(flags.begin()+nodes,flags.end(),sleeping);
-            flags[nodes]=seed;
+            flags[nodes]=0u;
             if(retired) {
                 seeded_sources.speculative_bridge_count=1u;
                 flags.insert(flags.end(),{1u,2u});
             }
+            seeded_sources.speculative_seed_count=1u;
+            flags.push_back(0u);
             const auto seeded=evaluate(nodes,candidates,retired?
                 std::vector<std::uint32_t>{}:std::vector<std::uint32_t>{0u},
                 std::move(flags),{},seeded_sources);
@@ -1494,8 +1496,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         sources.speculative_bridge_count=1u;
         std::vector<std::uint32_t> flags(nodes*2u,4u);
         std::fill(flags.begin()+nodes,flags.end(),sleeping);
-        flags[nodes]=seed;
-        flags.insert(flags.end(),{ids[1],ids[2]});
+        flags[nodes]=0u;
+        sources.speculative_seed_count=3u;
+        flags.insert(flags.end(),{ids[1],ids[2],ids[0],ids[0]+1u,ids.back()+1u});
         const auto next=[&](const DeviceResult* previous,bool retained) {
             return evaluate(nodes,candidates,{},flags,{},sources,
                 {},std::nullopt,{},0u,previous,retained);
@@ -1514,7 +1517,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         }
         // An absent BodyId in the inverse projection's address range
         // must not alias a current responding actor.
-        flags.back()=ids[2]+1u;
+        flags[nodes*2u+1u]=ids[2]+1u;
         const auto missing=next(&retained,true);
         require((header(missing).errors&16u)!=0u &&
                 header(missing).dispatch_x==0u,
@@ -1534,10 +1537,13 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             std::fill_n(flags.begin(),nodes,4u);
             flags[nodes+2u]=flags[nodes+3u]=sleeping;
             flags[nodes+6u]=flags[nodes+7u]=sleeping;
-            if(authored)flags[nodes]=seed;
+            SourceScDeviceIslandSources sources{0u,0u,4u,true};
+            if(authored) {
+                sources.speculative_seed_count=1u;
+                flags.push_back(0u);
+            }
             const auto conditional=evaluate(nodes,conditional_edges,{0u,0u,1u},
-                std::move(flags),{0u,0u,0u},
-                SourceScDeviceIslandSources{0u,0u,4u,true});
+                std::move(flags),{0u,0u,0u},sources);
             no_errors(conditional);
             check_task_mapping(conditional);
             require(header(conditional).runnable_components==(authored?2u:3u) &&

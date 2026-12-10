@@ -5459,7 +5459,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // Each CPU Gu source must publish physical touch before admission.
     bool early_device_graph_awaits_gu=false;
     bool early_speculative_wake=false;
-    std::uint32_t speculative_bridge_count=0u;
+    std::uint32_t speculative_bridge_count=0u,speculative_seed_count=0u;
     const bool early_host_pcm=host_pcm_seen;
     bool early_actor_inputs_valid=true;
     std::uint32_t early_joint_rows=0u;
@@ -5722,24 +5722,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
                 staged_nodes?gpu_dy_early_actor_ids_.size():0u);
             if(!early_speculative_wake)gpu_dy_island_node_flags_.resize(count);
-            else {
-                // Only actual authored and SAP wake sources seed the
-                // speculative union, including non-sleeping endpoints.
-                const auto seed=[&](BodyId id) {
-                    const auto ordinal=gpu_dy_find_source_body_index(id);
-                    if(ordinal>=count)return;
-                    auto& flags=gpu_dy_island_node_flags_[count+ordinal];
-                    groups_changed|=(flags&gpu_dy_speculative_wake_seed)==0u;
-                    flags|=gpu_dy_speculative_wake_seed;
-                };
-                for(const auto id:speculative.activating_nodes)seed(id);
-                for(const auto shapes:found_) {
-                    if(!sap_wake_seed(shapes))continue;
-                    const auto pair=body_pair(shapes);
-                    seed(pair.a);
-                    seed(pair.b);
-                }
-            }
             if(early_speculative_wake && preloss_bridges) {
                 // Retired dynamic edges preserve pre-loss connectivity
                 // independently of whether their component wakes.
@@ -5753,8 +5735,26 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     ++speculative_bridge_count;
                 }
             }
+            if(early_speculative_wake) {
+                // Device admission resolves authored and SAP wake sources
+                // against the participating actor identities.
+                const auto seed=[&](BodyId id) {
+                    if(speculative_seed_count==std::numeric_limits<std::uint32_t>::max())
+                        throw std::overflow_error("Sc wake seed count overflow");
+                    gpu_dy_island_node_flags_.push_back(id);
+                    ++speculative_seed_count;
+                };
+                for(const auto id:speculative.activating_nodes)seed(id);
+                for(const auto shapes:found_) {
+                    if(!sap_wake_seed(shapes))continue;
+                    const auto pair=body_pair(shapes);
+                    seed(pair.a);
+                    seed(pair.b);
+                }
+            }
             nodes_changed|=prior_node_words!=gpu_dy_island_node_flags_.size() ||
-                (early_speculative_wake && groups_changed) || speculative_bridge_count!=0u;
+                (early_speculative_wake && groups_changed) ||
+                speculative_bridge_count!=0u || speculative_seed_count!=0u;
             if(nodes_changed) {
                 if(gpu_dy_early_node_revision_==std::numeric_limits<std::uint64_t>::max())
                     throw std::overflow_error("Sc candidate node revision exhausted");
@@ -5774,7 +5774,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
                      gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-                     gpu_dy_early_actor_ids_},
+                     gpu_dy_early_actor_ids_,speculative_seed_count},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6341,7 +6341,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
              gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-             gpu_dy_early_actor_ids_},
+             gpu_dy_early_actor_ids_,speculative_seed_count},
             true);
         gpu_dy_early_islands_=true;
     }
