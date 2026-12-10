@@ -12107,7 +12107,7 @@ void verify_gpu_wide_island_solver(
 // must still have a tile, including those actors' contact managers.
 void verify_gpu_zero_response_wide_island(
     fyzz::compute::Backend backend,const char* sap,const char* pcm,
-    const char* dy_shader) {
+    const char* dy_shader,unsigned joint_bodies) {
     using namespace fyzz;
     auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
@@ -12120,8 +12120,8 @@ void verify_gpu_zero_response_wide_island(
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
 
-    constexpr unsigned joint_bodies=640u,zero_contact_bodies=1024u;
-    const auto assemble=[](native::Scene& scene) {
+    constexpr unsigned zero_contact_bodies=1024u;
+    const auto assemble=[joint_bodies](native::Scene& scene) {
         std::vector<BodyId> ids;
         ids.reserve(joint_bodies+zero_contact_bodies);
         RigidBodyDynamics response{};
@@ -12160,6 +12160,7 @@ void verify_gpu_zero_response_wide_island(
     const auto cpu_island=cpu.largest_accurate_island_size();
     const auto gpu_island=gpu.largest_accurate_island_size();
     std::cout<<"FYZZXYZZY_METRIC suite=sc_pcm case=zero_response_wide"
+             <<" joint_bodies="<<joint_bodies
              <<" bodies="<<b.size()
              <<" cpu_island="<<cpu_island
              <<" gpu_island="<<gpu_island
@@ -12174,21 +12175,30 @@ void verify_gpu_zero_response_wide_island(
     require(cpu_island>=joint_bodies+zero_contact_bodies &&
             gpu_island>=joint_bodies+zero_contact_bodies,
         "Zero-response fixture did not form the intended accurate island");
-    require(schedule.wide_tasks==1u &&
-            schedule.device_colored_descriptors>=
-                joint_bodies+zero_contact_bodies-2u &&
-            schedule.device_generated_bytes==
-                schedule.device_colored_descriptors*20u,
-        "Zero-response fixture did not produce wide contact/joint descriptors");
-    require(schedule.max_partition_groups>=
-                (joint_bodies+zero_contact_bodies+127u)/128u,
-        "Device Dy partition tiles omit zero-response contact endpoints");
-    require(schedule.tile_bytes>0u &&
-            schedule.device_partition_tile_bytes>0u &&
-            schedule.device_partition_indirect_dispatches>0u &&
-            schedule.tile_bytes<=schedule.device_colored_descriptors*
-                sizeof(native::GpuDyDistanceDescriptor),
-        "Device Dy partition tile metadata exceeds its source workload");
+    if(joint_bodies<native::gpu_dy_cross_group_color_min) {
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu) &&
+                !schedule.resident_wide_schedule && schedule.wide_tasks==0u &&
+                schedule.device_partition_indirect_dispatches==0u &&
+                schedule.device_admitted_descriptors==joint_bodies-1u,
+            "Sparse response island required speculative host scheduling");
+    }else {
+        require(schedule.wide_tasks==1u &&
+                schedule.device_colored_descriptors>=
+                    joint_bodies+zero_contact_bodies-2u &&
+                schedule.device_generated_bytes==
+                    schedule.device_colored_descriptors*20u,
+            "Zero-response fixture did not produce wide contact/joint descriptors");
+        require(schedule.max_partition_groups>=
+                    (joint_bodies+zero_contact_bodies+127u)/128u,
+            "Device Dy partition tiles omit zero-response contact endpoints");
+        require(schedule.tile_bytes>0u &&
+                schedule.device_partition_tile_bytes>0u &&
+                schedule.device_partition_indirect_dispatches>0u &&
+                schedule.tile_bytes<=schedule.device_colored_descriptors*
+                    sizeof(native::GpuDyDistanceDescriptor),
+            "Device Dy partition tile metadata exceeds its source workload");
+    }
     require(cpu.contacts().size()==gpu.contacts().size(),
         "Device PCM changed zero-response contact publication");
     for(std::size_t i=0u;i<b.size();++i)
@@ -13183,8 +13193,12 @@ int main(int argc,char** argv) {
                 [&]{verify_gpu_free_integration(backend,argv[1],argv[2],argv[3]);});
         if(scenario=="zero_response_wide")
             fyzz::tests::measure_gpu_case("sc_pcm","zero_response_wide",
-                [&]{verify_gpu_zero_response_wide_island(
-                    backend,argv[1],argv[2],argv[3]);});
+                [&]{
+                    verify_gpu_zero_response_wide_island(
+                        backend,argv[1],argv[2],argv[3],2u);
+                    verify_gpu_zero_response_wide_island(
+                        backend,argv[1],argv[2],argv[3],640u);
+                });
         if(scenario=="all" || scenario=="wide_islands")
             fyzz::tests::measure_gpu_case("sc_pcm","multiwave_coloring",
                 [&]{verify_gpu_high_degree_coloring(

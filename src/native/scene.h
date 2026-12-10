@@ -3002,6 +3002,7 @@ private:
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     bool gpu_dy_early_graph_valid_=false;
     std::size_t gpu_dy_early_graph_dynamic_links_=0u;
+    std::size_t gpu_dy_early_graph_response_edges_=0u;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     bool gpu_dy_pcm_complete_schedule_valid_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
