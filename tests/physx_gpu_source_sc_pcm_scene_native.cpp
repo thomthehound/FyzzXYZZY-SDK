@@ -1449,6 +1449,9 @@ struct GpuPcmFrictionAnchorFixture {
                 return scene.island_edges_[request.edge].shapes==pair;
             });
     }
+    static std::uint64_t contact_epoch(const Scene& scene) noexcept {
+        return scene.contact_epoch_;
+    }
     static std::size_t pcm_refresh_count(const Scene& scene) noexcept {
         return scene.gpu_pcm_pairs_.size();
     }
@@ -6586,6 +6589,18 @@ void verify_retained_dormant_contact_admission(
             cpu.contacts().size()==2u && gpu.contacts().size()==2u &&
             cpu.pairs().size()==3u && gpu.pairs().size()==3u,
         "Sparse PCM fixture requires dormant touching and separated managers");
+    // Complete SAP convergence, then step unchanged sleeping geometry.
+    cpu.step(0.5f);
+    gpu.step(0.5f);
+    const auto quiet_epoch=native::GpuPcmFrictionAnchorFixture::contact_epoch(gpu);
+    cpu.step(0.5f);
+    gpu.step(0.5f);
+    require(native::GpuPcmFrictionAnchorFixture::contact_epoch(gpu)==quiet_epoch &&
+            gpu.contacts().size()==2u && gpu.found_contacts().empty() &&
+            gpu.lost_contacts().empty() &&
+            gpu.body_is_sleeping(awake_gpu) && gpu.body_is_sleeping(dormant_gpu) &&
+            !native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(gpu,dormant_fixed_gpu),
+        "Quiet dormant geometry staged an unused numerical contact endpoint");
     const auto dormant_pose=gpu.body_state(dormant_gpu);
     const auto dormant_prep=native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
         gpu,{dormant_fixed_gpu,dormant_gpu});

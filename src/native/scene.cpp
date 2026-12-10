@@ -11181,7 +11181,33 @@ void Scene::prepare_constraints(float seconds) {
         gpu_dy_joint_inputs_={};
         gpu_dy_late_joint_inputs_.clear();
     }
-    if(gpu_normal_prep) {
+    const bool quiet_geometry=contact_epoch_==step_checkpoint_.contact_epoch;
+    const bool prepare_gpu_contacts=gpu_normal_prep &&
+        (!quiet_geometry || !solver_tasks_.empty());
+    if(prepare_gpu_contacts) {
+        if(quiet_geometry) {
+            // Unchanged geometry needs numerical preparation only for
+            // the active manager range published by accurate IslandSim.
+            prepare_gpu_dy_candidate_contact_preps(seconds);
+            begin_gpu_dy_actor_staging();
+            for(const auto index:indexed_managers_) {
+                const auto& manifold=manifolds_[index];
+                const auto source=manifold.candidate_ordinal;
+                if(manifold.pcm_result_index==0xffffffffu)
+                    prepare_gpu_dy_contact_prep(source,seconds);
+                const auto slot=gpu_dy_contact_prep_slot(source);
+                if(slot>=gpu_dy_contact_prep_pairs_.size())
+                    throw std::logic_error("Quiet contact lacks a numerical source");
+                if(gpu_dy_candidate_sources_[manifold.edge_handle].material.max_contact_impulse==0.f)
+                    continue;
+                const auto& prep=gpu_dy_contact_prep_pairs_[slot];
+                if(prep.solver_ordinal0==invalid_solver_row)
+                    append_gpu_dy_actor_source(prep.source_body0,true);
+                if(prep.solver_ordinal1==invalid_solver_row)
+                    append_gpu_dy_actor_source(prep.source_body1,true);
+            }
+            submit_gpu_dy_actor_staging();
+        }
         if(gpu_dy_contact_frame_.seconds!=seconds ||
            gpu_dy_contact_frame_.inv_dt!=inv_dt ||
            gpu_dy_contact_prep_indices_.size()!=previous_pairs_.size() ||
@@ -11190,7 +11216,7 @@ void Scene::prepare_constraints(float seconds) {
            gpu_dy_candidate_sources_.size()!=island_edges_.size())
             throw std::logic_error(
                 "Dy has no pre-witness sparse contact input map");
-    }else {
+    }else if(!gpu_normal_prep) {
         gpu_dy_contact_prep_pairs_.clear();
         gpu_dy_contact_prep_sources_.clear();
         gpu_dy_contact_prep_indices_.clear();
@@ -11397,7 +11423,7 @@ void Scene::prepare_constraints(float seconds) {
                 gpu_dy_source_body_order_,false,next_cache_epoch);
         }
     }
-    if(gpu_normal_prep && !gpu_dy_source_body_order_) {
+    if(prepare_gpu_contacts && !gpu_dy_source_body_order_) {
         // Host numerical tasks retain only their prepared managers.
         std::size_t packed=0u;
         for(std::size_t dense=0u;
@@ -15195,37 +15221,6 @@ void Scene::advance_collision_internal(
         found_contacts_.swap(next_found_contacts_);
         lost_contacts_.swap(next_lost_contacts_);
         ++quiet_event_epoch_;
-        if(defer_device_points && step_seconds>0.0f && gpu_dy_active()) {
-            prepare_gpu_dy_candidate_contact_preps(step_seconds);
-            // Retained physical contacts supply numerical inputs without
-            // a new geometry publication. Stage their immovable sources
-            // alongside the quiet Gu preparation.
-            begin_gpu_dy_actor_staging();
-            for(const auto& manifold:manifolds_) {
-                if(!manifold.count)continue;
-                const auto source=manifold.candidate_ordinal;
-                if(source>=previous_pairs_.size() ||
-                   source>=active_edge_handles_.size() ||
-                   !(previous_pairs_[source]==manifold.pair) ||
-                   active_edge_handles_[source]!=manifold.edge_handle)
-                    throw std::logic_error(
-                        "Quiet Gu numerical source lost its Sc candidate");
-                if(manifold.pcm_result_index==0xffffffffu)
-                    prepare_gpu_dy_contact_prep(source,step_seconds);
-                const auto slot=gpu_dy_contact_prep_indices_[source]&
-                    ~unadmitted_dy_prep;
-                if(slot>=gpu_dy_contact_prep_pairs_.size())
-                    throw std::logic_error("Quiet contact lacks a numerical source");
-                if(gpu_dy_candidate_sources_[manifold.edge_handle].material.max_contact_impulse==0.f)
-                    continue;
-                const auto& prep=gpu_dy_contact_prep_pairs_[slot];
-                if(prep.solver_ordinal0==invalid_solver_row)
-                    append_gpu_dy_actor_source(prep.source_body0,true);
-                if(prep.solver_ordinal1==invalid_solver_row)
-                    append_gpu_dy_actor_source(prep.source_body1,true);
-            }
-            submit_gpu_dy_actor_staging();
-        }
     }
     // Source first speculative and second accurate pass: edge insertion
     // and active body admission, but no lost-edge island splitting yet.
