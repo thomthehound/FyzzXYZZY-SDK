@@ -474,7 +474,7 @@ void publishResponse(uint position,uint edge) {
     publishContactSource(edge);
 }
 void inclusiveTaskScan(uint lane) {
-    [loop]
+    [unroll]
     for(uint step=1u;step<128u;step<<=1u) {
         const uint previous=lane>=step?taskScan[lane-step]:0u;
         const uint edges=lane>=step?responseScan[lane-step]:0u;
@@ -888,7 +888,7 @@ void admitCompact(uint lane,bool speculativeWake) {
         compactContactScan[index]=contactRowCounts(extent);
     }
     GroupMemoryBarrierWithGroupSync();
-    [loop]
+    [unroll]
     for(uint step=1u;step<256u;step<<=1u) {
         const uint2 a=lane>=step?compactContactScan[lane-step]:uint2(0u,0u);
         const uint other=lane+128u;
@@ -908,7 +908,7 @@ void admitCompact(uint lane,bool speculativeWake) {
 // The large-graph scan uses the discarded radix histogram as its
 // block/group prefix workspace after response ordering has completed.
 void scanContactBlock(uint lane) {
-    [loop]
+    [unroll]
     for(uint step=1u;step<128u;step<<=1u) {
         const uint2 prior=lane>=step?compactContactScan[lane-step]:uint2(0u,0u);
         GroupMemoryBarrierWithGroupSync();

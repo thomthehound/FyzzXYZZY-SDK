@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -366,6 +367,7 @@ struct Context::Impl {
     };
     std::unordered_map<SubmissionId,PendingReadback> pending_readbacks_;
     static constexpr std::size_t kMaxRecycled = 8;
+    bool validation_frontload = false;
     BufferId next_buffer = 1;
     PipelineId next_pipeline = 1;
     SubmissionId next_submission = 1;
@@ -414,6 +416,23 @@ struct Context::Impl {
                                 IID_PPV_ARGS(&device)), "D3D12CreateDevice");
         if (environment_equals("FYZZXYZZY_D3D12_DEBUG",'1'))
             device.As(&debug_messages);
+        if (environment_equals("FYZZXYZZY_D3D12_VALIDATION_FRONTLOAD",'1')) {
+            ComPtr<ID3D12DebugDevice1> debug_device;
+            check(device.As(&debug_device),"Query GPU validation settings");
+            D3D12_DEBUG_DEVICE_GPU_BASED_VALIDATION_SETTINGS settings{};
+            check(debug_device->GetDebugParameter(
+                D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS,
+                &settings,sizeof(settings)),"Get GPU validation settings");
+            if(settings.DefaultShaderPatchMode!=
+               D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_UNGUARDED_VALIDATION)
+                throw std::runtime_error("Expected unguarded GPU validation");
+            settings.PipelineStateCreateFlags=
+                D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_FRONT_LOAD_CREATE_UNGUARDED_VALIDATION_SHADERS;
+            check(debug_device->SetDebugParameter(
+                D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS,
+                &settings,sizeof(settings)),"Front-load GPU validation shaders");
+            validation_frontload=true;
+        }
         D3D12_COMMAND_QUEUE_DESC q{};
         q.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
         check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
@@ -1253,9 +1272,18 @@ struct Context::Impl {
         D3D12_COMPUTE_PIPELINE_STATE_DESC pso{};
         pso.pRootSignature = pipeline.signature.Get();
         pso.CS = {desc.shader.bytes.data(), desc.shader.bytes.size()};
+        if(validation_frontload)
+            std::cerr<<"D3D12 validation pipeline "<<next_pipeline
+                     <<": "<<desc.shader.bytes.size()<<" bytes\n";
+        const auto start=validation_frontload?std::chrono::steady_clock::now():
+            std::chrono::steady_clock::time_point{};
         check(device->CreateComputePipelineState(&pso,
                                                  IID_PPV_ARGS(&pipeline.state)),
               "CreateComputePipelineState");
+        if(validation_frontload)
+            std::cerr<<"D3D12 validation pipeline "<<next_pipeline<<" ready in "
+                     <<std::chrono::duration<double>(
+                         std::chrono::steady_clock::now()-start).count()<<" s\n";
         const PipelineId id = next_pipeline++;
         pipelines.emplace(id, std::move(pipeline));
         return id;

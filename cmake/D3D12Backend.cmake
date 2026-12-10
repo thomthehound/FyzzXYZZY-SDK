@@ -791,7 +791,7 @@ if(FYZZXYZZY_BUILD_D3D12)
       DEPENDS fyzzxyzzy_source_sc_device_island_shader_d3d12
       ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL}")
     set_tests_properties(fyzzxyzzy_source_sc_device_islands_d3d12
-      PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1" TIMEOUT 180)
+      PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1;FYZZXYZZY_D3D12_VALIDATION_FRONTLOAD=1" TIMEOUT 180)
     # Source aggregate.cu::updateAggregateBounds, original 32-lane
     # aggregate member reduction (4 warps per native workgroup).
     set(FYZZXYZZY_SOURCE_AGGREGATE_BOUNDS_DXIL
