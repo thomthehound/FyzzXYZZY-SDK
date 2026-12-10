@@ -952,6 +952,10 @@ struct GpuPcmFrictionAnchorFixture {
     static bool has_early_speculative_publication(const Scene& scene) noexcept {
         return scene.speculative_connectivity_prepared_;
     }
+    static bool has_retained_wide_topology(const Scene& scene) noexcept {
+        return scene.gpu_dy_wide_bounds_cache_.valid &&
+               scene.gpu_dy_wide_bounds_cache_.bounds.stages!=0u;
+    }
     static auto island_activity_identity(const Scene& scene) noexcept {
         return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
             scene.speculative_islands_.active_island_visit_stamp,
@@ -8214,9 +8218,19 @@ void verify_resident_wide_device_response(
     };
     bool reused=false;
     std::size_t partition_dispatches=0u;
+    auto edited=dynamics;
+    edited.position_iterations=2u;
     for(std::size_t frame=0u;frame<2u;++frame) {
         reset(cpu,a);
         reset(gpu,b);
+        if(frame==1u) {
+            require(native::GpuPcmFrictionAnchorFixture::has_retained_wide_topology(gpu),
+                "Wide candidate topology was not retained");
+            cpu.set_dynamics(a[0],edited);
+            gpu.set_dynamics(b[0],edited);
+            require(native::GpuPcmFrictionAnchorFixture::has_retained_wide_topology(gpu),
+                "Iteration edit invalidated wide candidate topology");
+        }
         cpu.step(dt);
         gpu.step(dt);
         const auto next=producer->dy_launch_stats();
@@ -8237,6 +8251,10 @@ void verify_resident_wide_device_response(
             require(next.resident_schedule_reused,
                     "Stable resident endpoints rebuilt their retained schedule");
         reused|=next.resident_schedule_reused;
+        if(frame==1u)
+            require(next.device_partition_indirect_dispatches*2u==partition_dispatches*3u &&
+                    !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
+                "Retained topology did not use the edited iteration budget");
         partition_dispatches=next.device_partition_indirect_dispatches;
         check_impulses();
         for(std::size_t i=0u;i<b.size();++i)
@@ -8246,10 +8264,8 @@ void verify_resident_wide_device_response(
     require(reused,"Repeated resident frames did not retain coloring and tiles");
     reset(cpu,a);
     reset(gpu,b);
-    auto edited=dynamics;
-    edited.position_iterations=2u;
-    cpu.set_dynamics(a[0],edited);
-    gpu.set_dynamics(b[0],edited);
+    cpu.set_dynamics(a[0],dynamics);
+    gpu.set_dynamics(b[0],dynamics);
     cpu.set_position(support_cpu,{-8.f,-8.f,0.f});
     gpu.set_position(support_gpu,{-8.f,-8.f,0.f});
     cpu.step(dt);
@@ -8261,7 +8277,7 @@ void verify_resident_wide_device_response(
             changed.device_admitted_descriptors+1u==schedule.device_admitted_descriptors &&
             changed.wide_tasks==schedule.wide_tasks &&
             changed.max_partition_groups==schedule.max_partition_groups &&
-            changed.device_partition_indirect_dispatches*2u==partition_dispatches*3u &&
+            changed.device_partition_indirect_dispatches*3u==partition_dispatches*2u &&
             gpu.lost_contacts().size()==1u &&
             producer->dy_gpu_integrated_body_count()==b.size(),
         "Independent contact retirement or iteration edit changed wide scheduling ownership");

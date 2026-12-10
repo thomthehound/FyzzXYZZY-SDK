@@ -1273,7 +1273,7 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
     }
     if(actor.dynamics.position_iterations!=d.position_iterations ||
        actor.dynamics.velocity_iterations!=d.velocity_iterations)
-        gpu_dy_wide_bounds_cache_.valid=false;
+        gpu_dy_wide_bounds_cache_.iterations_dirty=true;
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     mark_gpu_dy_actor_edit(id);
@@ -6426,14 +6426,47 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
        !early_host_pcm && early_actor_inputs_valid;
     GpuDyWideScheduleBounds wide_bounds{};
     auto& bounds_cache=gpu_dy_wide_bounds_cache_;
-    // Candidate membership and authored iteration edits invalidate the
-    // envelope. Accurate touch transitions cannot enlarge its bounds.
+    // Candidate membership owns the topology envelope. Iteration edits
+    // change only the per-component iteration maxima.
     const bool cacheable_bounds=prewitness_ready && gpu_dy_early_graph_valid_ &&
         (!wide_envelope_needed || speculative_dirty_nodes_.empty());
     const bool reuse_bounds=prewitness_ready && retained_wide_envelope;
-    if(reuse_bounds)
+    const auto accumulate_iterations=[&](GpuDyCandidateWidth& width,BodyId id) {
+        const auto& dynamics=actors_[id].dynamics;
+        width.position=std::max(width.position,
+            std::uint32_t(dynamics.position_iterations));
+        width.velocity=std::max(width.velocity,
+            std::uint32_t(dynamics.velocity_iterations));
+    };
+    const auto wide_eligible=[](const GpuDyCandidateWidth& width) {
+        return width.nodes>=gpu_dy_wide_task_threshold &&
+               width.cover>=gpu_dy_cross_group_color_min;
+    };
+    if(reuse_bounds) {
         wide_bounds=bounds_cache.bounds;
-    else if(prewitness_ready && wide_envelope_needed) {
+        if(bounds_cache.iterations_dirty) {
+            if(wide_bounds.stages!=0u) {
+                auto& widths=gpu_dy_candidate_widths_;
+                const auto& slots=gpu_dy_candidate_width_slots_;
+                for(auto& width:widths)width.position=width.velocity=0u;
+                for(const auto id:gpu_dy_early_actor_ids_) {
+                    const auto owner=speculative.node_island[id];
+                    if(owner>=slots.size())continue;
+                    const auto slot=slots[owner];
+                    if(slot<widths.size() && widths[slot].owner==owner &&
+                       wide_eligible(widths[slot]))
+                        accumulate_iterations(widths[slot],id);
+                }
+                wide_bounds.iterations=0u;
+                for(const auto& width:widths)
+                    if(wide_eligible(width))
+                        wide_bounds.iterations=std::max(wide_bounds.iterations,
+                            width.position+std::max(width.velocity,1u));
+            }
+            bounds_cache.bounds=wide_bounds;
+            bounds_cache.iterations_dirty=false;
+        }
+    }else if(prewitness_ready && wide_envelope_needed) {
         const auto nodes=gpu_dy_early_actor_ids_.size();
         auto& widths=gpu_dy_candidate_widths_;
         auto& slots=gpu_dy_candidate_width_slots_;
@@ -6458,11 +6491,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             auto& width=widths[slot];
             ++width.nodes;
-            const auto& dynamics=actors_[id].dynamics;
-            width.position=std::max(width.position,
-                std::uint32_t(dynamics.position_iterations));
-            width.velocity=std::max(width.velocity,
-                std::uint32_t(dynamics.velocity_iterations));
+            accumulate_iterations(width,id);
         }
         if(!widths.empty()) {
             // A conflict-free color uses each dynamic endpoint at most
@@ -6519,8 +6548,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 }
             }
             for(const auto& width:widths) {
-                if(width.nodes>=gpu_dy_wide_task_threshold &&
-                   width.cover>=gpu_dy_cross_group_color_min) {
+                if(wide_eligible(width)) {
                     wide_bounds.nodes+=width.nodes;
                     // Greedy dynamic colors consume distinct incident edges.
                     // Static reservations extend a body's dynamic prefix,
@@ -6538,7 +6566,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     }
     if(!reuse_bounds) {
         bounds_cache.valid=cacheable_bounds;
-        if(bounds_cache.valid)bounds_cache.bounds=wide_bounds;
+        if(bounds_cache.valid) {
+            bounds_cache.bounds=wide_bounds;
+            bounds_cache.iterations_dirty=false;
+        }
     }
     FYZZ_PROFILE_COUNTER("sc.wide_bounds_reused",reuse_bounds?1u:0u);
     const bool staged_free_sources=prewitness_ready && all_dynamic_available &&

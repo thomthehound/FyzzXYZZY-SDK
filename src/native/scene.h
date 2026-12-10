@@ -3007,7 +3007,7 @@ private:
     std::size_t gpu_dy_pcm_route_visits_=0u;
     struct GpuDyWideBoundsCache {
         GpuDyWideScheduleBounds bounds{};
-        bool valid=false;
+        bool valid=false,iterations_dirty=false;
     } gpu_dy_wide_bounds_cache_;
     struct GpuDyCandidateWidth {
         IslandGraph::IslandId owner=IslandGraph::invalid;
