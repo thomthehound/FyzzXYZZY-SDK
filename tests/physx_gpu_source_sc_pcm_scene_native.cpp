@@ -12119,6 +12119,7 @@ void verify_gpu_zero_response_wide_island(
         std::move(shader));
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
+    gpu.set_gpu_dy_device_admission_enabled(!enhanced_determinism);
 
     constexpr unsigned zero_contact_bodies=1024u;
     const auto assemble=[joint_bodies](native::Scene& scene) {
