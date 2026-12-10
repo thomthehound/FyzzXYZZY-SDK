@@ -248,7 +248,8 @@ struct SourceScDeviceIslandDyView {
 class SourceScDeviceIslandsNativeStage final {
 public:
     SourceScDeviceIslandsNativeStage(
-            compute::Context& context,compute::ShaderBinary shader)
+            compute::Context& context,compute::ShaderBinary shader,
+            compute::ShaderBinary compact_shader)
         :context_(context) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -267,8 +268,16 @@ public:
             5u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
+        try {
+            pipeline.shader=std::move(compact_shader);
+            compact_pipeline_=context_.create_compute_pipeline(pipeline);
+        }catch(...) {
+            context_.destroy_compute_pipeline(pipeline_);
+            throw;
+        }
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"sc.device_islands");
+        context_.set_pipeline_profile_label(compact_pipeline_,"sc.device_islands");
 #endif
     }
     SourceScDeviceIslandsNativeStage(
@@ -276,7 +285,8 @@ public:
     SourceScDeviceIslandsNativeStage& operator=(
         const SourceScDeviceIslandsNativeStage&)=delete;
     ~SourceScDeviceIslandsNativeStage() {
-        if(pipeline_)context_.destroy_compute_pipeline(pipeline_);
+        context_.destroy_compute_pipeline(compact_pipeline_);
+        context_.destroy_compute_pipeline(pipeline_);
     }
 
     // Appends one ordered device-only frame-topology transaction to the
@@ -397,6 +407,7 @@ public:
         // A bounded single-workgroup graph avoids the multi-dispatch
         // union, prefix and response-ordering schedule.
         if(node_count<=256u && edge_count<=256u) {
+            dispatch.pipeline=compact_pipeline_;
             args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
             if(project_endpoints)args[18]=projection_bias;
@@ -763,7 +774,7 @@ private:
     }
 
     compute::Context& context_;
-    compute::PipelineId pipeline_=0u;
+    compute::PipelineId pipeline_=0u,compact_pipeline_=0u;
     std::size_t alignment_=0u;
     std::uint64_t max_view_=0u;
 };

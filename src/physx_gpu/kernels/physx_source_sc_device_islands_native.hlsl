@@ -914,14 +914,16 @@ void scanContactBlock(uint lane) {
         GroupMemoryBarrierWithGroupSync();
     }
 }
+#ifdef FYZZ_SC_COMPACT_ADMISSION
+[numthreads(128,1,1)]
+void main(uint3 lane:SV_GroupThreadID) {
+    admitCompact(lane.x,p.phase==39u);
+}
+#else
 [numthreads(128,1,1)]
 void main(uint3 thread:SV_DispatchThreadID,
           uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     const uint index=p.first+thread.x;
-    if(p.phase==32u || p.phase==39u) {
-        if(group.x==0u)admitCompact(lane.x,p.phase==39u);
-        return;
-    }
     if(p.phase==33u) {
         // Compact source ordinals map to the final Dy body and joint rows.
         const uint count=work.Load(p.workBias+8u);
@@ -1523,3 +1525,4 @@ void main(uint3 thread:SV_DispatchThreadID,
         }
     }
 }
+#endif
