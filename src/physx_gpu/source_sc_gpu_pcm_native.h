@@ -862,8 +862,24 @@ public:
         if(!same_edges) {
             response_capacity=0u;
             singleton_contacts=true;
-            island_node_degree_.assign(node_count,0u);
+            const bool complete_candidates=sources.edge_revision!=0u;
+            if(!complete_candidates)island_node_degree_.assign(node_count,0u);
             island_exclusive_contacts_.assign(sources.contact_managers,0u);
+            const auto single=[&](std::uint32_t node) {
+                return complete_candidates
+                    ?(node_flags[node]&native::gpu_dy_island_single_interaction_bit)!=0u
+                    :island_node_degree_[node]==1u;
+            };
+            const auto classify=[&](const auto& edge) {
+                const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
+                const bool contact=(edge.kind&source_sc_device_island_joint_bit)==0u;
+                const bool isolated=(a || b) &&
+                    (!a || single(edge.node_a)) && (!b || single(edge.node_b));
+                singleton_contacts &= contact && a!=b && isolated;
+                if(contact && edge.source_index<sources.contact_managers && isolated &&
+                   (edge.kind&source_sc_device_island_no_response_bit)==0u)
+                    island_exclusive_contacts_[edge.source_index]=1u;
+            };
             for(const auto& edge:edges) {
                 if(edge.edge_index==invalid ||
                    (edge.kind&~(source_sc_device_island_joint_bit|
@@ -888,27 +904,18 @@ public:
                     throw std::invalid_argument("Device Sc island edge is not admitted");
                 if((edge.kind&source_sc_device_island_no_response_bit)==0u)
                     ++response_capacity;
-                if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
-                    ++island_node_degree_[edge.node_a];
-                if(edge.node_b!=invalid && edge.node_b!=edge.node_a &&
-                   island_node_degree_[edge.node_b]<2u)
-                    ++island_node_degree_[edge.node_b];
-                // The complete candidate graph bounds every admitted component.
-                const auto node=edge.node_a==invalid?edge.node_b:edge.node_a;
-                singleton_contacts &= (edge.kind&source_sc_device_island_joint_bit)==0u &&
-                    (edge.node_a==invalid)!=(edge.node_b==invalid) &&
-                    node<node_count && island_node_degree_[node]==1u;
+                if(complete_candidates)classify(edge);
+                else {
+                    // Explicit subgraphs do not contain every counted interaction.
+                    if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
+                        ++island_node_degree_[edge.node_a];
+                    if(edge.node_b!=invalid && edge.node_b!=edge.node_a &&
+                       island_node_degree_[edge.node_b]<2u)
+                        ++island_node_degree_[edge.node_b];
+                }
             }
-            // Even nonresponding edges can connect otherwise independent tasks.
-            for(const auto& edge:edges) {
-                if((edge.kind&source_sc_device_island_joint_bit)!=0u ||
-                   edge.source_index>=sources.contact_managers)continue;
-                const bool exclusive=(edge.kind&source_sc_device_island_no_response_bit)==0u &&
-                    (edge.node_a!=invalid || edge.node_b!=invalid) &&
-                    (edge.node_a==invalid || island_node_degree_[edge.node_a]==1u) &&
-                    (edge.node_b==invalid || island_node_degree_[edge.node_b]==1u);
-                if(exclusive)island_exclusive_contacts_[edge.source_index]=1u;
-            }
+            if(!complete_candidates)
+                for(const auto& edge:edges)classify(edge);
             island_edge_singleton_=singleton_contacts;
             if(sources.edge_revision==0u)
                 island_edge_snapshot_.assign(edges.begin(),edges.end());
@@ -937,7 +944,7 @@ public:
         if(!same_nodes) {
             bool singleton_nodes=true;
             for(const auto word:node_flags.first(node_count)) {
-                if((word&0xfff80000u)!=0u ||
+                if((word&0xfff00000u)!=0u ||
                    ((word&source_sc_device_island_nonresponding_bit)==0u &&
                     (word&0xffu)==0u))
                     throw std::invalid_argument("Device Sc node iterations invalid");

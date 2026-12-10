@@ -617,6 +617,8 @@ struct GpuDyIslandEdge {
 static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
+// Complete candidate graphs carry the actor's lifecycle-owned degree-one classification.
+inline constexpr std::uint32_t gpu_dy_island_single_interaction_bit=1u<<19u;
 // CPU Gu uses the shared EdgeIndex journal. Bits 0–1 record touch,
 // bits 8–15 encode exact contact count, and bit 17 marks that extent.
 struct GpuGuTouchRecord {
@@ -875,7 +877,8 @@ struct GpuDyIslandSources {
     std::uint32_t joint_sources=0u;
     std::uint32_t full_descriptors=0u;
     bool speculative_wake=false;
-    // Nonzero revisions identify immutable Sc-owned edge records.
+    // Nonzero edge revisions identify complete Sc candidate graphs whose
+    // node words carry the lifecycle-owned degree-one classification.
     std::uint64_t edge_revision=0u;
     std::uint64_t node_revision=0u;
     // Only the numerical PCM reservation prefix participates in capacity.
@@ -2295,7 +2298,7 @@ private:
     static std::uint32_t gpu_dy_authored_candidate_word(
         Motion,const RigidBodyDynamics&) noexcept;
     static std::uint32_t gpu_dy_candidate_node_word(
-        const RigidBodyDynamics& dynamics,bool awake) noexcept;
+        const Actor& actor) noexcept;
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
                                     bool include_dormant=false,
                                     bool collect_cached_nodes=false);

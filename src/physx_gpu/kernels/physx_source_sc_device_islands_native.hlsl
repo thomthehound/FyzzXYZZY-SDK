@@ -577,7 +577,7 @@ void admitCompact(uint lane,bool speculativeWake) {
             const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
             const uint position=flags&255u;
             const bool responds=(flags&nonrespondingNode)==0u;
-            if((flags&0xfff80000u)!=0u ||
+            if((flags&0xfff00000u)!=0u ||
                (responds && position==0u))
                 reject(16u);
             const uint count=p.countBias+root*24u;
@@ -1093,7 +1093,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 const uint position=flags&255u;
                 const uint velocity=(flags>>8u)&255u;
                 const bool responds=(flags&nonrespondingNode)==0u;
-                if((flags&0xfff80000u)!=0u ||
+                if((flags&0xfff00000u)!=0u ||
                    (responds && !position))reject(16u);
                 const uint count=p.countBias+root*24u;
                 uint previous;

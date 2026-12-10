@@ -1140,6 +1140,7 @@ struct GpuPcmFrictionAnchorFixture {
             seen_row=true;
         }
         constexpr auto veto=physx_gpu::source_sc_device_island_kinematic_awake_bit;
+        std::vector<std::uint32_t> candidate_degrees(scene.gpu_dy_early_actor_ids_.size());
         std::size_t joint_row=0u;
         for(std::size_t i=0u;i<scene.gpu_dy_island_edges_.size();++i) {
             const auto& edge=scene.gpu_dy_island_edges_[i];
@@ -1203,12 +1204,19 @@ struct GpuPcmFrictionAnchorFixture {
                     throw std::runtime_error(
                         "Early device Sc graph lost its contact connectivity");
             }
-            for(const auto node:{edge.node_a,edge.node_b})
-                if(node!=0xffffffffu &&
-                   node>=scene.gpu_dy_early_actor_ids_.size())
+            for(const auto node:{edge.node_a,edge.node_b}) {
+                if(node==0xffffffffu)continue;
+                if(node>=candidate_degrees.size())
                     throw std::runtime_error(
                         "Early device Sc contact references an absent compact node");
+                ++candidate_degrees[node];
+            }
         }
+        for(std::size_t node=0u;node<candidate_degrees.size();++node)
+            if(((scene.gpu_dy_island_node_flags_[node]&
+                 gpu_dy_island_single_interaction_bit)!=0u)!=(candidate_degrees[node]==1u))
+                throw std::runtime_error(
+                    "Early Sc lifecycle degree differs from candidate connectivity");
         const auto sources=integration_sources(scene);
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
             const BodyId id=scene.gpu_dy_early_actor_ids_[i];

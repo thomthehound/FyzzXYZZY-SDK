@@ -5709,8 +5709,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(!actor.alive || actor.motion!=Motion::Dynamic ||
                    !dynamics.position_iterations)
                     throw std::logic_error("Sc retained node has invalid actor ownership");
-                const bool awake=!actor.sleeping && !actor.ready_for_sleep;
-                const auto word=gpu_dy_candidate_node_word(dynamics,awake);
+                const auto word=gpu_dy_candidate_node_word(actor);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
                 // Raw wake sources and dynamic connectivity bound the
@@ -11449,9 +11448,12 @@ std::uint32_t Scene::gpu_dy_authored_candidate_word(
         dynamics.position_iterations|(std::uint32_t(dynamics.velocity_iterations)<<8u);
 }
 std::uint32_t Scene::gpu_dy_candidate_node_word(
-        const RigidBodyDynamics& dynamics,bool awake) noexcept {
-    return (awake?(1u<<16u):0u)|(1u<<18u)|dynamics.position_iterations|
-        (std::uint32_t(dynamics.velocity_iterations)<<8u);
+        const Actor& actor) noexcept {
+    const auto& dynamics=actor.dynamics;
+    return (!actor.sleeping && !actor.ready_for_sleep?(1u<<16u):0u)|
+        (1u<<18u)|dynamics.position_iterations|
+        (std::uint32_t(dynamics.velocity_iterations)<<8u)|
+        (actor.num_counted_interactions==1u?gpu_dy_island_single_interaction_bit:0u);
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {
@@ -11477,8 +11479,7 @@ void Scene::append_gpu_dy_actor_source(
             ?gpu_dy_source_ordinals_[id]:invalid_solver_row;
         const bool graph_node=ordinal<nodes && gpu_dy_early_actor_ids_[ordinal]==id;
         if(graph_node) {
-            const auto word=gpu_dy_candidate_node_word(actor.dynamics,
-                !actor.sleeping && !actor.ready_for_sleep);
+            const auto word=gpu_dy_candidate_node_word(actor);
             auto& cached=gpu_dy_island_node_flags_[ordinal];
             gpu_dy_staged_nodes_changed_|=cached!=word;
             cached=word;
