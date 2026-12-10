@@ -5827,12 +5827,22 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_early_graph_dynamic_links_>=gpu_dy_wide_task_threshold-1u;
     const bool retained_wide_envelope=gpu_dy_early_graph_valid_ &&
         gpu_dy_wide_bounds_cache_.valid;
-    // Only wide command reservation still needs the CPU graph before
-    // device execution. The host numerical path overlaps PCM generation.
-    if((gpu_results_pending || early_graph_admitted) &&
-       (!early_graph_admitted || (wide_envelope_needed && !retained_wide_envelope)) &&
-       !speculative_connectivity_prepared_ &&
-       (island_topology_dirty_ || !found_.empty() || !lost_.empty()))
+    // The committed speculative components already bound current candidates
+    // unless a structural edit or a new dynamic bridge changes ownership.
+    // Lost edges and internal chords cannot enlarge a responding component.
+    const bool wide_ownership_changed=wide_envelope_needed &&
+        !retained_wide_envelope &&
+        (island_topology_dirty_ ||
+         std::any_of(found_.begin(),found_.end(),[&](Pair shapes) {
+             const auto pair=body_pair(shapes);
+             return actors_[pair.a].motion==Motion::Dynamic &&
+                    actors_[pair.b].motion==Motion::Dynamic &&
+                    speculative.node_island[pair.a]!=speculative.node_island[pair.b];
+         }));
+    if(!speculative_connectivity_prepared_ &&
+       (wide_ownership_changed ||
+        (gpu_results_pending && !early_graph_admitted &&
+         (island_topology_dirty_ || !found_.empty() || !lost_.empty()))))
         update_island_connectivity(true);
     // Active Sc bodies have authored mass frames and motion inputs
     // independently of this frame's PCM touch results. Stage them while
@@ -6419,7 +6429,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // Candidate membership and authored iteration edits invalidate the
     // envelope. Accurate touch transitions cannot enlarge its bounds.
     const bool cacheable_bounds=prewitness_ready && gpu_dy_early_graph_valid_ &&
-        !island_topology_dirty_ && found_.empty() && lost_.empty();
+        (!wide_envelope_needed || speculative_dirty_nodes_.empty());
     const bool reuse_bounds=prewitness_ready && retained_wide_envelope;
     if(reuse_bounds)
         wide_bounds=bounds_cache.bounds;
@@ -6431,16 +6441,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Only components large enough for wide scheduling need bounds.
         // The compact records validate the reusable island-to-slot index.
         for(const auto id:gpu_dy_early_actor_ids_) {
-            if(id>=speculative.node_island.size()) {
-                prewitness_ready=false;
-                break;
-            }
+            if(id>=speculative.node_island.size())
+                throw std::logic_error("Sc wide candidate has no published node");
             const auto owner=speculative.node_island[id];
             if(owner>=speculative.islands.size() ||
-               !speculative.islands[owner].live) {
-                prewitness_ready=false;
-                break;
-            }
+               !speculative.islands[owner].live)
+                throw std::logic_error("Sc wide candidate has no live component");
             if(speculative.islands[owner].count<gpu_dy_wide_task_threshold)
                 continue;
             if(slots.size()<speculative.islands.size())
@@ -6458,7 +6464,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             width.velocity=std::max(width.velocity,
                 std::uint32_t(dynamics.velocity_iterations));
         }
-        if(prewitness_ready && !widths.empty()) {
+        if(!widths.empty()) {
             // A conflict-free color uses each dynamic endpoint at most
             // once. Mandatory static endpoints and a maximal matching
             // cover every candidate response, including later touch subsets.
@@ -6531,7 +6537,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
     }
     if(!reuse_bounds) {
-        bounds_cache.valid=cacheable_bounds && prewitness_ready;
+        bounds_cache.valid=cacheable_bounds;
         if(bounds_cache.valid)bounds_cache.bounds=wide_bounds;
     }
     FYZZ_PROFILE_COUNTER("sc.wide_bounds_reused",reuse_bounds?1u:0u);

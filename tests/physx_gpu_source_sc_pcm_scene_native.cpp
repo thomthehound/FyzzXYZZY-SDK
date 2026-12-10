@@ -8051,11 +8051,12 @@ void verify_resident_wide_device_response(
     RigidBodyDynamics dynamics{};
     dynamics.position_iterations=1u;
     dynamics.velocity_iterations=0u;
-    const auto assemble=[&](native::Scene& scene) {
+    const auto assemble=[&](native::Scene& scene,BodyId& isolated_support) {
         std::array<BodyId,2u*count+1u+extra_singletons> ids{};
         for(std::uint32_t i=0u;i<=count;++i) {
             const float x=i==count?-8.f:1.25f*float(i);
-            scene.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+            const auto support=scene.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+            if(i==count)isolated_support=support;
             ids[i]=scene.add_dynamic_box(
                 {0.5f,0.5f,0.5f},{x,0.83f,0.f},1.f);
             if(i && i<count)
@@ -8098,7 +8099,8 @@ void verify_resident_wide_device_response(
         }
         return ids;
     };
-    const auto a=assemble(cpu),b=assemble(gpu);
+    BodyId support_cpu{},support_gpu{};
+    const auto a=assemble(cpu,support_cpu),b=assemble(gpu,support_gpu);
     constexpr float dt=1.f/120.f;
     cpu.step(dt);
     gpu.step(dt);
@@ -8248,13 +8250,21 @@ void verify_resident_wide_device_response(
     edited.position_iterations=2u;
     cpu.set_dynamics(a[0],edited);
     gpu.set_dynamics(b[0],edited);
+    cpu.set_position(support_cpu,{-8.f,-8.f,0.f});
+    gpu.set_position(support_gpu,{-8.f,-8.f,0.f});
     cpu.step(dt);
     gpu.step(dt);
     const auto changed=producer->dy_launch_stats();
     require(changed.resident_wide_schedule &&
-            changed.device_admitted_descriptors==schedule.device_admitted_descriptors &&
-            changed.device_partition_indirect_dispatches>partition_dispatches,
-        "Authored solver iterations did not invalidate the wide command envelope");
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu) &&
+            changed.device_admitted_descriptors+1u==schedule.device_admitted_descriptors &&
+            changed.wide_tasks==schedule.wide_tasks &&
+            changed.max_partition_groups==schedule.max_partition_groups &&
+            changed.device_partition_indirect_dispatches*2u==partition_dispatches*3u &&
+            gpu.lost_contacts().size()==1u &&
+            producer->dy_gpu_integrated_body_count()==b.size(),
+        "Independent contact retirement or iteration edit changed wide scheduling ownership");
     check_impulses();
     for(std::size_t i=0u;i<b.size();++i)
         test::compound_compare_state(gpu.body_state(b[i]),cpu.body_state(a[i]),
