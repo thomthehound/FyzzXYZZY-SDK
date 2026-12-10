@@ -660,6 +660,8 @@ jobs:
         if: matrix.suite != 'profile'
         shell: pwsh
         run: |
+          Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern '^Sc admission (pipeline|case)' |
+            ForEach-Object { $_.Line }
           if ('${{ matrix.suite }}' -eq 'source') {
             $measurements = @(Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern 'FYZZXYZZY_METRIC' |
               ForEach-Object { $_.Line })

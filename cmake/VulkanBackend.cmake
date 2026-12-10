@@ -623,14 +623,24 @@ if(FYZZXYZZY_BUILD_VULKAN)
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
       cs_6_0 main FLAGS -DFYZZ_SC_COMPACT_ADMISSION=1)
+    set(FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_topology_islands_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_TOPOLOGY_ADMISSION=1)
+    set(FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_radix_islands_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_RADIX_ADMISSION=1)
     add_custom_target(fyzzxyzzy_source_sc_device_island_shader
-      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}")
+      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
     fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_sc_device_islands
       SOURCES tests/physx_gpu_source_sc_device_islands_native.cpp
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
       LIBRARIES FyzzXYZZY::Compute fyzzxyzzy_source_gpu_primitives
       DEPENDS fyzzxyzzy_source_sc_device_island_shader
-      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}")
+      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
     # Source aggregate.cu::updateAggregateBounds, original 32-lane
     # aggregate member reduction (4 warps per native workgroup).
     set(FYZZXYZZY_SOURCE_AGGREGATE_BOUNDS_SPV
@@ -950,10 +960,12 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}"
       "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}"
       "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}"
-      "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}")
-    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands)
+      "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
+    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands TopologyIslands RadixIslands)
     set(_pcm_manifest "FYZZXYZZY_SOURCE_PCM_1 SPIRV\n")
-    foreach(_idx RANGE 0 12)
+    foreach(_idx RANGE 0 14)
       list(GET _pcm_stages ${_idx} _stage)
       list(GET _pcm_binaries ${_idx} _binary)
       get_filename_component(_name "${_binary}" NAME)

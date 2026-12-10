@@ -249,7 +249,8 @@ class SourceScDeviceIslandsNativeStage final {
 public:
     SourceScDeviceIslandsNativeStage(
             compute::Context& context,compute::ShaderBinary shader,
-            compute::ShaderBinary compact_shader)
+            compute::ShaderBinary compact_shader,
+            compute::ShaderBinary topology_shader,compute::ShaderBinary radix_shader)
         :context_(context) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -271,13 +272,21 @@ public:
         try {
             pipeline.shader=std::move(compact_shader);
             compact_pipeline_=context_.create_compute_pipeline(pipeline);
+            pipeline.shader=std::move(topology_shader);
+            topology_pipeline_=context_.create_compute_pipeline(pipeline);
+            pipeline.shader=std::move(radix_shader);
+            radix_pipeline_=context_.create_compute_pipeline(pipeline);
         }catch(...) {
+            if(topology_pipeline_)context_.destroy_compute_pipeline(topology_pipeline_);
+            if(compact_pipeline_)context_.destroy_compute_pipeline(compact_pipeline_);
             context_.destroy_compute_pipeline(pipeline_);
             throw;
         }
 #if defined(FYZZXYZZY_PROFILE_GPU)
-        context_.set_pipeline_profile_label(pipeline_,"sc.device_islands");
-        context_.set_pipeline_profile_label(compact_pipeline_,"sc.device_islands");
+        context_.set_pipeline_profile_label(pipeline_,"sc.device_islands.publication");
+        context_.set_pipeline_profile_label(compact_pipeline_,"sc.device_islands.compact");
+        context_.set_pipeline_profile_label(topology_pipeline_,"sc.device_islands.topology");
+        context_.set_pipeline_profile_label(radix_pipeline_,"sc.device_islands.radix");
 #endif
     }
     SourceScDeviceIslandsNativeStage(
@@ -285,6 +294,8 @@ public:
     SourceScDeviceIslandsNativeStage& operator=(
         const SourceScDeviceIslandsNativeStage&)=delete;
     ~SourceScDeviceIslandsNativeStage() {
+        context_.destroy_compute_pipeline(radix_pipeline_);
+        context_.destroy_compute_pipeline(topology_pipeline_);
         context_.destroy_compute_pipeline(compact_pipeline_);
         context_.destroy_compute_pipeline(pipeline_);
     }
@@ -444,6 +455,7 @@ public:
                     count-first,groups*128u));
             }
         };
+        dispatch.pipeline=topology_pipeline_;
         const auto initialize=retain_roots
             ?(sources.speculative_wake?44u:43u)
             :(sources.speculative_wake?42u:0u);
@@ -462,6 +474,7 @@ public:
         // Stable task ordinals are the exclusive prefix of runnable
         // roots. The compact block scan avoids atomic task ordering,
         // and the final scatter preserves the canonical root order.
+        dispatch.pipeline=pipeline_;
         launch(3u,std::max(std::max(1u,node_count),
                           retain_roots?layout.response_capacity:0u));
         const auto blocks=static_cast<std::uint32_t>(
@@ -473,6 +486,7 @@ public:
         // only the compact numerical identity stream.
         const auto combined=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+edge_count);
+        dispatch.pipeline=radix_pipeline_;
         for(std::uint32_t pass=0u;pass<radix_passes;++pass) {
             const auto items=pass==0u?combined:args[23];
             launch(8u+pass*3u,items);
@@ -482,6 +496,7 @@ public:
         // Response extents already belong to the device. Scan their
         // exact counts in bounded workgroups and retain the global
         // source-ordered row prefix for Dy's numerical submission.
+        dispatch.pipeline=pipeline_;
         const auto responses=layout.response_capacity;
         if(responses && sources.contact_managers!=0u) {
             // Prefix phases consume the response stream, not graph edges.
@@ -775,6 +790,7 @@ private:
 
     compute::Context& context_;
     compute::PipelineId pipeline_=0u,compact_pipeline_=0u;
+    compute::PipelineId topology_pipeline_=0u,radix_pipeline_=0u;
     std::size_t alignment_=0u;
     std::uint64_t max_view_=0u;
 };

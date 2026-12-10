@@ -54,7 +54,8 @@ public:
         compute::ShaderBinary face_contacts,
         compute::ShaderBinary contact_journal,
         compute::ShaderBinary device_islands,
-        compute::ShaderBinary compact_islands)
+        compute::ShaderBinary compact_islands,
+        compute::ShaderBinary topology_islands,compute::ShaderBinary radix_islands)
         : context_(context),addresses_(addresses),stream_(stream),sc_(sc),
           transforms_(transforms),geometry_(geometry),
           convex_vertices_(convex_vertices),
@@ -73,7 +74,8 @@ public:
           epa_stage_(context,std::move(epa)),
           face_stage_(context,std::move(face_contacts),true),
           journal_stage_(context,std::move(contact_journal)),
-          island_stage_(context,std::move(device_islands),std::move(compact_islands)),
+          island_stage_(context,std::move(device_islands),std::move(compact_islands),
+                        std::move(topology_islands),std::move(radix_islands)),
           pairs_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           results_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),

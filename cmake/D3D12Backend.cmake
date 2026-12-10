@@ -771,15 +771,25 @@ if(FYZZXYZZY_BUILD_D3D12)
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
       cs_6_0 main FLAGS -DFYZZ_SC_COMPACT_ADMISSION=1)
+    set(FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_topology_islands_native.dxil")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_TOPOLOGY_ADMISSION=1)
+    set(FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_radix_islands_native.dxil")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_RADIX_ADMISSION=1)
     add_custom_target(fyzzxyzzy_source_sc_device_island_shader_d3d12
-      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}")
+      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL}")
     fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_sc_device_islands_d3d12
       SOURCES tests/physx_gpu_source_sc_device_islands_native.cpp
       DEFINITIONS FYZZXYZZY_TEST_D3D12=1
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
       LIBRARIES FyzzXYZZY::ComputeD3D12 fyzzxyzzy_source_gpu_primitives_d3d12
       DEPENDS fyzzxyzzy_source_sc_device_island_shader_d3d12
-      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}")
+      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL}")
     set_tests_properties(fyzzxyzzy_source_sc_device_islands_d3d12
       PROPERTIES ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1" TIMEOUT 180)
     # Source aggregate.cu::updateAggregateBounds, original 32-lane
@@ -1130,10 +1140,12 @@ if(FYZZXYZZY_BUILD_D3D12)
       "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL}"
       "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}"
       "${FYZZXYZZY_SOURCE_PCM_GJK_FUSED_DXIL}"
-      "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}")
-    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands)
+      "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}"
+      "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL}"
+      "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL}")
+    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands TopologyIslands RadixIslands)
     set(_pcm_manifest "FYZZXYZZY_SOURCE_PCM_1 DXIL\n")
-    foreach(_idx RANGE 0 12)
+    foreach(_idx RANGE 0 14)
       list(GET _pcm_stages ${_idx} _stage)
       list(GET _pcm_binaries ${_idx} _binary)
       get_filename_component(_name "${_binary}" NAME)
@@ -1183,7 +1195,7 @@ if(FYZZXYZZY_BUILD_D3D12)
       LIBRARIES FyzzXYZZY::ComputeD3D12 fyzzxyzzy_source_gpu_primitives_d3d12
       DEPENDS fyzzxyzzy_source_sc_device_island_shader_d3d12
         fyzzxyzzy_source_sc_indirect_probe_shader_d3d12
-      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}"
+      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_DXIL}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_DXIL}"
         "${FYZZXYZZY_SOURCE_SC_INDIRECT_PROBE_DXIL}")
     set_tests_properties(fyzzxyzzy_source_sc_indirect_api_d3d12
       PROPERTIES TIMEOUT 45)

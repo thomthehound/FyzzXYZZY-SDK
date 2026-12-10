@@ -36,12 +36,14 @@ ShaderBinary load_shader(const char* filename) {
 }
 
 void verify(const char* source_shader,const char* compact_shader,
+            const char* topology_shader,const char* radix_shader,
             const char* consumer_shader) {
     Context context(Backend::D3D12);
     CudaDeviceAddressMap addresses;
     SourceSapDmaNative stream(context,addresses);
     SourceScDeviceIslandsNativeStage stage(
-        context,load_shader(source_shader),load_shader(compact_shader));
+        context,load_shader(source_shader),load_shader(compact_shader),
+        load_shader(topology_shader),load_shader(radix_shader));
 
     ComputePipelineDesc desc{};
     desc.shader=load_shader(consumer_shader);
@@ -203,8 +205,8 @@ void verify(const char* source_shader,const char* compact_shader,
 
 int main(int argc,char** argv) {
     try {
-        require(argc==4,"Expected parallel and compact Sc producers and indirect consumer shader");
-        verify(argv[1],argv[2],argv[3]);
+        require(argc==6,"Expected four Sc producer shaders and indirect consumer shader");
+        verify(argv[1],argv[2],argv[3],argv[4],argv[5]);
         std::cout<<"Source Sc device indirect ABI PASS\n";
         return 0;
     }catch(const std::exception& error) {

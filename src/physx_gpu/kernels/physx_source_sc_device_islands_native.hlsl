@@ -924,142 +924,7 @@ void main(uint3 lane:SV_GroupThreadID) {
 void main(uint3 thread:SV_DispatchThreadID,
           uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     const uint index=p.first+thread.x;
-    if(p.phase==33u) {
-        // Compact source ordinals map to the final Dy body and joint rows.
-        const uint count=work.Load(p.workBias+8u);
-        if(index<count) {
-            const uint actor=work.Load(p.bodyOrderBias+index*4u);
-            const uint row=actor<p.nodeCount
-                ?nodeFlags.Load(p.nodeBias+actor*4u):invalid;
-            if(row==invalid || row>=p.primaryCapacity) {
-                reject(512u);
-                invalidateDispatch();
-            } else work.Store(p.bodyOrderBias+index*4u,row);
-        }
-        if(p.fullDescriptorCount==0u)return;
-        const uint responses=work.Load(p.workBias+12u);
-        if(index<responses) {
-            const uint address=p.tokenBias+index*4u;
-            const uint token=work.Load(address);
-            if((token&0xc0000000u)==0x80000000u) {
-                const uint ordinal=token&0x3fffffffu;
-                const uint row=ordinal<p.fullDescriptorCount
-                    ?nodeFlags.Load(p.nodeBias+
-                        (p.nodeCount+ordinal)*4u):invalid;
-                if(row==invalid || row>=p.jointRowCount) {
-                    reject(512u);
-                    invalidateDispatch();
-                } else work.Store(address,0x80000000u|row);
-            }
-        }
-        return;
-    }
-    if(p.phase==38u) {
-        // Bounded response streams retain their exact row prefix in
-        // one dispatch without intermediate block and group launches.
-        if(group.x!=0u)return;
-        if(lane.x==0u)contactGroupCarry=uint2(0u,0u);
-        GroupMemoryBarrierWithGroupSync();
-        const uint responses=work.Load(p.workBias+12u);
-        if(responses>p.edgeCount || p.edgeCount>512u) {
-            if(lane.x==0u)reject(128u);
-            return;
-        }
-        for(uint start=0u;start<responses;start+=128u) {
-            const uint item=start+lane.x;
-            const uint extent=item<responses
-                ?work.Load(p.extentBias+item*4u):0u;
-            const uint2 amount=contactRowCounts(extent);
-            compactContactScan[lane.x]=amount;
-            GroupMemoryBarrierWithGroupSync();
-            scanContactBlock(lane.x);
-            if(item<responses)
-                work.Store2(p.contactPrefixBias+item*8u,
-                           contactGroupCarry+
-                           compactContactScan[lane.x]-amount);
-            GroupMemoryBarrierWithGroupSync();
-            if(lane.x==0u)
-                contactGroupCarry+=compactContactScan[127u];
-            GroupMemoryBarrierWithGroupSync();
-        }
-        return;
-    }
-    if(p.phase>=34u && p.phase<=37u) {
-        const uint responses=work.Load(p.workBias+12u);
-        if(responses>p.edgeCount) {
-            if(p.phase==34u && index==0u)reject(128u);
-            return;
-        }
-        const uint capacityBlocks=(p.edgeCount+127u)/128u;
-        const uint blocks=(responses+127u)/128u;
-        const uint groups=(blocks+127u)/128u;
-        if(p.phase==34u) {
-            if(index/128u>=blocks)return;
-            const uint extent=index<responses
-                ?work.Load(p.extentBias+index*4u):0u;
-            const uint2 amount=contactRowCounts(extent);
-            compactContactScan[lane.x]=amount;
-            GroupMemoryBarrierWithGroupSync();
-            scanContactBlock(lane.x);
-            if(index<responses)
-                work.Store2(p.contactPrefixBias+index*8u,
-                           compactContactScan[lane.x]-amount);
-            if(lane.x==127u)
-                work.Store2(p.histBias+
-                    ((p.first>>7u)+group.x)*8u,
-                    compactContactScan[127u]);
-            return;
-        }
-        if(p.phase==35u) {
-            if(index/128u>=groups)return;
-            const uint2 amount=index<blocks
-                ?work.Load2(p.histBias+index*8u):uint2(0u,0u);
-            compactContactScan[lane.x]=amount;
-            GroupMemoryBarrierWithGroupSync();
-            scanContactBlock(lane.x);
-            if(index<blocks)
-                work.Store2(p.histBias+index*8u,
-                           compactContactScan[lane.x]-amount);
-            if(lane.x==127u)
-                work.Store2(p.histBias+
-                    (capacityBlocks+(p.first>>7u)+group.x)*8u,
-                    blocks<=128u?uint2(0u,0u):compactContactScan[127u]);
-            return;
-        }
-        if(p.phase==36u) {
-            if(group.x!=0u || blocks<=128u)return;
-            if(lane.x==0u)contactGroupCarry=uint2(0u,0u);
-            GroupMemoryBarrierWithGroupSync();
-            for(uint start=0u;start<groups;start+=128u) {
-                const uint i=start+lane.x;
-                const uint2 amount=i<groups
-                    ?work.Load2(p.histBias+(capacityBlocks+i)*8u):uint2(0u,0u);
-                compactContactScan[lane.x]=amount;
-                GroupMemoryBarrierWithGroupSync();
-                scanContactBlock(lane.x);
-                if(i<groups)
-                    work.Store2(p.histBias+(capacityBlocks+i)*8u,
-                               contactGroupCarry+
-                               compactContactScan[lane.x]-amount);
-                GroupMemoryBarrierWithGroupSync();
-                if(lane.x==0u)
-                    contactGroupCarry+=compactContactScan[127u];
-                GroupMemoryBarrierWithGroupSync();
-            }
-            return;
-        }
-        if(index<responses) {
-            const uint block=index>>7u;
-            const uint groupIndex=block>>7u;
-            const uint2 local=work.Load2(p.contactPrefixBias+index*8u);
-            const uint2 blockOffset=work.Load2(p.histBias+block*8u);
-            const uint2 groupOffset=work.Load2(
-                p.histBias+(capacityBlocks+groupIndex)*8u);
-            work.Store2(p.contactPrefixBias+index*8u,
-                       local+blockOffset+groupOffset);
-        }
-        return;
-    }
+#if defined(FYZZ_SC_TOPOLOGY_ADMISSION)
     if(p.phase==41u) {
         if(index<p.nodeCount)propagateSpeculativeWake(index);
         return;
@@ -1214,6 +1079,256 @@ void main(uint3 thread:SV_DispatchThreadID,
         else {
             work.Store4(address,uint4(edge.w,edge.x,edge.y,edge.z));
             work.Store2(address+16u,uint2(owner,kind));
+        }
+        return;
+    }
+#elif defined(FYZZ_SC_RADIX_ADMISSION)
+    if(p.phase<8u)return;
+    const uint pass=(p.phase-8u)/3u;
+    const uint operation=(p.phase-8u)%3u;
+    const uint2 admitted=work.Load2(p.workBias+8u);
+    if(admitted.x>p.nodeCount || admitted.y>p.sortCapacity-p.nodeCount) {
+        if(operation==1u && index==0u) {
+            reject(32u);
+            invalidateDispatch();
+        }
+        return;
+    }
+    if((work.Load(p.workBias+44u)&reuseOrdering)!=0u) {
+        if(operation==2u && pass+1u==(p.radixFlags&255u) &&
+           index<admitted.y && work.Load(p.workBias)==0u)
+            publishResponse(index,work.Load(p.responseOrderBias+index*4u));
+        return;
+    }
+    const uint numericalItems=admitted.x+admitted.y;
+    const uint items=pass==0u?p.nodeCount+p.edgeCount:numericalItems;
+    const uint shift=pass*8u;
+    const uint source=(pass&1u)!=0u?p.responseBiasB:p.responseBiasA;
+    const uint target=(pass&1u)!=0u?p.responseBiasA:p.responseBiasB;
+    const uint blocks=(items+127u)/128u;
+    const uint block=index/128u;
+    if(operation!=1u && block>=blocks)return;
+    if(operation==0u) {
+        radixMasks[lane.x]=0u;
+        radixMasks[lane.x+128u]=0u;
+        GroupMemoryBarrierWithGroupSync();
+        if(index<items && work.Load(p.workBias)==0u) {
+            const uint item=pass==0u?index:work.Load(source+index*4u);
+            const uint key=itemKey(item);
+            if(key!=invalid) {
+                const uint digit=(key>>shift)&255u;
+                uint previous;
+                InterlockedAdd(radixMasks[digit],1u,previous);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        const uint base=p.histBias+block*1024u;
+        work.Store(base+lane.x*4u,radixMasks[lane.x]);
+        work.Store(base+(lane.x+128u)*4u,radixMasks[lane.x+128u]);
+        return;
+    }
+    if(operation==1u) {
+        if(group.x!=0u)return;
+        const uint bucket0=lane.x,bucket1=lane.x+128u;
+        uint total0=0u,total1=0u;
+        for(uint b=0u;b<blocks;++b) {
+            total0+=work.Load(p.histBias+b*1024u+bucket0*4u);
+            total1+=work.Load(p.histBias+b*1024u+bucket1*4u);
+        }
+        radixTotals[bucket0]=total0;
+        radixTotals[bucket1]=total1;
+        GroupMemoryBarrierWithGroupSync();
+        if(lane.x==0u) {
+            uint carry=0u;
+            for(uint b=0u;b<256u;++b) {
+                radixOffsets[b]=carry;
+                carry+=radixTotals[b];
+            }
+            if(carry!=numericalItems) {
+                reject(32u);
+                invalidateDispatch();
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        uint cursor0=radixOffsets[bucket0];
+        uint cursor1=radixOffsets[bucket1];
+        for(uint b=0u;b<blocks;++b) {
+            const uint a=p.histBias+b*1024u;
+            const uint c0=work.Load(a+bucket0*4u);
+            const uint c1=work.Load(a+bucket1*4u);
+            work.Store(a+bucket0*4u,cursor0);
+            work.Store(a+bucket1*4u,cursor1);
+            cursor0+=c0;
+            cursor1+=c1;
+        }
+        return;
+    }
+    if(operation==2u) {
+        // Four membership words per digit encode stable source order
+        // independently of the hardware's subgroup width.
+        [unroll]
+        for(uint i=0u;i<8u;++i)radixMasks[i*128u+lane.x]=0u;
+        uint item=invalid,digit=0u;
+        const uint word=lane.x>>5u;
+        const uint bit=1u<<(lane.x&31u);
+        GroupMemoryBarrierWithGroupSync();
+        if(index<items && work.Load(p.workBias)==0u) {
+            item=pass==0u?index:work.Load(source+index*4u);
+            const uint key=itemKey(item);
+            if(key==invalid)item=invalid;
+            else {
+                digit=(key>>shift)&255u;
+                uint previous;
+                InterlockedOr(radixMasks[digit*4u+word],bit,previous);
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if(item!=invalid) {
+            const uint base=digit*4u;
+            uint rank=countbits(radixMasks[base+word]&(bit-1u));
+            [unroll]
+            for(uint i=0u;i<3u;++i)
+                if(i<word)rank+=countbits(radixMasks[base+i]);
+            const uint position=work.Load(
+                p.histBias+block*1024u+digit*4u)+rank;
+            if(pass+1u==(p.radixFlags&255u))scatterItem(position,item);
+            else work.Store(target+position*4u,item);
+        }
+    }
+#else
+    if(p.phase==33u) {
+        // Compact source ordinals map to the final Dy body and joint rows.
+        const uint count=work.Load(p.workBias+8u);
+        if(index<count) {
+            const uint actor=work.Load(p.bodyOrderBias+index*4u);
+            const uint row=actor<p.nodeCount
+                ?nodeFlags.Load(p.nodeBias+actor*4u):invalid;
+            if(row==invalid || row>=p.primaryCapacity) {
+                reject(512u);
+                invalidateDispatch();
+            } else work.Store(p.bodyOrderBias+index*4u,row);
+        }
+        if(p.fullDescriptorCount==0u)return;
+        const uint responses=work.Load(p.workBias+12u);
+        if(index<responses) {
+            const uint address=p.tokenBias+index*4u;
+            const uint token=work.Load(address);
+            if((token&0xc0000000u)==0x80000000u) {
+                const uint ordinal=token&0x3fffffffu;
+                const uint row=ordinal<p.fullDescriptorCount
+                    ?nodeFlags.Load(p.nodeBias+
+                        (p.nodeCount+ordinal)*4u):invalid;
+                if(row==invalid || row>=p.jointRowCount) {
+                    reject(512u);
+                    invalidateDispatch();
+                } else work.Store(address,0x80000000u|row);
+            }
+        }
+        return;
+    }
+    if(p.phase==38u) {
+        // Bounded response streams retain their exact row prefix in
+        // one dispatch without intermediate block and group launches.
+        if(group.x!=0u)return;
+        if(lane.x==0u)contactGroupCarry=uint2(0u,0u);
+        GroupMemoryBarrierWithGroupSync();
+        const uint responses=work.Load(p.workBias+12u);
+        if(responses>p.edgeCount || p.edgeCount>512u) {
+            if(lane.x==0u)reject(128u);
+            return;
+        }
+        for(uint start=0u;start<responses;start+=128u) {
+            const uint item=start+lane.x;
+            const uint extent=item<responses
+                ?work.Load(p.extentBias+item*4u):0u;
+            const uint2 amount=contactRowCounts(extent);
+            compactContactScan[lane.x]=amount;
+            GroupMemoryBarrierWithGroupSync();
+            scanContactBlock(lane.x);
+            if(item<responses)
+                work.Store2(p.contactPrefixBias+item*8u,
+                           contactGroupCarry+
+                           compactContactScan[lane.x]-amount);
+            GroupMemoryBarrierWithGroupSync();
+            if(lane.x==0u)
+                contactGroupCarry+=compactContactScan[127u];
+            GroupMemoryBarrierWithGroupSync();
+        }
+        return;
+    }
+    if(p.phase>=34u && p.phase<=37u) {
+        const uint responses=work.Load(p.workBias+12u);
+        if(responses>p.edgeCount) {
+            if(p.phase==34u && index==0u)reject(128u);
+            return;
+        }
+        const uint capacityBlocks=(p.edgeCount+127u)/128u;
+        const uint blocks=(responses+127u)/128u;
+        const uint groups=(blocks+127u)/128u;
+        if(p.phase==34u) {
+            if(index/128u>=blocks)return;
+            const uint extent=index<responses
+                ?work.Load(p.extentBias+index*4u):0u;
+            const uint2 amount=contactRowCounts(extent);
+            compactContactScan[lane.x]=amount;
+            GroupMemoryBarrierWithGroupSync();
+            scanContactBlock(lane.x);
+            if(index<responses)
+                work.Store2(p.contactPrefixBias+index*8u,
+                           compactContactScan[lane.x]-amount);
+            if(lane.x==127u)
+                work.Store2(p.histBias+
+                    ((p.first>>7u)+group.x)*8u,
+                    compactContactScan[127u]);
+            return;
+        }
+        if(p.phase==35u) {
+            if(index/128u>=groups)return;
+            const uint2 amount=index<blocks
+                ?work.Load2(p.histBias+index*8u):uint2(0u,0u);
+            compactContactScan[lane.x]=amount;
+            GroupMemoryBarrierWithGroupSync();
+            scanContactBlock(lane.x);
+            if(index<blocks)
+                work.Store2(p.histBias+index*8u,
+                           compactContactScan[lane.x]-amount);
+            if(lane.x==127u)
+                work.Store2(p.histBias+
+                    (capacityBlocks+(p.first>>7u)+group.x)*8u,
+                    blocks<=128u?uint2(0u,0u):compactContactScan[127u]);
+            return;
+        }
+        if(p.phase==36u) {
+            if(group.x!=0u || blocks<=128u)return;
+            if(lane.x==0u)contactGroupCarry=uint2(0u,0u);
+            GroupMemoryBarrierWithGroupSync();
+            for(uint start=0u;start<groups;start+=128u) {
+                const uint i=start+lane.x;
+                const uint2 amount=i<groups
+                    ?work.Load2(p.histBias+(capacityBlocks+i)*8u):uint2(0u,0u);
+                compactContactScan[lane.x]=amount;
+                GroupMemoryBarrierWithGroupSync();
+                scanContactBlock(lane.x);
+                if(i<groups)
+                    work.Store2(p.histBias+(capacityBlocks+i)*8u,
+                               contactGroupCarry+
+                               compactContactScan[lane.x]-amount);
+                GroupMemoryBarrierWithGroupSync();
+                if(lane.x==0u)
+                    contactGroupCarry+=compactContactScan[127u];
+                GroupMemoryBarrierWithGroupSync();
+            }
+            return;
+        }
+        if(index<responses) {
+            const uint block=index>>7u;
+            const uint groupIndex=block>>7u;
+            const uint2 local=work.Load2(p.contactPrefixBias+index*8u);
+            const uint2 blockOffset=work.Load2(p.histBias+block*8u);
+            const uint2 groupOffset=work.Load2(
+                p.histBias+(capacityBlocks+groupIndex)*8u);
+            work.Store2(p.contactPrefixBias+index*8u,
+                       local+blockOffset+groupOffset);
         }
         return;
     }
@@ -1412,117 +1527,6 @@ void main(uint3 thread:SV_DispatchThreadID,
         work.Store(dst+32u,0u);
         return;
     }
-    if(p.phase<8u)return;
-    const uint pass=(p.phase-8u)/3u;
-    const uint operation=(p.phase-8u)%3u;
-    const uint2 admitted=work.Load2(p.workBias+8u);
-    if(admitted.x>p.nodeCount || admitted.y>p.sortCapacity-p.nodeCount) {
-        if(operation==1u && index==0u) {
-            reject(32u);
-            invalidateDispatch();
-        }
-        return;
-    }
-    if((work.Load(p.workBias+44u)&reuseOrdering)!=0u) {
-        if(operation==2u && pass+1u==(p.radixFlags&255u) &&
-           index<admitted.y && work.Load(p.workBias)==0u)
-            publishResponse(index,work.Load(p.responseOrderBias+index*4u));
-        return;
-    }
-    const uint numericalItems=admitted.x+admitted.y;
-    const uint items=pass==0u?p.nodeCount+p.edgeCount:numericalItems;
-    const uint shift=pass*8u;
-    const uint source=(pass&1u)!=0u?p.responseBiasB:p.responseBiasA;
-    const uint target=(pass&1u)!=0u?p.responseBiasA:p.responseBiasB;
-    const uint blocks=(items+127u)/128u;
-    const uint block=index/128u;
-    if(operation!=1u && block>=blocks)return;
-    if(operation==0u) {
-        radixMasks[lane.x]=0u;
-        radixMasks[lane.x+128u]=0u;
-        GroupMemoryBarrierWithGroupSync();
-        if(index<items && work.Load(p.workBias)==0u) {
-            const uint item=pass==0u?index:work.Load(source+index*4u);
-            const uint key=itemKey(item);
-            if(key!=invalid) {
-                const uint digit=(key>>shift)&255u;
-                uint previous;
-                InterlockedAdd(radixMasks[digit],1u,previous);
-            }
-        }
-        GroupMemoryBarrierWithGroupSync();
-        const uint base=p.histBias+block*1024u;
-        work.Store(base+lane.x*4u,radixMasks[lane.x]);
-        work.Store(base+(lane.x+128u)*4u,radixMasks[lane.x+128u]);
-        return;
-    }
-    if(operation==1u) {
-        if(group.x!=0u)return;
-        const uint bucket0=lane.x,bucket1=lane.x+128u;
-        uint total0=0u,total1=0u;
-        for(uint b=0u;b<blocks;++b) {
-            total0+=work.Load(p.histBias+b*1024u+bucket0*4u);
-            total1+=work.Load(p.histBias+b*1024u+bucket1*4u);
-        }
-        radixTotals[bucket0]=total0;
-        radixTotals[bucket1]=total1;
-        GroupMemoryBarrierWithGroupSync();
-        if(lane.x==0u) {
-            uint carry=0u;
-            for(uint b=0u;b<256u;++b) {
-                radixOffsets[b]=carry;
-                carry+=radixTotals[b];
-            }
-            if(carry!=numericalItems) {
-                reject(32u);
-                invalidateDispatch();
-            }
-        }
-        GroupMemoryBarrierWithGroupSync();
-        uint cursor0=radixOffsets[bucket0];
-        uint cursor1=radixOffsets[bucket1];
-        for(uint b=0u;b<blocks;++b) {
-            const uint a=p.histBias+b*1024u;
-            const uint c0=work.Load(a+bucket0*4u);
-            const uint c1=work.Load(a+bucket1*4u);
-            work.Store(a+bucket0*4u,cursor0);
-            work.Store(a+bucket1*4u,cursor1);
-            cursor0+=c0;
-            cursor1+=c1;
-        }
-        return;
-    }
-    if(operation==2u) {
-        // Four membership words per digit encode stable source order
-        // independently of the hardware's subgroup width.
-        [unroll]
-        for(uint i=0u;i<8u;++i)radixMasks[i*128u+lane.x]=0u;
-        uint item=invalid,digit=0u;
-        const uint word=lane.x>>5u;
-        const uint bit=1u<<(lane.x&31u);
-        GroupMemoryBarrierWithGroupSync();
-        if(index<items && work.Load(p.workBias)==0u) {
-            item=pass==0u?index:work.Load(source+index*4u);
-            const uint key=itemKey(item);
-            if(key==invalid)item=invalid;
-            else {
-                digit=(key>>shift)&255u;
-                uint previous;
-                InterlockedOr(radixMasks[digit*4u+word],bit,previous);
-            }
-        }
-        GroupMemoryBarrierWithGroupSync();
-        if(item!=invalid) {
-            const uint base=digit*4u;
-            uint rank=countbits(radixMasks[base+word]&(bit-1u));
-            [unroll]
-            for(uint i=0u;i<3u;++i)
-                if(i<word)rank+=countbits(radixMasks[base+i]);
-            const uint position=work.Load(
-                p.histBias+block*1024u+digit*4u)+rank;
-            if(pass+1u==(p.radixFlags&255u))scatterItem(position,item);
-            else work.Store(target+position*4u,item);
-        }
-    }
+#endif
 }
 #endif

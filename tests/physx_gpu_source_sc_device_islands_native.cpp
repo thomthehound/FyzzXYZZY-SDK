@@ -52,7 +52,8 @@ T load(std::span<const std::byte> bytes,std::size_t offset) {
     return result;
 }
 
-void verify(Context& context,const char* filename,const char* compact_filename) {
+void verify(Context& context,const char* filename,const char* compact_filename,
+            const char* topology_filename,const char* radix_filename) {
     struct DeviceResult {
         SourceScDeviceIslandLayout first{};
         std::vector<std::byte> second{};
@@ -62,7 +63,8 @@ void verify(Context& context,const char* filename,const char* compact_filename) 
     const auto pipeline_start=Clock::now();
     std::cerr<<"Creating Sc admission pipeline\n";
     SourceScDeviceIslandsNativeStage stage(
-        context,load_shader(filename),load_shader(compact_filename));
+        context,load_shader(filename),load_shader(compact_filename),
+        load_shader(topology_filename),load_shader(radix_filename));
     std::cerr<<"Sc admission pipeline ready in "
              <<std::chrono::duration<double>(Clock::now()-pipeline_start).count()
              <<" s\n";
@@ -1891,13 +1893,13 @@ void verify(Context& context,const char* filename,const char* compact_filename) 
 
 int main(int argc,char** argv) {
     try {
-        require(argc==3,"Expected parallel and compact Sc admission shaders");
+        require(argc==5,"Expected Sc publication, compact, topology and radix shaders");
 #ifdef FYZZXYZZY_TEST_D3D12
         Context context(Backend::D3D12);
 #else
         Context context(Backend::Vulkan);
 #endif
-        verify(context,argv[1],argv[2]);
+        verify(context,argv[1],argv[2],argv[3],argv[4]);
         std::cout<<"Source Sc device accurate island admission PASS\n";
         return 0;
     } catch(const std::exception& error) {
