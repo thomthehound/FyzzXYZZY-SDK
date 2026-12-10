@@ -1104,14 +1104,13 @@ struct GpuPcmFrictionAnchorFixture {
             physx_gpu::SourceScOwnedGpuBroadphaseNative*>(
                 scene.gpu_broadphase_.get());
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
-        const auto bytes=scene.gpu_dy_island_edges_.size()*
-            sizeof(GpuDyIslandEdge)+
+        const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyIslandEdge)+
+            (std::size_t(scene.gpu_dy_early_actor_ids_.back())+1u)*sizeof(std::uint32_t);
+        const auto bytes=edge_bytes+
             scene.gpu_dy_island_node_flags_.size()*sizeof(std::uint32_t);
         const auto direct=owner.sc_island_source_direct_bytes();
         const auto staged=owner.sc_island_source_upload_bytes();
         const auto retained=owner.sc_island_source_retained_bytes();
-        const auto edge_bytes=scene.gpu_dy_island_edges_.size()*
-            sizeof(GpuDyIslandEdge);
         const auto node_bytes=bytes-edge_bytes;
         if((retained!=0u && retained!=edge_bytes &&
             retained!=node_bytes && retained!=bytes) ||
@@ -1170,9 +1169,7 @@ struct GpuPcmFrictionAnchorFixture {
                     (responds?0u:physx_gpu::source_sc_device_island_no_response_bit);
                 const auto check_node=[&](BodyId id,std::uint32_t node) {
                     return scene.actors_[id].motion==Scene::Motion::Dynamic
-                        ?node<scene.gpu_dy_early_actor_ids_.size() &&
-                         scene.gpu_dy_early_actor_ids_[node]==id
-                        :node==0xffffffffu;
+                        ?node==id:node==0xffffffffu;
                 };
                 constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
                 if((edge.kind&retained)!=0u) {
@@ -1206,10 +1203,11 @@ struct GpuPcmFrictionAnchorFixture {
             }
             for(const auto node:{edge.node_a,edge.node_b}) {
                 if(node==0xffffffffu)continue;
-                if(node>=candidate_degrees.size())
+                const auto ordinal=scene.gpu_dy_find_source_body_index(node);
+                if(ordinal>=candidate_degrees.size())
                     throw std::runtime_error(
-                        "Early device Sc contact references an absent compact node");
-                ++candidate_degrees[node];
+                        "Early device Sc contact references an absent stable actor");
+                ++candidate_degrees[ordinal];
             }
         }
         for(std::size_t node=0u;node<candidate_degrees.size();++node)
@@ -1302,14 +1300,12 @@ struct GpuPcmFrictionAnchorFixture {
                        reversed?pair.a:pair.b].body)
                     throw std::runtime_error(
                         "Device contact prep reconstructed a host solver ordinal");
-                for(const auto [row,id]:{
+                for(const auto [actor,id]:{
                     std::pair{expected0,prep.source_body0},
                     std::pair{expected1,prep.source_body1}})
-                    if(row!=invalid &&
-                       (row>=scene.gpu_dy_early_actor_ids_.size() ||
-                        scene.gpu_dy_early_actor_ids_[row]!=id))
+                    if(actor!=invalid && actor!=id)
                         throw std::runtime_error(
-                            "Device contact ordinal addresses another actor");
+                            "Device contact endpoint addresses another actor");
             }
         } else if(joints==0u)
             for(const auto& prep:scene.gpu_dy_contact_prep_pairs_)
@@ -6523,7 +6519,8 @@ void verify_single_pcm_joint_island_admission(
                     (frame==0u?2u:0u),
             "Sc rebuilt retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
-        constexpr auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge);
+        const auto edge_bytes=4u*sizeof(native::GpuDyIslandEdge)+
+            (std::size_t(empty_gpu)+1u)*sizeof(std::uint32_t);
         constexpr auto node_bytes=6u*sizeof(std::uint32_t);
         const auto retained=producer->sc_island_source_retained_bytes();
         const auto expected_retained=frame==0u?0u:

@@ -17,8 +17,8 @@
 namespace fyzz::physx_gpu {
 
 // Transient view of stable Sc contact-manager and constraint identities.
-// Only responding solver nodes have a dense ordinal. Static and
-// kinematic endpoints use invalid_node and cannot bridge two islands.
+// Complete candidate endpoints retain BodyId until device admission.
+// Static and kinematic endpoints are invalid and cannot bridge islands.
 using SourceScDeviceIslandEdge=native::GpuDyIslandEdge;
 using SourceScDeviceIslandSources=native::GpuDyIslandSources;
 static_assert(sizeof(SourceScDeviceIslandEdge)==20u);
@@ -293,27 +293,28 @@ public:
                 std::uint32_t edge_capacity,
                 SourceScDeviceIslandSources sources,
                 const SourceScDeviceIslandLayout& layout,
-                bool retain_roots=false) const {
+                bool retain_roots=false,bool retain_projection=false) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
         if(layout.node_count!=node_count || layout.response_capacity>edge_count)
             throw std::invalid_argument("Device Sc island layout disagrees with its source");
+        const bool stable_endpoints=!sources.actor_ordinals.empty();
         if(!output || !task_dispatch || (node_count && !node_flags) ||
-           (edge_count && !edges) ||
+           ((edge_count || stable_endpoints) && !edges) ||
            (edge_capacity && !touch_history))
             throw std::invalid_argument("Missing device Sc island resource");
         if(layout.bytes>max_view_)
             throw std::out_of_range("Device Sc island output view unavailable");
         // Unused source bindings reuse a real read-only input whenever
         // an edge, node, or contact-history allocation exists.
-        const auto edge_bytes=edge_count
-            ?source_allocation_bytes(edge_count,
-                sizeof(SourceScDeviceIslandEdge))
+        const auto edge_bytes=edge_count || stable_endpoints
+            ?std::size_t(edge_count)*sizeof(SourceScDeviceIslandEdge)+
+                sources.actor_ordinals.size_bytes()
             :node_count?source_allocation_bytes(node_count,4u)
             :edge_capacity?source_allocation_bytes(edge_capacity,240u)
             :layout.bytes;
-        const auto edge_address=edge_count?edges:
+        const auto edge_address=edge_count || stable_endpoints?edges:
             node_count?node_flags:edge_capacity?touch_history:output;
         if(!sources.speculative_wake && sources.speculative_bridge_count)
             throw std::invalid_argument("Device Sc retired edges lack wake admission");
@@ -365,7 +366,10 @@ public:
         args[18]=layout.radix_histogram
             ?offset(layout.radix_histogram,args[3]):args[16];
         args[20]=offset(layout.response_tokens,args[3]);
-        args[21]=SourceScDeviceIslandLayout::radix_passes(node_count);
+        const auto radix_passes=SourceScDeviceIslandLayout::radix_passes(node_count);
+        const bool project_endpoints=stable_endpoints && !retain_projection;
+        args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
+            (project_endpoints?0x200u:0u);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+layout.response_capacity);
@@ -401,7 +405,7 @@ public:
             args[27]=phase==45u?sources.speculative_bridge_count:block_tiles_bias;
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
-                                   0u,retain_roots);
+                                   0u,retain_roots,stable_endpoints,project_endpoints);
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -418,7 +422,8 @@ public:
             ?(sources.speculative_wake?44u:43u)
             :(sources.speculative_wake?42u:0u);
         launch(initialize,std::max(
-            std::max(std::max(1u,node_count),retain_roots?edge_count:0u),
+            std::max(std::max(1u,node_count),
+                retain_roots || project_endpoints?edge_count:0u),
             static_cast<std::uint32_t>(
                 (std::uint64_t(sources.contact_managers)+31u)/32u+
                 (std::uint64_t(node_count)+31u)/32u)));
@@ -442,7 +447,7 @@ public:
         // only the compact numerical identity stream.
         const auto combined=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+edge_count);
-        for(std::uint32_t pass=0u;pass<args[21];++pass) {
+        for(std::uint32_t pass=0u;pass<radix_passes;++pass) {
             const auto items=pass==0u?combined:args[23];
             launch(8u+pass*3u,items);
             launch(9u+pass*3u,1u);
@@ -574,7 +579,8 @@ private:
             compute::DispatchCommand& dispatch,const SourceScDeviceIslandLayout& layout,
             std::size_t nodes,std::size_t edges,std::size_t contacts,
             std::size_t edge_capacity,std::uint32_t phase,
-            std::size_t joint_sources=0u,bool retain_roots=false) {
+            std::size_t joint_sources=0u,bool retain_roots=false,
+            bool stable_endpoints=false,bool project_endpoints=false) {
         using A=compute::BufferAccess;
         auto& accesses=dispatch.accesses;
         accesses.clear();
@@ -635,22 +641,27 @@ private:
             counts(retained?A::ReadWrite:A::Write);contact_bits(A::Write);
             work(layout.body_remap,nodes*4u,A::Write);
             if(retained) {
-                roots(A::Read);admissions(A::Read);
-                if(edges)input(0u);
+                roots(A::Read);
+                admissions(project_endpoints?A::ReadWrite:A::Read);
                 if(edge_capacity)input(1u);
                 if(nodes)input(2u);
-            }
+            }else if(project_endpoints)admissions(A::Write);
+            if(edges && (project_endpoints || (retained && !stable_endpoints)))
+                input(0u);
             if(phase==42u || phase==44u)wake_bits(A::Write);
         }else if(phase==1u || phase==45u || phase==2u || phase==40u) {
             header(A::ReadWrite);
             work(layout.body_remap,nodes*4u,A::ReadWrite);
             const bool unions=phase==1u || phase==45u;
             if(!unions)roots(A::ReadWrite);
-            if(edges)input(0u);
+            if(edges && !stable_endpoints)input(0u);
             if(edge_capacity)input(1u);
             if(nodes)input(2u);
-            if(!unions) {
-                counts(A::ReadWrite);admissions(A::Write);
+            if(unions) {
+                if(stable_endpoints)admissions(A::Read);
+            }else {
+                counts(A::ReadWrite);
+                admissions(stable_endpoints?A::ReadWrite:A::Write);
             }
             if(phase==45u || phase==40u)wake_bits(A::ReadWrite);
         }else if(phase==41u) {

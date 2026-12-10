@@ -68,7 +68,8 @@ void verify(Context& context,const char* filename) {
                             std::optional<std::uint32_t> remap_capacity=std::nullopt,
                             std::vector<std::uint32_t> joint_remap={},
                             std::uint32_t joint_row_capacity=0u,
-                            const DeviceResult* previous=nullptr) {
+                            const DeviceResult* previous=nullptr,
+                            bool retain_projection=false) {
         constexpr std::size_t record_bytes=240u;
         // Joint-only scenes have no physical-touch arena. Active seeds
         // and authored iteration limits remain separate from connectivity.
@@ -105,7 +106,8 @@ void verify(Context& context,const char* filename) {
             sources.contact_managers,responses);
         const auto input_bytes=std::max<std::size_t>(
             sizeof(SourceScDeviceIslandEdge),
-            edges.size()*sizeof(SourceScDeviceIslandEdge));
+            edges.size()*sizeof(SourceScDeviceIslandEdge)+
+                sources.actor_ordinals.size_bytes());
         const auto edge_buffer=context.create_buffer(
             input_bytes,MemoryPlacement::DeviceLocal);
         const auto touch_bytes=std::max<std::size_t>(
@@ -135,6 +137,9 @@ void verify(Context& context,const char* filename) {
         if(!edges.empty())
             context.upload(edge_buffer,0u,edges.data(),
                            edges.size()*sizeof(edges[0]));
+        if(!sources.actor_ordinals.empty())
+            context.upload(edge_buffer,edges.size()*sizeof(edges[0]),
+                sources.actor_ordinals.data(),sources.actor_ordinals.size_bytes());
         if(!node_flags.empty())
             context.upload(node_buffer,0u,node_flags.data(),
                            node_flags.size()*sizeof(node_flags[0]));
@@ -167,7 +172,7 @@ void verify(Context& context,const char* filename) {
         stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
-                     previous!=nullptr);
+                     previous!=nullptr,retain_projection);
         if(node_count<=256u && edges.size()<=256u)
             require(stream.commands().size()==1u,
                 "Compact Sc device graph dispatched more than once");
@@ -458,6 +463,49 @@ void verify(Context& context,const char* filename) {
                 "Device accurate island rejected valid source topology: error=" +
                     std::to_string(errors));
     };
+
+    for(const std::uint32_t nodes:{3u,257u}) {
+        // Sparse authored actor slots project into the same compact graph
+        // on both admission schedules. Touch changes retain the projection;
+        // replacing membership at equal capacity must rebuild it.
+        std::vector<std::uint32_t> ordinals(202u,invalid);
+        ordinals[9u]=0u;
+        ordinals[57u]=1u;
+        ordinals[201u]=2u;
+        SourceScDeviceIslandSources sources{};
+        sources.contact_managers=2u;
+        sources.actor_ordinals=ordinals;
+        std::vector<SourceScDeviceIslandEdge> edges{
+            {0u,9u,57u,0u,0u},{1u,57u,201u,1u,0u}};
+        const std::vector<std::uint32_t> flags(nodes,
+            4u|source_sc_device_island_active_bit);
+        const auto next=[&](const DeviceResult* previous,bool retained,
+                            std::vector<std::uint32_t> touches) {
+            return evaluate(nodes,edges,std::move(touches),flags,{},sources,
+                {},std::nullopt,{},0u,previous,retained);
+        };
+        const auto initial=next(nullptr,false,{0x10101u,0x10101u});
+        no_errors(initial);
+        check_task_mapping(initial);
+        require(root(initial,2u)==0u &&
+                admitted(initial,1u).node_a==1u &&
+                admitted(initial,1u).node_b==2u,
+                "Stable actor endpoints were not projected into device ordinals");
+        const auto retained=next(&initial,true,{0x10101u,0x10000u});
+        no_errors(retained);
+        check_task_mapping(retained);
+        require(root(retained,2u)==2u &&
+                admitted(retained,1u).node_b==2u,
+                "Retained endpoint projection lost physical touch changes");
+        edges[1].node_b=9u;
+        const auto replaced=next(&retained,false,{0x10101u,0x10101u});
+        no_errors(replaced);
+        check_task_mapping(replaced);
+        require(root(replaced,2u)==2u &&
+                admitted(replaced,1u).node_a==1u &&
+                admitted(replaced,1u).node_b==0u,
+                "Replaced stable endpoint retained its old device ordinal");
+    }
 
     for(const std::uint32_t nodes:{3u,257u}) {
         const std::vector<SourceScDeviceIslandEdge> edges{

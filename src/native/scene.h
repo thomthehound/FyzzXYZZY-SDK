@@ -607,8 +607,9 @@ struct GpuDyDistanceTask {
     std::uint32_t error=0u;
 };
 static_assert(sizeof(GpuDyDistanceTask)==36u);
-// Transient Sc edge identities and typed Dy numerical table bounds.
-// These are borrowed per-step views, not persistent public island IDs.
+// Stable Sc edge identities and typed Dy numerical table bounds.
+// Complete candidate graphs use BodyId endpoints; explicit numerical
+// subgraphs use solver-node ordinals.
 struct GpuDyIslandEdge {
     std::uint32_t edge_index=0;
     std::uint32_t node_a=0xffffffffu,node_b=0xffffffffu;
@@ -888,6 +889,9 @@ struct GpuDyIslandSources {
     bool pcm_layout_retained=false;
     // Retired speculative endpoint pairs follow the wake flag words.
     std::uint32_t speculative_bridge_count=0u;
+    // Stable BodyId -> transient graph-node ordinal. The complete graph
+    // references only participating actors; explicit subgraphs omit this view.
+    std::span<const std::uint32_t> actor_ordinals{};
 };
 
 struct GpuDyPcmPatchSources {

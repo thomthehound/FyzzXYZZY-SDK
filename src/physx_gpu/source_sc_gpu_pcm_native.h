@@ -833,6 +833,10 @@ public:
         const auto node_count=static_cast<std::uint32_t>(
             (node_flags.size()-bridge_words)/node_stride);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
+        const auto edge_bytes=edges.size_bytes()+sources.actor_ordinals.size_bytes();
+        const bool complete_candidates=sources.edge_revision!=0u;
+        if(complete_candidates!=!sources.actor_ordinals.empty())
+            throw std::invalid_argument("Complete Sc graph lacks stable actor projection");
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
@@ -862,25 +866,31 @@ public:
         if(!same_edges) {
             response_capacity=0u;
             singleton_contacts=true;
-            const bool complete_candidates=sources.edge_revision!=0u;
             if(!complete_candidates)island_node_degree_.assign(node_count,0u);
             island_exclusive_contacts_.assign(sources.contact_managers,0u);
+            const auto ordinal=[&](std::uint32_t node) {
+                if(node==invalid || sources.actor_ordinals.empty())return node;
+                return node<sources.actor_ordinals.size()
+                    ?sources.actor_ordinals[node]:node_count;
+            };
             const auto single=[&](std::uint32_t node) {
                 return complete_candidates
                     ?(node_flags[node]&native::gpu_dy_island_single_interaction_bit)!=0u
                     :island_node_degree_[node]==1u;
             };
-            const auto classify=[&](const auto& edge) {
-                const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
+            const auto classify=[&](const auto& edge,std::uint32_t node_a,
+                                    std::uint32_t node_b) {
+                const bool a=node_a!=invalid,b=node_b!=invalid;
                 const bool contact=(edge.kind&source_sc_device_island_joint_bit)==0u;
                 const bool isolated=(a || b) &&
-                    (!a || single(edge.node_a)) && (!b || single(edge.node_b));
+                    (!a || single(node_a)) && (!b || single(node_b));
                 singleton_contacts &= contact && a!=b && isolated;
                 if(contact && edge.source_index<sources.contact_managers && isolated &&
                    (edge.kind&source_sc_device_island_no_response_bit)==0u)
                     island_exclusive_contacts_[edge.source_index]=1u;
             };
             for(const auto& edge:edges) {
+                const auto node_a=ordinal(edge.node_a),node_b=ordinal(edge.node_b);
                 if(edge.edge_index==invalid ||
                    (edge.kind&~(source_sc_device_island_joint_bit|
                                  source_sc_device_island_no_response_bit|
@@ -899,12 +909,12 @@ public:
                     (edge.kind&source_sc_device_island_joint_bit)!=0u) ||
                    ((edge.kind&source_sc_device_island_joint_bit)==0u &&
                     edge.edge_index>=edge_capacity) ||
-                   (edge.node_a!=invalid && edge.node_a>=node_count) ||
-                   (edge.node_b!=invalid && edge.node_b>=node_count))
+                   (edge.node_a!=invalid && node_a>=node_count) ||
+                   (edge.node_b!=invalid && node_b>=node_count))
                     throw std::invalid_argument("Device Sc island edge is not admitted");
                 if((edge.kind&source_sc_device_island_no_response_bit)==0u)
                     ++response_capacity;
-                if(complete_candidates)classify(edge);
+                if(complete_candidates)classify(edge,node_a,node_b);
                 else {
                     // Explicit subgraphs do not contain every counted interaction.
                     if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
@@ -915,7 +925,7 @@ public:
                 }
             }
             if(!complete_candidates)
-                for(const auto& edge:edges)classify(edge);
+                for(const auto& edge:edges)classify(edge,edge.node_a,edge.node_b);
             island_edge_singleton_=singleton_contacts;
             if(sources.edge_revision==0u)
                 island_edge_snapshot_.assign(edges.begin(),edges.end());
@@ -991,13 +1001,15 @@ public:
         last_island_source_upload_bytes_=0u;
         last_island_source_retained_bytes_=0u;
         if(island_edge_input_.direct()) {
-            if(edge_count) {
-                if(same_edges && island_edge_input_.retain(edges.size_bytes())) {
+            if(edge_bytes) {
+                if(same_edges && island_edge_input_.retain(edge_bytes)) {
                     source_edges=island_edge_input_.address();
-                    last_island_source_retained_bytes_=edges.size_bytes();
+                    last_island_source_retained_bytes_=edge_bytes;
                 }else {
-                    source_edges=island_edge_input_.write(edges.data(),edges.size_bytes());
-                    last_island_source_direct_bytes_+=edges.size_bytes();
+                    source_edges=island_edge_input_.write_pair(
+                        edges.data(),edges.size_bytes(),sources.actor_ordinals.data(),
+                        sources.actor_ordinals.size_bytes(),edges.size_bytes());
+                    last_island_source_direct_bytes_+=edge_bytes;
                 }
             }else island_edge_input_.observe_idle();
             if(node_count) {
@@ -1012,19 +1024,22 @@ public:
             }else island_node_input_.observe_idle();
         }else {
             const bool replaced=update_transient(
-                island_edges_,island_edges_working_set_,edges.size_bytes());
+                island_edges_,island_edges_working_set_,edge_bytes);
             const bool nodes_replaced=update_transient(
                 island_nodes_,island_nodes_working_set_,node_flags.size_bytes());
-            if(edge_count)source_edges=island_edges_.getDevicePtr();
+            if(edge_bytes)source_edges=island_edges_.getDevicePtr();
             if(node_count)source_nodes=island_nodes_.getDevicePtr();
             auto& uploads=stream_.upload_scratch();
-            if(edge_count) {
+            if(edge_bytes) {
                 if(same_edges && !replaced)
-                    last_island_source_retained_bytes_=edges.size_bytes();
+                    last_island_source_retained_bytes_=edge_bytes;
                 else {
-                    uploads.push_back({
+                    if(!edges.empty())uploads.push_back({
                         source_edges,edges.data(),edges.size_bytes()});
-                    last_island_source_upload_bytes_+=edges.size_bytes();
+                    if(!sources.actor_ordinals.empty())uploads.push_back({
+                        source_edges+edges.size_bytes(),sources.actor_ordinals.data(),
+                        sources.actor_ordinals.size_bytes()});
+                    last_island_source_upload_bytes_+=edge_bytes;
                 }
             }
             if(node_count) {
@@ -1042,7 +1057,8 @@ public:
         island_stage_.append(stream_,addresses_,
             source_edges,device_edge_history_address(),source_nodes,
             island_work_.getDevicePtr(),indirect_address_,
-            node_count,edge_count,edge_capacity,sources,island_layout_,retain_roots);
+            node_count,edge_count,edge_capacity,sources,island_layout_,retain_roots,
+            same_edges && retain_roots);
         last_island_dispatches_=stream_.commands().size()-before_islands;
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,

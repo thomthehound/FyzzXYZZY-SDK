@@ -5519,6 +5519,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_island_edges_.clear();
             gpu_dy_joint_kinematic_ids_.clear();
             gpu_dy_kinematic_graph_edges_.clear();
+            gpu_dy_early_graph_dynamic_links_=0u;
             if(gpu_dy_source_ordinals_.size()<actors_.size())
                 gpu_dy_source_ordinals_.resize(actors_.size());
             // The canonical source lists validate cached ordinals even after
@@ -5536,6 +5537,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             };
             gpu_dy_island_edges_.reserve(
                 previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
+            const auto append_graph_edge=[&](GpuDyIslandEdge edge,Pair endpoints) {
+                gpu_dy_early_graph_dynamic_links_+=
+                    edge.node_a!=invalid && edge.node_b!=invalid;
+                if(actors_[endpoints.a].motion==Motion::Kinematic ||
+                   actors_[endpoints.b].motion==Motion::Kinematic)
+                    gpu_dy_kinematic_graph_edges_.push_back(gpu_dy_island_edges_.size());
+                gpu_dy_island_edges_.push_back(edge);
+            };
             // Joint tokens address compact source records, independently of row counts.
             for(std::size_t i=0u;i<gpu_dy_early_joint_edges_.size();++i) {
                 const EdgeIndex edge=gpu_dy_early_joint_edges_[i];
@@ -5574,9 +5583,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(i>=0x40000000u ||
                    early_joint_rows>std::numeric_limits<std::uint32_t>::max()-rows)
                     throw std::overflow_error("Early Sc joint source extent exceeds address space");
-                gpu_dy_island_edges_.push_back({
+                append_graph_edge({
                     edge,nodes[0],nodes[1],static_cast<std::uint32_t>(i),
-                    17u|kinematic_veto(endpoints.a,endpoints.b)});
+                    17u|kinematic_veto(endpoints.a,endpoints.b)},endpoints);
                 early_joint_rows+=rows;
             }
             std::size_t refresh=0u;
@@ -5621,13 +5630,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     nodes[side]=id;
                 }
                 if(!admitted)break;
-                gpu_dy_island_edges_.push_back({
+                append_graph_edge({
                     edge,nodes[0],nodes[1],
                     static_cast<std::uint32_t>(i),
                     (responding?0u:2u)|
                         (reversed?4u:0u)|
                         (retained_contact?gpu_dy_island_retained_contact_bit:0u)|
-                        kinematic_veto(id0,id1)});
+                        kinematic_veto(id0,id1)},manager.pair);
             }
             if(admitted) {
                 if(refresh!=gpu_pcm_pairs_.size())
@@ -5663,25 +5672,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 };
                 canonicalize(gpu_dy_early_actor_ids_);
                 canonicalize(gpu_dy_joint_kinematic_ids_);
-                const auto ordinal=[&](std::uint32_t actor) {
-                    if(actor==invalid)return invalid;
-                    const auto index=gpu_dy_source_body_index(actor);
-                    if(index>=gpu_dy_early_actor_ids_.size())
-                        throw std::logic_error("Early Sc node lacks responding actor");
-                    return static_cast<std::uint32_t>(index);
-                };
-                gpu_dy_early_graph_dynamic_links_=0u;
-                for(std::size_t i=0u;i<gpu_dy_island_edges_.size();++i) {
-                    auto& edge=gpu_dy_island_edges_[i];
-                    gpu_dy_early_graph_dynamic_links_+=
-                        edge.node_a!=invalid && edge.node_b!=invalid;
-                    const auto pair=island_edges_[edge.edge_index].pair;
-                    if(actors_[pair.a].motion==Motion::Kinematic ||
-                       actors_[pair.b].motion==Motion::Kinematic)
-                        gpu_dy_kinematic_graph_edges_.push_back(i);
-                    edge.node_a=ordinal(edge.node_a);
-                    edge.node_b=ordinal(edge.node_b);
-                }
                 gpu_dy_early_graph_joint_rows_=early_joint_rows;
                 advance_graph_revision();
             }
@@ -5781,7 +5771,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      std::span<const std::uint32_t>{gpu_dy_contact_prep_sources_}.first(gpu_dy_pcm_patch_reports_.size()),
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
-                     gpu_dy_pcm_layout_retained_,speculative_bridge_count},
+                     gpu_dy_pcm_layout_retained_,speculative_bridge_count,
+                     std::span<const std::uint32_t>{gpu_dy_source_ordinals_}.first(
+                         std::size_t(gpu_dy_early_actor_ids_.back())+1u)},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6347,7 +6339,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              std::span<const std::uint32_t>{gpu_dy_contact_prep_sources_}.first(gpu_dy_pcm_patch_reports_.size()),
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
-             gpu_dy_pcm_layout_retained_,speculative_bridge_count},
+             gpu_dy_pcm_layout_retained_,speculative_bridge_count,
+             std::span<const std::uint32_t>{gpu_dy_source_ordinals_}.first(
+                 std::size_t(gpu_dy_early_actor_ids_.back())+1u)},
             true);
         gpu_dy_early_islands_=true;
     }
