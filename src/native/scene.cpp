@@ -5870,7 +5870,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         (gpu_results_pending || retained_only_epoch) &&
         (gpu_pcm_pairs_.size()==previous_pairs_.size() || sparse_pcm_publication);
     const bool split_mixed_publication=defer_device_points && gpu_results_pending &&
-        complete_mixed_membership && all_dynamic_available && early_contacts_eligible &&
+        complete_mixed_membership && early_contacts_eligible &&
         (gpu_dy_early_islands_ || early_device_graph_awaits_gu);
     const bool publish_complete_schedule=(direct_pcm_publication || split_mixed_publication) &&
         device_wake_sources && all_dynamic_available && retained_pcm_schedule &&
@@ -6396,11 +6396,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             !actor.sleeping && !actor.ready_for_sleep &&
             actor.angular_inertia_available;
     };
-    // A submitted device graph needs numerical sources, not a PCM
-    // witness batch. Gu-only and joint-only graphs already own admission.
+    // A Gu-only graph needs no PCM witness, regardless of which
+    // geometry producers the scene has enabled.
+    const bool gu_only_membership=gu_only_device_epoch &&
+        (!source_gpu_pcm || gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size());
     bool prewitness_ready=gpu_dy_early_islands_ &&
        (gpu_results_pending || retained_only_epoch ||
-        (gu_only_device_epoch && !source_gpu_pcm) || joint_only_device_admission) &&
+        gu_only_membership || joint_only_device_admission) &&
        (gpu_dy_prewitness_contact_rows_ || !gpu_dy_joint_sources_.empty() ||
         gu_numerical_prepared) &&
        !early_host_pcm && early_actor_inputs_valid;

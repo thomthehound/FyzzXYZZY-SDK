@@ -7246,6 +7246,15 @@ void verify_sleeping_new_touch_device_admission(
     for(unsigned frame=0u;frame<40u;++frame) {
         mixed_cpu.step(seconds);
         mixed_gpu.step(seconds);
+        if(frame==0u) {
+            const auto stats=mixed_producer->dy_launch_stats();
+            require(native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(mixed_gpu)==0u &&
+                    native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(mixed_gpu) &&
+                    stats.device_admitted_tasks==mixed_g.size() &&
+                    stats.host_descriptor_inputs==0u &&
+                    stats.device_task_readback_bytes==0u,
+                "Gu-only membership waited for PCM despite having no PCM candidates");
+        }
         bool sleeping=true;
         for(std::size_t i=0u;i<mixed_c.size();++i)
             sleeping &= mixed_cpu.body_is_sleeping(mixed_c[i][0]) &&
@@ -7278,6 +7287,7 @@ void verify_sleeping_new_touch_device_admission(
             mixed_schedule.device_admitted_bodies==1u &&
             mixed_schedule.device_admitted_descriptors==2u &&
             mixed_schedule.host_descriptor_inputs==0u &&
+            mixed_schedule.device_task_readback_bytes==0u &&
             mixed_producer->dy_gpu_integrated_body_count()==1u &&
             mixed_producer->dy_cpu_gu_geometry_bytes()>0u &&
             !mixed_cpu.body_is_sleeping(mixed_c[0][0]) &&
@@ -7288,6 +7298,7 @@ void verify_sleeping_new_touch_device_admission(
             mixed_gpu.body_is_sleeping(mixed_g[2][0]),
         "Mixed dormant Gu sources did not follow device wake authorization");
     native::GpuPcmFrictionAnchorFixture::verify(mixed_cpu,mixed_gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(mixed_gpu);
     native::GpuPcmFrictionAnchorFixture::
         verify_device_admitted_contact_sources(mixed_gpu);
     for(const auto& manager:mixed_gpu.contacts())
@@ -7303,6 +7314,39 @@ void verify_sleeping_new_touch_device_admission(
             mixed_gpu.body_state(mixed_g[i][0]),
             mixed_cpu.body_state(mixed_c[i][0]),0.04f,
             "Mixed conditional Gu response diverged from CPU PGS");
+    }
+
+    // Removing the finite candidates leaves active Gu and dormant Gu
+    // in a scene that still enables finite PCM.
+    for(std::size_t i=0u;i<2u;++i) {
+        const Vec3 remote{20.f*float(i),8.f,0.f};
+        mixed_cpu.set_position(mixed_c[i][1],remote);
+        mixed_gpu.set_position(mixed_g[i][1],remote);
+    }
+    mixed_cpu.step(seconds);
+    mixed_gpu.step(seconds);
+    const auto gu_schedule=mixed_producer->dy_launch_stats();
+    require(native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(mixed_gpu)==0u &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(mixed_gpu) &&
+            gu_schedule.device_admitted_tasks==1u &&
+            gu_schedule.device_admitted_descriptors==1u &&
+            gu_schedule.host_descriptor_inputs==0u &&
+            gu_schedule.device_task_readback_bytes==0u &&
+            mixed_gpu.contacts().size()==mixed_g.size() &&
+            mixed_cpu.contacts().size()==mixed_c.size() &&
+            mixed_gpu.lost_contacts().size()==1u &&
+            mixed_producer->dy_gpu_integrated_body_count()==1u,
+        "Retiring the last PCM candidates restored host numerical scheduling");
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(mixed_gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_admitted_contact_sources(mixed_gpu);
+    for(std::size_t i=0u;i<mixed_c.size();++i) {
+        require(mixed_cpu.body_is_sleeping(mixed_c[i][0])==
+                    mixed_gpu.body_is_sleeping(mixed_g[i][0]),
+            "Gu-only membership changed dormant component activity");
+        test::compound_compare_state(
+            mixed_gpu.body_state(mixed_g[i][0]),
+            mixed_cpu.body_state(mixed_c[i][0]),0.04f,
+            "Gu-only membership after PCM retirement diverged from CPU PGS");
     }
 
     native::Scene ready_cpu,ready_gpu;
