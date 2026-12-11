@@ -1182,9 +1182,14 @@ struct GpuPcmFrictionAnchorFixture {
         constexpr auto veto=physx_gpu::source_sc_device_island_kinematic_awake_bit;
         std::vector<std::uint32_t> candidate_degrees(scene.gpu_dy_early_actor_ids_.size());
         std::size_t joint_row=0u,dynamic_links=0u,non_singletons=joints;
+        std::vector<std::size_t> kinematic_edges;
         for(std::size_t i=0u;i<scene.gpu_dy_island_edges_.size();++i) {
             const auto& edge=scene.gpu_dy_island_edges_[i];
             dynamic_links+=edge.node_a!=0xffffffffu && edge.node_b!=0xffffffffu;
+            const auto endpoints=scene.island_edges_[edge.edge_index].pair;
+            if(scene.actors_[endpoints.a].motion==Scene::Motion::Kinematic ||
+               scene.actors_[endpoints.b].motion==Scene::Motion::Kinematic)
+                kinematic_edges.push_back(i);
             if(i<joints) {
                 if(edge.edge_index!=scene.gpu_dy_early_joint_edges_[i] ||
                    (edge.kind&~veto)!=17u)
@@ -1266,6 +1271,10 @@ struct GpuPcmFrictionAnchorFixture {
                     "Early Sc capacity classification differs from candidate connectivity");
             non_singletons+=!isolated || ((edge.node_a==invalid)==(edge.node_b==invalid));
         }
+        auto retained_kinematic=scene.gpu_dy_kinematic_graph_edges_;
+        std::sort(retained_kinematic.begin(),retained_kinematic.end());
+        if(retained_kinematic!=kinematic_edges)
+            throw std::runtime_error("Retained Sc kinematic membership differs from candidate connectivity");
         if(scene.gpu_dy_early_graph_dynamic_link_count_!=dynamic_links ||
            scene.gpu_dy_early_graph_non_singleton_count_!=non_singletons)
             throw std::runtime_error("Retained Sc graph counts differ from candidate connectivity");
@@ -6554,6 +6563,14 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_dynamics(free_gpu,no_gravity);
     cpu.set_velocity(free_cpu,{1.f,0.f,0.f});
     gpu.set_velocity(free_gpu,{1.f,0.f,0.f});
+    const auto extra_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},empty_other,1.f);
+    const auto extra_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},empty_other,1.f);
+    cpu.set_pose(extra_cpu,empty_other,empty_tilt);
+    gpu.set_pose(extra_gpu,empty_other,empty_tilt);
+    cpu.set_kinematic(extra_cpu,true);
+    gpu.set_kinematic(extra_gpu,true);
+    cpu.set_shape_simulation_enabled(extra_cpu,false);
+    gpu.set_shape_simulation_enabled(extra_gpu,false);
     std::uint64_t graph_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
         if(frame==2u) {
@@ -6645,10 +6662,8 @@ void verify_single_pcm_joint_island_admission(
     std::vector<BodyId> expected(prior.begin(),prior.end());
     // A second speculative contact changes the surviving manager's
     // isolation classification without admitting another dynamic actor.
-    const auto extra_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},empty_other);
-    const auto extra_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},empty_other);
-    cpu.set_pose(extra_cpu,empty_other,empty_tilt);
-    gpu.set_pose(extra_gpu,empty_other,empty_tilt);
+    cpu.set_shape_simulation_enabled(extra_cpu,true);
+    gpu.set_shape_simulation_enabled(extra_gpu,true);
     cpu.step(1.f/120.f);
     gpu.step(1.f/120.f);
     require(gpu.pairs().size()==3u && gpu.found_pairs().size()==1u &&
@@ -6657,12 +6672,13 @@ void verify_single_pcm_joint_island_admission(
         "Shared endpoint contact insertion lost device admission");
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
-    // Retire and readmit the second manager while the first survives.
+    // Retire and readmit the earlier manager, shifting the retained
+    // kinematic contact ordinal in both directions.
     for(const bool enabled:{false,true}) {
         require(native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu),
             "Isolation transition fixture lost its retained graph");
-        cpu.set_shape_simulation_enabled(extra_cpu,enabled);
-        gpu.set_shape_simulation_enabled(extra_gpu,enabled);
+        cpu.set_shape_simulation_enabled(fixed_cpu,enabled);
+        gpu.set_shape_simulation_enabled(fixed_gpu,enabled);
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         require(gpu.pairs().size()==(enabled?3u:2u) &&
