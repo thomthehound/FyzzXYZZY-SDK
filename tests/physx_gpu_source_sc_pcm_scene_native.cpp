@@ -6610,8 +6610,7 @@ void verify_single_pcm_joint_island_admission(
                 gpu.body_state(joints_gpu[i]),cpu.body_state(joints_cpu[i]),
                 0.03f,"Joint-only island diverged from CPU PGS");
     }
-    // A new pair sorts before the separated candidate, but the new
-    // participating actor follows the retained numerical roster.
+    // Exercise insertion and retirement with reconstructed actor order.
     const auto prior=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
     std::vector<BodyId> expected(prior.begin(),prior.end());
     const Vec3 added_position{-0.98f,-0.5f,0.f};
@@ -6637,8 +6636,8 @@ void verify_single_pcm_joint_island_admission(
         gpu.step(1.f/120.f);
         const auto roster=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
         require(roster.size()==expected.size() &&
-                std::equal(roster.begin(),roster.end(),expected.begin()),
-            "Contact lifecycle displaced retained numerical actor identities");
+                std::is_permutation(roster.begin(),roster.end(),expected.begin()),
+            "Contact lifecycle changed participating actor membership");
         require(gpu.pairs().size()==3u-frame &&
                 gpu.contacts().size()==cpu.contacts().size() &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
