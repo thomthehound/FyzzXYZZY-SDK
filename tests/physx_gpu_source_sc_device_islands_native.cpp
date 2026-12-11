@@ -121,10 +121,18 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             node_count,static_cast<std::uint32_t>(edges.size()),
             sources.contact_managers,responses,
             sources.actor_slot_end);
+        std::vector<fyzz::native::GpuDyCandidateEdge> candidates;
+        if(sources.edge_revision) {
+            candidates.reserve(edges.size());
+            for(const auto& edge:edges)
+                candidates.push_back({edge.edge_index,edge.node_a,edge.node_b,edge.kind});
+        }
+        const auto edge_bytes=sources.edge_revision
+            ?candidates.size()*sizeof(candidates[0]):edges.size()*sizeof(edges[0]);
+        const void* edge_data=sources.edge_revision
+            ?static_cast<const void*>(candidates.data()):edges.data();
         const auto input_bytes=std::max<std::size_t>(
-            sizeof(SourceScDeviceIslandEdge),
-            edges.size()*sizeof(SourceScDeviceIslandEdge)+
-                sources.actor_ids.size_bytes());
+            sizeof(SourceScDeviceIslandEdge),edge_bytes+sources.actor_ids.size_bytes());
         const auto edge_buffer=context.create_buffer(
             input_bytes,MemoryPlacement::DeviceLocal);
         const auto touch_bytes=std::max<std::size_t>(
@@ -152,8 +160,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         const auto dispatch_addr=addresses.register_slice(
             dispatch_buffer,0u,sizeof(SourceScDeviceIslandDispatch));
         std::vector<SourceSapUpload> uploads{
-            {edge_addr,edges.data(),edges.size()*sizeof(edges[0])},
-            {edge_addr+edges.size()*sizeof(edges[0]),
+            {edge_addr,edge_data,edge_bytes},
+            {edge_addr+edge_bytes,
                 sources.actor_ids.data(),sources.actor_ids.size_bytes()},
             {node_addr,node_flags.data(),node_flags.size()*sizeof(node_flags[0])}};
         constexpr std::array<std::uint32_t,4> prior{
@@ -491,6 +499,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(nodes>3u)std::iter_swap(ids.end()-2,ids.end()-1);
         SourceScDeviceIslandSources sources{};
         sources.contact_managers=2u;
+        sources.edge_revision=1u;
         sources.actor_ids=ids;
         sources.actor_slot_end=*std::max_element(ids.begin(),ids.end())+1u;
         std::vector<SourceScDeviceIslandEdge> edges{
@@ -506,6 +515,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         no_errors(initial);
         check_task_mapping(initial);
         require(root(initial,2u)==0u &&
+                admitted(initial,0u).source_index==0u &&
+                admitted(initial,1u).source_index==1u &&
                 admitted(initial,1u).node_a==1u &&
                 admitted(initial,1u).node_b==2u,
                 "Stable actor endpoints were not projected into device ordinals");

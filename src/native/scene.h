@@ -616,6 +616,13 @@ struct GpuDyIslandEdge {
     std::uint32_t source_index=0,kind=0;
 };
 static_assert(sizeof(GpuDyIslandEdge)==20u);
+// Complete candidate streams derive typed source indices from stream order.
+struct GpuDyCandidateEdge {
+    std::uint32_t edge_index=0;
+    std::uint32_t node_a=0xffffffffu,node_b=0xffffffffu;
+    std::uint32_t kind=0;
+};
+static_assert(sizeof(GpuDyCandidateEdge)==16u);
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
 // Complete candidate contact edges carry the lifecycle-owned isolation
@@ -1128,6 +1135,11 @@ public:
         std::span<const std::uint32_t>,GpuDyIslandSources,
         bool /*early*/=false) {
         throw std::logic_error("Device Sc accurate-island admission is unavailable");
+    }
+    virtual void enqueue_gpu_dy_candidate_islands(
+        std::span<const GpuDyCandidateEdge>,
+        std::span<const std::uint32_t>,GpuDyIslandSources) {
+        throw std::logic_error("Device Sc candidate-island admission is unavailable");
     }
     virtual void discard_gpu_dy_island_admission() {
         throw std::logic_error("Device Sc admission discard is unavailable");
@@ -3026,7 +3038,8 @@ private:
     std::vector<std::uint32_t> gpu_dy_joint_snapshot_indices_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
-    std::vector<GpuDyIslandEdge> gpu_dy_island_edges_;
+    std::vector<GpuDyCandidateEdge> gpu_dy_island_edges_;
+    std::vector<GpuDyIslandEdge> gpu_dy_late_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
     std::vector<std::size_t> gpu_dy_kinematic_graph_edges_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;

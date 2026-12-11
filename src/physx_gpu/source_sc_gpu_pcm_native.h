@@ -26,6 +26,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -820,8 +821,9 @@ public:
     // metadata. GPU PCM publishes actual touch on the same queue; the
     // accurate island stage consumes its resident history without a
     // host witness join or another contact-manager registry.
+    template<class Edge>
     void enqueue_device_islands(
-            std::span<const SourceScDeviceIslandEdge> edges,
+            std::span<const Edge> edges,
             std::span<const std::uint32_t> node_flags,
             SourceScDeviceIslandSources sources,bool early=false) {
         if(island_work_ready_ || !device_contact_ready())
@@ -842,8 +844,9 @@ public:
             (node_flags.size()-wake_words)/node_stride);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_bytes=edges.size_bytes()+sources.actor_ids.size_bytes();
-        const bool complete_candidates=sources.edge_revision!=0u;
-        if(complete_candidates!=!sources.actor_ids.empty() ||
+        constexpr bool complete_candidates=std::is_same_v<Edge,native::GpuDyCandidateEdge>;
+        if(complete_candidates!=(sources.edge_revision!=0u) ||
+           complete_candidates!=!sources.actor_ids.empty() ||
            (complete_candidates && (sources.actor_ids.size()!=node_count ||
                                     sources.actor_slot_end<node_count ||
                                     std::uint64_t(sources.joint_sources)+
@@ -851,9 +854,9 @@ public:
                                     sources.full_descriptors!=0u)) ||
            (!complete_candidates && sources.actor_slot_end))
             throw std::invalid_argument("Complete Sc graph lacks participating actor or edge identities");
-        const auto candidate_contacts=complete_candidates
-            ?edges.last(sources.contact_managers)
-            :std::span<const SourceScDeviceIslandEdge>{};
+        std::span<const native::GpuDyCandidateEdge> candidate_contacts{};
+        if constexpr(complete_candidates)
+            candidate_contacts=edges.last(sources.contact_managers);
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
@@ -899,17 +902,16 @@ public:
                       (!a || island_node_degree_[edge.node_a]==1u) &&
                       (!b || island_node_degree_[edge.node_b]==1u);
                 singleton_contacts &= contact && a!=b && isolated;
-                if(!complete_candidates && contact &&
-                   edge.source_index<sources.contact_managers && isolated &&
-                   (edge.kind&source_sc_device_island_no_response_bit)==0u)
-                    island_exclusive_contacts_[edge.source_index]=1u;
+                if constexpr(!complete_candidates)
+                    if(contact && edge.source_index<sources.contact_managers && isolated &&
+                       (edge.kind&source_sc_device_island_no_response_bit)==0u)
+                        island_exclusive_contacts_[edge.source_index]=1u;
             };
             for(const auto& edge:edges) {
                 if(complete_candidates) {
                     const auto ordinal=static_cast<std::size_t>(&edge-edges.data());
                     const bool joint=ordinal<sources.joint_sources;
-                    if(joint!=((edge.kind&source_sc_device_island_joint_bit)!=0u) ||
-                       edge.source_index!=(joint?ordinal:ordinal-sources.joint_sources))
+                    if(joint!=((edge.kind&source_sc_device_island_joint_bit)!=0u))
                         throw std::invalid_argument("Complete Sc edge lost its typed source order");
                 }
                 if(edge.edge_index==invalid ||
@@ -954,7 +956,7 @@ public:
             if(!complete_candidates)
                 for(const auto& edge:edges)classify(edge);
             island_edge_singleton_=singleton_contacts;
-            if(sources.edge_revision==0u)
+            if constexpr(!complete_candidates)
                 island_edge_snapshot_.assign(edges.begin(),edges.end());
             else if(!island_edge_snapshot_.empty())
                 std::vector<SourceScDeviceIslandEdge>{}.swap(island_edge_snapshot_);
@@ -1614,7 +1616,7 @@ private:
     bool island_edge_singleton_=false,island_node_singleton_=false;
     bool island_edges_reused_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
-    std::span<const SourceScDeviceIslandEdge> island_candidate_contacts_{};
+    std::span<const native::GpuDyCandidateEdge> island_candidate_contacts_{};
     native::GpuDyPcmNumericalCapacity island_pcm_capacity_{};
     std::vector<std::uint32_t> island_admission_words_;
     bool witness_awaits_islands_=false,island_admission_in_witness_=false;

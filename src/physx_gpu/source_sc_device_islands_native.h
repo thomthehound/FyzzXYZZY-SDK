@@ -228,7 +228,7 @@ struct SourceScDeviceIslandLayout {
 // Complete graphs already carry lifecycle-owned contact classification.
 // Explicit numerical subgraphs classify their own partial connectivity.
 struct SourceScContactExclusivity {
-    std::span<const SourceScDeviceIslandEdge> candidates{};
+    std::span<const native::GpuDyCandidateEdge> candidates{};
     std::span<const std::uint8_t> subgraph{};
     bool contains(std::size_t source) const noexcept {
         if(!candidates.empty())
@@ -354,7 +354,8 @@ public:
         // Unused source bindings reuse a real read-only input whenever
         // an edge, node, or contact-history allocation exists.
         const auto edge_bytes=edge_count || stable_endpoints
-            ?std::size_t(edge_count)*sizeof(SourceScDeviceIslandEdge)+
+            ?std::size_t(edge_count)*(sources.edge_revision
+                ?sizeof(native::GpuDyCandidateEdge):sizeof(SourceScDeviceIslandEdge))+
                 sources.actor_ids.size_bytes()
             :node_count?source_allocation_bytes(node_count,4u)
             :edge_capacity?source_allocation_bytes(edge_capacity,240u)
@@ -424,7 +425,7 @@ public:
             (!retain_projection || sources.speculative_bridge_count!=0u ||
              sources.speculative_seed_count!=0u);
         args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
-            (project_endpoints?0x200u:0u);
+            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+layout.response_capacity);

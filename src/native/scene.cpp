@@ -5183,8 +5183,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             throw std::logic_error("Retained Sc graph lost contact membership");
         auto& edge=gpu_dy_island_edges_[
             gpu_dy_island_edges_.size()-previous_pairs_.size()+source];
-        if(edge.edge_index!=active_edge_handles_[source] ||
-           edge.source_index!=source || (edge.kind&1u))
+        if(edge.edge_index!=active_edge_handles_[source] || (edge.kind&1u))
             throw std::logic_error("Retained Sc contact lost its source edge");
         const auto kind=(edge.kind&~gpu_dy_island_retained_contact_bit)|
             (retained?gpu_dy_island_retained_contact_bit:0u);
@@ -5585,7 +5584,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 retain_actor_roster?1u:0u);
             gpu_dy_island_edges_.reserve(
                 previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
-            const auto append_graph_edge=[&](GpuDyIslandEdge edge,Pair endpoints) {
+            const auto append_graph_edge=[&](GpuDyCandidateEdge edge,Pair endpoints) {
                 gpu_dy_early_graph_has_dynamic_links_|=
                     edge.node_a!=invalid && edge.node_b!=invalid;
                 if(actors_[endpoints.a].motion==Motion::Kinematic ||
@@ -5633,8 +5632,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                    early_joint_rows>std::numeric_limits<std::uint32_t>::max()-rows)
                     throw std::overflow_error("Early Sc joint source extent exceeds address space");
                 append_graph_edge({
-                    edge,nodes[0],nodes[1],static_cast<std::uint32_t>(i),
-                    17u|kinematic_veto(endpoints.a,endpoints.b)},endpoints);
+                    edge,nodes[0],nodes[1],17u|kinematic_veto(endpoints.a,endpoints.b)},endpoints);
                 early_joint_rows+=rows;
             }
             gpu_dy_early_joint_has_dynamic_links_=gpu_dy_early_graph_has_dynamic_links_;
@@ -5688,7 +5686,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     (nodes[1]==invalid || actors_[id1].num_counted_interactions==1u);
                 append_graph_edge({
                     edge,nodes[0],nodes[1],
-                    static_cast<std::uint32_t>(i),
                     (isolated?gpu_dy_island_isolated_contact_bit:0u)|
                     (responding?0u:2u)|
                         (reversed?4u:0u)|
@@ -5819,7 +5816,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // before device connectivity consumes its EdgeIndex.
                 early_device_graph_awaits_gu=true;
             }else {
-                gpu_broadphase_->enqueue_gpu_dy_island_admission(
+                gpu_broadphase_->enqueue_gpu_dy_candidate_islands(
                     gpu_dy_island_edges_,gpu_dy_island_node_flags_,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
                      static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
@@ -5828,8 +5825,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
                      gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-                     gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_},
-                    true);
+                     gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_});
                 gpu_dy_early_islands_=true;
             }
             // Joint actors occupy the retained dynamic prefix. Kinematic
@@ -6390,7 +6386,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     if(early_gu_history)
         publish_cpu_gu_touch_history(next_lost_contacts_,manifolds_);
     if(early_device_graph_awaits_gu) {
-        gpu_broadphase_->enqueue_gpu_dy_island_admission(
+        gpu_broadphase_->enqueue_gpu_dy_candidate_islands(
             gpu_dy_island_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
              static_cast<std::uint32_t>(gpu_dy_early_joint_edges_.size()),0u,early_speculative_wake,
@@ -6399,8 +6395,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
              gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-             gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_},
-            true);
+             gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_});
         gpu_dy_early_islands_=true;
     }
     // Preserve the Sc graph's candidate identity across the witness
@@ -6422,8 +6417,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 throw std::logic_error(
                     "Early device contact preparation lost its source slot");
             const auto& edge=gpu_dy_island_edges_[joint_count+source];
-            if(edge.source_index!=source ||
-               edge.edge_index!=active_edge_handles_[source])
+            if(edge.edge_index!=active_edge_handles_[source])
                 throw std::logic_error(
                     "Early device contact graph lost its EdgeIndex");
             const auto& pair=previous_pairs_[source];
@@ -9612,6 +9606,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
         gpu_dy_responding_island_count_>responding_task_count &&
         gpu_dy_responding_island_count_<=
             gpu_broadphase_->gpu_dy_direct_task_limit();
+    gpu_dy_late_island_edges_.clear();
     if(!gpu_dy_early_islands_) {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_island_edges_.clear();
@@ -9656,7 +9651,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     if(prepare_device_graph) {
         gpu_dy_island_node_flags_.assign(
             solver_ordinal_count_,nonresponding_device_node);
-        gpu_dy_island_edges_.reserve(
+        gpu_dy_late_island_edges_.reserve(
             indexed_joints_.size()+indexed_managers_.size());
     }
     // Each graph edge resolves its endpoints into the shared node table.
@@ -9781,7 +9776,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
                 constexpr std::uint32_t joint_bit=1u;
                 constexpr std::uint32_t no_response=2u;
                 constexpr std::uint32_t device_joint=16u;
-                gpu_dy_island_edges_.push_back({
+                gpu_dy_late_island_edges_.push_back({
                     indexed_joints_[j],device_node(edge.pair.a),
                     device_node(edge.pair.b),source,
                     joint_bit|(admitted?device_joint:no_response)});
@@ -9810,7 +9805,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
                 const bool responding=admitted &&
                     std::min(actors_[first].dynamics.max_contact_impulse,
                              actors_[second].dynamics.max_contact_impulse)!=0.0f;
-                gpu_dy_island_edges_.push_back({
+                gpu_dy_late_island_edges_.push_back({
                     manifold.edge_handle,device_node(first),device_node(second),
                     manifold.candidate_ordinal,responding?0u:2u});
             }
@@ -11449,7 +11444,7 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
             "Resident Sc island admission exceeds device task capacity");
     if(task_capacity<gpu_dy_responding_island_count_ ||
        gpu_dy_island_node_flags_.size()!=solver_ordinal_count_ ||
-       gpu_dy_island_edges_.size()!=
+       gpu_dy_late_island_edges_.size()!=
            indexed_joints_.size()+indexed_managers_.size())
         throw std::logic_error(
             "Source Sc task partition omitted device numerical identities");
@@ -11462,7 +11457,7 @@ void Scene::prepare_gpu_dy_device_islands(bool selected,std::size_t task_capacit
     // Joint sources and contact candidates carry their typed indices
     // in Dy task order; device touch selects response.
     gpu_broadphase_->enqueue_gpu_dy_island_admission(
-        gpu_dy_island_edges_,gpu_dy_island_node_flags_,
+        gpu_dy_late_island_edges_,gpu_dy_island_node_flags_,
         {narrow(gpu_dy_contact_managers().size()),narrow(gpu_dy_joint_sources_.size()),0u});
 }
 void Scene::mark_gpu_dy_actor_edit(BodyId id) noexcept {
@@ -12046,7 +12041,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
     // Partition preparation emits a late graph only when it selects
     // device admission. Do not select a second owner at enqueue.
     const bool late_device_admission=!gpu_dy_early_islands_ &&
-        !gpu_dy_island_edges_.empty();
+        !gpu_dy_late_island_edges_.empty();
     device_admission=early_device_admission || late_device_admission;
     const GpuDyResidentScheduleCapacity resident_capacity=device_admission
         ?GpuDyResidentScheduleCapacity{

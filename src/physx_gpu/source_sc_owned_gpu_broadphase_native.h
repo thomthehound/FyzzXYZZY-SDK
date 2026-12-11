@@ -644,6 +644,14 @@ public:
             throw std::logic_error("Source Sc GPU island admission unavailable");
         pcm_->enqueue_device_islands(edges,node_flags,sources,early);
     }
+    void enqueue_gpu_dy_candidate_islands(
+            std::span<const native::GpuDyCandidateEdge> edges,
+            std::span<const std::uint32_t> node_flags,
+            native::GpuDyIslandSources sources) override {
+        if(!pcm_)
+            throw std::logic_error("Source Sc GPU island admission unavailable");
+        pcm_->enqueue_device_islands(edges,node_flags,sources,true);
+    }
     void discard_gpu_dy_island_admission() override {
         if(!pcm_)
             throw std::logic_error("Source Sc island admission unavailable");

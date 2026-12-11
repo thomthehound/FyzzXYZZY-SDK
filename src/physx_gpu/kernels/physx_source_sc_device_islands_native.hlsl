@@ -63,6 +63,7 @@ static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact
     kinematicAwake|retainedContact;
 static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
+static const uint orderedCandidates=0x400u;
 
 // The existing admission record retains the endpoint projection. Only
 // a changed graph or a replaced work allocation needs to resolve BodyIds.
@@ -78,7 +79,8 @@ uint4 graphEdge(uint item,out uint kind) {
     return scEdges.Load4(input);
 }
 uint actorId(uint ordinal) {
-    return scEdges.Load(p.edgeBias+p.edgeCount*20u+ordinal*4u);
+    const uint stride=(p.radixFlags&orderedCandidates)!=0u?16u:20u;
+    return scEdges.Load(p.edgeBias+p.edgeCount*stride+ordinal*4u);
 }
 // During admission blockBias carries the actor slot extent.
 void scatterActorOrdinal(uint ordinal) {
@@ -93,9 +95,13 @@ uint actorOrdinal(uint id) {
 }
 uint4 projectGraphEdge(uint item,out uint kind) {
     if((p.radixFlags&projectEndpoints)==0u)return graphEdge(item,kind);
-    const uint input=p.edgeBias+item*20u;
+    const bool ordered=(p.radixFlags&orderedCandidates)!=0u;
+    const uint input=p.edgeBias+item*(ordered?16u:20u);
     uint4 edge=scEdges.Load4(input);
-    kind=scEdges.Load(input+16u)&~isolatedContact;
+    if(ordered) {
+        kind=edge.w&~isolatedContact;
+        edge.w=(kind&jointEdge)!=0u?item:item-p.jointRowCount;
+    }else kind=scEdges.Load(input+16u)&~isolatedContact;
     edge.yz=uint2(actorOrdinal(edge.y),actorOrdinal(edge.z));
     return edge;
 }
