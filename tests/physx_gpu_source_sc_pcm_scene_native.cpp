@@ -97,6 +97,18 @@ struct SourceScDeviceIslandFixture {
            owner.pcm_->island_node_words_!=words)
             throw std::runtime_error("Device Sc admission decoded a different actor or wake extent");
     }
+    static void verify_complete_contact_classification(
+            const SourceScOwnedGpuBroadphaseNative& owner,
+            std::span<const SourceScDeviceIslandEdge> contacts) {
+        if(!owner.pcm_ || !owner.pcm_->island_exclusive_contacts_.empty())
+            throw std::runtime_error("Complete Sc graph duplicated its contact classification");
+        if(owner.pcm_->island_work_ready_) {
+            const auto view=owner.pcm_->device_island_exclusive_contacts();
+            if(view.candidates.data()!=contacts.data() ||
+               view.candidates.size()!=contacts.size() || !view.subgraph.empty())
+                throw std::runtime_error("Complete Sc graph lost its contact classification owner");
+        }
+    }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
@@ -1106,6 +1118,8 @@ struct GpuPcmFrictionAnchorFixture {
         physx_gpu::SourceScDeviceIslandFixture::verify_island_source_extent(
             owner,scene.gpu_dy_early_actor_ids_.size(),
             scene.gpu_dy_island_node_flags_.size());
+        physx_gpu::SourceScDeviceIslandFixture::verify_complete_contact_classification(
+            owner,std::span<const GpuDyIslandEdge>{scene.gpu_dy_island_edges_}.subspan(joints));
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyIslandEdge)+
             scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId);

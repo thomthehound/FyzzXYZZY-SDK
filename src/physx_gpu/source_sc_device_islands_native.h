@@ -225,6 +225,22 @@ struct SourceScDeviceIslandLayout {
     }
 };
 
+// Complete graphs already carry lifecycle-owned contact classification.
+// Explicit numerical subgraphs classify their own partial connectivity.
+struct SourceScContactExclusivity {
+    std::span<const SourceScDeviceIslandEdge> candidates{};
+    std::span<const std::uint8_t> subgraph{};
+    bool contains(std::size_t source) const noexcept {
+        if(!candidates.empty())
+            return source<candidates.size() &&
+                (candidates[source].kind&
+                    (native::gpu_dy_island_isolated_contact_bit|
+                     source_sc_device_island_no_response_bit))==
+                    native::gpu_dy_island_isolated_contact_bit;
+        return source<subgraph.size() && subgraph[source]!=0u;
+    }
+};
+
 // The device source stream is an ordered producer for Dy's transient
 // task, body-ordinal, and typed descriptor arrays. The GPU header is
 // validated on the numerical queue before any solver reads these arrays.
@@ -238,7 +254,7 @@ struct SourceScDeviceIslandDyView {
     bool deferred_joint_remap=false;
     std::uint32_t joint_source_count=0u;
     std::span<const std::uint32_t> source_to_solver_row{};
-    std::span<const std::uint8_t> exclusive_contacts{};
+    SourceScContactExclusivity exclusive_contacts{};
     bool singleton_contact_topology=false;
     bool retained_edges=false;
     native::GpuDyPcmNumericalCapacity pcm_capacity{};

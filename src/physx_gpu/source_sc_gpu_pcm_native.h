@@ -146,6 +146,7 @@ public:
         witness_awaits_islands_=false;
         island_admission_in_witness_=false;
         island_work_ready_=false;
+        island_candidate_contacts_={};
         island_roots_committed_=false;
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
@@ -200,6 +201,7 @@ public:
         if(!pcm_transaction_pending_) {
             if(stream_.has_unjoined_commands())stream_.wait_at_fetch();
             island_work_ready_=false;
+            island_candidate_contacts_={};
             island_body_remap_={};
             return;
         }
@@ -219,6 +221,7 @@ public:
         journal_pair_count_=0u;
         gu_touch_count_=0u;
         island_work_ready_=false;
+        island_candidate_contacts_={};
         island_body_remap_={};
         journal_host_only_=false;
     }
@@ -330,6 +333,7 @@ public:
         last_early_gu_touch_bytes_=0u;
         host_upload_pending_=false;
         island_work_ready_=false;
+        island_candidate_contacts_={};
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
@@ -841,9 +845,15 @@ public:
         const bool complete_candidates=sources.edge_revision!=0u;
         if(complete_candidates!=!sources.actor_ids.empty() ||
            (complete_candidates && (sources.actor_ids.size()!=node_count ||
-                                    sources.actor_slot_end<node_count)) ||
+                                    sources.actor_slot_end<node_count ||
+                                    std::uint64_t(sources.joint_sources)+
+                                        sources.contact_managers!=edges.size() ||
+                                    sources.full_descriptors!=0u)) ||
            (!complete_candidates && sources.actor_slot_end))
-            throw std::invalid_argument("Complete Sc graph lacks participating actor identities");
+            throw std::invalid_argument("Complete Sc graph lacks participating actor or edge identities");
+        const auto candidate_contacts=complete_candidates
+            ?edges.last(sources.contact_managers)
+            :std::span<const SourceScDeviceIslandEdge>{};
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
@@ -873,8 +883,13 @@ public:
         if(!same_edges) {
             response_capacity=0u;
             singleton_contacts=true;
-            if(!complete_candidates)island_node_degree_.assign(node_count,0u);
-            island_exclusive_contacts_.assign(sources.contact_managers,0u);
+            if(complete_candidates) {
+                island_node_degree_.clear();
+                island_exclusive_contacts_.clear();
+            }else {
+                island_node_degree_.assign(node_count,0u);
+                island_exclusive_contacts_.assign(sources.contact_managers,0u);
+            }
             const auto classify=[&](const auto& edge) {
                 const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
                 const bool contact=(edge.kind&source_sc_device_island_joint_bit)==0u;
@@ -884,11 +899,19 @@ public:
                       (!a || island_node_degree_[edge.node_a]==1u) &&
                       (!b || island_node_degree_[edge.node_b]==1u);
                 singleton_contacts &= contact && a!=b && isolated;
-                if(contact && edge.source_index<sources.contact_managers && isolated &&
+                if(!complete_candidates && contact &&
+                   edge.source_index<sources.contact_managers && isolated &&
                    (edge.kind&source_sc_device_island_no_response_bit)==0u)
                     island_exclusive_contacts_[edge.source_index]=1u;
             };
             for(const auto& edge:edges) {
+                if(complete_candidates) {
+                    const auto ordinal=static_cast<std::size_t>(&edge-edges.data());
+                    const bool joint=ordinal<sources.joint_sources;
+                    if(joint!=((edge.kind&source_sc_device_island_joint_bit)!=0u) ||
+                       edge.source_index!=(joint?ordinal:ordinal-sources.joint_sources))
+                        throw std::invalid_argument("Complete Sc edge lost its typed source order");
+                }
                 if(edge.edge_index==invalid ||
                    (edge.kind&~(source_sc_device_island_joint_bit|
                                  source_sc_device_island_no_response_bit|
@@ -938,6 +961,8 @@ public:
             island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
         }
+        const SourceScContactExclusivity exclusivity{
+            candidate_contacts,island_exclusive_contacts_};
         if(!retain_pcm_capacity) {
             // Capacity follows the PCM reservation prefix, not the graph.
             // Dormant non-touching and Gu candidates own no PCM reservation.
@@ -948,7 +973,7 @@ public:
                    prep.manager_edge>=sources.pcm_seeds.size())
                     throw std::logic_error("Sc PCM capacity lost its reservation");
                 island_pcm_capacity_.add(sources.pcm_seeds[prep.manager_edge],
-                    island_exclusive_contacts_[source]!=0u);
+                    exclusivity.contains(source));
             }
         }
         const bool same_nodes=committed && sources.node_revision!=0u &&
@@ -1069,6 +1094,7 @@ public:
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,
         // without creating another CPU observation or host fence.
+        island_candidate_contacts_=candidate_contacts;
         island_work_ready_=true;
         if(early && witness_awaits_islands_) {
             const auto words=device_island_admission_words();
@@ -1085,6 +1111,7 @@ public:
     }
     void discard_device_islands() noexcept {
         island_work_ready_=false;
+        island_candidate_contacts_={};
         island_roots_committed_=false;
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
@@ -1124,9 +1151,10 @@ public:
     bool device_island_edges_reused() const noexcept {
         return island_work_ready_ && island_edges_reused_;
     }
-    std::span<const std::uint8_t> device_island_exclusive_contacts() const noexcept {
-        return island_work_ready_?std::span<const std::uint8_t>{island_exclusive_contacts_}:
-            std::span<const std::uint8_t>{};
+    SourceScContactExclusivity device_island_exclusive_contacts() const noexcept {
+        return island_work_ready_?SourceScContactExclusivity{
+            island_candidate_contacts_,island_exclusive_contacts_}:
+            SourceScContactExclusivity{};
     }
     native::GpuDyPcmNumericalCapacity device_island_pcm_capacity() const noexcept {
         return island_work_ready_?island_pcm_capacity_:native::GpuDyPcmNumericalCapacity{};
@@ -1586,6 +1614,7 @@ private:
     bool island_edge_singleton_=false,island_node_singleton_=false;
     bool island_edges_reused_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
+    std::span<const SourceScDeviceIslandEdge> island_candidate_contacts_{};
     native::GpuDyPcmNumericalCapacity island_pcm_capacity_{};
     std::vector<std::uint32_t> island_admission_words_;
     bool witness_awaits_islands_=false,island_admission_in_witness_=false;

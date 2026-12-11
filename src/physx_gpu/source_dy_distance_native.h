@@ -2245,8 +2245,7 @@ public:
             if(!sc_pcm_capacity || !pcm)single_point_managers &= capacity<=1u;
             const bool exclusive=(!sc_pcm_capacity || !pcm) && device_admission && capacity!=0u &&
                 (pcm || capacity==1u) && manager.patch_count==1u &&
-                manager_index<device_admission->exclusive_contacts.size() &&
-                device_admission->exclusive_contacts[manager_index]!=0u;
+                device_admission->exclusive_contacts.contains(manager_index);
             const auto source_begin=pcm
                 ?manager.source_order_offset:manager.order_offset;
             if(source_begin>contact_forces.size() ||

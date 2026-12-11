@@ -1121,6 +1121,8 @@ public:
     virtual std::uint32_t gpu_dy_direct_task_limit() const noexcept {
         return 0u;
     }
+    // Complete candidate graphs remain borrowed until Dy consumes the
+    // admission or the frame commits, discards or rolls back.
     virtual void enqueue_gpu_dy_island_admission(
         std::span<const GpuDyIslandEdge>,
         std::span<const std::uint32_t>,GpuDyIslandSources,
