@@ -6652,6 +6652,26 @@ void verify_single_pcm_joint_island_admission(
         "Shared endpoint contact insertion lost device admission");
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+    // Retire and readmit the second manager while the first survives.
+    for(const bool enabled:{false,true}) {
+        require(native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu),
+            "Isolation transition fixture lost its retained graph");
+        cpu.set_shape_simulation_enabled(extra_cpu,enabled);
+        gpu.set_shape_simulation_enabled(extra_gpu,enabled);
+        cpu.step(1.f/120.f);
+        gpu.step(1.f/120.f);
+        require(gpu.pairs().size()==(enabled?3u:2u) &&
+                gpu.found_pairs().size()==(enabled?1u:0u) &&
+                gpu.lost_pairs().size()==(enabled?0u:1u) &&
+                gpu.contacts().size()==1u &&
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+            "Isolation threshold transition changed contact ownership");
+        native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+        test::compound_compare_state(gpu.body_state(empty_gpu),
+            cpu.body_state(empty_cpu),0.003f,
+            "Isolation threshold transition changed free-flight motion");
+    }
     // Replace both separated candidates without changing their dynamic endpoint.
     const auto node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
     const Vec3 replacement{38.92f,-0.08f,0.f};

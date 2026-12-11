@@ -3489,12 +3489,41 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     next_found_.clear();
     next_lost_.clear();
     next_edge_handles_.clear();
+    // At insertion the new edge is not linked yet; at retirement it
+    // has already been unlinked. A degree transition leaves exactly
+    // one incident edge whose retained classification can change.
+    const auto refresh_isolation=[&](Pair endpoints,bool attach) {
+        if(!gpu_dy_early_graph_valid_)return;
+        for(const BodyId id:{endpoints.a,endpoints.b}) {
+            const auto& actor=actors_[id];
+            if(actor.motion!=Motion::Dynamic ||
+               actor.num_counted_interactions!=(attach?2u:1u))
+                continue;
+            const auto edge=static_cast<EdgeIndex>(speculative_node_first_[id]/2u);
+            const auto& manager=island_edges_[edge];
+            if(manager.type!=IslandEdgeType::ContactManager)continue;
+            const auto it=std::lower_bound(previous_pairs_.begin(),
+                previous_pairs_.end(),manager.shapes);
+            // New managers in this publication have no retained record.
+            if(it==previous_pairs_.end() || !(*it==manager.shapes))continue;
+            auto& candidate=gpu_dy_island_edges_[
+                gpu_dy_island_edges_.size()-previous_pairs_.size()+
+                static_cast<std::size_t>(it-previous_pairs_.begin())];
+            const BodyId other=manager.pair.a==id?manager.pair.b:manager.pair.a;
+            const bool isolated=!attach &&
+                (actors_[other].motion!=Motion::Dynamic ||
+                 actors_[other].num_counted_interactions==1u);
+            candidate.kind=(candidate.kind&~gpu_dy_island_isolated_contact_bit)|
+                (isolated?gpu_dy_island_isolated_contact_bit:0u);
+        }
+    };
     const auto retire=[&](std::size_t old_index) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=active_edge_handles_[old_index];
         unlink_contact_edge(id,true);
         unlink_contact_edge(id,false);
         change_counted_interactions(island_edges_[id].pair,false);
+        refresh_isolation(island_edges_[id].pair,false);
         step_checkpoint_.save_edge(*this,id);
         island_edges_[id].retiring=true;
         island_edges_[id].connected=false;
@@ -3504,6 +3533,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     const auto create=[&](Pair pair) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=allocate_contact_edge(body_pair(pair),pair);
+        refresh_isolation(island_edges_[id].pair,true);
         // ScNPhaseCore::shouldSwapBodies puts static or kinematic
         // participants second. Two ordinary dynamics are ordered by
         // descending ActorID, but a later-created kinematic is not
@@ -5678,7 +5708,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 GpuDyCandidateEdge candidate{edge,invalid,invalid,0u};
                 if(prior<prior_end && graph[prior].edge_index==edge) {
                     candidate=graph[prior++];
-                    candidate.kind&=2u|4u;
+                    candidate.kind&=2u|4u|gpu_dy_island_isolated_contact_bit;
                 }else {
                     // An insertion can overtake unread records. Move the
                     // remaining suffix once, only if its space is needed.
@@ -5705,13 +5735,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     const bool responding=
                         std::min(actors_[id0].dynamics.max_contact_impulse,
                                  actors_[id1].dynamics.max_contact_impulse)!=0.f;
-                    candidate.kind=(responding?0u:2u)|(manager.gu_order_reversed?4u:0u);
+                    const bool isolated=(candidate.node_a!=invalid || candidate.node_b!=invalid) &&
+                        (candidate.node_a==invalid || actors_[id0].num_counted_interactions==1u) &&
+                        (candidate.node_b==invalid || actors_[id1].num_counted_interactions==1u);
+                    candidate.kind=(responding?0u:2u)|(manager.gu_order_reversed?4u:0u)|
+                        (isolated?gpu_dy_island_isolated_contact_bit:0u);
                 }
-                const bool isolated=(candidate.node_a!=invalid || candidate.node_b!=invalid) &&
-                    (candidate.node_a==invalid || actors_[id0].num_counted_interactions==1u) &&
-                    (candidate.node_b==invalid || actors_[id1].num_counted_interactions==1u);
-                candidate.kind|=(isolated?gpu_dy_island_isolated_contact_bit:0u)|
-                    (retained_contact?gpu_dy_island_retained_contact_bit:0u)|
+                candidate.kind|=(retained_contact?gpu_dy_island_retained_contact_bit:0u)|
                     kinematic_veto(id0,id1);
                 append_graph_edge(candidate,manager.pair);
             }
