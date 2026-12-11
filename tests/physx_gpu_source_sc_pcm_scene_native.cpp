@@ -6647,6 +6647,8 @@ void verify_single_pcm_joint_island_admission(
             "Actor roster mutation lost pre-witness numerical ownership");
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+        require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==0u,
+            "Contact lifecycle rebuilt stable joint numerical descriptors");
         test::compound_compare_state(
             gpu.body_state(added_gpu),cpu.body_state(added_cpu),0.03f,
             "Actor roster mutation diverged from CPU PGS");

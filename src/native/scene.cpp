@@ -5493,6 +5493,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 actors_[pair.b].motion==Motion::Dynamic;
         };
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
+        const auto prior_actor_count=gpu_dy_early_actor_ids_.size();
         bool admitted=early_contacts_eligible;
         bool has_legacy_gu=false;
         bool bridge_members_added=false,has_preloss_bridge=false;
@@ -5823,7 +5824,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     true);
                 gpu_dy_early_islands_=true;
             }
-            if(reuse_graph && gpu_dy_early_joint_sources_valid_) {
+            // Joint actors occupy the retained dynamic prefix. Kinematic
+            // rows follow the dynamic roster and move when its size changes.
+            const bool retain_joint_rows=retain_actor_roster &&
+                (gpu_dy_joint_kinematic_ids_.empty() || prior_actor_count==count);
+            if(retain_joint_rows && gpu_dy_early_joint_sources_valid_) {
                 gpu_dy_joint_sources_=gpu_dy_early_joint_sources_;
                 gpu_dy_joint_row_count_=early_joint_rows;
             }else {
