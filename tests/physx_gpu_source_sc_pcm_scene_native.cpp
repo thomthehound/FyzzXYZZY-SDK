@@ -7982,11 +7982,11 @@ void verify_sparse_large_device_response_graph(
     auto* device=producer.get();
     gpu.set_gpu_broadphase(std::move(producer));
     gpu.set_gpu_dy_device_admission_enabled(true);
-    std::array<BodyId,2> cpu_responders{},gpu_responders{};
+    std::array<BodyId,2> cpu_responders{},gpu_responders{},gpu_supports{};
     for(std::uint32_t i=0u;i<2u;++i) {
         const float x=5.f*float(i);
         cpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
-        gpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+        gpu_supports[i]=gpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
         cpu_responders[i]=cpu.add_dynamic_box(
             {0.5f,0.5f,0.5f},{x,0.83f,0.f},1.f);
         gpu_responders[i]=gpu.add_dynamic_box(
@@ -8218,6 +8218,32 @@ void verify_sparse_large_device_response_graph(
         "Pose and dynamics edits did not share sparse actor ownership");
     test::compound_compare_state(gpu.body_state(free_gpu[2]),
         cpu.body_state(free_cpu[2]),0.003f,"Sparse authored actor metadata changed motion");
+    // An authored contact pose changes correlation, not numerical layout.
+    const native::Pair edited_pair{gpu_supports[0],gpu_responders[0]};
+    const auto move_contact=[](native::Scene& scene,BodyId body) {
+        auto position=scene.body_state(body).position;
+        position.x+=0.01f;
+        scene.set_position(body,position);
+    };
+    move_contact(cpu,cpu_responders[0]);
+    move_contact(gpu,gpu_responders[0]);
+    cpu.step(dt);
+    gpu.step(dt);
+    const auto edited_seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
+        gpu,edited_pair);
+    require(gpu.pairs().size()==inactive+2u && gpu.contacts().size()==2u &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive &&
+            (edited_seed[1]&(native::gpu_dy_pcm_resident_history|
+                             native::gpu_dy_pcm_probe_history))==0u &&
+            device->dy_launch_stats().contact_prep_upload_bytes==0u,
+        "Authored friction reset rebuilt unchanged numerical reservations or reused revoked history");
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_history_source_count(
+        gpu,device->dy_launch_stats().device_friction_history_sources);
+    for(std::size_t i=0u;i<gpu_responders.size();++i)
+        test::compound_compare_state(gpu.body_state(gpu_responders[i]),
+            cpu.body_state(cpu_responders[i]),0.03f,
+            "Local friction reset changed independent contact response");
     // Retiring a middle source changes the dense suffix order.
     cpu.remove(free_cpu[1]);
     gpu.remove(free_gpu[1]);

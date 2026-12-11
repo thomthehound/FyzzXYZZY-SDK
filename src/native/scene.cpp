@@ -803,24 +803,13 @@ void Scene::acquire_gpu_friction_history(std::span<const std::uint32_t> edges) {
 void Scene::erase_body_friction_history(BodyId id) {erase_friction_history(id,true);}
 void Scene::erase_shape_friction_history(ShapeId id) {erase_friction_history(id,false);}
 void Scene::invalidate_friction_history(EdgeIndex edge) noexcept {
-    bool revoked=false;
-    if(edge<friction_by_edge_.size()) {
-        auto& history=friction_by_edge_[edge];
-        if(history.epoch==friction_cache_epoch_ && history.count) {
-            history={};
-            revoked=true;
-        }
-    }
+    if(edge<friction_by_edge_.size())
+        friction_by_edge_[edge]={};
     if(edge<gpu_dy_candidate_sources_.size()) {
         auto& source=gpu_dy_candidate_sources_[edge];
         // Dormant device history may outlive the last public patch span.
-        revoked|=source.probe_history || source.resident_history;
         source.probe_history=false;
         source.resident_history=false;
-    }
-    if(revoked) {
-        gpu_dy_pcm_sparse_reservation_=false;
-        gpu_dy_pcm_complete_schedule_valid_=false;
     }
 }
 void Scene::erase_friction_history(std::uint32_t id,bool body_scope) {
@@ -5317,6 +5306,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const auto prior_pcm_count=gpu_pcm_pairs_.size();
     std::size_t pcm_count=0u,prior_special=0u;
     std::size_t retained_descriptors=0u;
+    bool reset_retained_cache=false;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false,retained_touch_seen=false;
     // Cache resets and wakes nominate incident managers in the retained schedule.
@@ -5519,10 +5509,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 ?(a.geometry==Geometry::Plane?pair.a:pair.b)
                 :(swapped?pair.b:pair.a);
             const auto second=first==pair.a?pair.b:pair.a;
-            // Finite geometry is immutable for a live shape pair. Retain
-            // its routing only under the current manager's cache and
-            // ordered shape identity; frame-local fields are refreshed.
-            const bool retain=!plane && !reset_cache &&
+            // Finite routing identity survives a geometry-cache reset.
+            // Recheck its numerical history without changing its slot.
+            const bool retain=!plane &&
                 pcm_count<gpu_pcm_pairs_.size() &&
                 gpu_pcm_pairs_[pcm_count].candidate_ordinal==ordinal &&
                 gpu_pcm_pairs_[pcm_count].edge==edge &&
@@ -5530,7 +5519,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_pcm_pairs_[pcm_count].second==second &&
                 !gpu_pcm_pairs_[pcm_count].plane_pair;
             if(retain) {
-                if(refresh_retained_source(pcm_count,previously_touching))
+                const bool recheck=refresh_retained_source(pcm_count,previously_touching);
+                gpu_pcm_pairs_[pcm_count].reset_cache=reset_cache;
+                reset_retained_cache|=reset_cache;
+                if(recheck || reset_cache)
                     gpu_dy_pcm_recheck_.push_back(ordinal);
                 ++retained_descriptors;
             }else {
@@ -5571,7 +5563,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
     }
     refresh_edits.clear();
-    const bool retained_pcm_schedule=pcm_count!=0u &&
+    const bool retained_pcm_schedule=!reset_retained_cache && pcm_count!=0u &&
         pcm_count==prior_pcm_count && retained_descriptors==pcm_count;
     gpu_pcm_pairs_.resize(pcm_count);
     const bool complete_mixed_membership=legacy_gu_present && !host_pcm_seen &&
