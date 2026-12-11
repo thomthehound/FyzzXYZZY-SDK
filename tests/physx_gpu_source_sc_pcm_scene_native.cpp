@@ -1181,9 +1181,10 @@ struct GpuPcmFrictionAnchorFixture {
         }
         constexpr auto veto=physx_gpu::source_sc_device_island_kinematic_awake_bit;
         std::vector<std::uint32_t> candidate_degrees(scene.gpu_dy_early_actor_ids_.size());
-        std::size_t joint_row=0u;
+        std::size_t joint_row=0u,dynamic_links=0u,non_singletons=joints;
         for(std::size_t i=0u;i<scene.gpu_dy_island_edges_.size();++i) {
             const auto& edge=scene.gpu_dy_island_edges_[i];
+            dynamic_links+=edge.node_a!=0xffffffffu && edge.node_b!=0xffffffffu;
             if(i<joints) {
                 if(edge.edge_index!=scene.gpu_dy_early_joint_edges_[i] ||
                    (edge.kind&~veto)!=17u)
@@ -1263,7 +1264,11 @@ struct GpuPcmFrictionAnchorFixture {
             if(((edge.kind&gpu_dy_island_isolated_contact_bit)!=0u)!=isolated)
                 throw std::runtime_error(
                     "Early Sc capacity classification differs from candidate connectivity");
+            non_singletons+=!isolated || ((edge.node_a==invalid)==(edge.node_b==invalid));
         }
+        if(scene.gpu_dy_early_graph_dynamic_link_count_!=dynamic_links ||
+           scene.gpu_dy_early_graph_non_singleton_count_!=non_singletons)
+            throw std::runtime_error("Retained Sc graph counts differ from candidate connectivity");
         const auto sources=integration_sources(scene);
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
             const BodyId id=scene.gpu_dy_early_actor_ids_[i];

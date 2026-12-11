@@ -3513,6 +3513,11 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
             const bool isolated=!attach &&
                 (actors_[other].motion!=Motion::Dynamic ||
                  actors_[other].num_counted_interactions==1u);
+            const bool was_isolated=(candidate.kind&gpu_dy_island_isolated_contact_bit)!=0u;
+            if((candidate.node_a==0xffffffffu)!=(candidate.node_b==0xffffffffu)) {
+                gpu_dy_early_graph_non_singleton_count_+=was_isolated;
+                gpu_dy_early_graph_non_singleton_count_-=isolated;
+            }
             candidate.kind=(candidate.kind&~gpu_dy_island_isolated_contact_bit)|
                 (isolated?gpu_dy_island_isolated_contact_bit:0u);
         }
@@ -3520,6 +3525,15 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     const auto retire=[&](std::size_t old_index) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=active_edge_handles_[old_index];
+        if(gpu_dy_early_graph_valid_) {
+            const auto& candidate=gpu_dy_island_edges_[
+                gpu_dy_island_edges_.size()-previous_pairs_.size()+old_index];
+            const bool a=candidate.node_a!=0xffffffffu,b=candidate.node_b!=0xffffffffu;
+            gpu_dy_early_graph_response_capacity_-=(candidate.kind&2u)==0u;
+            gpu_dy_early_graph_dynamic_link_count_-=a && b;
+            gpu_dy_early_graph_non_singleton_count_-=a==b ||
+                (candidate.kind&gpu_dy_island_isolated_contact_bit)==0u;
+        }
         unlink_contact_edge(id,true);
         unlink_contact_edge(id,false);
         change_counted_interactions(island_edges_[id].pair,false);
@@ -5564,13 +5578,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_dy_kinematic_graph_edges_.end());
                 refresh_kinematic_edges();
                 early_joint_rows=gpu_dy_early_graph_joint_rows_;
-                gpu_dy_early_graph_has_dynamic_links_=gpu_dy_early_joint_has_dynamic_links_;
             }else {
                 gpu_dy_early_actor_ids_.clear();
                 gpu_dy_joint_kinematic_ids_.clear();
                 gpu_dy_island_edges_.clear();
                 gpu_dy_kinematic_graph_edges_.clear();
-                gpu_dy_early_graph_has_dynamic_links_=false;
+                gpu_dy_early_graph_dynamic_link_count_=0u;
+                gpu_dy_early_graph_non_singleton_count_=0u;
             }
             if(gpu_dy_source_ordinals_.size()<actors_.size())
                 gpu_dy_source_ordinals_.resize(actors_.size());
@@ -5617,14 +5631,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             FYZZ_PROFILE_COUNTER("sc.early_actor_roster_reused",
                 retain_actor_roster?1u:0u);
             graph.reserve(previous_pairs_.size()+joint_count);
-            std::size_t response_capacity=retain_actor_roster?joint_count:0u;
-            bool singleton_contacts=joint_count==0u;
-            const auto append_graph_edge=[&](GpuDyCandidateEdge edge,Pair endpoints) {
+            std::size_t response_capacity=retain_actor_roster?
+                gpu_dy_early_graph_response_capacity_:0u;
+            const auto count_graph_edge=[&](const GpuDyCandidateEdge& edge) {
+                const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
                 response_capacity+=(edge.kind&2u)==0u;
-                singleton_contacts &= (edge.kind&gpu_dy_island_isolated_contact_bit)!=0u &&
-                    ((edge.node_a==invalid)!=(edge.node_b==invalid));
-                gpu_dy_early_graph_has_dynamic_links_|=
-                    edge.node_a!=invalid && edge.node_b!=invalid;
+                gpu_dy_early_graph_dynamic_link_count_+=a && b;
+                gpu_dy_early_graph_non_singleton_count_+=a==b ||
+                    (edge.kind&gpu_dy_island_isolated_contact_bit)==0u;
+            };
+            const auto append_graph_edge=[&](GpuDyCandidateEdge edge,Pair endpoints) {
                 if((edge.node_a==invalid && actors_[endpoints.a].motion==Motion::Kinematic) ||
                    (edge.node_b==invalid && actors_[endpoints.b].motion==Motion::Kinematic))
                     gpu_dy_kinematic_graph_edges_.push_back(write);
@@ -5671,11 +5687,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(i>=0x40000000u ||
                    early_joint_rows>std::numeric_limits<std::uint32_t>::max()-rows)
                     throw std::overflow_error("Early Sc joint source extent exceeds address space");
-                append_graph_edge({
-                    edge,nodes[0],nodes[1],17u|kinematic_veto(endpoints.a,endpoints.b)},endpoints);
+                const GpuDyCandidateEdge candidate{
+                    edge,nodes[0],nodes[1],17u|kinematic_veto(endpoints.a,endpoints.b)};
+                count_graph_edge(candidate);
+                append_graph_edge(candidate,endpoints);
                 early_joint_rows+=rows;
             }
-            gpu_dy_early_joint_has_dynamic_links_=gpu_dy_early_graph_has_dynamic_links_;
             FYZZ_PROFILE_COUNTER("sc.early_joint_graph_prepared",
                 retain_actor_roster?0u:gpu_dy_early_joint_edges_.size());
             std::size_t refresh=0u,prepared_contacts=0u;
@@ -5740,6 +5757,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         (candidate.node_b==invalid || actors_[id1].num_counted_interactions==1u);
                     candidate.kind=(responding?0u:2u)|(manager.gu_order_reversed?4u:0u)|
                         (isolated?gpu_dy_island_isolated_contact_bit:0u);
+                    count_graph_edge(candidate);
                 }
                 candidate.kind|=(retained_contact?gpu_dy_island_retained_contact_bit:0u)|
                     kinematic_veto(id0,id1);
@@ -5777,7 +5795,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::overflow_error("Sc response capacity exceeds device addressing");
                 gpu_dy_early_graph_joint_rows_=early_joint_rows;
                 gpu_dy_early_graph_response_capacity_=static_cast<std::uint32_t>(response_capacity);
-                gpu_dy_early_graph_singleton_contacts_=singleton_contacts;
                 advance_graph_revision();
             }
         }
@@ -5794,7 +5811,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(roster_changed)gpu_dy_early_actor_slot_end_=0u;
             bool groups_changed=false;
             const bool wake_graph=wake_inputs_pending &&
-                (gpu_dy_early_graph_has_dynamic_links_ || has_preloss_bridge);
+                (gpu_dy_early_graph_dynamic_link_count_!=0u || has_preloss_bridge);
             gpu_dy_island_node_flags_.resize(wake_graph?count*2u:count,0u);
             if(staged_nodes) {
                 early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
@@ -5885,7 +5902,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      gpu_dy_pcm_patch_sources().seeds,
                      gpu_dy_pcm_layout_retained_,speculative_bridge_count,
                      gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_,
-                     gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_singleton_contacts_});
+                     gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u});
                 gpu_dy_early_islands_=true;
             }
             // Joint actors occupy the retained dynamic prefix. Kinematic
@@ -6456,7 +6473,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              gpu_dy_pcm_patch_sources().seeds,
              gpu_dy_pcm_layout_retained_,speculative_bridge_count,
              gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_,
-             gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_singleton_contacts_});
+             gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u});
         gpu_dy_early_islands_=true;
     }
     // Preserve the Sc graph's candidate identity across the witness

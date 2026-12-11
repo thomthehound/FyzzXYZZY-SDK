@@ -3049,11 +3049,10 @@ private:
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
-    bool gpu_dy_early_graph_singleton_contacts_=false;
+    std::size_t gpu_dy_early_graph_non_singleton_count_=0u;
+    std::size_t gpu_dy_early_graph_dynamic_link_count_=0u;
     std::uint32_t gpu_dy_early_actor_slot_end_=0u;
     bool gpu_dy_early_graph_valid_=false;
-    bool gpu_dy_early_graph_has_dynamic_links_=false;
-    bool gpu_dy_early_joint_has_dynamic_links_=false;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     bool gpu_dy_pcm_complete_schedule_valid_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
