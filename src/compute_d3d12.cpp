@@ -80,35 +80,15 @@ struct Candidate {
 };
 
 std::vector<Candidate> discover_adapters() {
-    const bool warp_only=environment_equals("FYZZXYZZY_D3D12_FORCE_WARP",'1');
-    if(warp_only) {
-        // An explicitly selected WARP runtime must be loaded before
-        // DXGI enumeration or device creation and remain loaded for
-        // the process lifetime.
-        [[maybe_unused]] static const HMODULE warp_module=[] {
-            constexpr auto name=L"FYZZXYZZY_D3D12_WARP_DLL";
-            const DWORD size=GetEnvironmentVariableW(name,nullptr,0);
-            if(!size) {
-                if(GetLastError()!=ERROR_ENVVAR_NOT_FOUND)
-                    throw std::runtime_error("Cannot read WARP DLL selection");
-                return HMODULE{};
-            }
-            std::wstring path(size,L'\0');
-            if(GetEnvironmentVariableW(name,path.data(),size)!=size-1u ||
-               size<=1u)
-                throw std::runtime_error("Invalid WARP DLL selection");
-            const auto module=LoadLibraryExW(path.c_str(),nullptr,
-                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-            if(!module)
-                throw std::runtime_error("Cannot load selected WARP DLL (Win32 "+
-                    std::to_string(GetLastError())+")");
-            std::cerr<<"Loaded selected WARP DLL\n";
-            return module;
-        }();
-    }
     ComPtr<IDXGIFactory4> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
 
+    char* force_warp = nullptr;
+    std::size_t env_bytes = 0;
+    check(_dupenv_s(&force_warp, &env_bytes, "FYZZXYZZY_D3D12_FORCE_WARP") == 0
+              ? S_OK : E_FAIL, "_dupenv_s");
+    const bool warp_only = force_warp && std::string(force_warp) == "1";
+    std::free(force_warp);
     std::vector<Candidate> candidates;
     auto add = [&](ComPtr<IDXGIAdapter1> adapter) {
         if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0,
