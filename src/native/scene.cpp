@@ -5520,9 +5520,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_joint_kinematic_ids_.clear();
             gpu_dy_kinematic_graph_edges_.clear();
             gpu_dy_early_graph_dynamic_links_=0u;
+            gpu_dy_early_actor_slot_end_=0u;
             if(gpu_dy_source_ordinals_.size()<actors_.size())
                 gpu_dy_source_ordinals_.resize(actors_.size());
-            // The canonical source lists validate cached ordinals even after
+            // The source lists validate cached ordinals even after
             // rejected frames and actor-slot reuse.
             const auto contains_source=[&](const std::vector<BodyId>& ids,BodyId id) {
                 const auto ordinal=gpu_dy_source_ordinals_[id];
@@ -5534,6 +5535,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::overflow_error("Sc source body ordinal overflow");
                 gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ids.size());
                 ids.push_back(id);
+                if(actors_[id].motion==Motion::Dynamic)
+                    gpu_dy_early_actor_slot_end_=std::max(
+                        gpu_dy_early_actor_slot_end_,id+1u);
             };
             gpu_dy_island_edges_.reserve(
                 previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
@@ -5668,14 +5672,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                              gpu_broadphase_->gpu_dy_direct_task_limit();
             }
             if(admitted) {
-                const auto canonicalize=[&](std::vector<BodyId>& ids) {
-                    if(std::is_sorted(ids.begin(),ids.end()))return;
-                    std::sort(ids.begin(),ids.end());
-                    for(std::size_t i=0u;i<ids.size();++i)
-                        gpu_dy_source_ordinals_[ids[i]]=static_cast<std::uint32_t>(i);
-                };
-                canonicalize(gpu_dy_early_actor_ids_);
-                canonicalize(gpu_dy_joint_kinematic_ids_);
                 gpu_dy_early_graph_joint_rows_=early_joint_rows;
                 advance_graph_revision();
             }
@@ -5774,7 +5770,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
                      gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-                     gpu_dy_early_actor_ids_,speculative_seed_count},
+                     gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_},
                     true);
                 gpu_dy_early_islands_=true;
             }
@@ -6341,7 +6337,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
              gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-             gpu_dy_early_actor_ids_,speculative_seed_count},
+             gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_},
             true);
         gpu_dy_early_islands_=true;
     }

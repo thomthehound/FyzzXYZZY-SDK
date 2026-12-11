@@ -323,11 +323,11 @@ public:
         if(layout.node_count!=node_count || layout.response_capacity>edge_count)
             throw std::invalid_argument("Device Sc island layout disagrees with its source");
         const bool stable_endpoints=!sources.actor_ids.empty();
-        const auto actor_slots=stable_endpoints
-            ?std::uint64_t(sources.actor_ids.back())+1u:0u;
-        if(stable_endpoints && (sources.actor_ids.size()!=node_count ||
-           layout.joint_remap>layout.bytes ||
-           actor_slots>(layout.bytes-layout.joint_remap)/4u))
+        const auto actor_slots=sources.actor_slot_end;
+        if(stable_endpoints!=(actor_slots!=0u) ||
+           (stable_endpoints && (sources.actor_ids.size()!=node_count ||
+           actor_slots<node_count || layout.joint_remap>layout.bytes ||
+           actor_slots>(layout.bytes-layout.joint_remap)/4u)))
             throw std::invalid_argument("Device Sc actor projection extent invalid");
         if(!output || !task_dispatch || (node_count && !node_flags) ||
            ((edge_count || stable_endpoints) && !edges) ||
@@ -381,7 +381,8 @@ public:
         args[5]=offset(layout.counts,args[3]);
         args[6]=offset(layout.admissions,args[3]);
         args[7]=offset(layout.tasks,args[3]);
-        args[8]=offset(layout.block_offsets,args[3]);
+        const auto block_bias=offset(layout.block_offsets,args[3]);
+        args[8]=block_bias;
         args[9]=node_count;
         args[10]=edge_count;
         args[11]=edge_capacity;
@@ -426,6 +427,7 @@ public:
         // union, prefix and response-ordering schedule.
         if(node_count<=256u && edge_count<=256u) {
             dispatch.pipeline=compact_pipeline_;
+            args[8]=actor_slots;
             args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
             if(project_endpoints)args[18]=projection_bias;
@@ -469,6 +471,7 @@ public:
             }
         };
         dispatch.pipeline=topology_pipeline_;
+        args[8]=actor_slots;
         const auto initialize=retain_roots
             ?(sources.speculative_wake?44u:43u)
             :(sources.speculative_wake?42u:0u);
@@ -488,6 +491,7 @@ public:
         // roots. The compact block scan avoids atomic task ordering,
         // and the final scatter preserves the canonical root order.
         dispatch.pipeline=pipeline_;
+        args[8]=block_bias;
         launch(3u,std::max(std::max(1u,node_count),
                           retain_roots?layout.response_capacity:0u));
         const auto blocks=static_cast<std::uint32_t>(

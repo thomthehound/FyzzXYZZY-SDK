@@ -889,11 +889,12 @@ struct GpuDyIslandSources {
     // Retired endpoint pairs follow the wake flag words, using the
     // same identity space as live graph endpoints.
     std::uint32_t speculative_bridge_count=0u;
-    // Canonical participating BodyIds in integration order. Admission
-    // constructs the inverse projection on the device.
+    // Participating BodyIds in integration order. Admission constructs
+    // the inverse projection within the authored actor slot extent.
     std::span<const BodyId> actor_ids{};
     // Authored wake source identities follow the retired endpoint pairs.
     std::uint32_t speculative_seed_count=0u;
+    std::uint32_t actor_slot_end=0u;
 };
 
 struct GpuDyPcmPatchSources {
@@ -3029,6 +3030,7 @@ private:
     std::uint64_t gpu_dy_early_graph_revision_=0u;
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
+    std::uint32_t gpu_dy_early_actor_slot_end_=0u;
     bool gpu_dy_early_graph_valid_=false;
     std::size_t gpu_dy_early_graph_dynamic_links_=0u;
     bool gpu_dy_pcm_refresh_membership_valid_=false;

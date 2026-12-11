@@ -120,7 +120,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,static_cast<std::uint32_t>(edges.size()),
             sources.contact_managers,responses,
-            sources.actor_ids.empty()?0u:std::uint64_t(sources.actor_ids.back())+1u);
+            sources.actor_slot_end);
         const auto input_bytes=std::max<std::size_t>(
             sizeof(SourceScDeviceIslandEdge),
             edges.size()*sizeof(SourceScDeviceIslandEdge)+
@@ -486,13 +486,15 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         // Sparse authored actor slots project into the same compact graph
         // on both admission schedules. Touch changes retain the projection;
         // replacing membership at equal capacity must rebuild it.
-        std::vector<fyzz::BodyId> ids{9u,57u,201u};
-        while(ids.size()<nodes)ids.push_back(ids.back()+3u);
+        std::vector<fyzz::BodyId> ids{201u,57u,9u};
+        while(ids.size()<nodes)ids.push_back(201u+3u*static_cast<std::uint32_t>(ids.size()-2u));
+        if(nodes>3u)std::iter_swap(ids.end()-2,ids.end()-1);
         SourceScDeviceIslandSources sources{};
         sources.contact_managers=2u;
         sources.actor_ids=ids;
+        sources.actor_slot_end=*std::max_element(ids.begin(),ids.end())+1u;
         std::vector<SourceScDeviceIslandEdge> edges{
-            {0u,9u,57u,0u,0u},{1u,57u,201u,1u,0u}};
+            {0u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
         const std::vector<std::uint32_t> flags(nodes,
             4u|source_sc_device_island_active_bit);
         const auto next=[&](const DeviceResult* previous,bool retained,
@@ -521,7 +523,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         require(root(retained,2u)==2u &&
                 admitted(retained,1u).node_b==2u,
                 "Retained endpoint projection lost physical touch changes");
-        edges[1].node_b=9u;
+        edges[1].node_b=201u;
         const auto replaced=next(&retained,false,{0x10101u,0x10101u});
         no_errors(replaced);
         check_task_mapping(replaced);
@@ -1493,6 +1495,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         SourceScDeviceIslandSources sources{0u,0u,
             static_cast<std::uint32_t>(candidates.size()),true};
         sources.actor_ids=ids;
+        sources.actor_slot_end=ids.back()+1u;
         sources.speculative_bridge_count=1u;
         std::vector<std::uint32_t> flags(nodes*2u,4u);
         std::fill(flags.begin()+nodes,flags.end(),sleeping);

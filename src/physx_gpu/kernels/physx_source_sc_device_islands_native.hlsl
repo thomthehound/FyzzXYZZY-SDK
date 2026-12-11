@@ -80,13 +80,13 @@ uint4 graphEdge(uint item,out uint kind) {
 uint actorId(uint ordinal) {
     return scEdges.Load(p.edgeBias+p.edgeCount*20u+ordinal*4u);
 }
-// The canonical actor list and inverse projection share one ordering.
+// During admission blockBias carries the actor slot extent.
 void scatterActorOrdinal(uint ordinal) {
     work.Store(p.histBias+actorId(ordinal)*4u,ordinal);
 }
 uint actorOrdinal(uint id) {
     if(id==invalid)return invalid;
-    if(id>actorId(p.nodeCount-1u))return p.nodeCount;
+    if(id>=p.blockBias)return p.nodeCount;
     const uint ordinal=work.Load(p.histBias+id*4u);
     if(ordinal>=p.nodeCount)return p.nodeCount;
     return actorId(ordinal)==id?ordinal:p.nodeCount;

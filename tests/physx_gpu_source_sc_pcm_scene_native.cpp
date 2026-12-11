@@ -1093,8 +1093,6 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
            scene.gpu_dy_early_actor_ids_.empty() ||
-           !std::is_sorted(scene.gpu_dy_early_actor_ids_.begin(),
-                           scene.gpu_dy_early_actor_ids_.end()) ||
            selected!=scene.gpu_dy_selected_actor_count_ ||
            std::any_of(scene.gpu_dy_early_actor_ids_.begin(),
                        scene.gpu_dy_early_actor_ids_.end(),[&](BodyId id) {
@@ -1131,6 +1129,8 @@ struct GpuPcmFrictionAnchorFixture {
         bool seen_row=false;
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
             const auto id=scene.gpu_dy_early_actor_ids_[i];
+            if(scene.gpu_dy_find_source_body_index(id)!=i)
+                throw std::runtime_error("Early Sc actor source lost its unique ordinal");
             const auto& actor=scene.actors_[id];
             if(actor.solver_row_generation!=
                scene.solver_preparation_generation_)continue;

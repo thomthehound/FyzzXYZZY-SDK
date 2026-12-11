@@ -840,8 +840,10 @@ public:
         const auto edge_bytes=edges.size_bytes()+sources.actor_ids.size_bytes();
         const bool complete_candidates=sources.edge_revision!=0u;
         if(complete_candidates!=!sources.actor_ids.empty() ||
-           (complete_candidates && sources.actor_ids.size()!=node_count))
-            throw std::invalid_argument("Complete Sc graph lacks canonical actor identities");
+           (complete_candidates && (sources.actor_ids.size()!=node_count ||
+                                    sources.actor_slot_end<node_count)) ||
+           (!complete_candidates && sources.actor_slot_end))
+            throw std::invalid_argument("Complete Sc graph lacks participating actor identities");
         const auto edge_capacity=device_edge_history_capacity();
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
@@ -886,7 +888,6 @@ public:
                    (edge.kind&source_sc_device_island_no_response_bit)==0u)
                     island_exclusive_contacts_[edge.source_index]=1u;
             };
-            const auto last_actor=complete_candidates?sources.actor_ids.back():0u;
             for(const auto& edge:edges) {
                 if(edge.edge_index==invalid ||
                    (edge.kind&~(source_sc_device_island_joint_bit|
@@ -911,9 +912,9 @@ public:
                    ((edge.kind&source_sc_device_island_joint_bit)==0u &&
                     edge.edge_index>=edge_capacity) ||
                    (edge.node_a!=invalid &&
-                    (complete_candidates?edge.node_a>last_actor:edge.node_a>=node_count)) ||
+                    (edge.node_a>=(complete_candidates?sources.actor_slot_end:node_count))) ||
                    (edge.node_b!=invalid &&
-                    (complete_candidates?edge.node_b>last_actor:edge.node_b>=node_count)))
+                    (edge.node_b>=(complete_candidates?sources.actor_slot_end:node_count))))
                     throw std::invalid_argument("Device Sc island edge is not admitted");
                 if((edge.kind&source_sc_device_island_no_response_bit)==0u)
                     ++response_capacity;
@@ -988,7 +989,7 @@ public:
             response_capacity==island_response_capacity_;
         island_layout_=SourceScDeviceIslandLayout::for_counts(
             node_count,edge_count,sources.contact_managers,response_capacity,
-            complete_candidates?std::uint64_t(sources.actor_ids.back())+1u:0u);
+            sources.actor_slot_end);
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
