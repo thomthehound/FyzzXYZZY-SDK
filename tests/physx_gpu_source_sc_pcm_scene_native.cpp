@@ -11,6 +11,7 @@
 #include "convex_gpu_case.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <numeric>
 #include <array>
 #include <bit>
@@ -1014,10 +1015,14 @@ struct GpuPcmFrictionAnchorFixture {
     static bool reused_activity(const Scene& scene) noexcept {
         return scene.gpu_dy_activity_reused_;
     }
-    static bool only_actor_edit(const Scene& scene,BodyId id) noexcept {
-        return scene.gpu_dy_integration_dirty_ordinals_.size()==1u &&
-               scene.gpu_dy_integration_dirty_ordinals_.front()==
-                   scene.gpu_dy_source_ordinals_[id];
+    static bool only_actor_edits(const Scene& scene,
+            std::initializer_list<BodyId> ids) noexcept {
+        const auto& dirty=scene.gpu_dy_integration_dirty_ordinals_;
+        return dirty.size()==ids.size() &&
+            std::all_of(ids.begin(),ids.end(),[&](BodyId id) {
+                return std::find(dirty.begin(),dirty.end(),
+                    scene.gpu_dy_source_ordinals_[id])!=dirty.end();
+            });
     }
     static void verify_singleton_wake_admission(const Scene& scene) {
         if(!scene.gpu_dy_prewitness_solve_ ||
@@ -8200,7 +8205,7 @@ void verify_sparse_large_device_response_graph(
             "Retained free-flight source lost authored or integrated motion");
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
             native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
-            native::GpuPcmFrictionAnchorFixture::only_actor_edit(gpu,free_gpu[0]),
+            native::GpuPcmFrictionAnchorFixture::only_actor_edits(gpu,{free_gpu[0]}),
         "Sparse free-flight mutation rebuilt or bypassed Sc activity");
     auto edited_dynamics=RigidBodyDynamics{};
     edited_dynamics.linear_damping=0.25f;
@@ -8210,15 +8215,7 @@ void verify_sparse_large_device_response_graph(
     const Vec3 position{pose.position.x,pose.position.y+0.125f,pose.position.z};
     cpu.set_pose(free_cpu[2],position,pose.orientation);
     gpu.set_pose(free_gpu[2],position,pose.orientation);
-    cpu.step(dt);
-    gpu.step(dt);
-    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-            native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
-            native::GpuPcmFrictionAnchorFixture::only_actor_edit(gpu,free_gpu[2]),
-        "Pose and dynamics edits did not share sparse actor ownership");
-    test::compound_compare_state(gpu.body_state(free_gpu[2]),
-        cpu.body_state(free_cpu[2]),0.003f,"Sparse authored actor metadata changed motion");
-    // An authored contact pose changes correlation, not numerical layout.
+    // Change one contact's friction history in the same authored epoch.
     const native::Pair edited_pair{gpu_supports[0],gpu_responders[0]};
     const auto move_contact=[](native::Scene& scene,BodyId body) {
         auto position=scene.body_state(body).position;
@@ -8229,6 +8226,13 @@ void verify_sparse_large_device_response_graph(
     move_contact(gpu,gpu_responders[0]);
     cpu.step(dt);
     gpu.step(dt);
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edits(
+                gpu,{free_gpu[2],gpu_responders[0]}),
+        "Pose and dynamics edits did not share sparse actor ownership");
+    test::compound_compare_state(gpu.body_state(free_gpu[2]),
+        cpu.body_state(free_cpu[2]),0.003f,"Sparse authored actor metadata changed motion");
     const auto edited_seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(
         gpu,edited_pair);
     require(gpu.pairs().size()==inactive+2u && gpu.contacts().size()==2u &&
@@ -8274,7 +8278,15 @@ void verify_sparse_large_device_response_graph(
                 gpu.pairs().size()*sizeof(native::GpuDyPcmPatchSeed) &&
             sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
             sparse.contact_result_download_spans<=6u,
-        "Sparse EdgeIndex patch storage disabled compact numerical DMA");
+        "Sparse EdgeIndex patch storage disabled compact numerical DMA: pairs="+
+            std::to_string(gpu.pairs().size())+
+            " cpu_contacts="+std::to_string(cpu.contacts().size())+
+            " gpu_contacts="+std::to_string(gpu.contacts().size())+
+            " prewitness="+std::to_string(
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu))+
+            " patch_seed_bytes="+std::to_string(sparse.device_patch_seed_bytes)+
+            " omitted_result_bytes="+std::to_string(sparse.omitted_contact_result_bytes)+
+            " download_spans="+std::to_string(sparse.contact_result_download_spans));
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
@@ -10543,7 +10555,7 @@ void verify_joint_only_device_admission(
                 "Kinematic joint rows forced a dynamic integration rebuild");
         }
         if(frame==3u)
-            require(native::GpuPcmFrictionAnchorFixture::only_actor_edit(gpu,free_gpu),
+            require(native::GpuPcmFrictionAnchorFixture::only_actor_edits(gpu,{free_gpu}),
                 "Free-flight edit beside a kinematic row lost sparse ownership");
         for(std::size_t i=0u;i<2u;++i)
             test::compound_compare_state(
