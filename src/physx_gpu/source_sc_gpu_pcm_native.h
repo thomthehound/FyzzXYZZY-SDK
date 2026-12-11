@@ -851,7 +851,10 @@ public:
                                     sources.actor_slot_end<node_count ||
                                     std::uint64_t(sources.joint_sources)+
                                         sources.contact_managers!=edges.size() ||
-                                    sources.full_descriptors!=0u)) ||
+                                    sources.full_descriptors!=0u ||
+                                    sources.response_capacity<sources.joint_sources ||
+                                    sources.response_capacity>edge_count ||
+                                    (sources.singleton_contacts && sources.joint_sources!=0u))) ||
            (!complete_candidates && sources.actor_slot_end))
             throw std::invalid_argument("Complete Sc graph lacks participating actor or edge identities");
         std::span<const native::GpuDyCandidateEdge> candidate_contacts{};
@@ -884,67 +887,43 @@ public:
         std::uint32_t response_capacity=island_response_capacity_;
         bool singleton_contacts=island_edge_singleton_;
         if(!same_edges) {
-            response_capacity=0u;
-            singleton_contacts=true;
-            if(complete_candidates) {
+            if constexpr(complete_candidates) {
+                // Complete candidates already carry Sc's authored classification.
+                response_capacity=sources.response_capacity;
+                singleton_contacts=sources.singleton_contacts;
                 island_node_degree_.clear();
                 island_exclusive_contacts_.clear();
+                if(!island_edge_snapshot_.empty())
+                    std::vector<SourceScDeviceIslandEdge>{}.swap(island_edge_snapshot_);
             }else {
+                response_capacity=0u;
+                singleton_contacts=true;
                 island_node_degree_.assign(node_count,0u);
                 island_exclusive_contacts_.assign(sources.contact_managers,0u);
-            }
-            const auto classify=[&](const auto& edge) {
-                const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
-                const bool contact=(edge.kind&source_sc_device_island_joint_bit)==0u;
-                const bool isolated=complete_candidates
-                    ?(edge.kind&native::gpu_dy_island_isolated_contact_bit)!=0u
-                    :(a || b) &&
-                      (!a || island_node_degree_[edge.node_a]==1u) &&
-                      (!b || island_node_degree_[edge.node_b]==1u);
-                singleton_contacts &= contact && a!=b && isolated;
-                if constexpr(!complete_candidates)
-                    if(contact && edge.source_index<sources.contact_managers && isolated &&
-                       (edge.kind&source_sc_device_island_no_response_bit)==0u)
-                        island_exclusive_contacts_[edge.source_index]=1u;
-            };
-            for(const auto& edge:edges) {
-                if(complete_candidates) {
-                    const auto ordinal=static_cast<std::size_t>(&edge-edges.data());
-                    const bool joint=ordinal<sources.joint_sources;
-                    if(joint!=((edge.kind&source_sc_device_island_joint_bit)!=0u))
-                        throw std::invalid_argument("Complete Sc edge lost its typed source order");
-                }
-                if(edge.edge_index==invalid ||
-                   (edge.kind&~(source_sc_device_island_joint_bit|
-                                 source_sc_device_island_no_response_bit|
-                                 source_sc_device_island_reverse_contact_bit|
-                                 source_sc_device_island_device_joint_bit|
-                                 source_sc_device_island_kinematic_awake_bit|
-                                 source_sc_device_island_retained_contact_bit|
-                                 (complete_candidates?native::gpu_dy_island_isolated_contact_bit:0u)))!=0u ||
-                   ((edge.kind&native::gpu_dy_island_isolated_contact_bit)!=0u &&
-                    ((edge.kind&source_sc_device_island_joint_bit)!=0u ||
-                     (edge.node_a==invalid && edge.node_b==invalid))) ||
-                   ((edge.kind&source_sc_device_island_retained_contact_bit)!=0u &&
-                    (edge.kind&(source_sc_device_island_joint_bit|
-                                source_sc_device_island_kinematic_awake_bit))!=0u) ||
-                   ((edge.kind&source_sc_device_island_kinematic_awake_bit)!=0u &&
-                    ((edge.node_a==invalid)==(edge.node_b==invalid))) ||
-                   ((edge.kind&source_sc_device_island_device_joint_bit)!=0u &&
-                    (edge.kind&source_sc_device_island_joint_bit)==0u) ||
-                   ((edge.kind&source_sc_device_island_reverse_contact_bit)!=0u &&
-                    (edge.kind&source_sc_device_island_joint_bit)!=0u) ||
-                   ((edge.kind&source_sc_device_island_joint_bit)==0u &&
-                    edge.edge_index>=edge_capacity) ||
-                   (edge.node_a!=invalid &&
-                    (edge.node_a>=(complete_candidates?sources.actor_slot_end:node_count))) ||
-                   (edge.node_b!=invalid &&
-                    (edge.node_b>=(complete_candidates?sources.actor_slot_end:node_count))))
-                    throw std::invalid_argument("Device Sc island edge is not admitted");
-                if((edge.kind&source_sc_device_island_no_response_bit)==0u)
-                    ++response_capacity;
-                if(complete_candidates)classify(edge);
-                else {
+                for(const auto& edge:edges) {
+                    if(edge.edge_index==invalid ||
+                       (edge.kind&~(source_sc_device_island_joint_bit|
+                                     source_sc_device_island_no_response_bit|
+                                     source_sc_device_island_reverse_contact_bit|
+                                     source_sc_device_island_device_joint_bit|
+                                     source_sc_device_island_kinematic_awake_bit|
+                                     source_sc_device_island_retained_contact_bit))!=0u ||
+                       ((edge.kind&source_sc_device_island_retained_contact_bit)!=0u &&
+                        (edge.kind&(source_sc_device_island_joint_bit|
+                                    source_sc_device_island_kinematic_awake_bit))!=0u) ||
+                       ((edge.kind&source_sc_device_island_kinematic_awake_bit)!=0u &&
+                        ((edge.node_a==invalid)==(edge.node_b==invalid))) ||
+                       ((edge.kind&source_sc_device_island_device_joint_bit)!=0u &&
+                        (edge.kind&source_sc_device_island_joint_bit)==0u) ||
+                       ((edge.kind&source_sc_device_island_reverse_contact_bit)!=0u &&
+                        (edge.kind&source_sc_device_island_joint_bit)!=0u) ||
+                       ((edge.kind&source_sc_device_island_joint_bit)==0u &&
+                        edge.edge_index>=edge_capacity) ||
+                       (edge.node_a!=invalid && edge.node_a>=node_count) ||
+                       (edge.node_b!=invalid && edge.node_b>=node_count))
+                        throw std::invalid_argument("Device Sc island edge is not admitted");
+                    if((edge.kind&source_sc_device_island_no_response_bit)==0u)
+                        ++response_capacity;
                     // Explicit subgraphs do not contain every counted interaction.
                     if(edge.node_a!=invalid && island_node_degree_[edge.node_a]<2u)
                         ++island_node_degree_[edge.node_a];
@@ -952,14 +931,20 @@ public:
                        island_node_degree_[edge.node_b]<2u)
                         ++island_node_degree_[edge.node_b];
                 }
-            }
-            if(!complete_candidates)
-                for(const auto& edge:edges)classify(edge);
-            island_edge_singleton_=singleton_contacts;
-            if constexpr(!complete_candidates)
+                for(const auto& edge:edges) {
+                    const bool a=edge.node_a!=invalid,b=edge.node_b!=invalid;
+                    const bool contact=(edge.kind&source_sc_device_island_joint_bit)==0u;
+                    const bool isolated=(a || b) &&
+                        (!a || island_node_degree_[edge.node_a]==1u) &&
+                        (!b || island_node_degree_[edge.node_b]==1u);
+                    singleton_contacts &= contact && a!=b && isolated;
+                    if(contact && edge.source_index<sources.contact_managers && isolated &&
+                       (edge.kind&source_sc_device_island_no_response_bit)==0u)
+                        island_exclusive_contacts_[edge.source_index]=1u;
+                }
                 island_edge_snapshot_.assign(edges.begin(),edges.end());
-            else if(!island_edge_snapshot_.empty())
-                std::vector<SourceScDeviceIslandEdge>{}.swap(island_edge_snapshot_);
+            }
+            island_edge_singleton_=singleton_contacts;
             island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
         }

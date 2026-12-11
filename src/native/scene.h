@@ -902,6 +902,9 @@ struct GpuDyIslandSources {
     // Authored wake source identities follow the retired endpoint pairs.
     std::uint32_t speculative_seed_count=0u;
     std::uint32_t actor_slot_end=0u;
+    // Complete graphs supply the extent and classification of their own stream.
+    std::uint32_t response_capacity=0u;
+    bool singleton_contacts=false;
 };
 
 struct GpuDyPcmPatchSources {
@@ -3045,6 +3048,8 @@ private:
     std::uint64_t gpu_dy_early_graph_revision_=0u;
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
+    std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
+    bool gpu_dy_early_graph_singleton_contacts_=false;
     std::uint32_t gpu_dy_early_actor_slot_end_=0u;
     bool gpu_dy_early_graph_valid_=false;
     bool gpu_dy_early_graph_has_dynamic_links_=false;

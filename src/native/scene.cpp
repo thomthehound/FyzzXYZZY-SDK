@@ -5587,7 +5587,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             FYZZ_PROFILE_COUNTER("sc.early_actor_roster_reused",
                 retain_actor_roster?1u:0u);
             graph.reserve(previous_pairs_.size()+joint_count);
+            std::size_t response_capacity=retain_actor_roster?joint_count:0u;
+            bool singleton_contacts=joint_count==0u;
             const auto append_graph_edge=[&](GpuDyCandidateEdge edge,Pair endpoints) {
+                response_capacity+=(edge.kind&2u)==0u;
+                singleton_contacts &= (edge.kind&gpu_dy_island_isolated_contact_bit)!=0u &&
+                    ((edge.node_a==invalid)!=(edge.node_b==invalid));
                 gpu_dy_early_graph_has_dynamic_links_|=
                     edge.node_a!=invalid && edge.node_b!=invalid;
                 if((edge.node_a==invalid && actors_[endpoints.a].motion==Motion::Kinematic) ||
@@ -5738,7 +5743,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                              gpu_broadphase_->gpu_dy_direct_task_limit();
             }
             if(admitted) {
+                if(response_capacity>std::numeric_limits<std::uint32_t>::max())
+                    throw std::overflow_error("Sc response capacity exceeds device addressing");
                 gpu_dy_early_graph_joint_rows_=early_joint_rows;
+                gpu_dy_early_graph_response_capacity_=static_cast<std::uint32_t>(response_capacity);
+                gpu_dy_early_graph_singleton_contacts_=singleton_contacts;
                 advance_graph_revision();
             }
         }
@@ -5845,7 +5854,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
                      gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-                     gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_});
+                     gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_,
+                     gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_singleton_contacts_});
                 gpu_dy_early_islands_=true;
             }
             // Joint actors occupy the retained dynamic prefix. Kinematic
@@ -6415,7 +6425,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
              gpu_dy_pcm_layout_retained_,speculative_bridge_count,
-             gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_});
+             gpu_dy_early_actor_ids_,speculative_seed_count,gpu_dy_early_actor_slot_end_,
+             gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_singleton_contacts_});
         gpu_dy_early_islands_=true;
     }
     // Preserve the Sc graph's candidate identity across the witness

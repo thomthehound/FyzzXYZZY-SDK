@@ -99,9 +99,22 @@ struct SourceScDeviceIslandFixture {
     }
     static void verify_complete_contact_classification(
             const SourceScOwnedGpuBroadphaseNative& owner,
-            std::span<const native::GpuDyCandidateEdge> contacts) {
+            std::span<const native::GpuDyCandidateEdge> contacts,
+            std::size_t joints) {
         if(!owner.pcm_ || !owner.pcm_->island_exclusive_contacts_.empty())
             throw std::runtime_error("Complete Sc graph duplicated its contact classification");
+        const auto responses=joints+std::count_if(contacts.begin(),contacts.end(),
+            [](const auto& edge) {
+                return (edge.kind&source_sc_device_island_no_response_bit)==0u;
+            });
+        const bool singleton=joints==0u && std::all_of(contacts.begin(),contacts.end(),
+            [](const auto& edge) {
+                return (edge.kind&native::gpu_dy_island_isolated_contact_bit)!=0u &&
+                    ((edge.node_a==0xffffffffu)!=(edge.node_b==0xffffffffu));
+            });
+        if(owner.pcm_->island_response_capacity_!=responses ||
+           owner.pcm_->island_edge_singleton_!=singleton)
+            throw std::runtime_error("Device Sc graph extent differs from candidate classification");
         if(owner.pcm_->island_work_ready_) {
             const auto view=owner.pcm_->device_island_exclusive_contacts();
             if(view.candidates.data()!=contacts.data() ||
@@ -1127,7 +1140,8 @@ struct GpuPcmFrictionAnchorFixture {
             owner,scene.gpu_dy_early_actor_ids_.size(),
             scene.gpu_dy_island_node_flags_.size());
         physx_gpu::SourceScDeviceIslandFixture::verify_complete_contact_classification(
-            owner,std::span<const GpuDyCandidateEdge>{scene.gpu_dy_island_edges_}.subspan(joints));
+            owner,std::span<const GpuDyCandidateEdge>{scene.gpu_dy_island_edges_}.subspan(joints),
+            joints);
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyCandidateEdge)+
             scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId);
