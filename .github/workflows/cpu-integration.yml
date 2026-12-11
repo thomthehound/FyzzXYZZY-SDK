@@ -651,6 +651,17 @@ jobs:
       - name: Build independent SDK
         if: matrix.suite != 'profile'
         run: cmake --build build-native --config Release --parallel 4
+      - name: Install WARP qualification runtime
+        if: matrix.suite != 'profile'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'warp.zip'
+          $directory = Join-Path $env:RUNNER_TEMP 'warp'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg' -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $warp = Get-Item -LiteralPath (Join-Path $directory 'build\native\bin\x64\d3d10warp.dll')
+          Write-Host "WARP package 1.0.23, DLL version $($warp.VersionInfo.FileVersion)"
+          "FYZZXYZZY_D3D12_WARP_DLL=$($warp.FullName)" >> $env:GITHUB_ENV
       - name: Test independent SDK on WARP
         if: matrix.suite != 'profile'
         env:
@@ -660,7 +671,7 @@ jobs:
         if: matrix.suite != 'profile'
         shell: pwsh
         run: |
-          Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern '^(Sc admission (pipeline|case)|D3D12 validation pipeline)' |
+          Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern '^(Sc admission (pipeline|case)|D3D12 validation pipeline|Loaded selected WARP DLL)' |
             ForEach-Object { $_.Line }
           if ('${{ matrix.suite }}' -eq 'source') {
             $measurements = @(Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern 'FYZZXYZZY_METRIC' |
