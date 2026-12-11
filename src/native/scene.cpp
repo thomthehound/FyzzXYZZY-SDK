@@ -5494,6 +5494,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         };
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
         const auto prior_actor_count=gpu_dy_early_actor_ids_.size();
+        bool roster_changed=!retain_actor_roster;
         bool admitted=early_contacts_eligible;
         bool has_legacy_gu=false;
         bool bridge_members_added=false,has_preloss_bridge=false;
@@ -5538,7 +5539,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_kinematic_graph_edges_.clear();
                 gpu_dy_early_graph_has_dynamic_links_=false;
             }
-            gpu_dy_early_actor_slot_end_=0u;
             if(gpu_dy_source_ordinals_.size()<actors_.size())
                 gpu_dy_source_ordinals_.resize(actors_.size());
             // The source lists validate cached ordinals even after
@@ -5553,6 +5553,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::overflow_error("Sc source body ordinal overflow");
                 gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ids.size());
                 ids.push_back(id);
+                roster_changed=true;
             };
             if(retain_actor_roster) {
                 // Contact lifecycle owns dynamic membership. Joint and
@@ -5570,6 +5571,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         ids[ordinal]=ids.back();
                         gpu_dy_source_ordinals_[ids.back()]=ordinal;
                         ids.pop_back();
+                        roster_changed=true;
                     }
                 }
                 for(const auto shapes:found_) {
@@ -5728,11 +5730,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_early_graph_valid_=!bridge_members_added;
             const auto count=gpu_dy_early_actor_ids_.size();
             const auto prior_node_words=gpu_dy_island_node_flags_.size();
-            const bool staged_nodes=reuse_graph && all_dynamic_available &&
+            const bool staged_nodes=!roster_changed && all_dynamic_available &&
                 gpu_dy_staged_node_count_==count &&
                 prior_node_words==count;
             gpu_dy_cached_node_preparation_=staged_nodes;
-            bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_;
+            bool nodes_changed=roster_changed || gpu_dy_staged_nodes_changed_;
+            if(roster_changed)gpu_dy_early_actor_slot_end_=0u;
             bool groups_changed=false;
             const bool wake_graph=wake_inputs_pending &&
                 (gpu_dy_early_graph_has_dynamic_links_ || has_preloss_bridge);
@@ -5746,7 +5749,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(!actor.alive || actor.motion!=Motion::Dynamic ||
                    !dynamics.position_iterations)
                     throw std::logic_error("Sc retained node has invalid actor ownership");
-                if(!reuse_graph)
+                if(roster_changed)
                     gpu_dy_early_actor_slot_end_=std::max(
                         gpu_dy_early_actor_slot_end_,id+1u);
                 const auto word=gpu_dy_candidate_node_word(actor);

@@ -6616,6 +6616,29 @@ void verify_single_pcm_joint_island_admission(
     // participating actor follows the retained numerical roster.
     const auto prior=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
     std::vector<BodyId> expected(prior.begin(),prior.end());
+    // Replace the separated candidate without changing its dynamic endpoint.
+    const auto node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
+    const Vec3 replacement{38.92f,-0.08f,0.f};
+    const auto replacement_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},replacement);
+    const auto replacement_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},replacement);
+    cpu.set_pose(replacement_cpu,replacement,empty_tilt);
+    gpu.set_pose(replacement_gpu,replacement,empty_tilt);
+    cpu.set_shape_simulation_enabled(fixed_cpu,false);
+    gpu.set_shape_simulation_enabled(fixed_gpu,false);
+    cpu.step(1.f/120.f);
+    gpu.step(1.f/120.f);
+    const auto replaced_roster=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
+    require(gpu.pairs().size()==2u && gpu.found_pairs().size()==1u &&
+            gpu.lost_pairs().size()==1u && gpu.contacts().size()==1u &&
+            replaced_roster.size()==expected.size() &&
+            std::equal(replaced_roster.begin(),replaced_roster.end(),expected.begin()) &&
+            native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu) &&
+            native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu)==node_revision &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+        "Contact replacement invalidated unchanged node preparation");
+    test::compound_compare_state(
+        gpu.body_state(empty_gpu),cpu.body_state(empty_cpu),0.003f,
+        "Replacement separated candidate acquired a numerical response");
     const Vec3 added_position{-0.98f,-0.5f,0.f};
     const auto added_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
     const auto added_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
