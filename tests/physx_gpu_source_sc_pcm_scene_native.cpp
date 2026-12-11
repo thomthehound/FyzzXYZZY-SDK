@@ -6816,6 +6816,8 @@ void verify_retained_dormant_contact_admission(
     const auto empty_gpu=gpu.add_dynamic_box(half,miss,1.f);
     cpu.set_pose(empty_cpu,miss,turn);
     gpu.set_pose(empty_gpu,miss,turn);
+    const auto added_fixed_cpu=cpu.add_static_box(half,{48.f,0.f,0.f});
+    const auto added_fixed_gpu=gpu.add_static_box(half,{48.f,0.f,0.f});
     RigidBodyDynamics dynamics{};
     dynamics.gravity_enabled=false;
     for(const auto id:{dormant_cpu,awake_cpu,tail_cpu,empty_cpu})
@@ -6859,6 +6861,11 @@ void verify_retained_dormant_contact_admission(
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
     gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
     for(unsigned frame=0u;frame<8u;++frame) {
+        if(frame==4u) {
+            // New speculative miss beside an unchanged sparse refresh schedule.
+            cpu.set_position(added_fixed_cpu,{24.f,0.f,0.f});
+            gpu.set_position(added_fixed_gpu,{24.f,0.f,0.f});
+        }
         if(frame==3u) {
             // Invalidate the dormant miss without moving its dynamic endpoint.
             cpu.set_position(empty_fixed_cpu,{24.f,0.f,0.f});
@@ -6900,7 +6907,7 @@ void verify_retained_dormant_contact_admission(
         }
         const auto active=frame>=5u?2u:1u;
         const auto contacts=frame>=6u?2u:3u;
-        const auto pairs=contacts+(frame<7u?1u:0u);
+        const auto pairs=contacts+(frame<7u?1u:0u)+(frame>=4u && frame<7u?1u:0u);
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
                 gpu.contacts().size()==contacts && cpu.contacts().size()==contacts &&
                 gpu.pairs().size()==pairs && cpu.pairs().size()==pairs &&
@@ -6931,12 +6938,14 @@ void verify_retained_dormant_contact_admission(
             "PCM retained classification lost its candidate during refresh or retirement");
         require(native::GpuPcmFrictionAnchorFixture::refreshes_pcm_pair(
                     gpu,{empty_fixed_gpu,empty_gpu})==(frame==3u) &&
+                native::GpuPcmFrictionAnchorFixture::refreshes_pcm_pair(
+                    gpu,{empty_gpu,added_fixed_gpu})==(frame==4u) &&
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
-                    active+(frame==3u?1u:0u),
+                    active+(frame==3u || frame==4u?1u:0u),
             "Dormant miss refresh nomination did not follow cache invalidation");
         if(frame==2u || frame==4u)
             require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==
-                        (frame==2u?1u:2u),
+                        (frame==2u?1u:3u),
                 "Resident PCM refresh revisited dormant candidate membership");
         if(frame==2u)
             require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u,

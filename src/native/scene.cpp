@@ -5304,6 +5304,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
         !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
         gpu_pcm_pairs_.size()<previous_pairs_.size();
+    const bool reuse_edited_refresh_membership=source_gpu_pcm && device_wake_sources &&
+        may_have_dormant && gpu_dy_pcm_refresh_membership_valid_ &&
+        retain_actor_roster && !gpu_dy_early_graph_valid_ &&
+        !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
+        prior_pcm_count<previous_pairs_.size()+lost_.size()-found_.size();
     // A complete awake finite schedule needs no new membership selection.
     // Its last witness publication identifies the only mutable numerical sources.
     const bool reuse_complete_schedule=source_gpu_pcm && device_wake_sources &&
@@ -5380,9 +5385,49 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_gu_candidate_ordinals_.clear();
     }
     if(source_gpu_pcm && !reuse_complete_schedule) {
-        for(std::size_t scan=0;scan<gpu_dy_pcm_route_visits_;++scan) {
-            const auto i=reuse_refresh_membership
-                ?std::size_t(gpu_pcm_pairs_[scan].candidate_ordinal):scan;
+        std::size_t prior=0u,prior_end=prior_pcm_count,found=0u;
+        // Merge the previous refresh schedule with newly found pairs.
+        // Retired requests have no successor; dormant survivors need
+        // neither a geometry query nor a new refresh descriptor.
+        const auto next_edited_source=[&]() -> std::size_t {
+            while(prior<prior_end && island_edges_[gpu_pcm_pairs_[prior].edge].retiring)
+                ++prior;
+            const bool insert=found<found_.size() &&
+                (prior==prior_end ||
+                 found_[found]<island_edges_[gpu_pcm_pairs_[prior].edge].shapes);
+            if(insert) {
+                if(pcm_count==prior && prior<prior_end) {
+                    const auto remaining=found_.size()-found;
+                    gpu_pcm_pairs_.resize(prior_end+remaining);
+                    std::move_backward(gpu_pcm_pairs_.begin()+prior,
+                        gpu_pcm_pairs_.begin()+prior_end,gpu_pcm_pairs_.end());
+                    prior+=remaining;
+                    prior_end+=remaining;
+                }
+                const auto pair=found_[found++];
+                return static_cast<std::size_t>(std::lower_bound(previous_pairs_.begin(),
+                    previous_pairs_.end(),pair)-previous_pairs_.begin());
+            }
+            if(prior==prior_end)return previous_pairs_.size();
+            const auto& request=gpu_pcm_pairs_[prior++];
+            const auto pair=island_edges_[request.edge].shapes;
+            return std::size_t(request.candidate_ordinal)+
+                (std::lower_bound(found_.begin(),found_.end(),pair)-found_.begin())-
+                (std::lower_bound(lost_.begin(),lost_.end(),pair)-lost_.begin());
+        };
+        const auto route_limit=gpu_dy_pcm_route_visits_;
+        if(reuse_edited_refresh_membership)gpu_dy_pcm_route_visits_=0u;
+        for(std::size_t scan=0u;;++scan) {
+            std::size_t i;
+            if(reuse_edited_refresh_membership) {
+                i=next_edited_source();
+                if(i==previous_pairs_.size())break;
+                ++gpu_dy_pcm_route_visits_;
+            }else {
+                if(scan==route_limit)break;
+                i=reuse_refresh_membership
+                    ?std::size_t(gpu_pcm_pairs_[scan].candidate_ordinal):scan;
+            }
             if(i>=previous_pairs_.size())
                 throw std::logic_error("Resident PCM refresh lost its Sc candidate");
             const Pair pair=previous_pairs_[i];
@@ -5492,6 +5537,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
         source_gpu_pcm && !gpu_pcm_pairs_.empty();
+    // A sparse refresh schedule can omit all surviving physical touches.
+    // Only a zero-refresh wake epoch needs to discover their presence.
+    if(!gpu_results_pending && wake_inputs_pending && may_have_dormant &&
+       !retained_touch_seen && (reuse_refresh_membership || reuse_edited_refresh_membership))
+        retained_touch_seen=std::any_of(manifolds_.begin(),manifolds_.end(),
+            [&](const ContactManifold& manifold) {
+                const auto& manager=island_edges_[manifold.edge_handle];
+                return manager.live && !manager.retiring && manager.connected &&
+                    manager.pcm_cache.device_history;
+            });
     const bool retained_only_epoch=!gpu_results_pending && wake_inputs_pending &&
         retained_touch_seen;
     const bool gu_only_device_epoch=!gpu_results_pending &&
