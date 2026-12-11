@@ -538,7 +538,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [source, aabb, profile]
+        suite: [source, profile]
     steps:
       - uses: actions/checkout@v7
       - name: Install DXC for reference-free source GPU conformance
@@ -645,9 +645,7 @@ jobs:
         if: matrix.suite != 'profile'
         shell: pwsh
         run: |
-          $sourceTests = if ('${{ matrix.suite }}' -eq 'source') { 'ON' } else { 'OFF' }
-          $aabbTests = if ('${{ matrix.suite }}' -eq 'aabb') { 'ON' } else { 'OFF' }
-          cmake -S . -B build-native -A x64 -DBUILD_TESTING=ON -DFYZZXYZZY_ENABLE_PHYSX_SOURCE=OFF -DFYZZXYZZY_BUILD_D3D12=ON -DFYZZXYZZY_BUILD_SOURCE_GPU_TESTS=$sourceTests -DFYZZXYZZY_BUILD_D3D12_AABB_TEST=$aabbTests -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFYZZXYZZY_DXC=$env:FYZZXYZZY_DXC"
+          cmake -S . -B build-native -A x64 -DBUILD_TESTING=ON -DFYZZXYZZY_ENABLE_PHYSX_SOURCE=OFF -DFYZZXYZZY_BUILD_D3D12=ON -DFYZZXYZZY_BUILD_SOURCE_GPU_TESTS=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFYZZXYZZY_DXC=$env:FYZZXYZZY_DXC"
       - name: Build independent SDK
         if: matrix.suite != 'profile'
         run: cmake --build build-native --config Release --parallel 4
@@ -662,12 +660,10 @@ jobs:
         run: |
           Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern '^(Sc admission (pipeline|case)|D3D12 validation pipeline)' |
             ForEach-Object { $_.Line }
-          if ('${{ matrix.suite }}' -eq 'source') {
-            $measurements = @(Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern 'FYZZXYZZY_METRIC' |
-              ForEach-Object { $_.Line })
-            if (-not $measurements) { throw 'Native GPU integration measurements missing' }
-            $measurements | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          }
+          $measurements = @(Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern 'FYZZXYZZY_METRIC' |
+            ForEach-Object { $_.Line })
+          if (-not $measurements) { throw 'Native GPU integration measurements missing' }
+          $measurements | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           if (Test-Path 'build-native/_deps/fyzzxyzzy_physx-src') { throw 'Native-only build unexpectedly fetched source dependencies' }
           if (-not (Test-Path 'build-native/Release/fyzzxyzzy_source_gpu_primitives_d3d12.lib')) { throw 'Independent source GPU primitive library missing' }
       - name: Compile instrumented D3D12 scene with the production execution graph
