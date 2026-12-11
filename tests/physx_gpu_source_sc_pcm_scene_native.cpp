@@ -8270,15 +8270,16 @@ void verify_sparse_large_device_response_graph(
     cpu.step(dt);
     gpu.step(dt);
     const auto sparse=device->dy_launch_stats();
-    require(gpu.pairs().size()==inactive+1u &&
-            gpu.contacts().size()==2u &&
-            cpu.contacts().size()==gpu.contacts().size() &&
-            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-            sparse.device_patch_seed_bytes>
-                gpu.pairs().size()*sizeof(native::GpuDyPcmPatchSeed) &&
-            sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
-            sparse.contact_result_download_spans<=6u,
-        "Sparse EdgeIndex patch storage disabled compact numerical DMA: pairs="+
+    if(!(gpu.pairs().size()==inactive+1u &&
+         gpu.contacts().size()==2u &&
+         cpu.contacts().size()==gpu.contacts().size() &&
+         native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+         sparse.device_patch_seed_bytes>
+             gpu.pairs().size()*sizeof(native::GpuDyPcmPatchSeed) &&
+         sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
+         sparse.contact_result_download_spans<=6u))
+        throw std::runtime_error(
+            "Sparse EdgeIndex patch storage disabled compact numerical DMA: pairs="+
             std::to_string(gpu.pairs().size())+
             " cpu_contacts="+std::to_string(cpu.contacts().size())+
             " gpu_contacts="+std::to_string(gpu.contacts().size())+
