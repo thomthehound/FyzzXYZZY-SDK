@@ -2079,6 +2079,26 @@ struct GpuPcmFrictionAnchorFixture {
         }
         return state;
     }
+    static void move_with_local_friction_invalidation(
+        Scene& scene,BodyId body,Vec3 position,Pair edited,Pair retained) {
+        const auto edited_edge=scene.contact_edge_index(edited);
+        const auto retained_edge=scene.contact_edge_index(retained);
+        const auto before=scene.friction_by_edge_.at(edited_edge);
+        const auto survivor=scene.friction_by_edge_.at(retained_edge);
+        const auto count=scene.friction_patches_.size();
+        if(before.epoch!=scene.friction_cache_epoch_ || !before.count ||
+           survivor.epoch!=scene.friction_cache_epoch_ || !survivor.count)
+            throw std::runtime_error("Local friction edit fixture lacks committed history");
+        scene.set_position(body,position);
+        const auto& invalidated=scene.friction_by_edge_[edited_edge];
+        const auto& remaining=scene.friction_by_edge_[retained_edge];
+        if(invalidated.epoch==scene.friction_cache_epoch_ ||
+           remaining.epoch!=survivor.epoch || remaining.pair!=survivor.pair ||
+           remaining.offset!=survivor.offset || remaining.count!=survivor.count ||
+           remaining.resident_history!=survivor.resident_history ||
+           scene.friction_patches_.size()!=count)
+            throw std::runtime_error("Authored pose relocated unrelated friction history");
+    }
     static void reverse_first_retained_normal(Scene& scene,Pair shapes) {
         const auto edge=scene.contact_edge_index(shapes);
         if(edge==Scene::invalid_edge ||
@@ -9847,8 +9867,12 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
         for(std::uint32_t frame=0;frame<4u;++frame) {
             if(with_joint && frame==2u) {
                 const Vec3 edited{5.02f,10.f,0.f};
-                cpu.set_position(pcm_static_cpu,edited);
-                gpu.set_position(pcm_static_gpu,edited);
+                native::GpuPcmFrictionAnchorFixture::move_with_local_friction_invalidation(
+                    cpu,pcm_static_cpu,edited,{pcm_static_cpu,moving_cpu[1]},
+                    {floor_cpu,moving_cpu[0]});
+                native::GpuPcmFrictionAnchorFixture::move_with_local_friction_invalidation(
+                    gpu,pcm_static_gpu,edited,{pcm_static_gpu,moving_gpu[1]},
+                    {floor_gpu,moving_gpu[0]});
             }
             cpu.step(dt);
             gpu.step(dt);

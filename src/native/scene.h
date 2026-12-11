@@ -2250,6 +2250,7 @@ private:
     void erase_shape_friction_history(ShapeId id);
     void erase_body_friction_history(BodyId id);
     void erase_friction_history(std::uint32_t id,bool body_scope);
+    void invalidate_friction_history(EdgeIndex edge) noexcept;
     void acquire_gpu_friction_history(std::span<const std::uint32_t> edges);
     void wake_shape_partners(ShapeId id);
     void publish_cpu_gu_touch_history(

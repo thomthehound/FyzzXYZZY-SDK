@@ -802,37 +802,39 @@ void Scene::acquire_gpu_friction_history(std::span<const std::uint32_t> edges) {
 }
 void Scene::erase_body_friction_history(BodyId id) {erase_friction_history(id,true);}
 void Scene::erase_shape_friction_history(ShapeId id) {erase_friction_history(id,false);}
-void Scene::erase_friction_history(std::uint32_t id,bool body_scope) {
-    // Explicit authored shape discontinuities compact only affected
-    // cached anchors. Reindex remaining source manager spans after
-    // this explicit edit; the normal PGS path rotates its own index.
-    if(!std::erase_if(friction_patches_, [this,id,body_scope](const FrictionPatch& patch) {
-        return body_scope ? (shapes_[patch.pair.a].body==id || shapes_[patch.pair.b].body==id)
-                          : (patch.pair.a==id || patch.pair.b==id);
-    }))return;
-    gpu_dy_pcm_sparse_reservation_=false;
-    gpu_dy_pcm_complete_schedule_valid_=false;
-    for(auto& span:friction_by_edge_) {
-        span.resident_history &= span.epoch==friction_cache_epoch_;
-        span.epoch=0u;
+void Scene::invalidate_friction_history(EdgeIndex edge) noexcept {
+    bool revoked=false;
+    if(edge<friction_by_edge_.size()) {
+        auto& history=friction_by_edge_[edge];
+        if(history.epoch==friction_cache_epoch_ && history.count) {
+            history={};
+            revoked=true;
+        }
     }
-    for(std::size_t cursor=0;cursor<friction_patches_.size();) {
-        const Pair pair=friction_patches_[cursor].pair;
-        const std::size_t first=cursor;
-        do {++cursor;}
-        while(cursor<friction_patches_.size() &&
-              friction_patches_[cursor].pair==pair);
-        const EdgeIndex edge=contact_edge_index(pair);
-        if(edge==invalid_edge || edge>=friction_by_edge_.size())
-            continue;
-        const std::size_t count=cursor-first;
-        if(count>32)
-            throw std::logic_error(
-                "PhysX contact manager has more than 32 friction patches");
-        auto& span=friction_by_edge_[edge];
-        const bool resident=span.resident_history && span.pair==pair &&
-            span.count==1u && count==1u;
-        span={pair,first,static_cast<std::uint8_t>(count),resident,friction_cache_epoch_};
+    if(edge<gpu_dy_candidate_sources_.size()) {
+        auto& source=gpu_dy_candidate_sources_[edge];
+        // Dormant device history may outlive the last public patch span.
+        revoked|=source.probe_history || source.resident_history;
+        source.probe_history=false;
+        source.resident_history=false;
+    }
+    if(revoked) {
+        gpu_dy_pcm_sparse_reservation_=false;
+        gpu_dy_pcm_complete_schedule_valid_=false;
+    }
+}
+void Scene::erase_friction_history(std::uint32_t id,bool body_scope) {
+    // Revoke manager ownership without moving the committed patch arena.
+    // The next numerical publication replaces that arena in solver order.
+    const BodyId body=body_scope?id:shapes_[id].body;
+    if(body>=speculative_node_first_.size())return;
+    for(auto instance=speculative_node_first_[body];instance!=invalid_instance;) {
+        const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+        const auto& edge=island_edges_[edge_id];
+        instance=edge.speculative[instance&1u].next;
+        if(edge.type==IslandEdgeType::ContactManager &&
+           (body_scope || edge.shapes.a==id || edge.shapes.b==id))
+            invalidate_friction_history(edge_id);
     }
 }
 void Scene::set_velocity(BodyId id, Vec3 velocity) {
@@ -15214,6 +15216,15 @@ void Scene::advance_collision(bool force_update) {
     } catch (...) {
         step_checkpoint_.rollback(*this);
         throw;
+    }
+    // Collision-only publication does not rotate the numerical cache.
+    // Retire lost touch owners only after the collision commit succeeds.
+    for(Pair pair:lost_contacts_) {
+        const auto prior=std::lower_bound(next_manifolds_.begin(),
+            next_manifolds_.end(),pair,
+            [](const ContactManifold& manager,Pair key){return manager.pair<key;});
+        if(prior!=next_manifolds_.end() && prior->pair==pair)
+            invalidate_friction_history(prior->edge_handle);
     }
     // Activation and third-pass deactivation only mutate existing
     // actors after the collision transaction has successfully committed.
