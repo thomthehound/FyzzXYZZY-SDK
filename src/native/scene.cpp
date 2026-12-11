@@ -5306,7 +5306,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const auto prior_pcm_count=gpu_pcm_pairs_.size();
     std::size_t pcm_count=0u,prior_special=0u;
     std::size_t retained_descriptors=0u;
-    bool reset_retained_cache=false;
+    std::vector<std::uint32_t> reset_ordinals;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false,retained_touch_seen=false;
     // Cache resets and wakes nominate incident managers in the retained schedule.
@@ -5521,7 +5521,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(retain) {
                 const bool recheck=refresh_retained_source(pcm_count,previously_touching);
                 gpu_pcm_pairs_[pcm_count].reset_cache=reset_cache;
-                reset_retained_cache|=reset_cache;
+                if(reset_cache)reset_ordinals.push_back(static_cast<std::uint32_t>(pcm_count));
                 if(recheck || reset_cache)
                     gpu_dy_pcm_recheck_.push_back(ordinal);
                 ++retained_descriptors;
@@ -5563,7 +5563,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         }
     }
     refresh_edits.clear();
-    const bool retained_pcm_schedule=!reset_retained_cache && pcm_count!=0u &&
+    const bool retained_pcm_schedule=pcm_count!=0u &&
         pcm_count==prior_pcm_count && retained_descriptors==pcm_count;
     gpu_pcm_pairs_.resize(pcm_count);
     const bool complete_mixed_membership=legacy_gu_present && !host_pcm_seen &&
@@ -5633,7 +5633,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_broadphase_->has_gpu_dy_distance() &&
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
-            defer_device_points,retained_pcm_schedule,early_device_graph);
+            defer_device_points,retained_pcm_schedule,early_device_graph,reset_ordinals);
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {
@@ -7129,6 +7129,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     lost_contacts_.swap(next_lost_contacts_);
     ++contact_epoch_;
     gpu_dy_pcm_complete_schedule_valid_=publish_complete_schedule;
+    for(const auto pcm:reset_ordinals)gpu_pcm_pairs_[pcm].reset_cache=false;
     // Gu extents already queued for early device admission keep their
     // original transaction. Other frames publish after the arena swap.
     if(!early_gu_history)

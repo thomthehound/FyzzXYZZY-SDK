@@ -1078,9 +1078,11 @@ public:
         std::span<const GpuPcmBoxPair>,
         std::span<GpuPcmBoxResult>,
         std::uint32_t=0u,bool=false,bool retained_schedule=false,
-        bool join_island_admission=false) {
+        bool join_island_admission=false,
+        std::span<const std::uint32_t> reset_ordinals={}) {
         (void)retained_schedule;
         (void)join_island_admission;
+        (void)reset_ordinals;
         throw std::logic_error("Source GPU PCM stages are not installed");
     }
     virtual void finish_gpu_pcm_box_contacts() {

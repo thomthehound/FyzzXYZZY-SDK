@@ -313,7 +313,8 @@ public:
                   std::uint32_t shape_capacity,
                   std::uint32_t minimum_edge_capacity=0u,
                   bool defer_points=false,bool retained_schedule=false,
-                  bool join_island_admission=false) {
+                  bool join_island_admission=false,
+                  std::span<const std::uint32_t> reset_ordinals={}) {
         if(requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(pcm_transaction_pending_)
@@ -428,8 +429,27 @@ public:
         auto& dirty_slots=pair_dirty_slots_;
         dirty_slots.clear();
         std::uint32_t first_schedule_dirty=pair_count,last_schedule_dirty=0u;
-        if(reuse_schedule)last_retained_pair_routing_=pair_count;
-        else for(std::uint32_t i=0u;i<pair_count;++i) {
+        if(reuse_schedule) {
+            last_retained_pair_routing_=pair_count;
+            // Reset flags are one-epoch mutations of stable route records.
+            constexpr auto reset_bits=source_pcm_reset_cache_bit|source_pcm_prior_touch_bit;
+            for(const auto edge:pair_reset_slots_) {
+                ++last_route_source_visits_;
+                pair_host_[edge].candidate_capacity&=~reset_bits;
+                dirty_slots.push_back(edge);
+            }
+            pair_reset_slots_.clear();
+            for(const auto ordinal:reset_ordinals) {
+                ++last_route_source_visits_;
+                const auto& request=requests[ordinal];
+                auto& route=pair_host_[request.edge];
+                route.candidate_capacity|=source_pcm_reset_cache_bit|
+                    (request.previously_touching?source_pcm_prior_touch_bit:0u);
+                pair_reset_slots_.push_back(request.edge);
+                dirty_slots.push_back(request.edge);
+            }
+        }else pair_reset_slots_.clear();
+        if(!reuse_schedule)for(std::uint32_t i=0u;i<pair_count;++i) {
             ++last_route_source_visits_;
             const auto& request=requests[i];
             clean_schedule&=!request.reset_cache && !request.plane_pair &&
@@ -548,6 +568,7 @@ public:
         auto& uploads=stream_.upload_scratch();
         if(has_device_witnesses) {
             std::sort(dirty_slots.begin(),dirty_slots.end());
+            dirty_slots.erase(std::unique(dirty_slots.begin(),dirty_slots.end()),dirty_slots.end());
             for(std::size_t cursor=0;cursor<dirty_slots.size();) {
                 const auto first=dirty_slots[cursor++];
                 auto end=first+1u;
@@ -1608,7 +1629,7 @@ private:
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;
-    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_;
+    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,pair_reset_slots_;
     std::uint32_t pair_route_capacity_=0u;
     bool pair_inputs_valid_=false;
     struct RoutePlan {
