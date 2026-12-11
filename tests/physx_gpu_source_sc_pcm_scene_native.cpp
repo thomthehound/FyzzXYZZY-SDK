@@ -6650,6 +6650,10 @@ void verify_single_pcm_joint_island_admission(
         test::compound_compare_state(
             gpu.body_state(added_gpu),cpu.body_state(added_cpu),0.03f,
             "Actor roster mutation diverged from CPU PGS");
+        for(std::size_t i=0u;i<joints_cpu.size();++i)
+            test::compound_compare_state(
+                gpu.body_state(joints_gpu[i]),cpu.body_state(joints_cpu[i]),
+                0.03f,"Retained joint island diverged during contact lifecycle changes");
     }
 }
 void verify_retained_dormant_contact_admission(

@@ -5501,11 +5501,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 throw std::overflow_error("Sc candidate graph revision exhausted");
             ++gpu_dy_early_graph_revision_;
         };
-        gpu_dy_early_graph_valid_=false;
-        if(reuse_graph) {
-            early_joint_rows=gpu_dy_early_graph_joint_rows_;
-            has_legacy_gu=legacy_gu_present;
-            bool changed=retained_contact_kind_changed;
+        const auto refresh_kinematic_edges=[&] {
+            bool changed=false;
             for(const auto index:gpu_dy_kinematic_graph_edges_) {
                 auto& edge=gpu_dy_island_edges_[index];
                 const auto pair=island_edges_[edge.edge_index].pair;
@@ -5513,15 +5510,33 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 changed|=kind!=edge.kind;
                 edge.kind=kind;
             }
-            if(changed)advance_graph_revision();
+            return changed;
+        };
+        gpu_dy_early_graph_valid_=false;
+        if(reuse_graph) {
+            early_joint_rows=gpu_dy_early_graph_joint_rows_;
+            has_legacy_gu=legacy_gu_present;
+            if(refresh_kinematic_edges() || retained_contact_kind_changed)
+                advance_graph_revision();
         }else if(admitted) {
-            if(!retain_actor_roster) {
+            if(retain_actor_roster) {
+                // Contact lifecycle changes do not invalidate authored joint topology.
+                const auto joint_count=gpu_dy_early_joint_edges_.size();
+                gpu_dy_island_edges_.resize(joint_count);
+                gpu_dy_kinematic_graph_edges_.erase(
+                    std::lower_bound(gpu_dy_kinematic_graph_edges_.begin(),
+                        gpu_dy_kinematic_graph_edges_.end(),joint_count),
+                    gpu_dy_kinematic_graph_edges_.end());
+                refresh_kinematic_edges();
+                early_joint_rows=gpu_dy_early_graph_joint_rows_;
+                gpu_dy_early_graph_has_dynamic_links_=gpu_dy_early_joint_has_dynamic_links_;
+            }else {
                 gpu_dy_early_actor_ids_.clear();
                 gpu_dy_joint_kinematic_ids_.clear();
+                gpu_dy_island_edges_.clear();
+                gpu_dy_kinematic_graph_edges_.clear();
+                gpu_dy_early_graph_has_dynamic_links_=false;
             }
-            gpu_dy_island_edges_.clear();
-            gpu_dy_kinematic_graph_edges_.clear();
-            gpu_dy_early_graph_dynamic_links_=0u;
             gpu_dy_early_actor_slot_end_=0u;
             if(gpu_dy_source_ordinals_.size()<actors_.size())
                 gpu_dy_source_ordinals_.resize(actors_.size());
@@ -5568,7 +5583,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_island_edges_.reserve(
                 previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
             const auto append_graph_edge=[&](GpuDyIslandEdge edge,Pair endpoints) {
-                gpu_dy_early_graph_dynamic_links_+=
+                gpu_dy_early_graph_has_dynamic_links_|=
                     edge.node_a!=invalid && edge.node_b!=invalid;
                 if(actors_[endpoints.a].motion==Motion::Kinematic ||
                    actors_[endpoints.b].motion==Motion::Kinematic)
@@ -5576,6 +5591,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_island_edges_.push_back(edge);
             };
             // Joint tokens address compact source records, independently of row counts.
+            if(!retain_actor_roster)
             for(std::size_t i=0u;i<gpu_dy_early_joint_edges_.size();++i) {
                 const EdgeIndex edge=gpu_dy_early_joint_edges_[i];
                 if(edge>=island_edges_.size() ||
@@ -5596,15 +5612,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 for(std::size_t side=0u;side<2u;++side) {
                     const BodyId id=side?endpoints.b:endpoints.a;
                     const auto& actor=actors_[id];
-                    if(!retain_actor_roster && actor.motion==Motion::Kinematic)
+                    if(actor.motion==Motion::Kinematic)
                         append_source(gpu_dy_joint_kinematic_ids_,id);
                     if(actor.motion!=Motion::Dynamic)continue;
                     if(!actor.dynamics.position_iterations) {
                         admitted=false;
                         break;
                     }
-                    if(!retain_actor_roster)
-                        append_source(gpu_dy_early_actor_ids_,id);
+                    append_source(gpu_dy_early_actor_ids_,id);
                     nodes[side]=id;
                 }
                 if(!admitted)break;
@@ -5619,6 +5634,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     17u|kinematic_veto(endpoints.a,endpoints.b)},endpoints);
                 early_joint_rows+=rows;
             }
+            gpu_dy_early_joint_has_dynamic_links_=gpu_dy_early_graph_has_dynamic_links_;
+            FYZZ_PROFILE_COUNTER("sc.early_joint_graph_prepared",
+                retain_actor_roster?0u:gpu_dy_early_joint_edges_.size());
             std::size_t refresh=0u;
             if(admitted)for(std::size_t i=0u;i<previous_pairs_.size();++i) {
                 const Pair pair=previous_pairs_[i];
@@ -5716,7 +5734,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             bool nodes_changed=!reuse_graph || gpu_dy_staged_nodes_changed_;
             bool groups_changed=false;
             const bool wake_graph=wake_inputs_pending &&
-                (gpu_dy_early_graph_dynamic_links_!=0u || has_preloss_bridge);
+                (gpu_dy_early_graph_has_dynamic_links_ || has_preloss_bridge);
             gpu_dy_island_node_flags_.resize(wake_graph?count*2u:count,0u);
             if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
