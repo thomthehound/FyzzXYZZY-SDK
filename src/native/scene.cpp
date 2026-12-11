@@ -800,8 +800,12 @@ void Scene::acquire_gpu_friction_history(std::span<const std::uint32_t> edges) {
     gpu_dy_pcm_sparse_reservation_=false;
     gpu_dy_pcm_complete_schedule_valid_=false;
 }
-void Scene::erase_body_friction_history(BodyId id) {erase_friction_history(id,true);}
-void Scene::erase_shape_friction_history(ShapeId id) {erase_friction_history(id,false);}
+void Scene::erase_body_friction_history(BodyId id) {
+    invalidate_contact_history(id,true,false);
+}
+void Scene::invalidate_shape_contact_history(ShapeId id) {
+    invalidate_contact_history(id,false,pcm_plane_box_enabled_ || pcm_box_box_enabled_);
+}
 void Scene::invalidate_friction_history(EdgeIndex edge) noexcept {
     if(edge<friction_by_edge_.size())
         friction_by_edge_[edge]={};
@@ -812,7 +816,7 @@ void Scene::invalidate_friction_history(EdgeIndex edge) noexcept {
         source.resident_history=false;
     }
 }
-void Scene::erase_friction_history(std::uint32_t id,bool body_scope) {
+void Scene::invalidate_contact_history(std::uint32_t id,bool body_scope,bool reset_pcm) {
     // Revoke manager ownership without moving the committed patch arena.
     // The next numerical publication replaces that arena in solver order.
     const BodyId body=body_scope?id:shapes_[id].body;
@@ -822,8 +826,10 @@ void Scene::erase_friction_history(std::uint32_t id,bool body_scope) {
         const auto& edge=island_edges_[edge_id];
         instance=edge.speculative[instance&1u].next;
         if(edge.type==IslandEdgeType::ContactManager &&
-           (body_scope || edge.shapes.a==id || edge.shapes.b==id))
+           (body_scope || edge.shapes.a==id || edge.shapes.b==id)) {
             invalidate_friction_history(edge_id);
+            if(reset_pcm)reset_pcm_cache(edge_id);
+        }
     }
 }
 void Scene::set_velocity(BodyId id, Vec3 velocity) {
@@ -1062,11 +1068,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         }
     // No target has been authored: the kinematic body has no external
     // motion and is not eligible for Dy solver-body integration.
-    erase_body_friction_history(id);
-    for(EdgeIndex edge_id:active_edge_handles_) {
-        auto& edge=island_edges_[edge_id];
-        if(edge.pair.a==id || edge.pair.b==id)reset_pcm_cache(edge_id);
-    }
+    invalidate_contact_history(id,true,true);
     // A mode change refilters the existing shape interactions and wakes
     // formerly touching dynamic partners as in Sc interaction dirtying.
     for(const auto& manifold:manifolds_) {
@@ -1161,13 +1163,7 @@ void Scene::set_attached_shape_enabled(ShapeId id, bool enabled) {
     // Retire the previous contact history on this source flag change.
     // The following SAP publication is the authority for edge loss,
     // and must preserve the actor/solver body across the refilter.
-    erase_shape_friction_history(id);
-    if(pcm_plane_box_enabled_ || pcm_box_box_enabled_)
-        for(EdgeIndex edge_id:active_edge_handles_) {
-            auto& edge=island_edges_[edge_id];
-            if(edge.shapes.a==id || edge.shapes.b==id)
-                reset_pcm_cache(edge_id);
-        }
+    invalidate_shape_contact_history(id);
     actor.simulation_shape_enabled=enabled;
     refresh_shape_links(actor.body);
     if(actor.geometry==Geometry::Plane) {
@@ -1202,20 +1198,9 @@ void Scene::set_attached_shape_offsets(ShapeId id, float contact_offset,
     // and the new distance; keep that publication ahead of scene edits.
     if(gpu_broadphase_ && actor.geometry!=Geometry::Plane)
         gpu_broadphase_->mark_shape_bounds_changed(id,contact_offset);
-    // An authored shape change invalidates prior friction correlation;
-    // retire only this shape's anchors in the existing scene-owned cache.
-    erase_shape_friction_history(id);
-    // ScShapeCore shape-parameter edits invalidate the native PCM
-    // witnesses for this shape's active contact managers. Refreshing
-    // only relative transforms would not generate candidates newly
-    // admitted by a larger contact distance. Actor edits are explicit,
-    // so walk current overlap handles, never historical retired slots.
-    if(pcm_plane_box_enabled_ || pcm_box_box_enabled_)
-        for(EdgeIndex edge_id:active_edge_handles_) {
-            auto& edge=island_edges_[edge_id];
-            if(edge.shapes.a==id || edge.shapes.b==id)
-                reset_pcm_cache(edge_id);
-        }
+    // A changed contact distance requires fresh PCM witnesses, and
+    // authored shape offsets invalidate friction correlation.
+    invalidate_shape_contact_history(id);
     if(actor.rest_offset!=rest_offset)invalidate_gpu_dy_contact_materials(id,false);
     actor.contact_offset=contact_offset;
     actor.rest_offset=rest_offset;
@@ -4459,19 +4444,23 @@ void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope
     if(!gpu_dy_materials_valid_)return;
     const bool complete=gpu_dy_pcm_complete_schedule_valid_ &&
         !gpu_dy_contact_preps_compacted_;
-    const auto matches=[&](ShapeId shape) {
-        return body_scope?shapes_[shape].body==id:shape==id;
-    };
+    const BodyId body=body_scope?id:shapes_[id].body;
+    if(body>=speculative_node_first_.size())return;
     auto& changed=gpu_dy_pcm_recheck_;
     const auto prior_count=changed.size();
-    for(std::size_t i=0u;i<active_edge_handles_.size();++i) {
-        const auto edge=active_edge_handles_[i];
-        if(edge>=gpu_dy_candidate_sources_.size())continue;
+    for(auto instance=speculative_node_first_[body];instance!=invalid_instance;) {
+        const auto edge=static_cast<EdgeIndex>(instance/2u);
+        const auto& manager=island_edges_[edge];
+        instance=manager.speculative[instance&1u].next;
+        if(manager.type!=IslandEdgeType::ContactManager ||
+           (!body_scope && manager.shapes.a!=id && manager.shapes.b!=id) ||
+           edge>=gpu_dy_candidate_sources_.size())continue;
         auto& source=gpu_dy_candidate_sources_[edge];
-        if(!source.material.prepared ||
-           (!matches(source.material_shapes.a) && !matches(source.material_shapes.b)))
-            continue;
+        if(!source.material.prepared)continue;
         source.material.prepared=false;
+        if(!complete && !gpu_dy_pcm_sparse_reservation_)continue;
+        const auto i=static_cast<std::size_t>(std::lower_bound(
+            previous_pairs_.begin(),previous_pairs_.end(),manager.shapes)-previous_pairs_.begin());
         if(complete) {
             const auto slot=gpu_dy_contact_prep_indices_[i]&~unadmitted_dy_prep;
             if(slot<gpu_dy_pcm_patch_reports_.size())changed.push_back(static_cast<std::uint32_t>(i));

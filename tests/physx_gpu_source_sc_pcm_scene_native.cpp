@@ -7993,10 +7993,10 @@ void verify_sparse_large_device_response_graph(
     auto* device=producer.get();
     gpu.set_gpu_broadphase(std::move(producer));
     gpu.set_gpu_dy_device_admission_enabled(true);
-    std::array<BodyId,2> cpu_responders{},gpu_responders{},gpu_supports{};
+    std::array<BodyId,2> cpu_responders{},gpu_responders{},cpu_supports{},gpu_supports{};
     for(std::uint32_t i=0u;i<2u;++i) {
         const float x=5.f*float(i);
-        cpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+        cpu_supports[i]=cpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
         gpu_supports[i]=gpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
         cpu_responders[i]=cpu.add_dynamic_box(
             {0.5f,0.5f,0.5f},{x,0.83f,0.f},1.f);
@@ -8299,6 +8299,21 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
             "Sparse EdgeIndex numerical publication changed contact response");
+    // The static endpoint also owns speculative adjacency. Offset edits
+    // must invalidate this manager without invalidating independent materials.
+    cpu.set_shape_offsets(cpu_supports[0],0.03f,0.005f);
+    gpu.set_shape_offsets(gpu_supports[0],0.03f,0.005f);
+    require(native::GpuPcmFrictionAnchorFixture::invalidated_contact_materials(gpu)==1u,
+        "Static shape offsets invalidated unrelated numerical materials");
+    cpu.step(dt);
+    gpu.step(dt);
+    require(gpu.pairs().size()==inactive+1u && gpu.contacts().size()==2u &&
+            cpu.contacts().size()==gpu.contacts().size(),
+        "Static shape offset edit changed unrelated contact membership");
+    for(std::size_t i=0u;i<cpu_responders.size();++i)
+        test::compound_compare_state(gpu.body_state(gpu_responders[i]),
+            cpu.body_state(cpu_responders[i]),0.03f,
+            "Local static shape offsets changed contact response");
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks

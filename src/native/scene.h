@@ -2249,9 +2249,9 @@ private:
     void pack_gpu_dy_contact_descriptor(const ContactManifold& manifold,
         std::span<const FrictionPatch> source_patches,bool early_device_admission,
         std::size_t& explicit_order_cursor);
-    void erase_shape_friction_history(ShapeId id);
+    void invalidate_shape_contact_history(ShapeId id);
     void erase_body_friction_history(BodyId id);
-    void erase_friction_history(std::uint32_t id,bool body_scope);
+    void invalidate_contact_history(std::uint32_t id,bool body_scope,bool reset_pcm);
     void invalidate_friction_history(EdgeIndex edge) noexcept;
     void acquire_gpu_friction_history(std::span<const std::uint32_t> edges);
     void wake_shape_partners(ShapeId id);
