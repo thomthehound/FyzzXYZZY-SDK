@@ -2452,8 +2452,8 @@ private:
     std::size_t active_contact_interaction_count_=0;
     std::vector<EdgeIndex> active_edge_handles_, next_edge_handles_;
     std::vector<EdgeIndex> retired_edge_handles_, free_edge_handles_;
-    // Per-node intrusive adjacency heads for the two original IslandSim
-    // graphs. Static world endpoints never become dynamic island nodes.
+    // Intrusive endpoint heads. Speculative contact adjacency includes
+    // static actors for authored edits; they never become island nodes.
     std::vector<std::size_t> speculative_node_first_, accurate_node_first_;
     // PxsIslandSim::IslandSim owns persistent island handles, a per-node
     // island ID and intrusive island-node membership. This *replaces*

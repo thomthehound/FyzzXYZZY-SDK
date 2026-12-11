@@ -5805,11 +5805,11 @@ void verify_dormant_contact_stream(
             load_native_gpu_pcm_shaders(backend,pcm));
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
-    std::array<BodyId,2> dormant_cpu{},dormant_gpu{};
+    std::array<BodyId,2> dormant_cpu{},dormant_gpu{},support_cpu{},support_gpu{};
     for(std::uint32_t i=0;i<2u;++i) {
         const float x=4.0f*float(i);
-        cpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
-        gpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+        support_cpu[i]=cpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
+        support_gpu[i]=gpu.add_static_box({0.5f,0.5f,0.5f},{x,0.f,0.f});
         dormant_cpu[i]=cpu.add_dynamic_box(
             {0.5f,0.5f,0.5f},{x+0.997f,0.f,0.f},1.f);
         dormant_gpu[i]=gpu.add_dynamic_box(
@@ -5897,6 +5897,24 @@ void verify_dormant_contact_stream(
                 2u*sizeof(physx_gpu::SourcePcmGpuContactStreamNative) &&
             producer->pcm_edge_history_copy_bytes()==0u,
         "Woken Sc EdgeIndex failed to reenter GPU PCM while another slept");
+    check(3u);
+    // Moving a static endpoint must wake the old touching body before
+    // SAP retires the manager, then unlink both endpoints on retirement.
+    cpu.set_position(support_cpu[1],{4.f,3.f,0.f});
+    gpu.set_position(support_gpu[1],{4.f,3.f,0.f});
+    require(!cpu.body_is_sleeping(dormant_cpu[1]) &&
+            !gpu.body_is_sleeping(dormant_gpu[1]),
+        "Static pose edit did not wake its touching body");
+    cpu.advance_collision();
+    gpu.advance_collision();
+    check(2u);
+    require(gpu.contact_edge_index({support_gpu[1],dormant_gpu[1]})==
+                std::numeric_limits<std::uint32_t>::max(),
+        "Static pose edit did not retire the separated manager");
+    cpu.set_position(support_cpu[1],{4.f,0.f,0.f});
+    gpu.set_position(support_gpu[1],{4.f,0.f,0.f});
+    cpu.advance_collision();
+    gpu.advance_collision();
     check(3u);
 }
 

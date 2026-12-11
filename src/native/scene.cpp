@@ -660,7 +660,24 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         actor.orientation.y!=normalized.y ||
         actor.orientation.z!=normalized.z ||
         actor.orientation.w!=normalized.w;
+    const auto contact_head=id<speculative_node_first_.size()
+        ?speculative_node_first_[id]:invalid_instance;
+    std::vector<EdgeIndex> wake_edges;
     if(changing_pose) {
+        // Preserve published contact order for authored wake events.
+        for(auto instance=contact_head;instance!=invalid_instance;) {
+            const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+            const auto& edge=island_edges_[edge_id];
+            instance=edge.speculative[instance&1u].next;
+            if(edge.type!=IslandEdgeType::ContactManager || !edge.connected)continue;
+            const auto& partner=actors_[edge.pair.a==id?edge.pair.b:edge.pair.a];
+            if(partner.alive && partner.motion==Motion::Dynamic &&
+               (partner.sleeping || partner.ready_for_sleep))
+                wake_edges.push_back(edge_id);
+        }
+        std::sort(wake_edges.begin(),wake_edges.end(),[&](EdgeIndex a,EdgeIndex b) {
+            return manifold_by_edge_[a].index<manifold_by_edge_[b].index;
+        });
         speculative_islands_.activating_nodes.reserve(actors_.size());
         accurate_islands_.activating_nodes.reserve(actors_.size());
         // Validate the source-owned volume and mark its original GPU
@@ -695,12 +712,13 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
     // its cached box/plane-local witnesses on the next Gu pass.
     if(pcm_plane_box_enabled_ || pcm_box_box_enabled_) {
         bool invalidated=false;
-        for(EdgeIndex edge_id:active_edge_handles_) {
-            auto& edge=island_edges_[edge_id];
-            if(edge.pair.a==id || edge.pair.b==id) {
-                reset_pcm_cache(edge_id);
-                invalidated=true;
-            }
+        for(auto instance=contact_head;instance!=invalid_instance;) {
+            const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+            const auto& edge=island_edges_[edge_id];
+            instance=edge.speculative[instance&1u].next;
+            if(edge.type!=IslandEdgeType::ContactManager)continue;
+            reset_pcm_cache(edge_id);
+            invalidated=true;
         }
         // A source ShapeInteraction cache reset requires a fresh
         // narrowphase publication even for an idempotent authored pose,
@@ -719,9 +737,8 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
     // Preserve the established source contact-manager wake handoff:
     // relocating or rotating either endpoint wakes old touching peers
     // before their previous Gu managers can be retired.
-    for(const auto& manifold:manifolds_) {
-        const Pair bodies=body_pair(manifold.pair);
-        if(bodies.a!=id && bodies.b!=id)continue;
+    for(EdgeIndex edge_id:wake_edges) {
+        const Pair bodies=island_edges_[edge_id].pair;
         const BodyId other=bodies.a==id?bodies.b:bodies.a;
         auto& dynamic=actors_[other];
         if(!dynamic.alive || dynamic.motion!=Motion::Dynamic ||
@@ -3051,8 +3068,10 @@ void Scene::link_contact_edge(EdgeIndex id, bool accurate) {
     };
     for(std::size_t side=0;side<2;++side) {
         const BodyId node=side==0?edge.pair.a:edge.pair.b;
-        // The PhysX static world endpoint has no dynamic island node.
-        if(!rigid_node(actors_[node].motion))continue;
+        // Static contact endpoints own speculative adjacency for authored
+        // interaction edits, but never participate in island traversal.
+        if(!rigid_node(actors_[node].motion) &&
+           (accurate || edge.type!=IslandEdgeType::ContactManager))continue;
         auto& link=(accurate?edge.accurate:edge.speculative)[side];
         if(link.linked)continue;
         const std::size_t index=static_cast<std::size_t>(id)*2+side;
@@ -7885,8 +7904,7 @@ void Scene::update_island_connectivity(bool speculative_only) {
                     const BodyId to=(i&1)?edge.pair.a:edge.pair.b;
                     i=link.next;
                     if(!dynamic_node(to)) {
-                        // In each graph a static contact manager has one
-                        // intrusive instance on its dynamic endpoint.
+                        // Static contact endpoints terminate rigid island traversal.
                         if(actors_[to].alive &&
                            !rigid_node(actors_[to].motion))
                             ++node_static_touches;
