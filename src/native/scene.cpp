@@ -5348,7 +5348,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool reuse_complete_schedule=source_gpu_pcm && device_wake_sources &&
         all_dynamic_available &&
         gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
-        refresh_edits.empty() && gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
+        gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
         !gpu_dy_contact_preps_compacted_ &&
         prior_pcm_count!=0u &&
@@ -5397,6 +5397,20 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         ?(reuse_refresh_membership?gpu_pcm_pairs_.size():previous_pairs_.size()):0u;
     if(reuse_complete_schedule) {
         auto& changed=gpu_dy_pcm_recheck_;
+        // Authored cache resets nominate existing PCM slots without
+        // reselecting membership in the complete awake schedule.
+        if(!refresh_edits.empty()) {
+            for(Pair pair:refresh_edits) {
+                const auto found=std::lower_bound(previous_pairs_.begin(),previous_pairs_.end(),pair);
+                if(found==previous_pairs_.end() || !(*found==pair))
+                    throw std::logic_error("Retained PCM edit lost its Sc candidate");
+                const auto source=static_cast<std::uint32_t>(found-previous_pairs_.begin());
+                if(gpu_dy_contact_prep_slot(source)<prior_pcm_count)
+                    changed.push_back(source);
+            }
+            std::sort(changed.begin(),changed.end());
+            changed.erase(std::unique(changed.begin(),changed.end()),changed.end());
+        }
         FYZZ_PROFILE_COUNTER("pcm.touch_source_visits",changed.size());
         std::size_t write=0u;
         for(const auto source:changed) {
@@ -5407,8 +5421,20 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                gpu_pcm_pairs_[pcm].candidate_ordinal!=source ||
                gpu_pcm_pairs_[pcm].edge!=active_edge_handles_[source])
                 throw std::logic_error("Complete PCM schedule lost its refresh source");
-            if(refresh_retained_source(pcm,island_edges_[active_edge_handles_[source]].connected))
-                changed[write++]=source;
+            const auto edge=active_edge_handles_[source];
+            const auto& manager=island_edges_[edge];
+            const bool reset_cache=!manager.pcm_cache.initialized ||
+                                   !manager.pcm_cache.device_history;
+            const bool recheck=refresh_retained_source(pcm,manager.connected);
+            if(reset_cache) {
+                const Pair pair=manager.shapes;
+                if(!std::isfinite(shapes_[pair.a].contact_offset+shapes_[pair.b].contact_offset))
+                    throw std::overflow_error("Native Gu contact distance overflow");
+                step_checkpoint_.save_edge(*this,edge);
+                gpu_pcm_pairs_[pcm].reset_cache=true;
+                reset_ordinals.push_back(pcm);
+            }
+            if(recheck || reset_cache)changed[write++]=source;
         }
         changed.resize(write);
         pcm_count=retained_descriptors=prior_pcm_count;

@@ -8244,6 +8244,7 @@ void verify_sparse_large_device_response_graph(
     require(gpu.pairs().size()==inactive+2u && gpu.contacts().size()==2u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
             native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive &&
+            native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u &&
             (edited_seed[1]&(native::gpu_dy_pcm_resident_history|
                              native::gpu_dy_pcm_probe_history))==0u &&
             device->dy_launch_stats().contact_prep_upload_bytes==0u,
