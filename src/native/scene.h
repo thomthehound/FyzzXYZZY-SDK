@@ -2142,8 +2142,8 @@ private:
     void invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope);
     GpuDyPairMaterial prepare_contact_material(ShapeId first,
                                              ShapeId second) const;
-    void update_contacts(bool defer_device_points=false,
-                         float step_seconds=0.0f,bool reuse_submitted_sources=false);
+    void update_contacts(bool defer_device_points,float step_seconds,
+                         bool reuse_submitted_sources,bool retain_actor_roster);
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;

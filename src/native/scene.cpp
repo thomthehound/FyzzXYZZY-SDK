@@ -5104,7 +5104,7 @@ void Scene::prepare_pcm_friction_source(EdgeIndex edge,bool retained_material) {
     }
 }
 void Scene::update_contacts(bool defer_device_points,float step_seconds,
-                            bool reuse_submitted_sources) {
+                            bool reuse_submitted_sources,bool retain_actor_roster) {
     FYZZ_PROFILE_SCOPE("gu.contacts_pcm");
     const float inverse_step=step_seconds>0.0f
         ?1.0f/step_seconds:0.0f;
@@ -5515,9 +5515,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(changed)advance_graph_revision();
         }else if(admitted) {
-            gpu_dy_early_actor_ids_.clear();
+            if(!retain_actor_roster) {
+                gpu_dy_early_actor_ids_.clear();
+                gpu_dy_joint_kinematic_ids_.clear();
+            }
             gpu_dy_island_edges_.clear();
-            gpu_dy_joint_kinematic_ids_.clear();
             gpu_dy_kinematic_graph_edges_.clear();
             gpu_dy_early_graph_dynamic_links_=0u;
             gpu_dy_early_actor_slot_end_=0u;
@@ -5535,10 +5537,34 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::overflow_error("Sc source body ordinal overflow");
                 gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ids.size());
                 ids.push_back(id);
-                if(actors_[id].motion==Motion::Dynamic)
-                    gpu_dy_early_actor_slot_end_=std::max(
-                        gpu_dy_early_actor_slot_end_,id+1u);
             };
+            if(retain_actor_roster) {
+                // Contact lifecycle owns dynamic membership. Joint and
+                // actor-type mutations invalidate the entire roster.
+                auto& ids=gpu_dy_early_actor_ids_;
+                for(const auto edge:retired_edge_handles_) {
+                    const auto pair=island_edges_[edge].pair;
+                    for(const BodyId id:{pair.a,pair.b}) {
+                        const auto& actor=actors_[id];
+                        if(actor.motion!=Motion::Dynamic ||
+                           actor.num_counted_interactions!=0u ||
+                           !contains_source(ids,id))
+                            continue;
+                        const auto ordinal=gpu_dy_source_ordinals_[id];
+                        ids[ordinal]=ids.back();
+                        gpu_dy_source_ordinals_[ids.back()]=ordinal;
+                        ids.pop_back();
+                    }
+                }
+                for(const auto shapes:found_) {
+                    const auto pair=body_pair(shapes);
+                    for(const BodyId id:{pair.a,pair.b})
+                        if(actors_[id].motion==Motion::Dynamic)
+                            append_source(ids,id);
+                }
+            }
+            FYZZ_PROFILE_COUNTER("sc.early_actor_roster_reused",
+                retain_actor_roster?1u:0u);
             gpu_dy_island_edges_.reserve(
                 previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
             const auto append_graph_edge=[&](GpuDyIslandEdge edge,Pair endpoints) {
@@ -5570,14 +5596,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 for(std::size_t side=0u;side<2u;++side) {
                     const BodyId id=side?endpoints.b:endpoints.a;
                     const auto& actor=actors_[id];
-                    if(actor.motion==Motion::Kinematic)
+                    if(!retain_actor_roster && actor.motion==Motion::Kinematic)
                         append_source(gpu_dy_joint_kinematic_ids_,id);
                     if(actor.motion!=Motion::Dynamic)continue;
                     if(!actor.dynamics.position_iterations) {
                         admitted=false;
                         break;
                     }
-                    append_source(gpu_dy_early_actor_ids_,id);
+                    if(!retain_actor_roster)
+                        append_source(gpu_dy_early_actor_ids_,id);
                     nodes[side]=id;
                 }
                 if(!admitted)break;
@@ -5630,7 +5657,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         admitted=false;
                         break;
                     }
-                    append_source(gpu_dy_early_actor_ids_,id);
+                    if(!retain_actor_roster)
+                        append_source(gpu_dy_early_actor_ids_,id);
                     nodes[side]=id;
                 }
                 if(!admitted)break;
@@ -5699,6 +5727,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(!actor.alive || actor.motion!=Motion::Dynamic ||
                    !dynamics.position_iterations)
                     throw std::logic_error("Sc retained node has invalid actor ownership");
+                if(!reuse_graph)
+                    gpu_dy_early_actor_slot_end_=std::max(
+                        gpu_dy_early_actor_slot_end_,id+1u);
                 const auto word=gpu_dy_candidate_node_word(actor);
                 nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
                 gpu_dy_island_node_flags_[i]=word;
@@ -15073,9 +15104,10 @@ void Scene::advance_collision_internal(
             update_bounds();
             update_pairs();
         }
+        const bool retain_actor_roster=gpu_dy_early_graph_valid_;
         publish_pairs(pair_edits);
         update_contacts(defer_device_points && gpu_dy_active(),
-            step_seconds,reuse_submitted_sources);
+            step_seconds,reuse_submitted_sources,retain_actor_roster);
     } else {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_early_actor_ids_.clear();

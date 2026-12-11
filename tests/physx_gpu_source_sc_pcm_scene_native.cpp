@@ -966,6 +966,9 @@ struct GpuPcmFrictionAnchorFixture {
     static std::uint64_t early_graph_revision(const Scene& scene) noexcept {
         return scene.gpu_dy_early_graph_revision_;
     }
+    static std::span<const BodyId> early_actor_roster(const Scene& scene) {
+        return scene.gpu_dy_early_actor_ids_;
+    }
     static bool early_graph_valid(const Scene& scene) noexcept {
         return scene.gpu_dy_early_graph_valid_;
     }
@@ -6606,6 +6609,45 @@ void verify_single_pcm_joint_island_admission(
             test::compound_compare_state(
                 gpu.body_state(joints_gpu[i]),cpu.body_state(joints_cpu[i]),
                 0.03f,"Joint-only island diverged from CPU PGS");
+    }
+    // A new pair sorts before the separated candidate, but the new
+    // participating actor follows the retained numerical roster.
+    const auto prior=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
+    std::vector<BodyId> expected(prior.begin(),prior.end());
+    const Vec3 added_position{-0.98f,-0.5f,0.f};
+    const auto added_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
+    const auto added_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
+    cpu.set_dynamics(added_cpu,no_gravity);
+    gpu.set_dynamics(added_gpu,no_gravity);
+    expected.push_back(added_gpu);
+    for(unsigned frame=0u;frame<3u;++frame) {
+        if(frame==1u) {
+            cpu.set_shape_simulation_enabled(empty_cpu,false);
+            gpu.set_shape_simulation_enabled(empty_gpu,false);
+            require(expected.size()>=2u && expected[expected.size()-2u]==empty_gpu,
+                "Actor roster fixture lost its nonterminal retirement");
+            expected[expected.size()-2u]=expected.back();
+            expected.pop_back();
+        }else if(frame==2u) {
+            cpu.set_position(added_cpu,{-10.f,-0.5f,0.f});
+            gpu.set_position(added_gpu,{-10.f,-0.5f,0.f});
+            expected.pop_back();
+        }
+        cpu.step(1.f/120.f);
+        gpu.step(1.f/120.f);
+        const auto roster=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
+        require(roster.size()==expected.size() &&
+                std::equal(roster.begin(),roster.end(),expected.begin()),
+            "Contact lifecycle displaced retained numerical actor identities");
+        require(gpu.pairs().size()==3u-frame &&
+                gpu.contacts().size()==cpu.contacts().size() &&
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+            "Actor roster mutation lost pre-witness numerical ownership");
+        native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+        test::compound_compare_state(
+            gpu.body_state(added_gpu),cpu.body_state(added_cpu),0.03f,
+            "Actor roster mutation diverged from CPU PGS");
     }
 }
 void verify_retained_dormant_contact_admission(
