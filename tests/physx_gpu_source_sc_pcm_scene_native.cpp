@@ -6943,9 +6943,8 @@ void verify_retained_dormant_contact_admission(
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
                     active+(frame==3u || frame==4u?1u:0u),
             "Dormant miss refresh nomination did not follow cache invalidation");
-        if(frame==2u || frame==4u)
-            require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==
-                        (frame==2u?1u:3u),
+        if(frame>=2u && frame<=4u)
+            require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==frame-1u,
                 "Resident PCM refresh revisited dormant candidate membership");
         if(frame==2u)
             require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u,

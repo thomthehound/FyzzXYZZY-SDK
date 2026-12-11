@@ -3054,6 +3054,7 @@ private:
     std::uint32_t gpu_dy_early_actor_slot_end_=0u;
     bool gpu_dy_early_graph_valid_=false;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
+    std::vector<Pair> gpu_dy_pcm_refresh_edits_;
     bool gpu_dy_pcm_complete_schedule_valid_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
     std::vector<BodyId> gpu_dy_early_actor_ids_;

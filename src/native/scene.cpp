@@ -3469,7 +3469,8 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
     dirty_=true;
 }
 void Scene::reset_pcm_cache(EdgeIndex edge) {
-    gpu_dy_pcm_refresh_membership_valid_=false;
+    if(gpu_dy_pcm_refresh_membership_valid_)
+        gpu_dy_pcm_refresh_edits_.push_back(island_edges_[edge].shapes);
     island_edges_[edge].pcm_cache={};
 }
 
@@ -5297,24 +5298,32 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::size_t retained_descriptors=0u;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false,retained_touch_seen=false;
-    // Cache invalidation and published activation invalidate membership.
-    // Compact the existing refresh requests without revisiting dormant
-    // managers whose geometry remains current.
-    const bool reuse_refresh_membership=source_gpu_pcm && device_wake_sources &&
-        gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_early_graph_valid_ &&
-        !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
-        gpu_pcm_pairs_.size()<previous_pairs_.size();
-    const bool reuse_edited_refresh_membership=source_gpu_pcm && device_wake_sources &&
-        may_have_dormant && gpu_dy_pcm_refresh_membership_valid_ &&
-        retain_actor_roster && !gpu_dy_early_graph_valid_ &&
+    // Cache resets nominate individual managers; published activation
+    // can still invalidate the selection of dormant geometry.
+    auto& refresh_edits=gpu_dy_pcm_refresh_edits_;
+    const bool sparse_refresh=source_gpu_pcm && device_wake_sources &&
+        gpu_dy_pcm_refresh_membership_valid_ && retain_actor_roster &&
         !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
         prior_pcm_count<previous_pairs_.size()+lost_.size()-found_.size();
+    const bool reuse_refresh_membership=sparse_refresh &&
+        gpu_dy_early_graph_valid_ && refresh_edits.empty();
+    const bool reuse_edited_refresh_membership=sparse_refresh && may_have_dormant &&
+        !reuse_refresh_membership;
+    if(reuse_edited_refresh_membership) {
+        refresh_edits.insert(refresh_edits.end(),found_.begin(),found_.end());
+        std::sort(refresh_edits.begin(),refresh_edits.end());
+        refresh_edits.erase(std::unique(refresh_edits.begin(),refresh_edits.end()),
+                            refresh_edits.end());
+        std::erase_if(refresh_edits,[&](Pair pair) {
+            return std::binary_search(lost_.begin(),lost_.end(),pair);
+        });
+    }
     // A complete awake finite schedule needs no new membership selection.
     // Its last witness publication identifies the only mutable numerical sources.
     const bool reuse_complete_schedule=source_gpu_pcm && device_wake_sources &&
         all_dynamic_available &&
         gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
-        gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
+        refresh_edits.empty() && gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
         !gpu_dy_contact_preps_compacted_ &&
         prior_pcm_count!=0u &&
@@ -5385,32 +5394,33 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_gu_candidate_ordinals_.clear();
     }
     if(source_gpu_pcm && !reuse_complete_schedule) {
-        std::size_t prior=0u,prior_end=prior_pcm_count,found=0u;
-        // Merge the previous refresh schedule with newly found pairs.
-        // Retired requests have no successor; dormant survivors need
-        // neither a geometry query nor a new refresh descriptor.
+        std::size_t prior=0u,prior_end=prior_pcm_count,edited=0u;
+        // Merge refresh requests with cache resets and newly found pairs.
+        // A reset already in the refresh stream consumes both nominations.
         const auto next_edited_source=[&]() -> std::size_t {
             while(prior<prior_end && island_edges_[gpu_pcm_pairs_[prior].edge].retiring)
                 ++prior;
-            const bool insert=found<found_.size() &&
+            const bool insert=edited<refresh_edits.size() &&
                 (prior==prior_end ||
-                 found_[found]<island_edges_[gpu_pcm_pairs_[prior].edge].shapes);
+                 refresh_edits[edited]<island_edges_[gpu_pcm_pairs_[prior].edge].shapes);
             if(insert) {
                 if(pcm_count==prior && prior<prior_end) {
-                    const auto remaining=found_.size()-found;
+                    const auto remaining=refresh_edits.size()-edited;
                     gpu_pcm_pairs_.resize(prior_end+remaining);
                     std::move_backward(gpu_pcm_pairs_.begin()+prior,
                         gpu_pcm_pairs_.begin()+prior_end,gpu_pcm_pairs_.end());
                     prior+=remaining;
                     prior_end+=remaining;
                 }
-                const auto pair=found_[found++];
+                const auto pair=refresh_edits[edited++];
                 return static_cast<std::size_t>(std::lower_bound(previous_pairs_.begin(),
                     previous_pairs_.end(),pair)-previous_pairs_.begin());
             }
             if(prior==prior_end)return previous_pairs_.size();
             const auto& request=gpu_pcm_pairs_[prior++];
             const auto pair=island_edges_[request.edge].shapes;
+            if(edited<refresh_edits.size() && refresh_edits[edited]==pair)
+                ++edited;
             return std::size_t(request.candidate_ordinal)+
                 (std::lower_bound(found_.begin(),found_.end(),pair)-found_.begin())-
                 (std::lower_bound(lost_.begin(),lost_.end(),pair)-lost_.begin());
@@ -5525,6 +5535,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             host_pcm_seen|=request.host_generated;
         }
     }
+    refresh_edits.clear();
     const bool retained_pcm_schedule=pcm_count!=0u &&
         pcm_count==prior_pcm_count && retained_descriptors==pcm_count;
     gpu_pcm_pairs_.resize(pcm_count);
@@ -14226,6 +14237,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_activity_retainable_=false;
     scene.gpu_dy_activity_reused_=false;
     scene.gpu_dy_pcm_complete_schedule_valid_=false;
+    scene.gpu_dy_pcm_refresh_membership_valid_=false;
+    scene.gpu_dy_pcm_refresh_edits_.clear();
     scene.gpu_dy_joint_snapshot_valid_=false;
     scene.gpu_dy_early_joint_sources_valid_=false;
     scene.gpu_dy_joint_sources_={};
