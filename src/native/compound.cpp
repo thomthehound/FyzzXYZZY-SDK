@@ -77,7 +77,7 @@ void Scene::detach_shape(ShapeId id) {
     speculative_islands_.activating_nodes.reserve(actors_.size());
     accurate_islands_.activating_nodes.reserve(actors_.size());
     if(gpu_broadphase_)gpu_broadphase_->retire_shape(id);
-    erase_shape_friction_history(id);
+    invalidate_contact_history(id,false,false);
     wake_shape_partners(id);
     if(shape.previous!=invalid_shape)shapes_[shape.previous].next=shape.next;
     else actor.first_shape=shape.next;
@@ -102,11 +102,8 @@ void Scene::set_shape_local_pose(ShapeId id,Transform pose) {
     speculative_islands_.activating_nodes.reserve(actors_.size());
     accurate_islands_.activating_nodes.reserve(actors_.size());
     if(gpu_broadphase_)gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
-    erase_shape_friction_history(id);
+    invalidate_contact_history(id,false,true);
     wake_shape_partners(id);
-    for(EdgeIndex edge:active_edge_handles_)
-        if(island_edges_[edge].shapes.a==id || island_edges_[edge].shapes.b==id)
-            island_edges_[edge].pcm_cache={};
     shape.local_pose=pose;
     refresh_shape_pose(shape);
     shape.cached_bounds_current=false;
