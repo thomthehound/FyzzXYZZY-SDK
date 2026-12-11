@@ -6472,7 +6472,13 @@ void verify_single_pcm_joint_island_admission(
     const char* pcm,const char* dy_shader) {
     using namespace fyzz;
     auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
-    native::Scene cpu,gpu;
+    native::Scene cpu,gpu,pcm_cpu_dy;
+    pcm_cpu_dy.set_gpu_broadphase(std::make_unique<
+        physx_gpu::SourceScOwnedGpuBroadphaseNative>(
+            backend,load_native_gpu_sap_shaders(backend,sap),
+            128u,128u,std::nullopt,
+            load_native_gpu_pcm_shaders(backend,pcm),shader));
+    pcm_cpu_dy.set_gpu_dy_enabled(false);
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
             backend,load_native_gpu_sap_shaders(backend,sap),
@@ -6483,11 +6489,13 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_gpu_dy_device_admission_enabled(true);
     cpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
     gpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
+    pcm_cpu_dy.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
     const auto contact_cpu=cpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{0.f,0.83f,0.f},1.f);
     const auto contact_gpu=gpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{0.f,0.83f,0.f},1.f);
-    std::array<BodyId,4> joints_cpu{},joints_gpu{};
+    pcm_cpu_dy.add_dynamic_box({0.5f,0.5f,0.5f},{0.f,0.83f,0.f},1.f);
+    std::array<BodyId,4> joints_cpu{},joints_gpu{},joints_pcm{};
     for(std::uint32_t i=0u;i<4u;++i) {
         const Vec3 center{10.f+float(i/2u)*10.f+
             float(i%2u)*3.f,4.f,0.f};
@@ -6499,12 +6507,15 @@ void verify_single_pcm_joint_island_admission(
         dynamics.gravity_enabled=false;
         cpu.set_dynamics(joints_cpu[i],dynamics);
         gpu.set_dynamics(joints_gpu[i],dynamics);
+        joints_pcm[i]=pcm_cpu_dy.add_dynamic_box({0.3f,0.3f,0.3f},center,1.f);
+        pcm_cpu_dy.set_dynamics(joints_pcm[i],dynamics);
     }
     for(std::size_t i=0u;i<joints_cpu.size();i+=2u) {
         cpu.create_center_distance_constraint(
             joints_cpu[i],joints_cpu[i+1u],2.8f);
         gpu.create_center_distance_constraint(
             joints_gpu[i],joints_gpu[i+1u],2.8f);
+        pcm_cpu_dy.create_center_distance_constraint(joints_pcm[i],joints_pcm[i+1u],2.8f);
     }
     // This speculative PCM overlap has no physical touch. Sc's device
     // task stream must exclude it without a host-authored endpoint row.
@@ -6521,10 +6532,14 @@ void verify_single_pcm_joint_island_admission(
         {0.5f,0.5f,0.5f},empty_other);
     cpu.set_pose(fixed_cpu,empty_other,empty_tilt);
     gpu.set_pose(fixed_gpu,empty_other,empty_tilt);
+    const auto empty_pcm=pcm_cpu_dy.add_dynamic_box({0.5f,0.5f,0.5f},empty_center,1.f);
+    const auto fixed_pcm=pcm_cpu_dy.add_static_box({0.5f,0.5f,0.5f},empty_other);
+    pcm_cpu_dy.set_pose(fixed_pcm,empty_other,empty_tilt);
     RigidBodyDynamics no_gravity{};
     no_gravity.gravity_enabled=false;
     cpu.set_dynamics(empty_cpu,no_gravity);
     gpu.set_dynamics(empty_gpu,no_gravity);
+    pcm_cpu_dy.set_dynamics(empty_pcm,no_gravity);
     std::uint64_t graph_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
         if(frame==2u) {
@@ -6535,8 +6550,11 @@ void verify_single_pcm_joint_island_admission(
             gpu.set_dynamics(joints_gpu[0],iterations);
             cpu.update_mass_properties(joints_cpu[0],1.5f);
             gpu.update_mass_properties(joints_gpu[0],1.5f);
+            pcm_cpu_dy.set_dynamics(joints_pcm[0],iterations);
+            pcm_cpu_dy.update_mass_properties(joints_pcm[0],1.5f);
         }
         cpu.step(1.f/120.f);
+        pcm_cpu_dy.step(1.f/120.f);
         gpu.step(1.f/120.f);
         native::GpuPcmFrictionAnchorFixture::
             verify_pre_witness_device_admission(gpu);
@@ -6618,11 +6636,14 @@ void verify_single_pcm_joint_island_admission(
     const auto added_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
     cpu.set_dynamics(added_cpu,no_gravity);
     gpu.set_dynamics(added_gpu,no_gravity);
+    const auto added_pcm=pcm_cpu_dy.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
+    pcm_cpu_dy.set_dynamics(added_pcm,no_gravity);
     expected.push_back(added_gpu);
     for(unsigned frame=0u;frame<3u;++frame) {
         if(frame==1u) {
             cpu.set_shape_simulation_enabled(empty_cpu,false);
             gpu.set_shape_simulation_enabled(empty_gpu,false);
+            pcm_cpu_dy.set_shape_simulation_enabled(empty_pcm,false);
             require(expected.size()>=2u && expected[expected.size()-2u]==empty_gpu,
                 "Actor roster fixture lost its nonterminal retirement");
             expected[expected.size()-2u]=expected.back();
@@ -6630,9 +6651,11 @@ void verify_single_pcm_joint_island_admission(
         }else if(frame==2u) {
             cpu.set_position(added_cpu,{-10.f,-0.5f,0.f});
             gpu.set_position(added_gpu,{-10.f,-0.5f,0.f});
+            pcm_cpu_dy.set_position(added_pcm,{-10.f,-0.5f,0.f});
             expected.pop_back();
         }
         cpu.step(1.f/120.f);
+        pcm_cpu_dy.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto roster=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
         require(roster.size()==expected.size() &&
@@ -6644,6 +6667,27 @@ void verify_single_pcm_joint_island_admission(
             "Actor roster mutation lost pre-witness numerical ownership");
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+        const auto report=[&](const char* label,const native::Scene& scene,BodyId id) {
+            const auto state=scene.body_state(id);
+            std::cout<<"Roster diagnostic frame="<<frame<<" path="<<label
+                     <<" v="<<state.velocity.x<<","<<state.velocity.y<<","<<state.velocity.z
+                     <<" w="<<state.angular_velocity.x<<","<<state.angular_velocity.y
+                     <<","<<state.angular_velocity.z<<'\n';
+            for(const auto& manager:scene.contacts()) {
+                for(std::size_t i=0;i<manager.points.size();++i) {
+                    const auto& point=manager.points[i];
+                    std::cout<<"  pair="<<manager.pair.a<<","<<manager.pair.b
+                             <<" point="<<i<<" p="<<point.position.x<<","<<point.position.y
+                             <<","<<point.position.z<<" n="<<point.normal.x<<","
+                             <<point.normal.y<<","<<point.normal.z<<" separation="<<point.separation
+                             <<" impulse="<<scene.solved_normal_impulses()[manager.contact_offset+i]
+                             <<'\n';
+                }
+            }
+        };
+        report("cpu",cpu,added_cpu);
+        report("pcm_cpu_dy",pcm_cpu_dy,added_pcm);
+        report("gpu",gpu,added_gpu);
         test::compound_compare_state(
             gpu.body_state(added_gpu),cpu.body_state(added_cpu),0.03f,
             "Actor roster mutation diverged from CPU PGS");
