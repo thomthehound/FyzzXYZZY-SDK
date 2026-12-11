@@ -480,7 +480,7 @@ void publishResponse(uint position,uint edge) {
     publishContactSource(edge);
 }
 void inclusiveTaskScan(uint lane) {
-    [unroll]
+    [loop]
     for(uint step=1u;step<128u;step<<=1u) {
         const uint previous=lane>=step?taskScan[lane-step]:0u;
         const uint edges=lane>=step?responseScan[lane-step]:0u;
@@ -903,8 +903,8 @@ void admitCompact(uint lane,bool speculativeWake) {
         compactContactScan[index]=contactRowCounts(extent);
     }
     GroupMemoryBarrierWithGroupSync();
-    [unroll]
-    for(uint step=1u;step<256u;step<<=1u) {
+    [loop]
+    for(uint step=1u;step<responses;step<<=1u) {
         const uint2 a=lane>=step?compactContactScan[lane-step]:uint2(0u,0u);
         const uint other=lane+128u;
         const uint2 b=other>=step?compactContactScan[other-step]:uint2(0u,0u);
@@ -923,7 +923,7 @@ void admitCompact(uint lane,bool speculativeWake) {
 // The large-graph scan uses the discarded radix histogram as its
 // block/group prefix workspace after response ordering has completed.
 void scanContactBlock(uint lane) {
-    [unroll]
+    [loop]
     for(uint step=1u;step<128u;step<<=1u) {
         const uint2 prior=lane>=step?compactContactScan[lane-step]:uint2(0u,0u);
         GroupMemoryBarrierWithGroupSync();
@@ -1398,46 +1398,6 @@ void main(uint3 thread:SV_DispatchThreadID,
             if(p.blockCount<=128u && index==0u)publishRetainedTaskDispatch();
             return;
         }
-        // Small root sets use one workgroup and no tile carry.
-        if(p.blockCount<=128u) {
-            if(group.x!=0u)return;
-            if(lane.x==0u) {
-                taskCarry=0u;responseCarry=0u;bodyCarry=0u;
-            }
-            GroupMemoryBarrierWithGroupSync();
-            for(uint start=0u;start<p.blockCount;start+=128u) {
-                const uint block=start+lane.x;
-                const uint4 value=block<p.blockCount
-                    ?work.Load4(p.blockBias+block*16u):uint4(0u,0u,0u,0u);
-                taskScan[lane.x]=value.x;
-                responseScan[lane.x]=value.y;
-                bodyScan[lane.x]=value.z;
-                GroupMemoryBarrierWithGroupSync();
-                inclusiveTaskScan(lane.x);
-                if(block<p.blockCount)
-                    work.Store4(p.blockBias+block*16u,uint4(
-                        taskCarry+taskScan[lane.x]-value.x,
-                        responseCarry+responseScan[lane.x]-value.y,
-                        bodyCarry+bodyScan[lane.x]-value.z,0u));
-                GroupMemoryBarrierWithGroupSync();
-                if(lane.x==0u) {
-                    taskCarry+=taskScan[127u];
-                    responseCarry+=responseScan[127u];
-                    bodyCarry+=bodyScan[127u];
-                }
-                GroupMemoryBarrierWithGroupSync();
-            }
-            if(lane.x==0u) {
-                if(any(work.Load2(p.workBias+8u)!=uint2(bodyCarry,responseCarry)))
-                    work.Store(p.workBias+44u,0u);
-                work.Store(p.workBias+4u,taskCarry);
-                work.Store(p.workBias+8u,bodyCarry);
-                work.Store(p.workBias+12u,responseCarry);
-                publishDispatch(taskCarry,work.Load(p.workBias+32u));
-            }
-            return;
-        }
-
         const uint block=index;
         const uint4 value=block<p.blockCount
             ?work.Load4(p.blockBias+block*16u):uint4(0u,0u,0u,0u);
@@ -1451,9 +1411,21 @@ void main(uint3 thread:SV_DispatchThreadID,
                 taskScan[lane.x]-value.x,
                 responseScan[lane.x]-value.y,
                 bodyScan[lane.x]-value.z,0u));
-        if(lane.x==127u)
-            work.Store4(p.blockTilesBias+(block/128u)*16u,
-                uint4(taskScan[127u],responseScan[127u],bodyScan[127u],0u));
+        if(lane.x==127u) {
+            const uint tasks=taskScan[127u];
+            const uint responses=responseScan[127u];
+            const uint bodies=bodyScan[127u];
+            if(p.blockCount<=128u) {
+                if(any(work.Load2(p.workBias+8u)!=uint2(bodies,responses)))
+                    work.Store(p.workBias+44u,0u);
+                work.Store(p.workBias+4u,tasks);
+                work.Store(p.workBias+8u,bodies);
+                work.Store(p.workBias+12u,responses);
+                publishDispatch(tasks,work.Load(p.workBias+32u));
+            }else
+                work.Store4(p.blockTilesBias+(block/128u)*16u,
+                    uint4(tasks,responses,bodies,0u));
+        }
         return;
     }
     if(p.phase==5u) {
