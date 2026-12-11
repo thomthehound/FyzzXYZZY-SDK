@@ -5740,7 +5740,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const bool wake_graph=wake_inputs_pending &&
                 (gpu_dy_early_graph_has_dynamic_links_ || has_preloss_bridge);
             gpu_dy_island_node_flags_.resize(wake_graph?count*2u:count,0u);
-            if(staged_nodes)early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
+            if(staged_nodes) {
+                early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
+                // The staged integration order follows the actor roster,
+                // not the contact graph's revision.
+                gpu_dy_staged_integration_prefix_.graph_revision=gpu_dy_early_graph_revision_;
+            }
             if(!all_dynamic_available)begin_gpu_dy_actor_staging();
             if(!staged_nodes)for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
                 const auto id=gpu_dy_early_actor_ids_[i];

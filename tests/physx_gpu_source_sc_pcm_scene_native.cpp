@@ -978,6 +978,11 @@ struct GpuPcmFrictionAnchorFixture {
     static bool cached_node_preparation(const Scene& scene) noexcept {
         return scene.gpu_dy_cached_node_preparation_;
     }
+    static bool staged_integration_order_current(const Scene& scene) noexcept {
+        return scene.gpu_dy_staged_integration_prefix_.graph_revision!=0u &&
+            scene.gpu_dy_staged_integration_prefix_.graph_revision==
+                scene.gpu_dy_early_graph_revision_;
+    }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
     }
@@ -6527,6 +6532,12 @@ void verify_single_pcm_joint_island_admission(
     no_gravity.gravity_enabled=false;
     cpu.set_dynamics(empty_cpu,no_gravity);
     gpu.set_dynamics(empty_gpu,no_gravity);
+    const auto free_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},{60.f,5.f,0.f},1.f);
+    const auto free_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},{60.f,5.f,0.f},1.f);
+    cpu.set_dynamics(free_cpu,no_gravity);
+    gpu.set_dynamics(free_gpu,no_gravity);
+    cpu.set_velocity(free_cpu,{1.f,0.f,0.f});
+    gpu.set_velocity(free_gpu,{1.f,0.f,0.f});
     std::uint64_t graph_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
         if(frame==2u) {
@@ -6634,11 +6645,15 @@ void verify_single_pcm_joint_island_admission(
             std::equal(replaced_roster.begin(),replaced_roster.end(),expected.begin()) &&
             native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu) &&
             native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu)==node_revision &&
+            native::GpuPcmFrictionAnchorFixture::staged_integration_order_current(gpu) &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
         "Contact replacement invalidated unchanged node preparation");
     test::compound_compare_state(
         gpu.body_state(empty_gpu),cpu.body_state(empty_cpu),0.003f,
         "Replacement separated candidate acquired a numerical response");
+    test::compound_compare_state(
+        gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.003f,
+        "Contact replacement lost independent free-flight integration");
     const Vec3 added_position{-0.98f,-0.5f,0.f};
     const auto added_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
     const auto added_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
