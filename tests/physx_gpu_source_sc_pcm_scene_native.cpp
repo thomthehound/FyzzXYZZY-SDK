@@ -1530,6 +1530,15 @@ struct GpuPcmFrictionAnchorFixture {
                 return scene.island_edges_[request.edge].shapes==pair;
             });
     }
+    static bool retains_pcm_pair(const Scene& scene,Pair pair) {
+        const auto it=std::lower_bound(scene.previous_pairs_.begin(),
+            scene.previous_pairs_.end(),pair);
+        if(it==scene.previous_pairs_.end() || !(*it==pair))return false;
+        const auto index=scene.gpu_dy_early_joint_edges_.size()+
+            static_cast<std::size_t>(it-scene.previous_pairs_.begin());
+        return (scene.gpu_dy_island_edges_.at(index).kind&
+            gpu_dy_island_retained_contact_bit)!=0u;
+    }
     static std::uint64_t contact_epoch(const Scene& scene) noexcept {
         return scene.contact_epoch_;
     }
@@ -6915,6 +6924,11 @@ void verify_retained_dormant_contact_admission(
             test::compound_compare_state(gpu.body_state(dormant_gpu),
                 dormant_pose,0.000001f,
                 "Dormant contact acquired a motion result");
+        require(native::GpuPcmFrictionAnchorFixture::retains_pcm_pair(
+                    gpu,{dormant_fixed_gpu,dormant_gpu})==(frame<5u) &&
+                native::GpuPcmFrictionAnchorFixture::retains_pcm_pair(
+                    gpu,{empty_fixed_gpu,empty_gpu})==(frame!=3u && frame<7u),
+            "PCM retained classification lost its candidate during refresh or retirement");
         require(native::GpuPcmFrictionAnchorFixture::refreshes_pcm_pair(
                     gpu,{empty_fixed_gpu,empty_gpu})==(frame==3u) &&
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
