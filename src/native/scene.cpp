@@ -5298,13 +5298,27 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::size_t retained_descriptors=0u;
     [[maybe_unused]] bool overlap_legacy_gu=false;
     bool device_pcm_seen=false,host_pcm_seen=false,retained_touch_seen=false;
-    // Cache resets nominate individual managers; published activation
-    // can still invalidate the selection of dormant geometry.
+    // Cache resets and wakes nominate incident managers in the retained schedule.
     auto& refresh_edits=gpu_dy_pcm_refresh_edits_;
     const bool sparse_refresh=source_gpu_pcm && device_wake_sources &&
         gpu_dy_pcm_refresh_membership_valid_ && retain_actor_roster &&
-        !authored_activation_pending_ && gpu_dy_gu_candidate_ordinals_.empty() &&
+        gpu_dy_gu_candidate_ordinals_.empty() &&
         prior_pcm_count<previous_pairs_.size()+lost_.size()-found_.size();
+    if(sparse_refresh) {
+        const auto nominate=[&](BodyId node) {
+            for(auto instance=speculative_node_first_[node];
+                instance!=invalid_instance;) {
+                const auto& edge=island_edges_[instance/2u];
+                instance=edge.speculative[instance&1u].next;
+                if(edge.type==IslandEdgeType::ContactManager && !edge.retiring)
+                    refresh_edits.push_back(edge.shapes);
+            }
+        };
+        if(authored_activation_pending_)
+            for(BodyId node:speculative.activating_nodes)nominate(node);
+        for(BodyId node:gpu_dy_pcm_woken_nodes_)nominate(node);
+    }
+    gpu_dy_pcm_woken_nodes_.clear();
     const bool reuse_refresh_membership=sparse_refresh &&
         gpu_dy_early_graph_valid_ && refresh_edits.empty();
     const bool reuse_edited_refresh_membership=sparse_refresh && may_have_dormant &&
@@ -8491,7 +8505,6 @@ void Scene::clear_activated_edges(bool checkpointed) noexcept {
     }
 }
 void Scene::activate_node_contact_edges(BodyId node) noexcept {
-    gpu_dy_pcm_refresh_membership_valid_=false;
     // activateNodeInternal walks existing source intrusive edges.
     for(const bool accurate:{false,true}) {
         const auto& heads=accurate?accurate_node_first_:speculative_node_first_;
@@ -8599,6 +8612,8 @@ void Scene::activate_published_islands() noexcept {
             step_checkpoint_.save_motion(*this,id);
             body.activating=false;
             if(body.sleeping) {
+                if(gpu_dy_pcm_refresh_membership_valid_)
+                    gpu_dy_pcm_woken_nodes_.push_back(id);
                 // A speculative-only edge can wake accurate components
                 // that have no newly found accurate contact. Propagate
                 // this genuine node activation into the accurate
@@ -14239,6 +14254,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_pcm_complete_schedule_valid_=false;
     scene.gpu_dy_pcm_refresh_membership_valid_=false;
     scene.gpu_dy_pcm_refresh_edits_.clear();
+    scene.gpu_dy_pcm_woken_nodes_.clear();
     scene.gpu_dy_joint_snapshot_valid_=false;
     scene.gpu_dy_early_joint_sources_valid_=false;
     scene.gpu_dy_joint_sources_={};
@@ -15335,6 +15351,10 @@ void Scene::advance_collision_internal(
     // Source first speculative and second accurate pass: edge insertion
     // and active body admission, but no lost-edge island splitting yet.
     update_island_connectivity();
+    // Each island is visited once during the noexcept wake publication.
+    if(gpu_dy_pcm_refresh_membership_valid_ &&
+       (authored_activation_pending_ || !found_.empty() || !found_contacts_.empty()))
+        gpu_dy_pcm_woken_nodes_.reserve(gpu_dy_pcm_woken_nodes_.size()+actors_.size());
     if(gpu_broadphase_)gpu_broadphase_->post_reports_cleanup();
     dirty_ = false;
     ++frame_index_;

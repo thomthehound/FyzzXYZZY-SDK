@@ -6943,8 +6943,9 @@ void verify_retained_dormant_contact_admission(
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
                     active+(frame==3u || frame==4u?1u:0u),
             "Dormant miss refresh nomination did not follow cache invalidation");
-        if(frame>=2u && frame<=4u)
-            require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==frame-1u,
+        if(frame>=2u && frame<=5u)
+            require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==
+                        (frame==5u?3u:frame-1u),
                 "Resident PCM refresh revisited dormant candidate membership");
         if(frame==2u)
             require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u,
@@ -7033,25 +7034,30 @@ void verify_retained_dormant_contact_admission(
         scene.set_dynamics(contact,dynamics);
         scene.set_dynamics(partner,dynamics);
         scene.create_center_distance_constraint(contact,partner,3.f);
-        return std::array{contact,partner};
+        scene.add_static_box({0.5f,0.5f,0.5f},{16.f,0.f,0.f});
+        const auto independent=scene.add_dynamic_box({0.5f,0.5f,0.5f},{16.997f,0.f,0.f},1.f);
+        scene.set_dynamics(independent,dynamics);
+        return std::array{contact,partner,independent};
     };
     const auto jc=make_joint_contact(joint_cpu),jg=make_joint_contact(joint_gpu);
     for(unsigned frame=0u;frame<40u;++frame) {
         joint_cpu.step(1.f/30.f);
         joint_gpu.step(1.f/30.f);
         if(joint_cpu.body_is_sleeping(jc[0]) && joint_cpu.body_is_sleeping(jc[1]) &&
-           joint_gpu.body_is_sleeping(jg[0]) && joint_gpu.body_is_sleeping(jg[1]))break;
+           joint_cpu.body_is_sleeping(jc[2]) && joint_gpu.body_is_sleeping(jg[0]) &&
+           joint_gpu.body_is_sleeping(jg[1]) && joint_gpu.body_is_sleeping(jg[2]))break;
     }
     require(joint_cpu.body_is_sleeping(jc[0]) && joint_cpu.body_is_sleeping(jc[1]) &&
+            joint_cpu.body_is_sleeping(jc[2]) && joint_gpu.body_is_sleeping(jg[2]) &&
             joint_gpu.body_is_sleeping(jg[0]) && joint_gpu.body_is_sleeping(jg[1]) &&
-            joint_cpu.contacts().size()==1u && joint_gpu.contacts().size()==1u,
+            joint_cpu.contacts().size()==2u && joint_gpu.contacts().size()==2u,
         "Zero-refresh fixture lacks a dormant physical contact");
     joint_cpu.set_velocity(jc[1],{-0.1f,0.f,0.f});
     joint_gpu.set_velocity(jg[1],{-0.1f,0.f,0.f});
     joint_cpu.step(1.f/120.f);
     joint_gpu.step(1.f/120.f);
     const auto joint_stats=joint_producer->dy_launch_stats();
-    require(joint_gpu.contacts().size()==1u && joint_cpu.contacts().size()==1u &&
+    require(joint_gpu.contacts().size()==2u && joint_cpu.contacts().size()==2u &&
             native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(joint_gpu)==0u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(joint_gpu) &&
             joint_stats.sc_pcm_preps && joint_stats.device_admitted_descriptors==2u &&
@@ -7065,6 +7071,15 @@ void verify_retained_dormant_contact_admission(
     for(std::size_t i=0u;i<jc.size();++i)
         test::compound_compare_state(joint_gpu.body_state(jg[i]),joint_cpu.body_state(jc[i]),
             0.003f,"Zero-refresh joint wake diverged from CPU PGS");
+    joint_cpu.step(1.f/120.f);
+    joint_gpu.step(1.f/120.f);
+    require(native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(joint_gpu)==1u &&
+            native::GpuPcmFrictionAnchorFixture::pcm_route_visits(joint_gpu)==1u &&
+            joint_gpu.body_is_sleeping(jg[2]) && joint_cpu.body_is_sleeping(jc[2]),
+        "Published joint wake revisited an independent dormant manager");
+    for(std::size_t i=0u;i<jc.size();++i)
+        test::compound_compare_state(joint_gpu.body_state(jg[i]),joint_cpu.body_state(jc[i]),
+            0.003f,"Published joint wake refresh diverged from CPU PGS");
 }
 
 // A newly touching GPU PCM pair can wake a sleeping solver body without
