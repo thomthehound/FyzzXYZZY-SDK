@@ -6473,6 +6473,8 @@ void verify_single_pcm_joint_island_admission(
     using namespace fyzz;
     auto shader=load_native_gpu_dy_shaders(backend,dy_shader);
     native::Scene cpu,gpu;
+    // Match device island-local iteration counts in the CPU reference.
+    cpu.set_enhanced_determinism(true);
     auto owner=std::make_unique<
         physx_gpu::SourceScOwnedGpuBroadphaseNative>(
             backend,load_native_gpu_sap_shaders(backend,sap),
