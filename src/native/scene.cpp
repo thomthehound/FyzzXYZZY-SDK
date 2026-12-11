@@ -5520,10 +5520,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(refresh_kinematic_edges() || retained_contact_kind_changed)
                 advance_graph_revision();
         }else if(admitted) {
+            auto& graph=gpu_dy_island_edges_;
+            const auto joint_count=gpu_dy_early_joint_edges_.size();
+            std::size_t write=0u,prior=0u,prior_end=0u;
             if(retain_actor_roster) {
-                // Contact lifecycle changes do not invalidate authored joint topology.
-                const auto joint_count=gpu_dy_early_joint_edges_.size();
-                gpu_dy_island_edges_.resize(joint_count);
+                // Compact the old contact stream in place. The joint prefix
+                // never moves, and surviving contacts retain their identities.
+                write=prior=joint_count;
+                prior_end=graph.size();
                 gpu_dy_kinematic_graph_edges_.erase(
                     std::lower_bound(gpu_dy_kinematic_graph_edges_.begin(),
                         gpu_dy_kinematic_graph_edges_.end(),joint_count),
@@ -5582,15 +5586,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             FYZZ_PROFILE_COUNTER("sc.early_actor_roster_reused",
                 retain_actor_roster?1u:0u);
-            gpu_dy_island_edges_.reserve(
-                previous_pairs_.size()+gpu_dy_early_joint_edges_.size());
+            graph.reserve(previous_pairs_.size()+joint_count);
             const auto append_graph_edge=[&](GpuDyCandidateEdge edge,Pair endpoints) {
                 gpu_dy_early_graph_has_dynamic_links_|=
                     edge.node_a!=invalid && edge.node_b!=invalid;
-                if(actors_[endpoints.a].motion==Motion::Kinematic ||
-                   actors_[endpoints.b].motion==Motion::Kinematic)
-                    gpu_dy_kinematic_graph_edges_.push_back(gpu_dy_island_edges_.size());
-                gpu_dy_island_edges_.push_back(edge);
+                if((edge.node_a==invalid && actors_[endpoints.a].motion==Motion::Kinematic) ||
+                   (edge.node_b==invalid && actors_[endpoints.b].motion==Motion::Kinematic))
+                    gpu_dy_kinematic_graph_edges_.push_back(write);
+                if(write==graph.size())graph.push_back(edge);
+                else graph[write]=edge;
+                ++write;
             };
             // Joint tokens address compact source records, independently of row counts.
             if(!retain_actor_roster)
@@ -5638,7 +5643,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_early_joint_has_dynamic_links_=gpu_dy_early_graph_has_dynamic_links_;
             FYZZ_PROFILE_COUNTER("sc.early_joint_graph_prepared",
                 retain_actor_roster?0u:gpu_dy_early_joint_edges_.size());
-            std::size_t refresh=0u;
+            std::size_t refresh=0u,prepared_contacts=0u;
             if(admitted)for(std::size_t i=0u;i<previous_pairs_.size();++i) {
                 const Pair pair=previous_pairs_[i];
                 const auto edge=active_edge_handles_[i];
@@ -5648,50 +5653,65 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     break;
                 }
                 const auto& manager=island_edges_[edge];
-                const bool reversed=manager.gu_order_reversed;
                 const bool refreshed=refresh<gpu_pcm_pairs_.size() &&
                     gpu_pcm_pairs_[refresh].candidate_ordinal==i;
                 if(refreshed && gpu_pcm_pairs_[refresh++].edge!=edge)
                     throw std::logic_error("Early Sc graph lost its refreshed source");
-                const bool plane=shapes_[pair.a].geometry==Geometry::Plane ||
-                    shapes_[pair.b].geometry==Geometry::Plane;
                 const bool retained_contact=!refreshed && source_gpu_pcm &&
-                    (plane?pcm_plane_box_enabled_:pcm_box_box_enabled_) &&
-                    manager.pcm_cache.device_history;
+                    manager.pcm_cache.device_history &&
+                    ((shapes_[pair.a].geometry==Geometry::Plane ||
+                      shapes_[pair.b].geometry==Geometry::Plane)
+                        ?pcm_plane_box_enabled_:pcm_box_box_enabled_);
                 has_legacy_gu|=!refreshed && !retained_contact;
-                // Connectivity is authored by the contact manager, not
-                // by the transient numerical reservation or its material.
                 const auto [id0,id1]=manager.pair;
-                const bool responding=
-                    std::min(actors_[id0].dynamics.max_contact_impulse,
-                             actors_[id1].dynamics.max_contact_impulse)!=0.f;
-                std::uint32_t nodes[2]{invalid,invalid};
-                for(std::size_t side=0u;side<2u;++side) {
-                    const BodyId id=side?id1:id0;
-                    const auto& actor=actors_[id];
-                    if(actor.motion!=Motion::Dynamic)continue;
-                    // Physical connectivity retains dynamic endpoints even
-                    // when the contact contributes no numerical response.
-                    if(actor.dynamics.position_iterations==0u) {
-                        admitted=false;
-                        break;
+                // Surviving records keep their authored endpoints and
+                // response eligibility. Only manager retirement advances
+                // past an unmatched old record.
+                while(prior<prior_end && graph[prior].edge_index!=edge &&
+                      island_edges_[graph[prior].edge_index].retiring)
+                    ++prior;
+                GpuDyCandidateEdge candidate{edge,invalid,invalid,0u};
+                if(prior<prior_end && graph[prior].edge_index==edge) {
+                    candidate=graph[prior++];
+                    candidate.kind&=2u|4u;
+                }else {
+                    // An insertion can overtake unread records. Move the
+                    // remaining suffix once, only if its space is needed.
+                    if(prior<prior_end && write==prior) {
+                        const auto remaining=found_.size()-prepared_contacts;
+                        graph.resize(prior_end+remaining);
+                        std::move_backward(graph.begin()+prior,
+                            graph.begin()+prior_end,graph.end());
+                        prior+=remaining;
+                        prior_end=graph.size();
                     }
-                    if(!retain_actor_roster)
-                        append_source(gpu_dy_early_actor_ids_,id);
-                    nodes[side]=id;
+                    ++prepared_contacts;
+                    const auto node=[&](BodyId id) {
+                        const auto& actor=actors_[id];
+                        if(actor.motion!=Motion::Dynamic)return invalid;
+                        if(!actor.dynamics.position_iterations)admitted=false;
+                        if(!retain_actor_roster)
+                            append_source(gpu_dy_early_actor_ids_,id);
+                        return id;
+                    };
+                    candidate.node_a=node(id0);
+                    candidate.node_b=node(id1);
+                    if(!admitted)break;
+                    const bool responding=
+                        std::min(actors_[id0].dynamics.max_contact_impulse,
+                                 actors_[id1].dynamics.max_contact_impulse)!=0.f;
+                    candidate.kind=(responding?0u:2u)|(manager.gu_order_reversed?4u:0u);
                 }
-                if(!admitted)break;
-                const bool isolated=(nodes[0]!=invalid || nodes[1]!=invalid) &&
-                    (nodes[0]==invalid || actors_[id0].num_counted_interactions==1u) &&
-                    (nodes[1]==invalid || actors_[id1].num_counted_interactions==1u);
-                append_graph_edge({
-                    edge,nodes[0],nodes[1],
-                    (isolated?gpu_dy_island_isolated_contact_bit:0u)|
-                    (responding?0u:2u)|
-                        (reversed?4u:0u)|
-                        (retained_contact?gpu_dy_island_retained_contact_bit:0u)|
-                        kinematic_veto(id0,id1)},manager.pair);
+                const bool isolated=(candidate.node_a!=invalid || candidate.node_b!=invalid) &&
+                    (candidate.node_a==invalid || actors_[id0].num_counted_interactions==1u) &&
+                    (candidate.node_b==invalid || actors_[id1].num_counted_interactions==1u);
+                candidate.kind|=(isolated?gpu_dy_island_isolated_contact_bit:0u)|
+                    (retained_contact?gpu_dy_island_retained_contact_bit:0u)|
+                    kinematic_veto(id0,id1);
+                append_graph_edge(candidate,manager.pair);
             }
+            graph.resize(write);
+            FYZZ_PROFILE_COUNTER("sc.early_contact_graph_prepared",prepared_contacts);
             if(admitted) {
                 if(refresh!=gpu_pcm_pairs_.size())
                     throw std::logic_error("Early Sc graph omitted PCM refresh sources");

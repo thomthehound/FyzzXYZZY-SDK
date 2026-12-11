@@ -6624,7 +6624,21 @@ void verify_single_pcm_joint_island_admission(
     // participating actor follows the retained numerical roster.
     const auto prior=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
     std::vector<BodyId> expected(prior.begin(),prior.end());
-    // Replace the separated candidate without changing its dynamic endpoint.
+    // A second speculative contact changes the surviving manager's
+    // isolation classification without admitting another dynamic actor.
+    const auto extra_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},empty_other);
+    const auto extra_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},empty_other);
+    cpu.set_pose(extra_cpu,empty_other,empty_tilt);
+    gpu.set_pose(extra_gpu,empty_other,empty_tilt);
+    cpu.step(1.f/120.f);
+    gpu.step(1.f/120.f);
+    require(gpu.pairs().size()==3u && gpu.found_pairs().size()==1u &&
+            gpu.lost_pairs().empty() && gpu.contacts().size()==1u &&
+            native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+        "Shared endpoint contact insertion lost device admission");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+    // Replace both separated candidates without changing their dynamic endpoint.
     const auto node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
     const Vec3 replacement{38.92f,-0.08f,0.f};
     const auto replacement_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},replacement);
@@ -6633,11 +6647,13 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_pose(replacement_gpu,replacement,empty_tilt);
     cpu.set_shape_simulation_enabled(fixed_cpu,false);
     gpu.set_shape_simulation_enabled(fixed_gpu,false);
+    cpu.set_shape_simulation_enabled(extra_cpu,false);
+    gpu.set_shape_simulation_enabled(extra_gpu,false);
     cpu.step(1.f/120.f);
     gpu.step(1.f/120.f);
     const auto replaced_roster=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
     require(gpu.pairs().size()==2u && gpu.found_pairs().size()==1u &&
-            gpu.lost_pairs().size()==1u && gpu.contacts().size()==1u &&
+            gpu.lost_pairs().size()==2u && gpu.contacts().size()==1u &&
             replaced_roster.size()==expected.size() &&
             std::equal(replaced_roster.begin(),replaced_roster.end(),expected.begin()) &&
             native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu) &&
@@ -6645,6 +6661,8 @@ void verify_single_pcm_joint_island_admission(
             native::GpuPcmFrictionAnchorFixture::staged_integration_order_current(gpu) &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
         "Contact replacement invalidated unchanged node preparation");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
     test::compound_compare_state(
         gpu.body_state(empty_gpu),cpu.body_state(empty_cpu),0.003f,
         "Replacement separated candidate acquired a numerical response");
