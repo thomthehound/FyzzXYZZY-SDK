@@ -591,8 +591,8 @@ struct GpuDyDistanceDescriptor {
     std::uint32_t index=0,row0=0,row1=0,row_count=0;
 };
 static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
-// Canonical admission addresses dynamic and kinematic rosters separately.
-// Dy assigns its materialized row offsets; noncanonical admission supplies them.
+// Canonical admission resolves responding endpoints through the device graph;
+// only kinematic suffix ordinals are stored here. Dy assigns its row offsets.
 struct GpuDyJointSource {
     std::uint32_t row0=0xffffffffu,row1=0xffffffffu,row_count=0u;
     std::uint32_t row_offset=0u;

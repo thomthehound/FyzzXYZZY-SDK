@@ -1393,8 +1393,17 @@ struct GpuPcmFrictionAnchorFixture {
                 const auto& joint=scene.constraint_records_[
                     scene.island_edges_[edge.edge_index].constraint_id];
                 const auto& source=scene.gpu_dy_joint_sources_[i];
+                const auto pair=scene.island_edges_[edge.edge_index].pair;
+                const auto a=joint.swapped?pair.b:pair.a;
+                const auto b=joint.swapped?pair.a:pair.b;
+                const auto responding=[&](BodyId id) {
+                    return scene.actors_[id].motion==Scene::Motion::Dynamic?id:0xffffffffu;
+                };
                 if(source.source_slot!=scene.island_edges_[edge.edge_index].constraint_id ||
-                   source.source_generation!=joint.generation || source.row_offset!=0xffffffffu)
+                   source.source_generation!=joint.generation || source.row_offset!=0xffffffffu ||
+                   edge.node_a!=responding(a) || edge.node_b!=responding(b) ||
+                   (edge.node_a!=0xffffffffu && source.row0!=0xffffffffu) ||
+                   (edge.node_b!=0xffffffffu && source.row1!=0xffffffffu))
                     throw std::runtime_error(
                         "Device joint token does not address its authored source");
             }
@@ -13294,8 +13303,8 @@ void verify_host_lane_packed_islands(
             cpu.create_center_distance_constraint(chain_cpu[0],chain_cpu[1],1.8f);
             gpu.create_center_distance_constraint(chain_gpu[0],chain_gpu[1],1.8f);
         }else if(i==2u) {
-            cpu.create_spherical_constraint(chain_cpu[1],chain_cpu[2],{{1.8f,0.f,0.f},{}},{});
-            gpu.create_spherical_constraint(chain_gpu[1],chain_gpu[2],{{1.8f,0.f,0.f},{}},{});
+            cpu.create_spherical_constraint(chain_cpu[2],chain_cpu[1],{},{{1.8f,0.f,0.f},{}});
+            gpu.create_spherical_constraint(chain_gpu[2],chain_gpu[1],{},{{1.8f,0.f,0.f},{}});
         }
     }
     cpu.add_static_sphere(0.5f,{-64.f,4.f,0.f});

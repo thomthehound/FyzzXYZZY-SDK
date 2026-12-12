@@ -2583,7 +2583,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=96u;
+        constexpr std::size_t integration_header_bytes=100u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -3743,7 +3743,7 @@ public:
             pcm_source_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,24> integration_header{
+        std::array<std::uint32_t,25> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3758,7 +3758,7 @@ public:
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
             narrow(patch_report_stride),0u,0u,narrow(friction_bytes),
-            joint_kinematic_base,joint_admission_revision?narrow(logical_joint_rows):0u};
+            joint_kinematic_base,joint_admission_revision?narrow(logical_joint_rows):0u,0u};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -3818,6 +3818,8 @@ public:
                 base+device_admission->layout.body_order);
             resident_task_bias=narrow(
                 base+device_admission->layout.tasks);
+            if(joint_admission_revision)
+                integration_header[24]=narrow(base+device_admission->layout.admissions);
         }
         std::uint32_t joint_source_bias=0u;
         dispatch.buffers.push_back(source_native_view(
@@ -4121,10 +4123,10 @@ public:
                         task_writes?A::ReadWrite:A::Read);
                 if(expands) {
                     const auto response_bytes=descriptor_capacity*sizeof(std::uint32_t);
-                    if(resolve_contact_admission) {
+                    if(resolve_contact_admission || joint_admission_revision)
                         sc_region(layout.admissions,layout.tasks-layout.admissions,A::Read);
+                    if(resolve_contact_admission)
                         sc_region(layout.response_order,response_bytes,A::Read);
-                    }
                     sc_region(layout.response_tokens,response_bytes,A::Read);
                     sc_region(layout.response_extents,response_bytes,A::Read);
                     if(layout.device_contact_prefix)

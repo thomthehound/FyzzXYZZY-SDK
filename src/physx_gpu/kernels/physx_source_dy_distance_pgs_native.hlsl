@@ -1309,10 +1309,21 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             return false;
         }
         uint4 source=jointSources.Load4(record);
-        if(source.x!=invalidBody && (source.z&0x100u)==0u)
-            source.x+=arena.Load(p.integrationBias+88u);
-        if(source.y!=invalidBody && (source.z&0x200u)==0u)
-            source.y+=arena.Load(p.integrationBias+88u);
+        const uint admission=arena.Load(p.integrationBias+96u);
+        if(admission!=0u) {
+            // The joint prefix retains its authored endpoint order. Sc has
+            // already projected the responding BodyIds into solver ordinals.
+            const uint4 identity=scIslandWork.Load4(admission+index*24u);
+            if(identity.x!=index) {
+                sourceDyTaskErrorOr(errorAddress,1048576u);
+                return false;
+            }
+            const uint kinematicBase=arena.Load(p.integrationBias+88u);
+            source.x=(source.z&0x100u)!=0u?identity.z:
+                source.x==invalidBody?invalidBody:kinematicBase+source.x;
+            source.y=(source.z&0x200u)!=0u?identity.w:
+                source.y==invalidBody?invalidBody:kinematicBase+source.y;
+        }
         desc=uint4(index,source.xyz);
     }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
         if(token>=sourceCount) {

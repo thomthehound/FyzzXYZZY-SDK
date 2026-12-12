@@ -5773,7 +5773,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                    (edge.node_b==invalid && actors_[endpoints.b].motion==Motion::Kinematic))
                     gpu_dy_kinematic_graph_edges_.push_back(index);
             };
-            // Joint tokens address compact source records, independently of row counts.
+            // Joint graph endpoints retain authored frame order.
             if(!retain_actor_roster && joint_count)
             for(std::size_t slot=constraint_records_.size();slot!=0u;) {
                 const auto& joint=constraint_records_[--slot];
@@ -5806,8 +5806,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(i>=0x40000000u)
                     throw std::overflow_error("Early Sc joint source extent exceeds address space");
                 const GpuDyCandidateEdge candidate{
-                    edge,nodes[0],nodes[1],17u};
-                register_graph_edge(candidate,endpoints,i);
+                    edge,nodes[joint.swapped?1u:0u],nodes[joint.swapped?0u:1u],17u};
+                register_graph_edge(candidate,joint.swapped?Pair{endpoints.b,endpoints.a}:endpoints,i);
                 graph.push_back(candidate);
             }
             if(admitted && !retain_actor_roster && graph.size()!=joint_count)
@@ -10290,11 +10290,11 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
             const auto& actor=actors_[id];
             if(!rigid_node(actor.motion))return invalid_solver_row;
             if(source_order) {
+                if(actor.motion==Motion::Dynamic)return invalid_solver_row;
                 const auto index=gpu_dy_source_body_index(id);
                 if(index>=invalid_solver_row)
                     throw std::overflow_error("Device joint body ordinal overflow");
-                return static_cast<std::uint32_t>(actor.motion==Motion::Kinematic
-                    ?index-gpu_dy_early_actor_ids_.size():index);
+                return static_cast<std::uint32_t>(index-gpu_dy_early_actor_ids_.size());
             }
             if(actor.solver_row_generation!=solver_preparation_generation_ ||
                actor.solver_row_index>=solver_ordinal_count_ ||
