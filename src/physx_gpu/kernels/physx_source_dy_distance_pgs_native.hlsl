@@ -1309,7 +1309,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             return false;
         }
         uint4 source=jointSources.Load4(record);
-        const uint admission=arena.Load(p.integrationBias+96u);
+        const uint admission=arena.Load(p.integrationBias+92u);
         if(admission!=0u) {
             // The joint prefix retains its authored endpoint order. Sc has
             // already projected the responding BodyIds into solver ordinals.
@@ -1318,11 +1318,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 sourceDyTaskErrorOr(errorAddress,1048576u);
                 return false;
             }
-            const uint kinematicBase=arena.Load(p.integrationBias+88u);
-            source.x=(source.z&0x100u)!=0u?identity.z:
-                source.x==invalidBody?invalidBody:kinematicBase+source.x;
-            source.y=(source.z&0x200u)!=0u?identity.w:
-                source.y==invalidBody?invalidBody:kinematicBase+source.y;
+            source.xy=identity.zw;
         }
         desc=uint4(index,source.xyz);
     }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
@@ -2085,33 +2081,36 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
 // Sc admits immutable joint local frames and static authored poses.
 // Rigid endpoints read the same BodyId-resident actor state as PCM contact
 // preparation. Dy constructs every 1D Jacobian before source-order PGS.
-bool sourceDyJointEndpoint(uint ordinal,bool responding,uint authoredFrame,uint authoredCenter,
+bool sourceDyJointEndpoint(uint ordinal,bool responding,uint immovableLocal,
+                           uint authoredFrame,uint authoredCenter,
                            out float3 actorPosition,out float4 actorAxes,
                            out float3 massCenter,out float mass) {
     actorPosition=0.0f;actorAxes=0.0f;massCenter=0.0f;mass=0.0f;
+    uint local=immovableLocal;
+    bool residentPose=local!=invalidBody;
     [branch]
     if(ordinal!=invalidBody) {
         if(ordinal>=p.bodyCount)return false;
         const uint input=sourceDyIntegrationRecord(ordinal);
-        const bool residentPose=(integrationRecords.Load(input+4u)&128u)!=0u;
+        residentPose=(integrationRecords.Load(input+4u)&128u)!=0u;
         [branch]
         if(responding || residentPose) {
-            const uint local=sourceDyIntegrationLocal(input);
+            local=sourceDyIntegrationLocal(input);
             if(local==invalidBody)return false;
             if(responding) {
                 mass=asfloat(scActorLocals.Load(local+28u));
                 if(!(mass>0.0f) || !isfinite(mass))return false;
             }
-            if(residentPose) {
-                actorPosition=asfloat(scActorLocals.Load3(local+116u));
-                actorAxes=asfloat(scActorLocals.Load4(local+128u));
-                const float3 localCenter=asfloat(scActorLocals.Load3(local));
-                massCenter=actorPosition+sourceRigidRotate(actorAxes,localCenter);
-                return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
-                       all(isfinite(massCenter));
-            }
         }
     }else if(responding)return false;
+    if(residentPose) {
+        actorPosition=asfloat(scActorLocals.Load3(local+116u));
+        actorAxes=asfloat(scActorLocals.Load4(local+128u));
+        const float3 localCenter=asfloat(scActorLocals.Load3(local));
+        massCenter=actorPosition+sourceRigidRotate(actorAxes,localCenter);
+        return all(isfinite(actorPosition)) && all(isfinite(actorAxes)) &&
+               all(isfinite(massCenter));
+    }
     actorPosition=asfloat(jointSources.Load3(authoredFrame));
     actorAxes=asfloat(jointSources.Load4(authoredFrame+12u));
     massCenter=asfloat(jointSources.Load3(authoredCenter));
@@ -2132,7 +2131,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   inout SourceDyPreparedJoint prepared) {
     uint first=sourceDyJointRowAddress(record);
     const uint slot=jointSources.Load(record+16u);
-    const uint source=arena.Load(p.integrationBias-8u)+slot*152u;
+    const uint source=arena.Load(p.integrationBias-8u)+slot*160u;
     if(jointSources.Load(source+144u)!=slot ||
        jointSources.Load(source+148u)!=jointSources.Load(record+20u)) {
         sourceDyTaskErrorOr(endError,8192u);
@@ -2147,7 +2146,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     // Only materialized joints claim arena rows. The relative offset remains
     // valid for the lifetime of the canonical admission table.
     if(!retainSingle && first==invalidBody) {
-        const uint capacity=arena.Load(p.integrationBias+92u);
+        const uint capacity=arena.Load(p.integrationBias+88u);
         if(capacity==0u) {
             sourceDyTaskErrorOr(endError,8192u);
             return false;
@@ -2166,12 +2165,19 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float3 localB=asfloat(jointSources.Load3(source+28u));
     const float4 localQB=asfloat(jointSources.Load4(source+40u));
     const uint flags=jointSources.Load(record+8u);
+    uint2 immovable=uint2(invalidBody,invalidBody);
+    if(arena.Load(p.integrationBias+92u)!=0u && (flags&0x300u)!=0x300u) {
+        const uint2 slots=jointSources.Load2(source+152u);
+        const uint base=arena.Load(p.integrationBias+48u);
+        if(desc.y==invalidBody && slots.x!=invalidBody)immovable.x=base+slots.x*144u;
+        if(desc.z==invalidBody && slots.y!=invalidBody)immovable.y=base+slots.y*144u;
+    }
     float3 pA,pB,cA,cB;
     float4 qA,qB;
     float mass0,mass1;
-    if(!sourceDyJointEndpoint(desc.y,(flags&0x100u)!=0u,
+    if(!sourceDyJointEndpoint(desc.y,(flags&0x100u)!=0u,immovable.x,
                               source+56u,source+112u,pA,qA,cA,mass0) ||
-       !sourceDyJointEndpoint(desc.z,(flags&0x200u)!=0u,
+       !sourceDyJointEndpoint(desc.z,(flags&0x200u)!=0u,immovable.y,
                               source+84u,source+124u,pB,qB,cB,mass1)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
@@ -2197,8 +2203,16 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     float3 vA=0.0f,vB=0.0f,omegaA=0.0f,omegaB=0.0f;
     [branch]
     if(desc.y!=invalidBody)sourceDyPreparedVelocity(desc.y,owned,vA,omegaA);
+    else if(immovable.x!=invalidBody) {
+        vA=asfloat(scActorLocals.Load3(immovable.x+64u));
+        omegaA=asfloat(scActorLocals.Load3(immovable.x+76u));
+    }
     [branch]
     if(desc.z!=invalidBody)sourceDyPreparedVelocity(desc.z,owned,vB,omegaB);
+    else if(immovable.y!=invalidBody) {
+        vB=asfloat(scActorLocals.Load3(immovable.y+64u));
+        omegaB=asfloat(scActorLocals.Load3(immovable.y+76u));
+    }
     const float dt=sourceDyIntegrationSeconds(sourceDyIntegrationRecord(dtOrdinal));
     if(!(dt>0.0f) || !isfinite(dt)) {
         sourceDyTaskErrorOr(endError,8192u);

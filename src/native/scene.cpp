@@ -10190,12 +10190,14 @@ GpuDyJointInput Scene::pack_gpu_dy_joint_input(EdgeIndex edge_id) const {
     pack4(input.local_a_orientation,joint.local_a.orientation);
     pack3(input.local_b_position,joint.local_b.position);
     pack4(input.local_b_orientation,joint.local_b.orientation);
-    if(!rigid_node(body0.motion)) {
+    if(rigid_node(body0.motion))input.rigid_a=id0;
+    else {
         pack3(input.actor_a_position,body0.position);
         pack4(input.actor_a_orientation,body0.orientation);
         pack3(input.center_a,mass_position(body0));
     }
-    if(!rigid_node(body1.motion)) {
+    if(rigid_node(body1.motion))input.rigid_b=id1;
+    else {
         pack3(input.actor_b_position,body1.position);
         pack4(input.actor_b_orientation,body1.orientation);
         pack3(input.center_b,mass_position(body1));
@@ -10288,14 +10290,7 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
             joint.kind==JointKind::Fixed?6u:5u;
         const auto source_row=[&](BodyId id) {
             const auto& actor=actors_[id];
-            if(!rigid_node(actor.motion))return invalid_solver_row;
-            if(source_order) {
-                if(actor.motion==Motion::Dynamic)return invalid_solver_row;
-                const auto index=gpu_dy_source_body_index(id);
-                if(index>=invalid_solver_row)
-                    throw std::overflow_error("Device joint body ordinal overflow");
-                return static_cast<std::uint32_t>(index-gpu_dy_early_actor_ids_.size());
-            }
+            if(source_order || !rigid_node(actor.motion))return invalid_solver_row;
             if(actor.solver_row_generation!=solver_preparation_generation_ ||
                actor.solver_row_index>=solver_ordinal_count_ ||
                actor.solver_row_index>=invalid_solver_row)

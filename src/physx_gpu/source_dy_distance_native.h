@@ -1752,8 +1752,6 @@ public:
            (!compact_joint_rows || !prewitness_joint_authored_updates_ ||
             !device_admission || device_admission->layout.node_count>bodies.size()))
             throw std::logic_error("Canonical Dy joint admission lacks authored sources");
-        const auto joint_kinematic_base=joint_admission_revision
-            ?device_admission->layout.node_count:0u;
         const bool reuse_joint_admission=joint_admission_revision!=0u &&
             joint_admission_revision==validated_joint_admission_revision_;
         validated_joint_admission_revision_=0u;
@@ -1809,7 +1807,8 @@ public:
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
                 if(kind>4u || (record.row_count&255u)!=count ||
                    (record.row_count&~0x3ffu)!=0u ||
-                   (joint_admission_revision?record.row_offset!=invalid:
+                   (joint_admission_revision?(record.row_offset!=invalid ||
+                     record.row0!=invalid || record.row1!=invalid):
                     record.row_offset!=logical_joint_rows) ||
                    logical_joint_rows>std::numeric_limits<std::uint32_t>::max()-count)
                     throw std::logic_error("Source Dy joint kind and row extent disagree");
@@ -2583,7 +2582,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=100u;
+        constexpr std::size_t integration_header_bytes=96u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -3743,7 +3742,7 @@ public:
             pcm_source_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,25> integration_header{
+        std::array<std::uint32_t,24> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3758,7 +3757,7 @@ public:
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
             narrow(patch_report_stride),0u,0u,narrow(friction_bytes),
-            joint_kinematic_base,joint_admission_revision?narrow(logical_joint_rows):0u,0u};
+            joint_admission_revision?narrow(logical_joint_rows):0u,0u};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -3819,7 +3818,7 @@ public:
             resident_task_bias=narrow(
                 base+device_admission->layout.tasks);
             if(joint_admission_revision)
-                integration_header[24]=narrow(base+device_admission->layout.admissions);
+                integration_header[23]=narrow(base+device_admission->layout.admissions);
         }
         std::uint32_t joint_source_bias=0u;
         dispatch.buffers.push_back(source_native_view(

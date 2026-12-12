@@ -575,15 +575,18 @@ struct GpuDyJointInput {
     std::uint32_t kind=0u;
     // Stable ScConstraintSim identity, independent of solver row order.
     std::uint32_t source_slot=0xffffffffu,source_generation=0u;
+    std::uint32_t rigid_a=0xffffffffu,rigid_b=0xffffffffu;
 };
-static_assert(sizeof(GpuDyJointInput)==152u &&
+static_assert(sizeof(GpuDyJointInput)==160u &&
               offsetof(GpuDyJointInput,actor_a_position)==56u &&
               offsetof(GpuDyJointInput,actor_b_position)==84u &&
               offsetof(GpuDyJointInput,center_a)==112u &&
               offsetof(GpuDyJointInput,center_b)==124u &&
               offsetof(GpuDyJointInput,kind)==140u &&
               offsetof(GpuDyJointInput,source_slot)==144u &&
-              offsetof(GpuDyJointInput,source_generation)==148u);
+              offsetof(GpuDyJointInput,source_generation)==148u &&
+              offsetof(GpuDyJointInput,rigid_a)==152u &&
+              offsetof(GpuDyJointInput,rigid_b)==156u);
 // Scene GPU contact indices address Sc candidates; CPU PGS contact
 // indices address Gu manifolds. GPU joint indices address compact sources;
 // CPU and explicit numerical joint indices address row ranges.
@@ -591,8 +594,9 @@ struct GpuDyDistanceDescriptor {
     std::uint32_t index=0,row0=0,row1=0,row_count=0;
 };
 static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
-// Canonical admission resolves responding endpoints through the device graph;
-// only kinematic suffix ordinals are stored here. Dy assigns its row offsets.
+// Canonical admission leaves endpoint ordinals and row offsets unassigned.
+// Dy resolves responding endpoints from the graph and immovable actor frames
+// from the authored joint source.
 struct GpuDyJointSource {
     std::uint32_t row0=0xffffffffu,row1=0xffffffffu,row_count=0u;
     std::uint32_t row_offset=0u;

@@ -1402,8 +1402,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(source.source_slot!=scene.island_edges_[edge.edge_index].constraint_id ||
                    source.source_generation!=joint.generation || source.row_offset!=0xffffffffu ||
                    edge.node_a!=responding(a) || edge.node_b!=responding(b) ||
-                   (edge.node_a!=0xffffffffu && source.row0!=0xffffffffu) ||
-                   (edge.node_b!=0xffffffffu && source.row1!=0xffffffffu))
+                   source.row0!=0xffffffffu || source.row1!=0xffffffffu)
                     throw std::runtime_error(
                         "Device joint token does not address its authored source");
             }
@@ -10556,10 +10555,17 @@ void verify_joint_only_device_admission(
         dynamics.gravity_enabled=false;
         cpu.set_dynamics(followers_cpu[i],dynamics);
         gpu.set_dynamics(followers_gpu[i],dynamics);
-        cpu.create_anchored_distance_constraint(
-            kcpu,followers_cpu[i],{0.f,0.2f,0.f},{0.f,0.2f,0.f},3.f);
-        gpu.create_anchored_distance_constraint(
-            kgpu,followers_gpu[i],{0.f,0.2f,0.f},{0.f,0.2f,0.f},3.f);
+        if(i==0u) {
+            cpu.create_anchored_distance_constraint(
+                kcpu,followers_cpu[i],{0.f,0.2f,0.f},{0.f,0.2f,0.f},3.f);
+            gpu.create_anchored_distance_constraint(
+                kgpu,followers_gpu[i],{0.f,0.2f,0.f},{0.f,0.2f,0.f},3.f);
+        }else {
+            cpu.create_spherical_constraint(followers_cpu[i],kcpu,
+                {{-3.f,0.2f,0.f},{}},{{0.f,0.2f,0.f},{}});
+            gpu.create_spherical_constraint(followers_gpu[i],kgpu,
+                {{-3.f,0.2f,0.f},{}},{{0.f,0.2f,0.f},{}});
+        }
     }
     for(unsigned frame=0u;frame<2u;++frame) {
         const Vec3 target{80.f+0.05f*float(frame+1u),3.f,0.f};
