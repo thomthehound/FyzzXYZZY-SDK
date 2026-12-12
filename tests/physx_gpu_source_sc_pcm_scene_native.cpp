@@ -8324,8 +8324,7 @@ void verify_sparse_large_device_response_graph(
     gpu.step(dt);
     // The unedited responder can separate during this frame. Compare
     // actual contact identities rather than require both touches to persist.
-    if(gpu.pairs().size()!=inactive+1u ||
-       !std::equal(cpu.pairs().begin(),cpu.pairs().end(),
+    if(!std::equal(cpu.pairs().begin(),cpu.pairs().end(),
                    gpu.pairs().begin(),gpu.pairs().end()) ||
        !std::equal(cpu.contacts().begin(),cpu.contacts().end(),
                    gpu.contacts().begin(),gpu.contacts().end(),

@@ -1047,6 +1047,30 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
     // wake publications before mutating actor type or graph ownership.
     speculative_islands_.activating_nodes.reserve(actors_.size());
     accurate_islands_.activating_nodes.reserve(actors_.size());
+    // Preserve pair order for swap-removal from indexed islands and
+    // published manifold order for wake events.
+    std::vector<EdgeIndex> indexed_edges,wake_edges;
+    const auto contact_head=id<speculative_node_first_.size()
+        ?speculative_node_first_[id]:invalid_instance;
+    for(auto instance=contact_head;instance!=invalid_instance;) {
+        const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+        const auto& edge=island_edges_[edge_id];
+        instance=edge.speculative[instance&1u].next;
+        if(edge.type!=IslandEdgeType::ContactManager)continue;
+        if(gpu_broadphase_ && edge.indexed_accurate)
+            indexed_edges.push_back(edge_id);
+        if(!edge.connected)continue;
+        const auto& partner=actors_[edge.pair.a==id?edge.pair.b:edge.pair.a];
+        if(partner.alive && partner.motion==Motion::Dynamic &&
+           (partner.sleeping || partner.ready_for_sleep))
+            wake_edges.push_back(edge_id);
+    }
+    std::sort(indexed_edges.begin(),indexed_edges.end(),[&](EdgeIndex a,EdgeIndex b) {
+        return island_edges_[a].shapes<island_edges_[b].shapes;
+    });
+    std::sort(wake_edges.begin(),wake_edges.end(),[&](EdgeIndex a,EdgeIndex b) {
+        return manifold_by_edge_[a].index<manifold_by_edge_[b].index;
+    });
     // Original ScBodySim switches the AABB group before refiltering its
     // interactions; do not leave the GPU volume in its previous class.
     if(gpu_broadphase_)
@@ -1059,21 +1083,15 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
     // identifies that island. The full first pass reindexes surviving
     // Gu managers under the new dynamic endpoints without replacing
     // their Sc contact-manager handles.
-    if(gpu_broadphase_)
-        for(EdgeIndex edge_id:active_edge_handles_) {
-            const auto& edge=island_edges_[edge_id];
-            if(edge.live && edge.indexed_accurate &&
-               (edge.pair.a==id || edge.pair.b==id))
-                remove_accurate_island_edge(edge_id);
-        }
+    for(EdgeIndex edge_id:indexed_edges)
+        remove_accurate_island_edge(edge_id);
     // No target has been authored: the kinematic body has no external
     // motion and is not eligible for Dy solver-body integration.
     invalidate_contact_history(id,true,true);
     // A mode change refilters the existing shape interactions and wakes
     // formerly touching dynamic partners as in Sc interaction dirtying.
-    for(const auto& manifold:manifolds_) {
-        const Pair bodies=body_pair(manifold.pair);
-        if(bodies.a!=id && bodies.b!=id)continue;
+    for(EdgeIndex edge_id:wake_edges) {
+        const Pair bodies=island_edges_[edge_id].pair;
         const BodyId other=bodies.a==id?bodies.b:bodies.a;
         auto& partner=actors_[other];
         if(!partner.alive || partner.motion!=Motion::Dynamic ||
