@@ -10565,6 +10565,13 @@ void verify_joint_only_device_admission(
                 gpu.accurate_island_id(followers_gpu[0])!=
                     gpu.accurate_island_id(followers_gpu[1]),
             "Shared kinematic endpoint merged independent responding tasks");
+        require(stats.prewitness_joint_source_upload_bytes==
+                    2u*sizeof(native::GpuDyJointInput) &&
+                stats.device_joint_metadata_reuses==0u &&
+                stats.joint_admission_validation_visits==(frame==0u?2u:0u) &&
+                stats.joint_admission_upload_bytes==
+                    (frame==0u?2u*sizeof(native::GpuDyJointSource):0u),
+            "Moving joint geometry invalidated unchanged numerical admission");
         for(std::size_t i=0u;i<2u;++i)
             test::compound_compare_state(
                 gpu.body_state(followers_gpu[i]),

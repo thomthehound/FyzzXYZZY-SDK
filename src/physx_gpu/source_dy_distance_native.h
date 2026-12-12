@@ -456,15 +456,19 @@ public:
         }
         for(const auto& joint:inputs) {
             const auto slot=joint.source_slot;
+            const auto& previous=joint_source_host_[slot];
             if(!joint_source_valid_[slot] ||
-               std::memcmp(&joint_source_host_[slot],&joint,sizeof(joint))!=0) {
+               std::memcmp(&previous,&joint,sizeof(joint))!=0) {
+                // Geometry motion does not change the compact admission contract.
+                if(!joint_source_valid_[slot] ||
+                   previous.source_generation!=joint.source_generation ||
+                   previous.kind!=joint.kind)
+                    validated_joint_admission_revision_=0u;
                 joint_source_valid_[slot]=0u;
                 joint_source_host_[slot]=joint;
                 prewitness_joint_source_slots_.push_back(slot);
             }
         }
-        if(!prewitness_joint_source_slots_.empty())
-            validated_joint_admission_revision_=0u;
         std::sort(prewitness_joint_source_slots_.begin(),
                   prewitness_joint_source_slots_.end());
         if(std::adjacent_find(prewitness_joint_source_slots_.begin(),
@@ -1727,8 +1731,8 @@ public:
         std::size_t logical_joint_rows=rows.size();
         std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
         std::size_t joint_slot_end=0u;
-        // A canonical Sc admission revision identifies the exact ordered
-        // row table. Geometry uploads revoke its validation before reuse.
+        // The canonical Sc revision identifies the ordered row table.
+        // Only source identity or kind changes revoke its geometry validation.
         if(joint_admission_revision &&
            (!compact_joint_rows || !prewitness_joint_authored_updates_))
             throw std::logic_error("Canonical Dy joint admission lacks authored sources");
@@ -1740,7 +1744,11 @@ public:
             joint_slot_end=std::size_t(joint_records.front().source_slot)+1u;
             logical_joint_rows=std::size_t(joint_records.back().row_offset)+
                 (joint_records.back().row_count&255u);
-            last_schedule_.device_joint_metadata_reuses=joint_records.size();
+            // Canonical admission contains every live authored joint.
+            if(prewitness_joint_source_slots_.size()>joint_records.size())
+                throw std::logic_error("Canonical Dy geometry updates exceed joint admission");
+            last_schedule_.device_joint_metadata_reuses=
+                joint_records.size()-prewitness_joint_source_slots_.size();
         }else if(compact_joint_rows) {
             last_schedule_.joint_admission_validation_visits=joint_records.size();
             if(!joint_admission_revision && ++joint_row_source_epoch_==0u) {
