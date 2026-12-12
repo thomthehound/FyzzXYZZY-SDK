@@ -6641,7 +6641,7 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_kinematic(extra_gpu,true);
     cpu.set_shape_simulation_enabled(extra_cpu,false);
     gpu.set_shape_simulation_enabled(extra_gpu,false);
-    std::uint64_t graph_revision=0u;
+    std::uint64_t graph_revision=0u,node_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
         if(frame==2u) {
             RigidBodyDynamics iterations{};
@@ -6672,10 +6672,13 @@ void verify_single_pcm_joint_island_admission(
             6u*sizeof(BodyId);
         constexpr auto node_bytes=6u*sizeof(std::uint32_t);
         const auto retained=producer->sc_island_source_retained_bytes();
-        const auto expected_retained=frame==0u?0u:
-            frame==1u?edge_bytes+node_bytes:edge_bytes;
+        const auto expected_retained=frame==0u?0u:edge_bytes+node_bytes;
+        const auto current_node_revision=
+            native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
         const bool canonical=native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu);
-        if(!canonical || revision==0u || (frame!=0u && revision!=graph_revision) ||
+        if(!canonical || revision==0u || current_node_revision==0u ||
+           (frame!=0u && (revision!=graph_revision ||
+                          current_node_revision!=node_revision)) ||
            retained!=expected_retained ||
            native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu)!=(frame!=0u))
             throw std::runtime_error(
@@ -6683,11 +6686,11 @@ void verify_single_pcm_joint_island_admission(
                 " canonical="+std::to_string(canonical)+
                 " edge_revision="+std::to_string(revision)+
                 " previous_edge_revision="+std::to_string(graph_revision)+
-                " node_revision="+std::to_string(
-                    native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu))+
+                " node_revision="+std::to_string(current_node_revision)+
                 " retained="+std::to_string(retained)+
                 " expected="+std::to_string(expected_retained));
         graph_revision=revision;
+        node_revision=current_node_revision;
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&
                 stats.device_island_indirect_dispatches==1u &&
@@ -6766,7 +6769,7 @@ void verify_single_pcm_joint_island_admission(
             "Isolation threshold transition changed free-flight motion");
     }
     // Replace both separated candidates without changing their dynamic endpoint.
-    const auto node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
+    node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
     const Vec3 replacement{38.92f,-0.08f,0.f};
     const auto replacement_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},replacement);
     const auto replacement_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},replacement);
