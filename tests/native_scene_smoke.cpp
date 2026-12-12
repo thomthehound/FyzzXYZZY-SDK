@@ -2038,6 +2038,31 @@ struct ConstraintIslandSourceFixture {
                 throw std::runtime_error(
                     "Prepublication constraint retirement leaked island ownership");
         }
+        {
+            Scene scene;
+            const auto a=scene.add_dynamic_box(
+                {0.5f,0.5f,0.5f},{0,5,0},1.f);
+            const auto b=scene.add_dynamic_box(
+                {0.5f,0.5f,0.5f},{5,5,0},1.f);
+            const auto retired=scene.add_distance_constraint(a,b,5.f);
+            scene.remove_constraint_edge(retired);
+            const auto configured=scene.add_distance_constraint(a,b,3.f);
+            const auto graph_only=scene.add_constraint_edge(a,b);
+            scene.advance_collision();
+            bool rejected=false;
+            try {scene.step(1.f/120.f);}
+            catch(const std::logic_error&) {rejected=true;}
+            if(!rejected)
+                throw std::runtime_error(
+                    "Graph-only constraint entered numerical stepping");
+            scene.remove_constraint_edge(graph_only);
+            scene.step(1.f/120.f);
+            if(scene.active_constraint_handles_.size()!=1 ||
+               scene.active_constraint_handles_[0]!=configured ||
+               !(scene.body_state(b).position.x-scene.body_state(a).position.x<5.f))
+                throw std::runtime_error(
+                    "Configured joint failed to solve after graph-only retirement");
+        }
     }
     static void verify_post_third_pass_handle_retirement_rollback() {
         // PostThirdPassTask may recycle a removed source EdgeIndex

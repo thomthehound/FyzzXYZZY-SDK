@@ -14779,10 +14779,12 @@ void Scene::complete_solver_end_task(
     integrate_solver_task(task_index,seconds,ready_nodes);
 }
 void Scene::step(float seconds) {
-    for(EdgeIndex edge:active_constraint_handles_)
-        if(island_edges_[edge].constraint_id==invalid_edge)
-            throw std::logic_error(
-                "Unconfigured source constraint edge has no Dy 1D solver row");
+    // Each configured edge owns one live constraint slot. Graph-only
+    // edges are legal for collision publication but not numerical stepping.
+    if(active_constraint_handles_.size()!=
+       constraint_records_.size()-free_constraint_ids_.size())
+        throw std::logic_error(
+            "Unconfigured source constraint edge has no Dy 1D solver row");
     if (!std::isfinite(seconds) || seconds <= 0.0f)
         throw std::invalid_argument("Native CPU timestep must be finite and positive");
 
