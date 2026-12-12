@@ -259,7 +259,8 @@ uint findRoot(uint node,uint parentBias,uint parentMask) {
 }
 bool respondingNode(uint node) {
     return node!=invalid && node<p.nodeCount &&
-        (nodeFlags.Load(p.nodeBias+node*4u)&nonrespondingNode)==0u;
+        ((p.radixFlags&orderedCandidates)!=0u ||
+         (nodeFlags.Load(p.nodeBias+node*4u)&nonrespondingNode)==0u);
 }
 void connectNodes(uint a,uint b,uint parentBias) {
     if(a==b)return;
@@ -530,17 +531,14 @@ void inclusiveTaskScan(uint lane) {
 static const uint speculativeRootAuthored=0x80000000u;
 static const uint speculativeRootTouch=0x40000000u;
 static const uint speculativeRootWake=speculativeRootAuthored|speculativeRootTouch;
-static const uint speculativeWakeSleeping=1u;
-uint speculativeFlags(uint node) {
-    return nodeFlags.Load(p.nodeBias+(p.nodeCount+node)*4u);
-}
+static const uint speculativeWakeSleeping=1u<<19u;
 void connectSpeculative(uint item,uint2 endpoints) {
     // Retired bridges occupy the tail of the speculative edge stream.
     const bool retired=item>=p.edgeCount;
     if(retired) {
         const uint bridge=item-p.edgeCount;
         if(bridge>=p.blockTilesBias)return;
-        endpoints=nodeFlags.Load2(p.nodeBias+(2u*p.nodeCount+2u*bridge)*4u);
+        endpoints=nodeFlags.Load2(p.nodeBias+(p.nodeCount+2u*bridge)*4u);
         if((p.radixFlags&stableEndpoints)!=0u)
             endpoints=uint2(actorOrdinal(endpoints.x),actorOrdinal(endpoints.y));
     }else if(!validNode(endpoints.x) || !validNode(endpoints.y))return;
@@ -561,7 +559,7 @@ void seedSpeculativeWake(uint node,uint reason) {
 // have no speculative root and require no numerical work.
 void seedAuthoredWake(uint item) {
     uint node=nodeFlags.Load(p.nodeBias+
-        (2u*p.nodeCount+2u*p.blockTilesBias+item)*4u);
+        (p.nodeCount+2u*p.blockTilesBias+item)*4u);
     if((p.radixFlags&stableEndpoints)!=0u)node=actorOrdinal(node);
     seedSpeculativeWake(node,speculativeRootAuthored);
 }
@@ -573,7 +571,7 @@ void propagateSpeculativeWake(uint node) {
     // An authored/SAP wake reaches sleeping members. A conditional
     // physical touch can also activate ready accurate roots.
     if(wake==0u || ((wake&speculativeRootAuthored)!=0u &&
-       (speculativeFlags(node)&speculativeWakeSleeping)==0u))return;
+       (nodeFlags.Load(p.nodeBias+node*4u)&speculativeWakeSleeping)==0u))return;
     const uint root=work.Load(p.rootBias+node*4u);
     if(root>=p.nodeCount){reject(4u);return;}
     uint previous;
@@ -671,7 +669,7 @@ void admitCompact(uint lane,bool speculativeWake) {
             const uint flags=admissionNodeWord(node);
             const uint position=flags&255u;
             const bool responds=(flags&nonrespondingNode)==0u;
-            if((flags&0xfff80000u)!=0u ||
+            if((flags&0xfff00000u)!=0u ||
                (responds && position==0u))
                 reject(16u);
             const uint count=p.countBias+root*24u;
@@ -1070,7 +1068,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 const uint position=flags&255u;
                 const uint velocity=(flags>>8u)&255u;
                 const bool responds=(flags&nonrespondingNode)==0u;
-                if((flags&0xfff80000u)!=0u ||
+                if((flags&0xfff00000u)!=0u ||
                    (responds && !position))reject(16u);
                 const uint count=p.countBias+root*24u;
                 uint previous;

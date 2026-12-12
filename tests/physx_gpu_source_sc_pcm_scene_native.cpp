@@ -7510,10 +7510,15 @@ void verify_sleeping_new_touch_device_admission(
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(speculative_gpu)==1u &&
                 speculative_producer->dy_gpu_integrated_body_count()==0u,
             "Speculative wake group integrated without a physical touch");
+        const auto nodes=native::GpuPcmFrictionAnchorFixture::
+            early_actor_roster(speculative_gpu).size();
+        physx_gpu::SourceScDeviceIslandFixture::verify_island_source_extent(
+            *speculative_producer,nodes,nodes);
         if(frame==0u)group_node_revision=revision;
         else require(revision==group_node_revision &&
-                     speculative_producer->sc_island_source_retained_bytes()>=
-                        2u*sizeof(std::uint32_t)*3u,
+                     speculative_producer->sc_island_source_retained_bytes()==
+                        (speculative_gpu.pairs().size()+2u)*sizeof(native::GpuDyCandidateEdge)+
+                        nodes*(sizeof(BodyId)+sizeof(std::uint32_t)),
             "Unchanged speculative wake membership was retransferred");
         native::GpuPcmFrictionAnchorFixture::
             verify_pre_witness_device_admission(speculative_gpu);

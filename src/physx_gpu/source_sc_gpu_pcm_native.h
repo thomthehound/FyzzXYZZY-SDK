@@ -855,15 +855,13 @@ public:
         if(edges.size()>std::numeric_limits<std::uint32_t>::max() ||
            node_flags.size()>std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Device Sc island input exceeds 32-bit view");
-        const auto node_stride=sources.speculative_wake?2u:1u;
         const auto bridge_words=std::uint64_t(sources.speculative_bridge_count)*2u;
         const auto wake_words=bridge_words+sources.speculative_seed_count;
         if((!sources.speculative_wake && wake_words) ||
-           wake_words>node_flags.size() ||
-           (node_flags.size()-wake_words)%node_stride)
+           wake_words>node_flags.size())
             throw std::invalid_argument("Device Sc wake input is truncated");
         const auto node_count=static_cast<std::uint32_t>(
-            (node_flags.size()-wake_words)/node_stride);
+            node_flags.size()-wake_words);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_bytes=edges.size_bytes()+sources.actor_ids.size_bytes();
         constexpr bool complete_candidates=std::is_same_v<Edge,native::GpuDyCandidateEdge>;
@@ -995,7 +993,7 @@ public:
             if constexpr(!complete_candidates) {
                 bool singleton_nodes=true;
                 for(const auto word:node_flags.first(node_count)) {
-                    if((word&0xfff80000u)!=0u ||
+                    if((word&0xfff00000u)!=0u ||
                        ((word&source_sc_device_island_nonresponding_bit)==0u &&
                         (word&0xffu)==0u))
                         throw std::invalid_argument("Device Sc node iterations invalid");
@@ -1004,10 +1002,7 @@ public:
                         (word&source_sc_device_island_nonresponding_bit)==0u;
                 }
                 if(sources.speculative_wake) {
-                    for(const auto flags:node_flags.subspan(node_count,node_count))
-                        if(flags&~native::gpu_dy_speculative_wake_sleeping)
-                            throw std::invalid_argument("Device Sc wake flags invalid");
-                    for(const auto node:node_flags.subspan(std::size_t(node_count)*2u,
+                    for(const auto node:node_flags.subspan(node_count,
                                                           bridge_words))
                         if(node>=node_count ||
                            (node_flags[node]&source_sc_device_island_nonresponding_bit)!=0u)

@@ -372,7 +372,7 @@ public:
            (sources.speculative_bridge_count || sources.speculative_seed_count))
             throw std::invalid_argument("Device Sc wake sources lack participating nodes");
         const auto node_bytes=node_count
-            ?source_allocation_bytes(node_count,sources.speculative_wake?8u:4u)+
+            ?source_allocation_bytes(node_count,4u)+
                 std::uint64_t(sources.speculative_bridge_count)*8u+
                 std::uint64_t(sources.speculative_seed_count)*4u:edge_bytes;
         const auto node_address=node_count?node_flags:edge_address;

@@ -5908,10 +5908,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_cached_node_preparation_=staged_nodes;
             bool nodes_changed=roster_changed || gpu_dy_staged_nodes_changed_;
             if(roster_changed)gpu_dy_early_actor_slot_end_=0u;
-            bool groups_changed=false;
             const bool wake_graph=wake_inputs_pending &&
                 (gpu_dy_early_graph_dynamic_link_count_!=0u || has_preloss_bridge);
-            gpu_dy_island_node_flags_.resize(wake_graph?count*2u:count,0u);
+            gpu_dy_island_node_flags_.resize(count,0u);
             if(staged_nodes) {
                 early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
                 // The staged integration order follows the actor roster,
@@ -5934,12 +5933,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_island_node_flags_[i]=word;
                 // Raw wake sources and dynamic connectivity bound the
                 // device union; only its roots select the affected bodies.
-                if(wake_graph) {
-                    const auto flags=actor.sleeping?gpu_dy_speculative_wake_sleeping:0u;
-                    early_speculative_wake|=actor.sleeping;
-                    groups_changed|=gpu_dy_island_node_flags_[count+i]!=flags;
-                    gpu_dy_island_node_flags_[count+i]=flags;
-                }
+                early_speculative_wake|=wake_graph && actor.sleeping;
                 early_actor_inputs_valid&=actor.angular_inertia_available;
                 if(!all_dynamic_available)
                     append_gpu_dy_actor_source(id,false,true);
@@ -5947,7 +5941,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(!all_dynamic_available)submit_gpu_dy_actor_staging();
             FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
                 staged_nodes?gpu_dy_early_actor_ids_.size():0u);
-            if(!early_speculative_wake)gpu_dy_island_node_flags_.resize(count);
             if(early_speculative_wake && preloss_bridges) {
                 // Retired dynamic edges preserve pre-loss connectivity
                 // independently of whether their component wakes.
@@ -5979,7 +5972,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 }
             }
             nodes_changed|=prior_node_words!=gpu_dy_island_node_flags_.size() ||
-                (early_speculative_wake && groups_changed) ||
                 speculative_bridge_count!=0u || speculative_seed_count!=0u;
             if(nodes_changed) {
                 if(gpu_dy_early_node_revision_==std::numeric_limits<std::uint64_t>::max())
@@ -11548,7 +11540,7 @@ std::uint32_t Scene::gpu_dy_authored_candidate_word(
 std::uint32_t Scene::gpu_dy_candidate_node_word(
         const Actor& actor) noexcept {
     return (!actor.sleeping && !actor.ready_for_sleep?(1u<<16u):0u)|
-        (1u<<18u);
+        (1u<<18u)|(actor.sleeping?gpu_dy_speculative_wake_sleeping:0u);
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {

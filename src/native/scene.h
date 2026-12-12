@@ -652,7 +652,7 @@ struct GpuGuTouchRecord {
 };
 static_assert(sizeof(GpuGuTouchRecord)==8u);
 // Actor-local sleep state; the device owns wake reach.
-inline constexpr std::uint32_t gpu_dy_speculative_wake_sleeping=1u;
+inline constexpr std::uint32_t gpu_dy_speculative_wake_sleeping=1u<<19u;
 // Both Sc endpoint admission and Dy wide-task scheduling use this gate.
 // Compact tasks never require host endpoint-degree analysis.
 inline constexpr std::uint32_t gpu_dy_wide_task_threshold=4u*128u;
@@ -910,7 +910,7 @@ struct GpuDyIslandSources {
     std::span<const GpuDyCompactContactPrep> pcm_preps{};
     std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
     bool pcm_layout_retained=false;
-    // Retired endpoint pairs follow the wake flag words, using the
+    // Retired endpoint pairs follow the packed node words, using the
     // same identity space as live graph endpoints.
     std::uint32_t speculative_bridge_count=0u;
     // Participating BodyIds in integration order. Admission constructs
