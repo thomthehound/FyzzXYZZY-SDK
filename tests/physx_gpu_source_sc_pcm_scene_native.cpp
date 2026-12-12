@@ -8305,11 +8305,29 @@ void verify_sparse_large_device_response_graph(
     gpu.set_shape_offsets(gpu_supports[0],0.03f,0.005f);
     require(native::GpuPcmFrictionAnchorFixture::invalidated_contact_materials(gpu)==1u,
         "Static shape offsets invalidated unrelated numerical materials");
+    const auto report_membership=[](const native::Scene& scene,
+                                   const std::array<BodyId,2>& responders) {
+        std::string result=" pairs="+std::to_string(scene.pairs().size())+
+            " contacts="+std::to_string(scene.contacts().size());
+        for(const auto& contact:scene.contacts())
+            result+=" ["+std::to_string(contact.pair.a)+","+
+                std::to_string(contact.pair.b)+"]";
+        for(const auto body:responders) {
+            const auto state=scene.body_state(body);
+            result+=" body="+std::to_string(body)+
+                " y="+std::to_string(state.position.y)+
+                " vy="+std::to_string(state.velocity.y);
+        }
+        return result;
+    };
     cpu.step(dt);
     gpu.step(dt);
-    require(gpu.pairs().size()==inactive+1u && gpu.contacts().size()==2u &&
-            cpu.contacts().size()==gpu.contacts().size(),
-        "Static shape offset edit changed unrelated contact membership");
+    if(gpu.pairs().size()!=inactive+1u || gpu.contacts().size()!=2u ||
+       cpu.contacts().size()!=gpu.contacts().size())
+        throw std::runtime_error(
+            "Static shape offset edit changed unrelated contact membership: CPU"+
+            report_membership(cpu,cpu_responders)+" GPU"+
+            report_membership(gpu,gpu_responders));
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
