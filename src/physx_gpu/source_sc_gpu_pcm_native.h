@@ -992,33 +992,35 @@ public:
             node_count==island_node_count_ &&
             node_flags.size()==island_node_words_;
         if(!same_nodes) {
-            bool singleton_nodes=true;
-            for(const auto word:node_flags.first(node_count)) {
-                if((word&0xfff80000u)!=0u ||
-                   ((word&source_sc_device_island_nonresponding_bit)==0u &&
-                    (word&0xffu)==0u))
-                    throw std::invalid_argument("Device Sc node iterations invalid");
-                singleton_nodes &=
-                    (word&source_sc_device_island_contact_task_bit)!=0u &&
-                    (word&source_sc_device_island_nonresponding_bit)==0u;
-            }
-            if(sources.speculative_wake) {
-                for(const auto flags:node_flags.subspan(node_count,node_count))
-                    if(flags&~native::gpu_dy_speculative_wake_sleeping)
-                        throw std::invalid_argument("Device Sc wake flags invalid");
-                if(!complete_candidates)
+            if constexpr(!complete_candidates) {
+                bool singleton_nodes=true;
+                for(const auto word:node_flags.first(node_count)) {
+                    if((word&0xfff80000u)!=0u ||
+                       ((word&source_sc_device_island_nonresponding_bit)==0u &&
+                        (word&0xffu)==0u))
+                        throw std::invalid_argument("Device Sc node iterations invalid");
+                    singleton_nodes &=
+                        (word&source_sc_device_island_contact_task_bit)!=0u &&
+                        (word&source_sc_device_island_nonresponding_bit)==0u;
+                }
+                if(sources.speculative_wake) {
+                    for(const auto flags:node_flags.subspan(node_count,node_count))
+                        if(flags&~native::gpu_dy_speculative_wake_sleeping)
+                            throw std::invalid_argument("Device Sc wake flags invalid");
                     for(const auto node:node_flags.subspan(std::size_t(node_count)*2u,
                                                           bridge_words))
                         if(node>=node_count ||
                            (node_flags[node]&source_sc_device_island_nonresponding_bit)!=0u)
                             throw std::invalid_argument("Device Sc pre-loss edge endpoint invalid");
+                }
+                island_node_singleton_=singleton_nodes;
             }
-            island_node_singleton_=singleton_nodes;
             island_node_revision_=sources.node_revision;
             island_node_words_=node_flags.size();
         }
+        // Canonical Sc nodes are responding dynamics requiring a contact task.
         island_singleton_contact_topology_=singleton_contacts &&
-            island_node_singleton_ && response_capacity!=0u;
+            (complete_candidates || island_node_singleton_) && response_capacity!=0u;
         bool retain_roots=committed &&
             node_count==island_node_count_ && edge_count==island_edge_count_ &&
             sources.contact_managers==island_contact_count_ &&
