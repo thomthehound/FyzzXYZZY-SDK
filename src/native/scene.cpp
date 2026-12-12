@@ -6017,10 +6017,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             // Joint endpoints address their retained dynamic or kinematic roster.
             if(retain_actor_roster && gpu_dy_early_joint_sources_valid_) {
                 gpu_dy_joint_sources_=gpu_dy_early_joint_sources_;
-                if(!gpu_dy_joint_sources_.empty()) {
-                    const auto& last=gpu_dy_joint_sources_.back();
-                    gpu_dy_joint_row_count_=std::size_t(last.row_offset)+(last.row_count&255u);
-                }
             }else {
                 gpu_dy_early_joint_sources_valid_=false;
                 prepare_gpu_dy_joint_sources(true,true);
@@ -10260,7 +10256,7 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
     auto& sources=source_order?gpu_dy_early_joint_sources_:gpu_dy_late_joint_sources_;
     gpu_dy_joint_sources_={};
     sources.clear();
-    gpu_dy_joint_row_count_=0u;
+    std::size_t host_row_count=0u;
     sources.reserve(edge_count);
     if(source_order && edge_count && !gpu_dy_joint_geometry_staged_)
         throw std::logic_error("Canonical Dy joint admission lacks staged geometry");
@@ -10311,12 +10307,15 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
         const std::uint32_t flags=count|
             (body0.motion==Motion::Dynamic?0x100u:0u)|
             (body1.motion==Motion::Dynamic?0x200u:0u);
-        if(gpu_dy_joint_row_count_>std::numeric_limits<std::uint32_t>::max()-count)
-            throw std::overflow_error("Native GPU joint row count overflow");
-        sources.push_back({row0,row1,flags,
-            static_cast<std::uint32_t>(gpu_dy_joint_row_count_),
+        std::uint32_t row_offset=0xffffffffu;
+        if(!source_order) {
+            if(host_row_count>std::numeric_limits<std::uint32_t>::max()-count)
+                throw std::overflow_error("Native GPU joint row count overflow");
+            row_offset=static_cast<std::uint32_t>(host_row_count);
+            host_row_count+=count;
+        }
+        sources.push_back({row0,row1,flags,row_offset,
             edge.constraint_id,joint.generation});
-        gpu_dy_joint_row_count_+=count;
     }
     gpu_dy_joint_sources_=sources;
     gpu_dy_joint_admission_prepared_count_+=sources.size();
@@ -11192,10 +11191,7 @@ void Scene::prepare_constraints(float seconds) {
     solver_contact_order_.clear();
     joint_rows_.clear();
     const bool gpu_normal_prep=gpu_dy_active();
-    if(!gpu_dy_source_body_order_) {
-        gpu_dy_joint_sources_={};
-        gpu_dy_joint_row_count_=0u;
-    }
+    if(!gpu_dy_source_body_order_)gpu_dy_joint_sources_={};
     const bool prewitness_joint_sources=
         gpu_normal_prep && gpu_dy_joint_geometry_staged_;
     if(gpu_dy_source_body_order_) {
@@ -15150,7 +15146,6 @@ void Scene::advance_collision_internal(
         gpu_dy_joint_geometry_visits_=0u;
         gpu_dy_joint_admission_prepared_count_=0u;
         gpu_dy_joint_sources_={};
-        gpu_dy_joint_row_count_=0u;
         if(!gpu_dy_early_graph_valid_) {
             gpu_dy_joint_kinematic_ids_.clear();
             gpu_dy_early_actor_ids_.clear();

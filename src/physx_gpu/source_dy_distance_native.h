@@ -1760,8 +1760,7 @@ public:
         if(reuse_joint_admission) {
             first_joint_slot=joint_records.back().source_slot;
             joint_slot_end=std::size_t(joint_records.front().source_slot)+1u;
-            logical_joint_rows=std::size_t(joint_records.back().row_offset)+
-                (joint_records.back().row_count&255u);
+            logical_joint_rows=validated_joint_row_capacity_;
             // Canonical admission contains every live authored joint.
             if(prewitness_joint_source_slots_.size()>joint_records.size())
                 throw std::logic_error("Canonical Dy geometry updates exceed joint admission");
@@ -1810,13 +1809,15 @@ public:
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
                 if(kind>4u || (record.row_count&255u)!=count ||
                    (record.row_count&~0x3ffu)!=0u ||
-                   record.row_offset!=logical_joint_rows ||
+                   (joint_admission_revision?record.row_offset!=invalid:
+                    record.row_offset!=logical_joint_rows) ||
                    logical_joint_rows>std::numeric_limits<std::uint32_t>::max()-count)
                     throw std::logic_error("Source Dy joint kind and row extent disagree");
                 logical_joint_rows+=count;
             }
         }
         validated_joint_admission_revision_=joint_admission_revision;
+        validated_joint_row_capacity_=joint_admission_revision?logical_joint_rows:0u;
         last_schedule_.device_joint_input_rows=compact_joint_rows
             ?logical_joint_rows:std::count_if(rows.begin(),rows.end(),
                 [](const auto& row){return row.reserved==1u;});
@@ -2582,7 +2583,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=92u;
+        constexpr std::size_t integration_header_bytes=96u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -2619,12 +2620,14 @@ public:
             ? bodies.size()*sizeof(float):0u;
         // Admission records follow the stable geometry slots in the joint buffer.
         const auto joint_table_bytes=joint_records.size_bytes();
+        const auto joint_admission_bytes=joint_table_bytes+
+            (joint_admission_revision?sizeof(std::uint32_t):0u);
         const auto joint_table_begin=next_joint_capacity*sizeof(native::GpuDyJointInput);
-        if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-127u-
-                                joint_table_begin ||
-           joint_table_begin+joint_table_bytes>max_view_)
+        if(joint_admission_bytes>std::numeric_limits<std::uint32_t>::max()-127u-
+                                    joint_table_begin ||
+           joint_table_begin+joint_admission_bytes>max_view_)
             throw std::overflow_error("Source Dy joint table exceeds device view");
-        const auto joint_storage_bytes=joint_table_begin+joint_table_bytes;
+        const auto joint_storage_bytes=joint_table_begin+joint_admission_bytes;
         const std::size_t sparse_candidate_begin=mass_offset+mass_bytes;
         const auto sparse_candidate_bytes=
             sparse_candidate_ordinals_.size()*sizeof(std::uint32_t);
@@ -3740,7 +3743,7 @@ public:
             pcm_source_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,23> integration_header{
+        std::array<std::uint32_t,24> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3755,7 +3758,7 @@ public:
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
             narrow(patch_report_stride),0u,0u,narrow(friction_bytes),
-            joint_kinematic_base};
+            joint_kinematic_base,joint_admission_revision?narrow(logical_joint_rows):0u};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -3892,7 +3895,7 @@ public:
                             9u*sizeof(float));
             }
         }
-        // Joint records use relative numerical row offsets.
+        // Joint records retain relative numerical row offsets and the canonical allocator.
         const auto joint_table_bias=compact_joint_rows
             ?narrow(std::size_t(joint_source_bias)+joint_table_begin):0u;
         const std::array<std::uint32_t,7> source_header{
@@ -3905,6 +3908,7 @@ public:
                     source_header.data(),sizeof(source_header));
         const auto retained_joint_revision=local_joint_rows_.empty()
             ?joint_admission_revision:0u;
+        const std::uint32_t empty_joint_allocator=0u;
         if(compact_joint_rows &&
            (!retained_joint_revision ||
             retained_joint_revision!=resident_joint_admission_revision_)) {
@@ -3935,7 +3939,11 @@ public:
             joint_source_uploads_.push_back({
                 joint_sources_.getDevicePtr()+joint_table_begin,
                 records.data(),joint_table_bytes});
-            last_schedule_.joint_admission_upload_bytes=joint_table_bytes;
+            if(retained_joint_revision)
+                joint_source_uploads_.push_back({
+                    joint_sources_.getDevicePtr()+joint_table_begin+joint_table_bytes,
+                    &empty_joint_allocator,sizeof(empty_joint_allocator)});
+            last_schedule_.joint_admission_upload_bytes=joint_admission_bytes;
         }
         resident_joint_admission_revision_=retained_joint_revision;
         // Changed actor-local fields share contiguous source DMA spans.
@@ -4083,9 +4091,14 @@ public:
                 7u*sizeof(std::uint32_t)+integration_read_bytes,A::Read);
             if(integration_record_bytes)binding(14u,A::Read);
             if(actor_numerical_bytes)binding(15u,A::Read);
+            const bool allocates_joint_rows=joint_admission_revision && prepares &&
+                joint_phase && !packed && !independent;
+            if(allocates_joint_rows)declaration.buffers[8].access=A::ReadWrite;
             if(compact_joint_rows && (colors || packed ||
                (joint_phase && (prepares || solves))))
-                region(8u,joint_table_begin,joint_table_bytes,A::Read);
+                region(8u,joint_table_begin,
+                    allocates_joint_rows?joint_admission_bytes:joint_table_bytes,
+                    allocates_joint_rows?A::ReadWrite:A::Read);
             if(device_partitions) {
                 if(colors)table(15u,A::ReadWrite);
                 else
@@ -6513,6 +6526,7 @@ private:
     std::vector<std::uint32_t> joint_row_source_seen_;
     std::uint32_t joint_row_source_epoch_=0u;
     std::uint64_t validated_joint_admission_revision_=0u;
+    std::size_t validated_joint_row_capacity_=0u;
     std::uint64_t resident_joint_admission_revision_=0u;
     std::vector<native::GpuDyJointSource> relocated_joint_records_;
     std::vector<std::uint32_t> joint_source_dirty_,local_joint_rows_,local_normal_managers_,

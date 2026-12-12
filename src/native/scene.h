@@ -592,7 +592,7 @@ struct GpuDyDistanceDescriptor {
 };
 static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
 // Canonical admission addresses dynamic and kinematic rosters separately.
-// Noncanonical admission addresses solver ordinals directly.
+// Dy assigns its materialized row offsets; noncanonical admission supplies them.
 struct GpuDyJointSource {
     std::uint32_t row0=0xffffffffu,row1=0xffffffffu,row_count=0u;
     std::uint32_t row_offset=0u;
@@ -3035,7 +3035,6 @@ private:
     bool gpu_dy_early_joint_sources_valid_=false;
     std::uint64_t gpu_dy_joint_admission_revision_=0u;
     std::size_t gpu_dy_joint_admission_prepared_count_=0u;
-    std::size_t gpu_dy_joint_row_count_=0u;
     // Packing storage for authored edits or host-ordered numerical sources.
     std::vector<GpuDyJointInput> gpu_dy_joint_input_scratch_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;

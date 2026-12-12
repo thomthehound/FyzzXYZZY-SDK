@@ -2119,7 +2119,7 @@ float3 sourceDyApplyJointInertia(SourceDyWorldInertia inertia,float3 angular) {
 bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   bool retainSingle,SourceDyLaneBodies owned,
                                   inout SourceDyPreparedJoint prepared) {
-    const uint first=sourceDyJointRowAddress(record);
+    uint first=sourceDyJointRowAddress(record);
     const uint slot=jointSources.Load(record+16u);
     const uint source=arena.Load(p.integrationBias-8u)+slot*152u;
     if(jointSources.Load(source+144u)!=slot ||
@@ -2129,10 +2129,26 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     }
     const uint kind=jointSources.Load(source+140u);
     const uint count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
-    if(kind>4u || desc.w!=count ||
-       (first==invalidBody && !retainSingle)) {
+    if(kind>4u || desc.w!=count) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
+    }
+    // Only materialized joints claim arena rows. The relative offset remains
+    // valid for the lifetime of the canonical admission table.
+    if(!retainSingle && first==invalidBody) {
+        const uint capacity=arena.Load(p.integrationBias+92u);
+        if(capacity==0u) {
+            sourceDyTaskErrorOr(endError,8192u);
+            return false;
+        }
+        uint row;
+        jointSources.InterlockedAdd(sourceDyJointTable()+p.rowCount*24u,count,row);
+        if(row>capacity || count>capacity-row) {
+            sourceDyTaskErrorOr(endError,8192u);
+            return false;
+        }
+        jointSources.Store(record+12u,row);
+        first=(p.distanceBias&~1u)+row*52u;
     }
     const float3 localA=asfloat(jointSources.Load3(source));
     const float4 localQA=asfloat(jointSources.Load4(source+12u));

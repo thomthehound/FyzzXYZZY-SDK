@@ -1386,15 +1386,15 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error(
                 "Early device Sc joint graph omitted Dy source membership");
         if(source_body_order) {
-            if(joint_row!=scene.gpu_dy_joint_row_count_)
-                throw std::runtime_error("Early Sc joint rows were not prepared before witnesses");
+            if(joint_row!=owner.dy_launch_stats().device_joint_input_rows)
+                throw std::runtime_error("Early Dy joint capacity differs from authored rows");
             for(std::size_t i=0u;i<joints;++i) {
                 const auto& edge=scene.gpu_dy_island_edges_[i];
                 const auto& joint=scene.constraint_records_[
                     scene.island_edges_[edge.edge_index].constraint_id];
                 const auto& source=scene.gpu_dy_joint_sources_[i];
                 if(source.source_slot!=scene.island_edges_[edge.edge_index].constraint_id ||
-                   source.source_generation!=joint.generation)
+                   source.source_generation!=joint.generation || source.row_offset!=0xffffffffu)
                     throw std::runtime_error(
                         "Device joint token does not address its authored source");
             }
@@ -1581,7 +1581,7 @@ struct GpuPcmFrictionAnchorFixture {
                 joint.kind==Scene::JointKind::Spherical?3u:
                 joint.kind==Scene::JointKind::Fixed?6u:5u;
             if((canonical && i && scene.gpu_dy_joint_sources_[i-1u].source_slot<=source.source_slot) ||
-               source.row_offset!=expected_rows ||
+               source.row_offset!=(canonical?0xffffffffu:expected_rows) ||
                (source.row_count&255u)!=count ||
                source.source_slot!=edge.constraint_id ||
                source.source_generation!=joint.generation)
@@ -1589,7 +1589,9 @@ struct GpuPcmFrictionAnchorFixture {
                     "Compact GPU joint source changed logical row or constraint identity");
             expected_rows+=count;
         }
-        if(scene.gpu_dy_joint_row_count_!=expected_rows)
+        const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+            *scene.gpu_broadphase_);
+        if(owner.dy_launch_stats().device_joint_input_rows!=expected_rows)
             throw std::runtime_error("GPU joint source extent differs from numerical rows");
     }
     static void verify_device_partition_source(const Scene& scene) {
@@ -1660,8 +1662,10 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error(
                     "Device Sc source identity order differs from Dy task order");
         }
+        const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
+            *scene.gpu_broadphase_);
         if(ordinal!=edges.size() ||
-           joint_row!=scene.gpu_dy_joint_row_count_)
+           joint_row!=owner.dy_launch_stats().device_joint_input_rows)
             throw std::runtime_error(
                 "Device Sc numerical source table has unconsumed records");
         if(!edges.empty())verify_device_admitted_contact_sources(scene);
@@ -6660,7 +6664,7 @@ void verify_single_pcm_joint_island_admission(
                     (frame==0u?2u:0u) &&
                 stats.joint_admission_validation_visits==(frame==0u?2u:0u) &&
                 stats.joint_admission_upload_bytes==
-                    (frame==0u?2u*sizeof(native::GpuDyJointSource):0u),
+                    (frame==0u?2u*sizeof(native::GpuDyJointSource)+sizeof(std::uint32_t):0u),
             "Dy revisited retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyCandidateEdge)+
@@ -10505,7 +10509,7 @@ void verify_joint_only_device_admission(
                         (frame==0u || frame==2u?responding:0u) &&
                     stats.joint_admission_upload_bytes==
                         (frame==0u || frame==2u
-                            ?responding*sizeof(native::GpuDyJointSource):0u),
+                            ?responding*sizeof(native::GpuDyJointSource)+sizeof(std::uint32_t):0u),
                 "Joint-only admission residency did not follow source retirement");
         require(cpu.contacts().empty() && gpu.contacts().empty() &&
                 producer->pcm_header_join_bytes()==0u &&
@@ -10574,7 +10578,7 @@ void verify_joint_only_device_admission(
                 stats.device_joint_metadata_reuses==(frame==0u?0u:2u) &&
                 stats.joint_admission_validation_visits==(frame==0u?2u:0u) &&
                 stats.joint_admission_upload_bytes==
-                    (frame==0u?2u*sizeof(native::GpuDyJointSource):0u) &&
+                    (frame==0u?2u*sizeof(native::GpuDyJointSource)+sizeof(std::uint32_t):0u) &&
                 native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
                     (frame==0u?2u:0u),
             "Moving kinematic actor restaged unchanged joint geometry");
@@ -13286,9 +13290,12 @@ void verify_host_lane_packed_islands(
         chain_gpu[i]=gpu.add_dynamic_box({0.3f,0.3f,0.3f},position,1.f);
         cpu.set_dynamics(chain_cpu[i],joint_dynamics);
         gpu.set_dynamics(chain_gpu[i],joint_dynamics);
-        if(i) {
-            cpu.create_center_distance_constraint(chain_cpu[i-1u],chain_cpu[i],1.8f);
-            gpu.create_center_distance_constraint(chain_gpu[i-1u],chain_gpu[i],1.8f);
+        if(i==1u) {
+            cpu.create_center_distance_constraint(chain_cpu[0],chain_cpu[1],1.8f);
+            gpu.create_center_distance_constraint(chain_gpu[0],chain_gpu[1],1.8f);
+        }else if(i==2u) {
+            cpu.create_spherical_constraint(chain_cpu[1],chain_cpu[2],{{1.8f,0.f,0.f},{}},{});
+            gpu.create_spherical_constraint(chain_gpu[1],chain_gpu[2],{{1.8f,0.f,0.f},{}},{});
         }
     }
     cpu.add_static_sphere(0.5f,{-64.f,4.f,0.f});
@@ -13342,7 +13349,7 @@ void verify_host_lane_packed_islands(
             require(schedule.local_joint_rows==10u &&
                     schedule.joint_numerical_bytes==
                         (schedule.device_joint_input_rows-10u)*52u &&
-                    schedule.joint_numerical_bytes==2u*52u,
+                    schedule.joint_numerical_bytes==4u*52u,
                 "Mixed packed and cooperative joints lost physical row ownership");
         else
             require(schedule.local_joint_rows==0u &&
