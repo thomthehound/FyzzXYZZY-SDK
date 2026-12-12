@@ -3041,8 +3041,8 @@ private:
     std::vector<GpuDyJointInput> gpu_dy_joint_updates_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
     bool gpu_dy_joint_snapshot_valid_=false;
-    bool gpu_dy_joint_snapshot_topology_dirty_=true;
-    std::size_t gpu_dy_joint_prepared_count_=0u;
+    std::size_t gpu_dy_joint_prepared_count_=0u,gpu_dy_joint_snapshot_visits_=0u;
+    // Dense authored geometry, indexed by stable constraint slot.
     std::vector<std::uint32_t> gpu_dy_joint_snapshot_indices_;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
@@ -3083,7 +3083,7 @@ private:
     bool gpu_dy_staged_node_inertia_valid_=true;
     bool gpu_dy_staged_free_sources_ready_=true;
     bool gpu_dy_cached_node_preparation_=false;
-    // One canonical joint index serves ascending uploads and descending Dy rows.
+    // Canonical descending Dy row order is independent of authored geometry.
     std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;
     std::span<const EdgeIndex> gpu_dy_early_joint_edges_{};
     bool gpu_dy_joint_order_dirty_=true;
