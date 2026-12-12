@@ -6642,8 +6642,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     if(!staged_free_sources)gpu_dy_free_ids_.clear();
     if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()!=live_dynamic_count_) {
-        const auto body_count=gpu_dy_early_actor_ids_.size()+
-            gpu_dy_joint_kinematic_ids_.size();
+        const auto body_count=gpu_dy_early_actor_ids_.size();
         if(gpu_dy_source_ordinals_.size()<actors_.size())
             gpu_dy_source_ordinals_.resize(actors_.size());
         if(staged_free_sources) {
@@ -6734,7 +6733,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             throw std::logic_error("Early CPU Gu geometry/order is incomplete");
         gpu_dy_contact_force_count_=prepared_contact_rows_;
         const auto nodes=gpu_dy_early_actor_ids_.size();
-        const auto body_count=nodes+gpu_dy_joint_kinematic_ids_.size();
+        const auto body_count=nodes;
         gpu_dy_body_count_=body_count;
         gpu_dy_tasks_.clear();
         const GpuDyResidentScheduleCapacity resident_capacity{
@@ -9498,16 +9497,14 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     world_solver_row_ = {};
     const bool joined_sources=gpu_integration && gpu_dy_early_islands_ &&
         !gpu_dy_prewitness_solve_;
-    const auto joined_body_count=gpu_dy_early_actor_ids_.size()+
-        gpu_dy_joint_kinematic_ids_.size();
+    const auto joined_body_count=gpu_dy_early_actor_ids_.size();
     std::size_t joined_source_end=joined_body_count;
     bool joined_sources_valid=true;
     if(joined_sources && gpu_dy_source_ordinals_.size()<actors_.size())
         gpu_dy_source_ordinals_.resize(actors_.size());
-    const auto own_joined_prefix=[&](BodyId id,bool kinematic) {
+    const auto own_joined_prefix=[&](BodyId id) {
         const auto ordinal=gpu_dy_find_source_body_index(id);
-        if(ordinal==invalid_solver_row || ordinal>=joined_body_count ||
-           (kinematic!=(ordinal>=gpu_dy_early_actor_ids_.size()))) {
+        if(ordinal>=joined_body_count) {
             joined_sources_valid=false;
             return;
         }
@@ -9533,19 +9530,17 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
             admit_solver_ordinal(id,gpu_integration);
         }
     }
-    // Shared kinematic endpoints own one nonresponding row per frame.
+    // Host-ordered joints retain a nonresponding row; canonical joints use actor-local motion.
     const auto prepare_kinematic=[&](BodyId id,bool joint_endpoint=false) {
         auto& body=actors_[id];
         if(body.motion!=Motion::Kinematic || !body.alive)return;
         if(gpu_integration) {
             admit_solver_ordinal(id,true);
-            // Contact-only kinematics use resident actor-local motion.
-            // Only 1D endpoints need a numerical velocity row.
+            // Retain joint endpoints for staging and host-ordered execution.
             if(joint_endpoint && !body.solver_row_prepared) {
                 body.solver_row_prepared=true;
                 gpu_dy_solver_kinematic_ids_.push_back(id);
-                if(joined_sources)own_joined_prefix(id,true);
-                else own_gpu_dy_solver_source(id,body.solver_row_index);
+                if(!joined_sources)own_gpu_dy_solver_source(id,body.solver_row_index);
             }
             return;
         }
@@ -9754,7 +9749,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
             if(prepare_solver_body(id,gpu_integration,
                                    gpu_integration && !joined_sources)) {
                 ++prepared_solver_bodies;
-                if(joined_sources)own_joined_prefix(id,false);
+                if(joined_sources)own_joined_prefix(id);
             }else if(gpu_integration && !actors_[id].sleeping) {
                 if(joined_sources) {
                     const auto ordinal=gpu_dy_find_source_body_index(id);
@@ -11607,7 +11602,7 @@ void Scene::append_gpu_dy_actor_source(
             if(!retained)++gpu_dy_staged_node_count_;
             gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
         }else if(!retained) {
-            ordinal=nodes+gpu_dy_joint_kinematic_ids_.size()+gpu_dy_free_ids_.size();
+            ordinal=nodes+gpu_dy_free_ids_.size();
             if(ordinal>=invalid_solver_row)
                 throw std::overflow_error("Sc free-flight source ordinal overflow");
             gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ordinal);
@@ -11778,7 +11773,6 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
     if(mode==GpuDySourceMode::Scheduled) {
         prefix=gpu_dy_staged_integration_prefix_;
         prefix.count=sources.size();
-        prefix.kinematic_count=gpu_dy_joint_kinematic_ids_.size();
         prefix.graph_revision=gpu_dy_early_graph_revision_;
         prefix.node_revision=gpu_dy_early_node_revision_;
         prefix.complete=gpu_dy_cached_node_preparation_ && gpu_dy_early_graph_valid_;
@@ -11800,17 +11794,12 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                     (actor.sleeping?gpu_dy_wake_integration:0u);
                 return source;
             }
-            const auto kinematic=ordinal-nodes;
-            const auto kinematic_count=scene.gpu_dy_joint_kinematic_ids_.size();
-            if(kinematic<kinematic_count)
-                return GpuDyIntegrationSource{16u|gpu_dy_staged_actor_local,
-                    scene.gpu_dy_joint_kinematic_ids_[kinematic]};
             if(scene.gpu_dy_activity_reused_ && scene.gpu_dy_early_graph_valid_ &&
                scene.gpu_dy_staged_integration_prefix_.graph_revision==
                    scene.gpu_dy_early_graph_revision_)
                 return scene.prepare_gpu_dy_integration_source(
                     scene.gpu_dy_integration_sources_[ordinal].source_actor,metadata);
-            const auto free=kinematic-kinematic_count;
+            const auto free=ordinal-nodes;
             if(free>=scene.gpu_dy_free_ids_.size())
                 throw std::logic_error("Scheduled Dy source exceeds actor order");
             return scene.prepare_gpu_dy_integration_source(scene.gpu_dy_free_ids_[free],metadata);
@@ -11826,11 +11815,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                     source.active|=32u;
                     return source;
                 }
-                const auto kinematic=ordinal-nodes;
-                if(kinematic<scene.gpu_dy_joint_kinematic_ids_.size())
-                    return GpuDyIntegrationSource{16u|gpu_dy_staged_actor_local,
-                        scene.gpu_dy_joint_kinematic_ids_[kinematic]};
-                const auto free=kinematic-scene.gpu_dy_joint_kinematic_ids_.size();
+                const auto free=ordinal-nodes;
                 if(free>=scene.gpu_dy_joined_free_ids_.size())
                     throw std::logic_error("Joined Sc free-flight source exceeds task ownership");
                 return scene.prepare_gpu_dy_integration_source(
@@ -11916,18 +11901,10 @@ std::size_t Scene::gpu_dy_body_index(BodyId id) const {
 std::size_t Scene::gpu_dy_find_source_body_index(BodyId id) const {
     if(id>=actors_.size() || id>=gpu_dy_source_ordinals_.size())
         return invalid_solver_row;
-    const auto motion=actors_[id].motion;
-    if(motion!=Motion::Dynamic && motion!=Motion::Kinematic)
-        return invalid_solver_row;
-    const bool kinematic=motion==Motion::Kinematic;
-    const auto& ids=kinematic?gpu_dy_joint_kinematic_ids_:gpu_dy_early_actor_ids_;
+    if(actors_[id].motion!=Motion::Dynamic)return invalid_solver_row;
     const auto index=gpu_dy_source_ordinals_[id];
-    if(index>=ids.size() || ids[index]!=id)
-        return invalid_solver_row;
-    const auto offset=kinematic?gpu_dy_early_actor_ids_.size():0u;
-    if(offset>=invalid_solver_row || index>=invalid_solver_row-offset)
-        throw std::overflow_error("Device Sc numerical body ordinal overflow");
-    return offset+index;
+    return index<gpu_dy_early_actor_ids_.size() && gpu_dy_early_actor_ids_[index]==id
+        ?index:invalid_solver_row;
 }
 std::size_t Scene::gpu_dy_source_body_index(BodyId id) const {
     const auto index=gpu_dy_find_source_body_index(id);
@@ -12129,7 +12106,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
         :GpuDyResidentScheduleCapacity{};
     FYZZ_PROFILE_COUNTER("dy.device_island_selected",device_admission?1u:0u);
     gpu_dy_body_count_=gpu_dy_source_body_order_
-        ?gpu_dy_early_actor_ids_.size()+gpu_dy_joint_kinematic_ids_.size()
+        ?gpu_dy_early_actor_ids_.size()
         :solver_ordinal_count_;
     const auto body_count=gpu_dy_body_count_;
     std::size_t integration_count=body_count;
@@ -14413,9 +14390,6 @@ void Scene::integrate_solver_task(
                     if(id>=gpu_dy_source_ordinals_.size())
                         throw std::logic_error("Submitted Dy result lacks a source ordinal");
                     pose_index=gpu_dy_source_ordinals_[id];
-                    if(pose_index>=gpu_dy_early_actor_ids_.size() &&
-                       pose_index<gpu_dy_body_count_)
-                        throw std::logic_error("Submitted Dy result has an invalid source ordinal");
                     solved_contact=pose_index<gpu_dy_early_actor_ids_.size() &&
                         (admitted_bodies[pose_index/32u]&(1u<<(pose_index&31u)))!=0u;
                     if(solved_contact) {
@@ -14900,7 +14874,7 @@ void Scene::step(float seconds) {
         (gpu_dy_activity_reused_ || gpu_dy_actor_staging_bypasses_==live_dynamic_count_) &&
         gpu_dy_staged_integration_prefix_.graph_revision==gpu_dy_early_graph_revision_ &&
         integrated==live_dynamic_count_ &&
-        gpu_dy_integration_sources_.size()==live_dynamic_count_+gpu_dy_joint_kinematic_ids_.size() &&
+        gpu_dy_integration_sources_.size()==live_dynamic_count_ &&
         accurate_islands_.nodes_to_deactivate.empty();
     if(parallel_solver_split) {
         // Dy preIntegration already journaled every awake body in these

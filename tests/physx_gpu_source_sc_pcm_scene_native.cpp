@@ -1100,8 +1100,7 @@ struct GpuPcmFrictionAnchorFixture {
                     return count+std::popcount(bits);
                 });
             if(owned!=scene.solver_active_ids_.size()+
-                       scene.gpu_dy_free_ids_.size()+
-                       scene.gpu_dy_solver_kinematic_ids_.size() ||
+                       scene.gpu_dy_free_ids_.size() ||
                scene.gpu_dy_integration_sources_.size()!=
                    scene.gpu_dy_body_count_+scene.gpu_dy_joined_free_ids_.size())
                 throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
@@ -1112,22 +1111,19 @@ struct GpuPcmFrictionAnchorFixture {
                        scene.gpu_dy_joined_free_ids_[i])
                     throw std::runtime_error("Joined Sc free-flight suffix lost its actor owner");
             }
-            const auto verify_source=[&](BodyId id,std::size_t ordinal,bool kinematic) {
+            const auto verify_source=[&](BodyId id,std::size_t ordinal) {
                 if(ordinal>=scene.gpu_dy_integration_sources_.size())
                     throw std::runtime_error("Joined Sc source exceeds numerical extent");
                 const auto source=scene.gpu_dy_integration_source(ordinal);
                 if(source.source_actor!=id ||
-                   (kinematic?source.active!=(16u|native::gpu_dy_staged_actor_local):
-                              !(source.active&1u)))
+                   !(source.active&1u))
                     throw std::runtime_error("Joined Sc source lost its task identity");
             };
             for(const auto id:scene.solver_active_ids_)
-                verify_source(id,scene.gpu_dy_source_body_index(id),false);
-            for(const auto id:scene.gpu_dy_solver_kinematic_ids_)
-                verify_source(id,scene.gpu_dy_source_body_index(id),true);
+                verify_source(id,scene.gpu_dy_source_body_index(id));
             for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i)
                 verify_source(scene.gpu_dy_free_ids_[i],
-                              scene.gpu_dy_free_result_ordinal(i),false);
+                              scene.gpu_dy_free_result_ordinal(i));
         }
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
@@ -1324,21 +1320,13 @@ struct GpuPcmFrictionAnchorFixture {
             }
         }
         if(source_body_order) {
-            if(scene.gpu_dy_body_count_!=scene.gpu_dy_early_actor_ids_.size()+
-                scene.gpu_dy_joint_kinematic_ids_.size())
+            if(scene.gpu_dy_body_count_!=scene.gpu_dy_early_actor_ids_.size())
                 throw std::runtime_error(
                     "Device numerical storage lost its pre-witness body capacity");
-            if(scene.gpu_dy_prewitness_solve_)
-                for(std::size_t i=0u;i<scene.gpu_dy_joint_kinematic_ids_.size();++i) {
-                    const auto ordinal=scene.gpu_dy_early_actor_ids_.size()+i;
-                    const auto& input=scene.gpu_dy_integration_source(ordinal);
-                    if(input.active!=(16u|native::gpu_dy_staged_actor_local) ||
-                       input.source_actor!=scene.gpu_dy_joint_kinematic_ids_[i] ||
-                       scene.actors_[input.source_actor].last_ccd_generation==
-                            scene.rigid_integration_generation_)
-                        throw std::runtime_error(
-                            "Early Dy kinematic endpoint acquired integration ownership");
-                }
+            for(const auto& input:integration_sources(scene))
+                if(input.active && scene.actors_.at(input.source_actor).motion!=Scene::Motion::Dynamic)
+                    throw std::runtime_error(
+                        "Canonical Dy numerical integration contains an immovable actor");
             constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
             for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
                 const auto source=scene.gpu_dy_contact_prep_sources_[i];
@@ -1467,8 +1455,7 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.solver_rows_.empty())
             throw std::runtime_error("GPU world motion retained CPU solver rows");
         if(scene.gpu_dy_body_count_!=(scene.gpu_dy_source_body_order_
-               ?scene.gpu_dy_early_actor_ids_.size()+
-                    scene.gpu_dy_joint_kinematic_ids_.size()
+               ?scene.gpu_dy_early_actor_ids_.size()
                :scene.solver_ordinal_count_))
             throw std::runtime_error(
                 "GPU world-motion results lack the admitted body count");
@@ -1512,17 +1499,21 @@ struct GpuPcmFrictionAnchorFixture {
             ?scene.gpu_dy_joint_kinematic_ids_:scene.gpu_dy_solver_kinematic_ids_;
         const auto count=std::count(ids.begin(),ids.end(),id);
         const auto sources=integration_sources(scene);
-        const auto ordinal=scene.gpu_dy_body_index(id);
-        if(count!=1 || ordinal>=scene.gpu_dy_body_count_ ||
-           ordinal>=scene.gpu_dy_integration_sources_.size() ||
-           scene.gpu_dy_integration_source(ordinal).active!=
-               (16u|native::gpu_dy_staged_actor_local) ||
-           scene.gpu_dy_integration_source(ordinal).source_actor!=id ||
-           std::count_if(sources.begin(),sources.end(),
-                         [id](const auto& input) {
-                             return input.active && input.source_actor==id;
-                         })!=1)
-            throw std::runtime_error("Joint kinematic does not own one velocity source");
+        const auto numerical_count=std::count_if(sources.begin(),sources.end(),
+            [id](const auto& input) {return input.active && input.source_actor==id;});
+        if(count!=1 || !actor_has_selected_source(scene,id))
+            throw std::runtime_error("Joint kinematic lacks authored actor-local ownership");
+        if(scene.gpu_dy_source_body_order_) {
+            if(numerical_count!=0 || scene.gpu_dy_find_source_body_index(id)!=Scene::invalid_solver_row ||
+               scene.actors_[id].last_ccd_generation==scene.rigid_integration_generation_)
+                throw std::runtime_error("Canonical joint kinematic acquired numerical ownership");
+        }else {
+            const auto ordinal=scene.gpu_dy_body_index(id);
+            if(numerical_count!=1 || ordinal>=scene.gpu_dy_body_count_ ||
+               ordinal>=sources.size() || sources[ordinal].active!=(16u|native::gpu_dy_staged_actor_local) ||
+               sources[ordinal].source_actor!=id)
+                throw std::runtime_error("Host-ordered joint kinematic lost its velocity row");
+        }
         if(scene.gpu_broadphase_->gpu_dy_actor_metadata().reusable_motion(id,0u)&
            gpu_dy_reuse_actor_velocity)
             throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
@@ -10645,13 +10636,13 @@ void verify_joint_only_device_admission(
             require(stats.mapped_motion_admission_visits==0u,
                 "Unconditional device motion retained a separate result admission pass");
             require(native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
-                    stats.integration_admission_visits==(frame==2u?1u:2u) &&
+                    stats.integration_admission_visits==(frame==2u?0u:1u) &&
                     stats.retained_integration_prefix_records==(frame==2u?10u:9u),
-                "Kinematic joint rows forced a dynamic integration rebuild");
+                "Kinematic motion forced a dynamic integration rebuild");
         }
         if(frame==3u)
             require(native::GpuPcmFrictionAnchorFixture::only_actor_edits(gpu,{free_gpu}),
-                "Free-flight edit beside a kinematic row lost sparse ownership");
+                "Free-flight edit beside a kinematic joint lost sparse ownership");
         for(std::size_t i=0u;i<2u;++i)
             test::compound_compare_state(
                 gpu.body_state(followers_gpu[i]),
@@ -10667,7 +10658,7 @@ void verify_joint_only_device_admission(
             gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.003f,
             "Kinematic endpoint displaced an independent integration ordinal");
     }
-    // SAP membership changes move the kinematic suffix, not the joint sources.
+    // SAP membership changes must not disturb actor-local joint endpoints.
     for(unsigned frame=0u;frame<2u;++frame) {
         const Vec3 position{110.f,frame==0u?0.65f:3.f,0.f};
         cpu.set_pose(free_cpu,position,Quat{});

@@ -397,10 +397,7 @@ public:
         prewitness_joint_source_slots_.clear();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
-        prewitness_actor_local_upload_bytes_=0u;
-        prewitness_actor_local_upload_spans_=0u;
-        prewitness_actor_metadata_reuses_=0u;
-        prewitness_actor_slots_.clear();
+        discard_unconsumed_actor_sources();
         prewitness_retained_source_data_=nullptr;
         prewitness_retained_source_count_=0u;
         retained_source_address_=0u;
@@ -615,6 +612,8 @@ public:
         for(const auto id:prewitness_actor_slots_)
             actor_state_[id]&=~actor_prewitness_mask;
         prewitness_actor_slots_.clear();
+        prewitness_first_immovable_=std::numeric_limits<std::size_t>::max();
+        prewitness_immovable_end_=0u;
         prewitness_actor_local_upload_bytes_=0u;
         prewitness_actor_local_upload_spans_=0u;
         prewitness_actor_metadata_reuses_=0u;
@@ -683,6 +682,8 @@ public:
                 dirty|=2u;
             }
             if(immovable) {
+                prewitness_first_immovable_=std::min(prewitness_first_immovable_,std::size_t(id));
+                prewitness_immovable_end_=std::max(prewitness_immovable_end_,std::size_t(id)+1u);
                 if(input.source_inverse_mass!=0.0f)
                     throw std::logic_error(
                         "Immovable Dy source has responding inverse mass");
@@ -1073,12 +1074,9 @@ public:
         const auto free_bodies=integration.size()-bodies.size();
         const bool source_indexed_integration=integration.source_indexed(bodies.size());
         const auto scheduled_prefix=integration.scheduled_prefix();
-        if((scheduled_prefix.count &&
-            (scheduled_prefix.count!=integration.size() || !source_indexed_integration)) ||
-           scheduled_prefix.kinematic_count>bodies.size() ||
-           (scheduled_prefix.kinematic_count && !scheduled_prefix.count))
+        if(scheduled_prefix.count &&
+           (scheduled_prefix.count!=integration.size() || !source_indexed_integration))
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
-        const auto scheduled_dynamic_body_count=bodies.size()-scheduled_prefix.kinematic_count;
         const std::array<std::uint64_t,3> integration_prefix_identity{
             scheduled_prefix.graph_revision,scheduled_prefix.node_revision,scheduled_prefix.count};
         const bool retain_integration_prefix=scheduled_prefix.complete && scheduled_prefix.count!=0u &&
@@ -1316,10 +1314,7 @@ public:
             const auto actor_slot=(source.active&1u)?id:invalid;
             std::uint32_t result_pose=invalid;
             if(source_indexed_integration && (source.active&1u)) {
-                // Kinematic solver rows have prescribed velocities but no motion result.
-                result_pose=narrow(scheduled_prefix.count
-                    ?ordinal-(ordinal>=bodies.size()?scheduled_prefix.kinematic_count:0u)
-                    :compact_result_rows);
+                result_pose=narrow(scheduled_prefix.count?ordinal:compact_result_rows);
                 ++compact_result_rows;
                 if(mapped_motion && (active&source_dy_conditional_integration_flag)) {
                     conditional_motion_sources_.push_back(narrow(ordinal));
@@ -1570,8 +1565,6 @@ public:
             if(native::gpu_dy_source_owned(ownership,ordinal)) {
                 const auto source=admit_source(ordinal);
                 pack_source(ordinal,source);
-                // Kinematic rows have transient velocity payloads, even
-                // when every dynamic integration record remains resident.
                 if(ordinal<scheduled_prefix.count &&
                    ((source.active&reusable_source)!=reusable_source ||
                     (source.active&native::gpu_dy_staged_actor_local)!=0u ||
@@ -1610,7 +1603,7 @@ public:
                     throw std::logic_error("Retained Dy integration prefix has invalid extent");
                 const auto retained=scheduled_prefix.count-integration_recheck_.size();
                 active_bodies=compact_result_rows=retained;
-                active_prefix_end=scheduled_dynamic_body_count;
+                active_prefix_end=bodies.size();
                 const auto rechecked_bodies=std::lower_bound(integration_recheck_.begin(),
                     integration_recheck_.end(),active_prefix_end)-integration_recheck_.begin();
                 active_prefix_count=active_prefix_end-static_cast<std::size_t>(rechecked_bodies);
@@ -3763,6 +3756,11 @@ public:
         // The transient body stream carries only the per-actor byte offset.
         first_immovable_slot=std::min(first_immovable_slot,first_joint_kinematic_slot);
         immovable_slot_end=std::max(immovable_slot_end,joint_kinematic_slot_end);
+        // Canonical joint endpoints address staged actor-local motion directly.
+        if(canonical_joints) {
+            first_immovable_slot=std::min(first_immovable_slot,prewitness_first_immovable_);
+            immovable_slot_end=std::max(immovable_slot_end,prewitness_immovable_end_);
+        }
         const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
         last_schedule_.actor_view_bytes=actor_slot_end*sizeof(SourceDyActorLocalNative);
         last_schedule_.joint_view_bytes=compact_joint_rows?joint_storage_bytes:0u;
@@ -3964,15 +3962,10 @@ public:
         if(!joint_source_dirty_.empty())
             joint_source_live_slots_=std::max(joint_source_live_slots_,
                 std::size_t(joint_source_dirty_.back())+1u);
-        for(const auto id:prewitness_actor_slots_)
-            actor_state_[id]&=~actor_prewitness_mask;
         accept_staged_joint_updates();
         prewitness_joint_source_upload_bytes_=0u;
         prewitness_joint_source_upload_spans_=0u;
-        prewitness_actor_local_upload_bytes_=0u;
-        prewitness_actor_local_upload_spans_=0u;
-        prewitness_actor_metadata_reuses_=0u;
-        prewitness_actor_slots_.clear();
+        discard_unconsumed_actor_sources();
         last_schedule_.device_upload_batches=
             stream_.submission_stats().upload_batches-previous_batches;
         last_upload_spans_=stream_.submission_stats().upload_spans-
@@ -6522,6 +6515,8 @@ private:
     std::vector<std::uint32_t> prewitness_joint_source_slots_;
     bool prewitness_joint_authored_updates_=false;
     std::vector<std::uint32_t> prewitness_actor_slots_;
+    std::size_t prewitness_first_immovable_=std::numeric_limits<std::size_t>::max();
+    std::size_t prewitness_immovable_end_=0u;
     std::size_t prewitness_actor_local_upload_bytes_=0u;
     std::size_t prewitness_actor_local_upload_spans_=0u;
     std::size_t prewitness_actor_metadata_reuses_=0u;
