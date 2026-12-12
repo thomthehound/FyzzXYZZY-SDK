@@ -652,7 +652,8 @@ public:
             native::GpuDyIslandSources sources) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU island admission unavailable");
-        pcm_->enqueue_device_islands(edges,node_flags,sources,true);
+        const auto actor_words=finite_pairs_->publish_candidate_actors(stream_);
+        pcm_->enqueue_device_islands(edges,node_flags,sources,true,actor_words);
     }
     void discard_gpu_dy_island_admission() override {
         if(!pcm_)

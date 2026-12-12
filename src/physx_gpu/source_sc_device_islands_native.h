@@ -13,12 +13,13 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace fyzz::physx_gpu {
 
 // Transient view of stable Sc contact-manager and constraint identities.
 // Complete candidate endpoints retain BodyId until device admission.
-// Static and kinematic endpoints are invalid and cannot bridge islands.
+// Only dynamic endpoints project to responding nodes and bridge islands.
 using SourceScDeviceIslandEdge=native::GpuDyIslandEdge;
 using SourceScDeviceIslandSources=native::GpuDyIslandSources;
 static_assert(sizeof(SourceScDeviceIslandEdge)==20u);
@@ -280,9 +281,9 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc pipeline{};
         pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=5u;
+        pipeline.storage_buffer_binding_count=6u;
         pipeline.storage_buffer_views.assign(
-            5u,compute::StorageBufferViewKind::RawReadWrite);
+            6u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
         try {
@@ -332,7 +333,8 @@ public:
                 std::uint32_t edge_capacity,
                 SourceScDeviceIslandSources sources,
                 const SourceScDeviceIslandLayout& layout,
-                bool retain_roots=false,bool retain_projection=false) const {
+                bool retain_roots=false,bool retain_projection=false,
+                std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={}) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
@@ -345,6 +347,9 @@ public:
            actor_slots<node_count || layout.joint_remap>layout.bytes ||
            actor_slots>(layout.bytes-layout.joint_remap)/4u)))
             throw std::invalid_argument("Device Sc actor projection extent invalid");
+        if(actor_words.first && (!sources.edge_revision || sources.full_descriptors ||
+           actor_words.second<std::size_t(actor_slots)*4u))
+            throw std::invalid_argument("Device Sc resident actor view disagrees with candidate extent");
         if(!output || !task_dispatch || (node_count && !node_flags) ||
            ((edge_count || stable_endpoints) && !edges) ||
            (edge_capacity && !touch_history))
@@ -374,6 +379,7 @@ public:
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
         const auto touch_address=edge_capacity?touch_history:edge_address;
         std::array<std::uint32_t,32> args{};
+        std::uint32_t actor_bias=0u;
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
         dispatch.buffers={
@@ -387,7 +393,10 @@ public:
             source_native_view(addresses,output,layout.bytes,
                 alignment_,3u,compute::BufferAccess::ReadWrite,
                 args[3],max_view_),
-            task_dispatch_view(addresses,task_dispatch)};
+            task_dispatch_view(addresses,task_dispatch),
+            source_native_view(addresses,actor_words.first?actor_words.first:edge_address,
+                actor_words.first?actor_words.second:edge_bytes,
+                alignment_,5u,compute::BufferAccess::Read,actor_bias,max_view_)};
         const auto offset=[](std::size_t value,std::uint32_t bias) {
             const auto sum=std::uint64_t(value)+bias;
             if(sum>=std::numeric_limits<std::uint32_t>::max())
@@ -425,14 +434,17 @@ public:
             (!retain_projection || sources.speculative_bridge_count!=0u ||
              sources.speculative_seed_count!=0u);
         args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
-            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u);
+            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u)|
+            (actor_words.first?0x800u:0u);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+layout.response_capacity);
         args[24]=offset(layout.response_order,args[3]);
         args[19]=sources.contact_managers;
         args[25]=sources.joint_sources;
-        args[26]=sources.full_descriptors;
+        // Complete candidate graphs have no full descriptors; the same
+        // parameter word addresses their resident actor metadata instead.
+        args[26]=actor_words.first?actor_bias:sources.full_descriptors;
         const auto block_tiles_bias=layout.block_tiles
             ?offset(layout.block_tiles,args[3]):args[8];
         args[27]=block_tiles_bias;
@@ -474,7 +486,8 @@ public:
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
                                    0u,retain_roots,stable_endpoints,
-                                   project_endpoints?static_cast<std::size_t>(actor_slots):0u);
+                                   project_endpoints?static_cast<std::size_t>(actor_slots):0u,
+                                   actor_words.first!=0u);
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -585,6 +598,7 @@ public:
            layout.bytes>max_view_)
             throw std::invalid_argument("Missing Sc numerical remap resource");
         std::array<std::uint32_t,32> args{};
+        std::uint32_t unused_bias=0u;
         const auto bytes=source_allocation_bytes(
             std::uint64_t(node_count)+joint_source_count,4u);
         compute::DispatchCommand dispatch{};
@@ -599,7 +613,9 @@ public:
             source_native_view(addresses,output,layout.bytes,
                 alignment_,3u,compute::BufferAccess::ReadWrite,
                 args[3],max_view_),
-            task_dispatch_view(addresses,task_dispatch)};
+            task_dispatch_view(addresses,task_dispatch),
+            source_native_view(addresses,mapping,bytes,
+                alignment_,5u,compute::BufferAccess::Read,unused_bias,max_view_)};
         const auto offset=[](std::size_t pos,std::uint32_t bias) {
             const auto value=std::uint64_t(pos)+bias;
             if(value>=std::numeric_limits<std::uint32_t>::max())
@@ -655,7 +671,8 @@ private:
             std::size_t nodes,std::size_t edges,std::size_t contacts,
             std::size_t edge_capacity,std::uint32_t phase,
             std::size_t joint_sources=0u,bool retain_roots=false,
-            bool stable_endpoints=false,std::size_t projection_slots=0u) {
+            bool stable_endpoints=false,std::size_t projection_slots=0u,
+            bool resident_actor_words=false) {
         using A=compute::BufferAccess;
         auto& accesses=dispatch.accesses;
         accesses.clear();
@@ -743,6 +760,10 @@ private:
             }else {
                 counts(A::ReadWrite);
                 admissions(stable_endpoints?A::ReadWrite:A::Write);
+                if(resident_actor_words && edges) {
+                    if(phase!=40u || !projection_slots)input(0u);
+                    input(5u);
+                }
             }
             if(phase==45u || phase==40u)wake_bits(A::ReadWrite);
             if(phase==40u && projection_slots) {

@@ -622,10 +622,22 @@ struct GpuDyIslandEdge {
 static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Complete candidate streams derive typed source indices from stream order.
 // Joint entries carry constraint slots; contact entries carry EdgeIndex.
+inline constexpr std::uint32_t gpu_dy_island_kinematic_a_bit=256u;
+inline constexpr std::uint32_t gpu_dy_island_kinematic_b_bit=512u;
+inline constexpr std::uint32_t gpu_dy_island_kinematic_mask=
+    gpu_dy_island_kinematic_a_bit|gpu_dy_island_kinematic_b_bit;
+inline constexpr std::uint32_t gpu_dy_candidate_kinematic_awake_bit=1u<<19u;
+// Kinematic identities remain in the source edge but never project to responding nodes.
 struct GpuDyCandidateEdge {
     std::uint32_t edge_index=0;
     std::uint32_t node_a=0xffffffffu,node_b=0xffffffffu;
     std::uint32_t kind=0;
+    constexpr std::uint32_t responding_a() const noexcept {
+        return kind&gpu_dy_island_kinematic_a_bit?0xffffffffu:node_a;
+    }
+    constexpr std::uint32_t responding_b() const noexcept {
+        return kind&gpu_dy_island_kinematic_b_bit?0xffffffffu:node_b;
+    }
 };
 static_assert(sizeof(GpuDyCandidateEdge)==16u);
 // Committed Gu touch participates in connectivity without a numerical source.
@@ -3053,7 +3065,6 @@ private:
     std::vector<GpuDyCandidateEdge> gpu_dy_island_edges_;
     std::vector<GpuDyIslandEdge> gpu_dy_late_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
-    std::vector<std::size_t> gpu_dy_kinematic_graph_edges_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
     std::uint64_t gpu_dy_early_node_revision_=0u;
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;

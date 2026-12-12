@@ -3,7 +3,7 @@
 
 // Accurate island admission consumes Sc's existing EdgeIndex touch state.
 // Stable BodyId endpoints are projected once into eligible-node ordinals.
-// A static/kinematic endpoint is INVALID and never merges two islands.
+// Immovable endpoints project to INVALID and never merge two islands.
 // The output stays in original Sc edge order for Dy descriptor lowering.
 #ifdef __spirv__
 [[vk::binding(0,0)]]
@@ -25,6 +25,10 @@ RWByteAddressBuffer work:register(u3,space0);
 [[vk::binding(4,0)]]
 #endif
 RWByteAddressBuffer taskDispatch:register(u4,space0);
+#ifdef __spirv__
+[[vk::binding(5,0)]]
+#endif
+RWByteAddressBuffer actorWords:register(u5,space0);
 
 struct Parameters {
     uint edgeBias,touchBias,nodeBias,workBias;
@@ -34,6 +38,7 @@ struct Parameters {
     uint responseBiasA,responseBiasB,histBias,primaryCapacity;
     uint tokenBias,radixFlags,bodyOrderBias,sortCapacity;
     uint responseOrderBias,jointRowCount,fullDescriptorCount,blockTilesBias;
+    // In canonical admission fullDescriptorCount carries the actor-word view bias.
     uint extentBias,maxGroupsY,contactAdmissionBias,contactPrefixBias;
 };
 #ifdef __spirv__
@@ -63,7 +68,9 @@ static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact
     kinematicAwake|retainedContact;
 static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
-static const uint orderedCandidates=0x400u;
+static const uint orderedCandidates=0x400u,actorWordsPresent=0x800u;
+static const uint kinematicA=256u,kinematicB=512u;
+static const uint actorKinematicAwake=1u<<19u;
 
 // The existing admission record retains the endpoint projection. Only
 // a changed graph or a replaced work allocation needs to resolve BodyIds.
@@ -102,7 +109,8 @@ uint4 projectGraphEdge(uint item,out uint kind) {
         kind=edge.w&~isolatedContact;
         edge.w=(kind&jointEdge)!=0u?item:item-p.jointRowCount;
     }else kind=scEdges.Load(input+16u)&~isolatedContact;
-    edge.yz=uint2(actorOrdinal(edge.y),actorOrdinal(edge.z));
+    edge.yz=uint2((ordered && (kind&kinematicA)!=0u)?invalid:actorOrdinal(edge.y),
+                  (ordered && (kind&kinematicB)!=0u)?invalid:actorOrdinal(edge.z));
     return edge;
 }
 void storeGraphEdge(uint item,uint4 edge,uint kind) {
@@ -165,19 +173,38 @@ bool validSource(uint source,uint kind) {
     // tokens must resolve within their typed Dy input table.
     if((kind&noResponse)!=0u)return true;
     const uint limit=(kind&jointEdge)==0u?p.primaryCapacity:
-        (kind&deviceJoint)!=0u?p.jointRowCount:p.fullDescriptorCount;
+        (kind&deviceJoint)!=0u?p.jointRowCount:
+        (p.radixFlags&orderedCandidates)!=0u?0u:p.fullDescriptorCount;
     if(source>=limit || source>=0x40000000u) {
         reject(64u);
         return false;
     }
     return true;
 }
+bool kinematicWake(uint item,uint kind) {
+    if((kind&(kinematicA|kinematicB))==0u)return (kind&kinematicAwake)!=0u;
+    if((p.radixFlags&actorWordsPresent)==0u) {reject(1u);return false;}
+    // Only connected edges with a responding endpoint reach this query.
+    const uint actor=scEdges.Load(p.edgeBias+item*16u+
+        ((kind&kinematicA)!=0u?4u:8u));
+    uint bytes;
+    actorWords.GetDimensions(bytes);
+    if(bytes<p.fullDescriptorCount || actor>=(bytes-p.fullDescriptorCount)/4u) {
+        reject(2u);
+        return false;
+    }
+    const bool awake=(actorWords.Load(p.fullDescriptorCount+actor*4u)&actorKinematicAwake)!=0u;
+    if(awake && (kind&retainedContact)!=0u)reject(1u);
+    return awake;
+}
 bool edgeConnected(uint edge,uint kind) {
     if(edge==invalid) {
         reject(1u);
         return false;
     }
-    if((kind&~permittedKinds)!=0u ||
+    const uint allowed=permittedKinds|((p.radixFlags&orderedCandidates)!=0u
+        ?kinematicA|kinematicB:0u);
+    if((kind&~allowed)!=0u ||
        ((kind&deviceJoint)!=0u && (kind&jointEdge)==0u) ||
        ((kind&reverseContact)!=0u && (kind&jointEdge)!=0u) ||
        ((kind&retainedContact)!=0u && (kind&(jointEdge|kinematicAwake))!=0u)) {
@@ -670,7 +697,7 @@ void admitCompact(uint lane,bool speculativeWake) {
                     uint previous;
                     if((kind&noResponse)==0u)
                         work.InterlockedAdd(count+4u,1u,previous);
-                    if((kind&kinematicAwake)!=0u)
+                    if(kinematicWake(item,kind))
                         work.InterlockedAdd(count+8u,1u,previous);
                     if((kind&(jointEdge|retainedContact))==0u &&
                        (edgeHistory.Load(p.touchBias+edge.x*240u+76u)&1u)==0u) {
@@ -1067,7 +1094,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                     if((kind&noResponse)==0u)
                         work.InterlockedAdd(p.countBias+owner*24u+4u,
                                             1u,previous);
-                    if((kind&kinematicAwake)!=0u)
+                    if(kinematicWake(index,kind))
                         work.InterlockedAdd(p.countBias+owner*24u+8u,
                                             1u,previous);
                     // Physical new-touch activation is derived from

@@ -55,16 +55,18 @@ public:
         if(id==actors_.size())actors_.push_back(0u);
         const auto prior=actors_[id];
         if(prior==word)return;
-        mark_authored(actor_dirty_,id);
+        if(!actor_republish_)actor_dirty_.push_back(id);
         actors_[id]=word;
-        topology_dirty_|=(prior>>16u)!=(word>>16u);
-        iterations_dirty_=true;
+        const auto changed=(prior^word)&~native::gpu_dy_candidate_kinematic_awake_bit;
+        topology_dirty_|=(changed>>16u)!=0u;
+        iterations_dirty_|=changed!=0u;
     }
     void set_joint(std::uint32_t id,native::Pair pair) {
         if(id>joints_.size())throw std::logic_error("Candidate joint slots are not contiguous");
         if(id==joints_.size())joints_.push_back({0xffffffffu,0xffffffffu});
         if(joints_[id]==pair)return;
-        mark_authored(joint_dirty_,id);
+        if(!enabled_)republish_=true;
+        if(!republish_)joint_dirty_.push_back(id);
         joints_[id]=pair;
         topology_dirty_=true;
     }
@@ -87,12 +89,20 @@ public:
     void reset() noexcept {
         valid_=false;
         topology_dirty_=true;
-        republish_=true;
+        republish_=actor_republish_=true;
     }
     native::GpuDyWideScheduleBounds bounds() const {
         if(!enabled_)return {};
         if(!valid_)throw std::logic_error("Device candidate envelope has no completed frame");
         return {fetched_[0],fetched_[1],fetched_[2],{}};
+    }
+
+    std::pair<CudaDeviceAddressMap::Address,std::size_t> publish_actors(SourceSapDmaNative& stream) {
+        auto& uploads=stream.upload_scratch();
+        uploads.clear();
+        append_actor_uploads(uploads);
+        if(!uploads.empty())stream.queue_uploads(uploads);
+        return {actor_device_.getDevicePtr(),actors_.size()*sizeof(std::uint32_t)};
     }
 
     void append(SourceSapDmaNative& stream,const CudaDeviceAddressMap& addresses,
@@ -110,8 +120,8 @@ public:
         work_.allocate(work_bytes,PX_FL);
         result_.allocate(sizeof(fetched_),PX_FL);
         auto& uploads=stream.upload_scratch();
-        append_authored(actor_device_,actors_,actor_dirty_,uploads,actor_bytes);
-        append_authored(joint_device_,joints_,joint_dirty_,uploads,joint_bytes);
+        append_actor_uploads(uploads);
+        append_authored(joint_device_,joints_,joint_dirty_,uploads,joint_bytes,republish_);
         stream.queue_uploads(uploads);
         const auto blocks=static_cast<std::uint32_t>(std::min<std::uint64_t>(
             context_.device_info().max_workgroup_count[0],
@@ -162,28 +172,30 @@ public:
            (fetched_[0]==0u)!=(fetched_[1]==0u) ||
            (fetched_[0]==0u)!=(fetched_[2]==0u) || fetched_[2]>510u)
             throw std::logic_error("Invalid device candidate scheduling envelope");
-        actor_dirty_.clear();
         joint_dirty_.clear();
         topology_dirty_=iterations_dirty_=republish_=false;
         valid_=true;
     }
 
 private:
-    void mark_authored(std::vector<std::uint32_t>& dirty,std::uint32_t id) {
-        // Inactive device admission has no live authored upload epoch.
-        // Republish once when it is enabled rather than accumulating edits.
-        if(!enabled_)republish_=true;
-        if(!republish_)dirty.push_back(id);
+    void append_actor_uploads(std::vector<SourceSapUpload>& uploads) {
+        if(actors_.empty() || actors_.size()>std::numeric_limits<std::uint32_t>::max()/4u)
+            throw std::overflow_error("Candidate actor extent exceeds device addressing");
+        const auto bytes=actors_.size()*sizeof(std::uint32_t);
+        if(!actor_republish_ && actor_dirty_.empty() && bytes<=actor_device_.getSize())return;
+        append_authored(actor_device_,actors_,actor_dirty_,uploads,bytes,actor_republish_);
+        actor_dirty_.clear();
+        actor_republish_=false;
     }
     template<class T>
     void append_authored(physx::PxgCudaBuffer& device,const std::vector<T>& values,
         std::vector<std::uint32_t>& dirty,std::vector<SourceSapUpload>& uploads,
-        std::size_t bytes) {
+        std::size_t bytes,bool republish) {
         const bool grow=bytes>device.getSize();
         device.allocate(bytes,PX_FL);
         if(values.empty())return;
         const auto base=device.getDevicePtr();
-        if(grow || republish_) {
+        if(grow || republish) {
             uploads.push_back({base,values.data(),values.size()*sizeof(T)});
             return;
         }
@@ -207,6 +219,7 @@ private:
     std::array<std::uint32_t,4> fetched_{};
     std::uint32_t planes_=0u;
     bool enabled_=false,valid_=false,topology_dirty_=true,iterations_dirty_=true,republish_=true;
+    bool actor_republish_=true;
 };
 
 } // namespace fyzz::physx_gpu

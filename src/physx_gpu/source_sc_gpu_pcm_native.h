@@ -846,7 +846,8 @@ public:
     void enqueue_device_islands(
             std::span<const Edge> edges,
             std::span<const std::uint32_t> node_flags,
-            SourceScDeviceIslandSources sources,bool early=false) {
+            SourceScDeviceIslandSources sources,bool early=false,
+            std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={}) {
         if(island_work_ready_ || !device_contact_ready())
             throw std::logic_error(
                 "Device island admission requires one complete queued Gu epoch");
@@ -876,6 +877,8 @@ public:
                                     sources.response_capacity<sources.joint_sources ||
                                     sources.response_capacity>edge_count ||
                                     (sources.singleton_contacts && sources.joint_sources!=0u))) ||
+           (complete_candidates && (!actor_words.first ||
+                actor_words.second<std::size_t(sources.actor_slot_end)*4u)) ||
            (!complete_candidates && sources.actor_slot_end))
             throw std::invalid_argument("Complete Sc graph lacks participating actor or edge identities");
         std::span<const native::GpuDyCandidateEdge> candidate_contacts{};
@@ -1097,7 +1100,7 @@ public:
             source_edges,device_edge_history_address(),source_nodes,
             island_work_.getDevicePtr(),indirect_address_,
             node_count,edge_count,edge_capacity,sources,island_layout_,retain_roots,
-            same_edges && retain_roots);
+            same_edges && retain_roots,actor_words);
         last_island_dispatches_=stream_.commands().size()-before_islands;
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,

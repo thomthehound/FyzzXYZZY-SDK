@@ -80,7 +80,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                             std::vector<std::uint32_t> joint_remap={},
                             std::uint32_t joint_row_capacity=0u,
                             const DeviceResult* previous=nullptr,
-                            bool retain_projection=false) {
+                            bool retain_projection=false,
+                            std::vector<std::uint32_t> actor_words={}) {
         const auto start=Clock::now();
         std::cerr<<"Sc admission case "<<++case_number<<": "<<node_count
                  <<" nodes, "<<edges.size()<<" edges, "
@@ -148,6 +149,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             layout.bytes,MemoryPlacement::DeviceLocal);
         const auto dispatch_buffer=context.create_buffer(
             sizeof(SourceScDeviceIslandDispatch),MemoryPlacement::DeviceLocal);
+        const auto actor_buffer=actor_words.empty()?BufferId{}:context.create_buffer(
+            actor_words.size()*sizeof(std::uint32_t),MemoryPlacement::DeviceLocal);
         CudaDeviceAddressMap addresses{};
         const auto edge_addr=addresses.register_slice(
             edge_buffer,0u,input_bytes);
@@ -159,11 +162,14 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             output_buffer,0u,layout.bytes);
         const auto dispatch_addr=addresses.register_slice(
             dispatch_buffer,0u,sizeof(SourceScDeviceIslandDispatch));
+        const auto actor_bytes=actor_words.size()*sizeof(std::uint32_t);
+        const auto actor_addr=actor_buffer?addresses.register_slice(actor_buffer,0u,actor_bytes):0u;
         std::vector<SourceSapUpload> uploads{
             {edge_addr,edge_data,edge_bytes},
             {edge_addr+edge_bytes,
                 sources.actor_ids.data(),sources.actor_ids.size_bytes()},
             {node_addr,node_flags.data(),node_flags.size()*sizeof(node_flags[0])}};
+        if(actor_addr)uploads.push_back({actor_addr,actor_words.data(),actor_bytes});
         constexpr std::array<std::uint32_t,4> prior{
             0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
         if(!node_count)
@@ -193,7 +199,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
-                     previous!=nullptr,retain_projection);
+                     previous!=nullptr,retain_projection,{actor_addr,actor_bytes});
         const auto admission_commands=stream.commands().size()-upload_commands;
         if(node_count<=256u && edges.size()<=256u)
             require(admission_commands==1u,
@@ -322,6 +328,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 (!header.packed_only() ||
                  (header.dispatch_x==packed.x && header.dispatch_y==packed.y)),
                 "Sc numerical launch classes disagree with the admission header");
+        if(actor_addr)addresses.unregister_slice(actor_addr);
         addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
         addresses.unregister_slice(node_addr);
@@ -329,6 +336,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         addresses.unregister_slice(edge_addr);
         require(addresses.live_allocations()==0u,
                 "Device Sc island stage leaked virtual allocations");
+        if(actor_buffer)context.destroy_buffer(actor_buffer);
         context.destroy_buffer(dispatch_buffer);
         context.destroy_buffer(output_buffer);
         context.destroy_buffer(node_buffer);
@@ -1631,6 +1639,45 @@ void verify(Context& context,const char* filename,const char* compact_filename,
     no_errors(no_veto);
     require(header(no_veto).runnable_components==0u,
             "Lost kinematic contacts retained a numerical sleep veto");
+
+    // Actor-local activity changes without replacing canonical edge projection.
+    for(const auto nodes:{3u,257u}) {
+        std::vector<fyzz::BodyId> ids(nodes);
+        for(std::uint32_t i=0u;i<nodes;++i)ids[i]=i*2u;
+        const auto kin=ids.back()+5u;
+        SourceScDeviceIslandSources sources{};
+        sources.contact_managers=2u;
+        sources.edge_revision=1u;
+        sources.actor_ids=ids;
+        sources.actor_slot_end=ids.back()+1u;
+        const std::vector<SourceScDeviceIslandEdge> edges{
+            {0u,ids[0],kin,0u,fyzz::native::gpu_dy_island_kinematic_b_bit},
+            {1u,kin,ids[1],1u,fyzz::native::gpu_dy_island_kinematic_a_bit}};
+        const std::vector<std::uint32_t> flags(nodes,4u);
+        std::vector<std::uint32_t> words(kin+1u,0u);
+        const auto next=[&](const DeviceResult* previous,bool awake) {
+            words[kin]=awake?fyzz::native::gpu_dy_candidate_kinematic_awake_bit:0u;
+            return evaluate(nodes,edges,{1u,1u},flags,{1u,1u},sources,
+                {},std::nullopt,{},0u,previous,previous!=nullptr,words);
+        };
+        const auto quiet=next(nullptr,false);
+        const auto awake=next(&quiet,true);
+        const auto settled=next(&awake,false);
+        for(const auto* result:{&quiet,&awake,&settled}) {
+            no_errors(*result);
+            check_task_mapping(*result);
+            require(root(*result,0u)!=root(*result,1u) &&
+                    admitted(*result,0u).node_b==invalid &&
+                    admitted(*result,1u).node_a==invalid,
+                "Canonical kinematic identity became a responding node");
+        }
+        require(header(quiet).runnable_components==0u &&
+                header(awake).runnable_components==2u &&
+                header(settled).runnable_components==0u &&
+                header(awake).connectivity_reused!=0u &&
+                header(settled).connectivity_reused!=0u,
+            "Resident actor activity did not update retained graph admission");
+    }
 
     // No responding nodes may coexist with live static/kinematic
     // managers. The task header must be zeroed even when last frame's

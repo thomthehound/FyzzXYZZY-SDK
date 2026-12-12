@@ -90,6 +90,10 @@ public:
     bool candidate_envelope_pending() const noexcept {
         return candidate_ && candidate_->pending();
     }
+    std::pair<CudaDeviceAddressMap::Address,std::size_t> publish_candidate_actors(SourceSapDmaNative& stream) {
+        if(!candidate_)throw std::logic_error("Device candidate actor source is unavailable");
+        return candidate_->publish_actors(stream);
+    }
     native::GpuDyWideScheduleBounds candidate_wide_bounds() const {
         if(!candidate_)throw std::logic_error("Device candidate envelope is unavailable");
         return candidate_->bounds();
