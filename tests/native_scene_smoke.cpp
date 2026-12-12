@@ -11973,6 +11973,38 @@ void verify_native_rigid_wake_retirement() {
     }
 
     {
+        // Distinct attachments on one static actor support independent
+        // sleeping bodies. Only the edited attachment may wake its peer.
+        Scene compound_support{Scene::ContactGenerator::DiagnosticLegacyGu};
+        const auto support=compound_support.create_body({},false);
+        const auto left=compound_support.attach_box(
+            support,{0.5f,0.5f,0.5f},{{-2.f,-0.5f,0},{}});
+        const auto right=compound_support.attach_box(
+            support,{0.5f,0.5f,0.5f},{{2.f,-0.5f,0},{}});
+        const auto a=compound_support.add_dynamic_box(
+            {0.5f,0.5f,0.5f},{-2.f,0.5f,0},1.f);
+        const auto b=compound_support.add_dynamic_box(
+            {0.5f,0.5f,0.5f},{2.f,0.5f,0},1.f);
+        for(int frame=0;frame<360;++frame)
+            compound_support.step(1.f/120.f);
+        expect(compound_support.body_is_sleeping(a) &&
+               compound_support.body_is_sleeping(b),
+               "Compound support fixture did not reach sleep");
+        compound_support.set_shape_local_pose(left,{{-2.f,-0.7f,0},{}});
+        expect(!compound_support.body_is_sleeping(a) &&
+               compound_support.body_is_sleeping(b),
+               "Shape-local pose edit woke the wrong compound support partner");
+        compound_support.detach_shape(right);
+        expect(!compound_support.body_is_sleeping(b),
+               "Detached compound support failed to wake its partner");
+        for(int frame=0;frame<8;++frame)
+            compound_support.step(1.f/120.f);
+        expect(compound_support.body_state(a).velocity.y<0.f &&
+               compound_support.body_state(b).velocity.y<0.f,
+               "Edited compound support partners did not resume falling");
+    }
+
+    {
         // Sc::Scene destroys contact-manager links when a supporting
         // static actor is retired. A sleeping box must wake and resume
         // falling rather than remain indefinitely suspended in space.

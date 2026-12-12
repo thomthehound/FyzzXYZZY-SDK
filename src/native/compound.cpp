@@ -50,11 +50,24 @@ void Scene::refresh_shape_links(BodyId id) {
 }
 
 void Scene::wake_shape_partners(ShapeId id) {
-    const auto& shape=shapes_[id];
-    for(const auto& manifold:manifolds_) {
-        if(manifold.pair.a!=id && manifold.pair.b!=id)continue;
-        const Pair bodies=body_pair(manifold.pair);
-        const BodyId other=bodies.a==shape.body?bodies.b:bodies.a;
+    const BodyId body=shapes_[id].body;
+    if(body>=speculative_node_first_.size())return;
+    std::vector<EdgeIndex> wake_edges;
+    for(auto instance=speculative_node_first_[body];instance!=invalid_instance;) {
+        const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+        const auto& edge=island_edges_[edge_id];
+        instance=edge.speculative[instance&1u].next;
+        if(edge.type==IslandEdgeType::ContactManager && edge.connected &&
+           (edge.shapes.a==id || edge.shapes.b==id))
+            wake_edges.push_back(edge_id);
+    }
+    // Wake events retain the order of the last Gu publication.
+    std::sort(wake_edges.begin(),wake_edges.end(),[&](EdgeIndex a,EdgeIndex b) {
+        return manifold_by_edge_[a].index<manifold_by_edge_[b].index;
+    });
+    for(EdgeIndex edge_id:wake_edges) {
+        const Pair bodies=island_edges_[edge_id].pair;
+        const BodyId other=bodies.a==body?bodies.b:bodies.a;
         auto& partner=actors_[other];
         if(partner.alive && partner.motion==Motion::Dynamic) {
             if(partner.sleeping && !partner.activating)queue_node_activation(other);
