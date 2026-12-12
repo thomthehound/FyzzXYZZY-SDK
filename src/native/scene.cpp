@@ -3348,7 +3348,7 @@ Scene::EdgeIndex Scene::add_joint(BodyId a,BodyId b,ConstraintRecord record) {
         constraint_records_[id]=record;
     }
     island_edges_[edge].constraint_id=id;
-    if(gpu_dy_joint_snapshot_valid_)gpu_dy_joint_dirty_slots_.push_back(id);
+    if(gpu_dy_joint_geometry_valid_)gpu_dy_joint_dirty_slots_.push_back(id);
     if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_joint(id,ordered_pair(a,b));
     return edge;
 }
@@ -3433,8 +3433,6 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
         // The next admitted World token will have a different identity.
         if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_joint(
             constraint_id,{invalid_edge,invalid_edge});
-        if(gpu_dy_joint_snapshot_valid_)
-            gpu_dy_joint_dirty_slots_.push_back(constraint_id);
         record.edge=invalid_edge;
         record.distance_length=0.0f;
         record.live=false;
@@ -10214,7 +10212,7 @@ GpuDyJointInput Scene::pack_gpu_dy_joint_input(EdgeIndex edge_id) const {
 }
 
 void Scene::invalidate_gpu_dy_joint_actor(BodyId id) {
-    if(!gpu_dy_joint_snapshot_valid_)return;
+    if(!gpu_dy_joint_geometry_valid_)return;
     const auto mark=[&](const IslandEdge& edge) {
         if(edge.live && !edge.retiring && edge.type==IslandEdgeType::Constraint)
             gpu_dy_joint_dirty_slots_.push_back(edge.constraint_id);
@@ -10231,54 +10229,30 @@ void Scene::invalidate_gpu_dy_joint_actor(BodyId id) {
 
 void Scene::stage_gpu_dy_joint_sources() {
     auto& slots=gpu_dy_joint_dirty_slots_;
-    std::sort(slots.begin(),slots.end());
-    slots.erase(std::unique(slots.begin(),slots.end()),slots.end());
-    gpu_dy_joint_updates_.clear();
-    auto& snapshot=gpu_dy_joint_snapshot_;
-    auto& indices=gpu_dy_joint_snapshot_indices_;
-    if(!gpu_dy_joint_snapshot_valid_) {
-        snapshot.clear();
-        indices.assign(constraint_records_.size(),invalid_edge);
-        snapshot.reserve(active_constraint_handles_.size());
-        for(const auto edge:active_constraint_handles_) {
-            const auto input=pack_gpu_dy_joint_input(edge);
-            indices[input.source_slot]=static_cast<std::uint32_t>(snapshot.size());
-            snapshot.push_back(input);
-        }
-        gpu_dy_joint_snapshot_visits_=snapshot.size();
-        gpu_dy_joint_prepared_count_=snapshot.size();
-        gpu_broadphase_->enqueue_gpu_dy_joint_sources(snapshot,true);
+    auto& inputs=gpu_dy_joint_input_scratch_;
+    if(!gpu_dy_joint_geometry_valid_) {
+        inputs.reserve(active_constraint_handles_.size());
+        for(const auto edge:active_constraint_handles_)
+            inputs.push_back(pack_gpu_dy_joint_input(edge));
+        gpu_dy_joint_geometry_visits_=active_constraint_handles_.size();
     }else {
-        indices.resize(constraint_records_.size(),invalid_edge);
-        gpu_dy_joint_updates_.reserve(slots.size());
-        gpu_dy_joint_snapshot_visits_=slots.size();
+        std::sort(slots.begin(),slots.end());
+        slots.erase(std::unique(slots.begin(),slots.end()),slots.end());
+        inputs.reserve(slots.size());
+        gpu_dy_joint_geometry_visits_=slots.size();
         for(const auto slot:slots) {
-            auto& index=indices[slot];
             const auto& record=constraint_records_[slot];
-            if(!record.live) {
-                if(index!=invalid_edge) {
-                    snapshot[index]=snapshot.back();
-                    indices[snapshot[index].source_slot]=index;
-                    snapshot.pop_back();
-                    index=invalid_edge;
-                }
-                continue;
-            }
-            const auto input=pack_gpu_dy_joint_input(record.edge);
-            if(index==invalid_edge) {
-                index=static_cast<std::uint32_t>(snapshot.size());
-                snapshot.push_back(input);
-            }else snapshot[index]=input;
-            gpu_dy_joint_updates_.push_back(input);
+            if(record.live)inputs.push_back(pack_gpu_dy_joint_input(record.edge));
         }
-        gpu_dy_joint_prepared_count_=gpu_dy_joint_updates_.size();
-        gpu_broadphase_->enqueue_gpu_dy_joint_sources(gpu_dy_joint_updates_,true);
     }
-    FYZZ_PROFILE_COUNTER("sc.joint_geometry_prepared",gpu_dy_joint_prepared_count_);
-    FYZZ_PROFILE_COUNTER("sc.joint_snapshot_visits",gpu_dy_joint_snapshot_visits_);
-    gpu_dy_joint_snapshot_valid_=true;
+    gpu_dy_joint_prepared_count_=inputs.size();
+    gpu_broadphase_->enqueue_gpu_dy_joint_sources(inputs,true);
+    inputs.clear();
     slots.clear();
-    gpu_dy_joint_inputs_=gpu_dy_joint_snapshot_;
+    gpu_dy_joint_geometry_valid_=true;
+    gpu_dy_joint_geometry_staged_=true;
+    FYZZ_PROFILE_COUNTER("sc.joint_geometry_prepared",gpu_dy_joint_prepared_count_);
+    FYZZ_PROFILE_COUNTER("sc.joint_geometry_visits",gpu_dy_joint_geometry_visits_);
 }
 
 void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) {
@@ -10288,11 +10262,11 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
     sources.clear();
     gpu_dy_joint_row_count_=0u;
     sources.reserve(edge_count);
-    if(source_order && (!staged_sources || edge_count!=gpu_dy_joint_inputs_.size()))
-        throw std::logic_error("Canonical Dy joint admission differs from staged inputs");
-    if(!source_order) {
-        gpu_dy_late_joint_inputs_.clear();
-        if(!staged_sources)gpu_dy_late_joint_inputs_.reserve(edge_count);
+    if(source_order && edge_count && !gpu_dy_joint_geometry_staged_)
+        throw std::logic_error("Canonical Dy joint admission lacks staged geometry");
+    if(!staged_sources) {
+        gpu_dy_joint_input_scratch_.clear();
+        gpu_dy_joint_input_scratch_.reserve(edge_count);
     }
     for(std::size_t index=0u;index<edge_count;++index) {
         const EdgeIndex edge_id=source_order?gpu_dy_island_edges_[index].edge_index:
@@ -10312,7 +10286,7 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
         if(index>=std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Native GPU joint admission count overflow");
         if(!staged_sources)
-            gpu_dy_late_joint_inputs_.push_back(pack_gpu_dy_joint_input(edge_id));
+            gpu_dy_joint_input_scratch_.push_back(pack_gpu_dy_joint_input(edge_id));
         const auto count=joint.kind==JointKind::Distance?1u:
             joint.kind==JointKind::Spherical?3u:
             joint.kind==JointKind::Fixed?6u:5u;
@@ -10342,11 +10316,6 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
             static_cast<std::uint32_t>(gpu_dy_joint_row_count_),
             edge.constraint_id,joint.generation});
         gpu_dy_joint_row_count_+=count;
-    }
-    if(!source_order) {
-        if(sources.empty())gpu_dy_joint_inputs_={};
-        else if(!staged_sources)gpu_dy_joint_inputs_=gpu_dy_late_joint_inputs_;
-        else gpu_dy_joint_inputs_=gpu_dy_joint_snapshot_;
     }
     gpu_dy_joint_sources_=sources;
     gpu_dy_joint_admission_prepared_count_+=sources.size();
@@ -11227,15 +11196,12 @@ void Scene::prepare_constraints(float seconds) {
         gpu_dy_joint_row_count_=0u;
     }
     const bool prewitness_joint_sources=
-        gpu_normal_prep && !gpu_dy_joint_inputs_.empty();
+        gpu_normal_prep && gpu_dy_joint_geometry_staged_;
     if(gpu_dy_source_body_order_) {
         if((!gpu_dy_prewitness_solve_ &&
             gpu_dy_early_joint_count_<indexed_joints_.size()) ||
-           gpu_dy_joint_inputs_.size()!=gpu_dy_early_joint_count_)
+           (gpu_dy_early_joint_count_ && !gpu_dy_joint_geometry_staged_))
             throw std::logic_error("Early Sc joint admission changed before Dy");
-    }else if(!prewitness_joint_sources) {
-        gpu_dy_joint_inputs_={};
-        gpu_dy_late_joint_inputs_.clear();
     }
     const bool quiet_geometry=contact_epoch_==step_checkpoint_.contact_epoch;
     const bool prepare_gpu_contacts=gpu_normal_prep &&
@@ -12201,7 +12167,8 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
     if(!joint_rows_.empty() ||
        gpu_dy_joint_sources_.size()!=(early_device_admission
            ?gpu_dy_early_joint_count_:indexed_joints_.size()) ||
-       gpu_dy_joint_sources_.size()>gpu_dy_joint_inputs_.size())
+       (!gpu_dy_joint_geometry_staged_ &&
+        gpu_dy_joint_sources_.size()!=gpu_dy_joint_input_scratch_.size()))
         throw std::logic_error(
             "Source GPU joint preparation retained CPU rows or omitted joint sources");
 
@@ -12328,7 +12295,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
         {},
         gpu_dy_integration_view(seconds),{},true,
         GpuDyOutputView<GpuDyFrictionAnchorImpulse>{gpu_dy_friction_impulse_count_},true,true,true,{},
-        gpu_dy_late_joint_inputs_,false,device_admission,
+        gpu_dy_joint_input_scratch_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
         gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
         gpu_dy_contact_sources(),
@@ -14196,7 +14163,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_pcm_refresh_membership_valid_=false;
     scene.gpu_dy_pcm_refresh_edits_.clear();
     scene.gpu_dy_pcm_woken_nodes_.clear();
-    scene.gpu_dy_joint_snapshot_valid_=false;
+    scene.gpu_dy_joint_geometry_valid_=false;
     scene.gpu_dy_early_joint_sources_valid_=false;
     scene.gpu_dy_joint_sources_={};
     scene.gpu_dy_actor_metadata_view_={};
@@ -15169,10 +15136,10 @@ void Scene::advance_collision_internal(
     // change source AABB inputs. On GPU frames, execute this work after
     // the SAP producer submits but before its host-facing fetch joins.
     const auto prepare_sc_publication=[&] {
-        gpu_dy_joint_inputs_={};
-        gpu_dy_late_joint_inputs_.clear();
+        gpu_dy_joint_geometry_staged_=false;
+        gpu_dy_joint_input_scratch_.clear();
         gpu_dy_joint_prepared_count_=0u;
-        gpu_dy_joint_snapshot_visits_=0u;
+        gpu_dy_joint_geometry_visits_=0u;
         gpu_dy_joint_admission_prepared_count_=0u;
         gpu_dy_joint_sources_={};
         gpu_dy_joint_row_count_=0u;

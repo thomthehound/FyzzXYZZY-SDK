@@ -3034,14 +3034,11 @@ private:
     std::uint64_t gpu_dy_joint_admission_revision_=0u;
     std::size_t gpu_dy_joint_admission_prepared_count_=0u;
     std::size_t gpu_dy_joint_row_count_=0u;
-    std::span<const GpuDyJointInput> gpu_dy_joint_inputs_{};
-    std::vector<GpuDyJointInput> gpu_dy_joint_snapshot_,gpu_dy_late_joint_inputs_;
-    std::vector<GpuDyJointInput> gpu_dy_joint_updates_;
+    // Packing storage for authored edits or host-ordered numerical sources.
+    std::vector<GpuDyJointInput> gpu_dy_joint_input_scratch_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
-    bool gpu_dy_joint_snapshot_valid_=false;
-    std::size_t gpu_dy_joint_prepared_count_=0u,gpu_dy_joint_snapshot_visits_=0u;
-    // Dense authored geometry, indexed by stable constraint slot.
-    std::vector<std::uint32_t> gpu_dy_joint_snapshot_indices_;
+    bool gpu_dy_joint_geometry_valid_=false,gpu_dy_joint_geometry_staged_=false;
+    std::size_t gpu_dy_joint_prepared_count_=0u,gpu_dy_joint_geometry_visits_=0u;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
     std::vector<GpuDyCandidateEdge> gpu_dy_island_edges_;

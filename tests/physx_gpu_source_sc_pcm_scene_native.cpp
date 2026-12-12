@@ -1520,9 +1520,8 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
     static bool uses_canonical_joint_geometry(const Scene& scene) noexcept {
-        return !scene.gpu_dy_joint_inputs_.empty() &&
-            scene.gpu_dy_joint_inputs_.data()==scene.gpu_dy_joint_snapshot_.data() &&
-            scene.gpu_dy_late_joint_inputs_.empty();
+        return scene.gpu_dy_joint_geometry_staged_ &&
+            scene.gpu_dy_joint_input_scratch_.empty();
     }
     static std::size_t prepared_joint_admission(const Scene& scene) noexcept {
         return scene.gpu_dy_joint_admission_prepared_count_;
@@ -1530,8 +1529,8 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t prepared_joint_geometry(const Scene& scene) noexcept {
         return scene.gpu_dy_joint_prepared_count_;
     }
-    static std::size_t joint_snapshot_visits(const Scene& scene) noexcept {
-        return scene.gpu_dy_joint_snapshot_visits_;
+    static std::size_t joint_geometry_visits(const Scene& scene) noexcept {
+        return scene.gpu_dy_joint_geometry_visits_;
     }
     static bool refreshes_pcm_pair(const Scene& scene,Pair pair) {
         return std::any_of(scene.gpu_pcm_pairs_.begin(),scene.gpu_pcm_pairs_.end(),
@@ -1564,7 +1563,8 @@ struct GpuPcmFrictionAnchorFixture {
         if(canonical && edge_count!=scene.active_constraint_handles_.size())
             throw std::runtime_error("Early numerical admission lost canonical joint order");
         if(!scene.joint_rows_.empty() ||
-           scene.gpu_dy_joint_inputs_.size()<edge_count ||
+           (!scene.gpu_dy_joint_geometry_staged_ &&
+            scene.gpu_dy_joint_input_scratch_.size()!=edge_count) ||
            scene.gpu_dy_joint_sources_.size()!=edge_count)
             throw std::runtime_error(
                 "GPU joint preparation retained CPU rows or omitted compact sources");
@@ -10495,8 +10495,8 @@ void verify_joint_only_device_admission(
                     (frame==0u?3u*sizeof(native::GpuDyJointInput):0u) &&
                 stats.device_joint_metadata_upload_bytes==
                     stats.prewitness_joint_source_upload_bytes &&
-                native::GpuPcmFrictionAnchorFixture::joint_snapshot_visits(gpu)==
-                    (frame==0u?3u:(frame==2u || frame==4u?1u:0u)),
+                native::GpuPcmFrictionAnchorFixture::joint_geometry_visits(gpu)==
+                    (frame==0u?3u:0u),
             "Joint-only numerical sources were restaged after Sc admission");
         if(frame<4u)
             require(stats.joint_admission_validation_visits==
@@ -10953,7 +10953,7 @@ void verify_gpu_distance_solver(
              stats.device_joint_metadata_reuses==(frame==0u?2u:3u) &&
              native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
                  (frame==0u?1u:0u) &&
-              native::GpuPcmFrictionAnchorFixture::joint_snapshot_visits(gpu)==
+              native::GpuPcmFrictionAnchorFixture::joint_geometry_visits(gpu)==
                   (frame==0u?1u:0u)))
             throw std::runtime_error(
                 "Recycled native joint slot residency mismatch: frame="+
