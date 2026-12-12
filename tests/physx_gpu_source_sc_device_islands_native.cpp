@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -51,13 +52,23 @@ T load(std::span<const std::byte> bytes,std::size_t offset) {
     return result;
 }
 
-void verify(Context& context,const char* filename) {
+void verify(Context& context,const char* filename,const char* compact_filename,
+            const char* topology_filename,const char* radix_filename) {
     struct DeviceResult {
         SourceScDeviceIslandLayout first{};
         std::vector<std::byte> second{};
         std::uint32_t node_count=0u,edge_count=0u,contact_count=0u;
     };
-    SourceScDeviceIslandsNativeStage stage(context,load_shader(filename));
+    using Clock=std::chrono::steady_clock;
+    const auto pipeline_start=Clock::now();
+    std::cerr<<"Creating Sc admission pipeline\n";
+    SourceScDeviceIslandsNativeStage stage(
+        context,load_shader(filename),load_shader(compact_filename),
+        load_shader(topology_filename),load_shader(radix_filename));
+    std::cerr<<"Sc admission pipeline ready in "
+             <<std::chrono::duration<double>(Clock::now()-pipeline_start).count()
+             <<" s\n";
+    std::size_t case_number=0u;
     const auto evaluate=[&](std::uint32_t node_count,
                             const std::vector<SourceScDeviceIslandEdge>& edges,
                             std::vector<std::uint32_t> touches,
@@ -68,7 +79,12 @@ void verify(Context& context,const char* filename) {
                             std::optional<std::uint32_t> remap_capacity=std::nullopt,
                             std::vector<std::uint32_t> joint_remap={},
                             std::uint32_t joint_row_capacity=0u,
-                            const DeviceResult* previous=nullptr) {
+                            const DeviceResult* previous=nullptr,
+                            bool retain_projection=false) {
+        const auto start=Clock::now();
+        std::cerr<<"Sc admission case "<<++case_number<<": "<<node_count
+                 <<" nodes, "<<edges.size()<<" edges, "
+                 <<(previous?"retained":"new")<<" roots\n";
         constexpr std::size_t record_bytes=240u;
         // Joint-only scenes have no physical-touch arena. Active seeds
         // and authored iteration limits remain separate from connectivity.
@@ -79,8 +95,6 @@ void verify(Context& context,const char* filename) {
                     ((1u+node%2u)<<8u)|
                     (node%4u==0u?source_sc_device_island_active_bit:0u);
         }
-        require(node_flags.size()==node_count,
-                "Device Sc test node metadata does not cover its graph");
         // Default fixture limits represent actual typed Dy source
         // tables; targeted tests can narrow one independently.
         SourceScDeviceIslandSources sources{};
@@ -90,16 +104,35 @@ void verify(Context& context,const char* filename) {
             auto& count=(edge.kind&source_sc_device_island_joint_bit)==0u
                 ?sources.contact_managers:
                 (edge.kind&source_sc_device_island_device_joint_bit)!=0u
-                    ?sources.joint_rows:sources.full_descriptors;
+                    ?sources.joint_sources:sources.full_descriptors;
             count=std::max(count,edge.source_index+1u);
         }
         if(limits)sources=*limits;
+        require(node_flags.size()==std::size_t(node_count)*
+                    (sources.speculative_wake?2u:1u)+
+                    std::size_t(sources.speculative_bridge_count)*2u+
+                    sources.speculative_seed_count,
+                "Device Sc test node metadata does not cover its graph");
+        const auto responses=static_cast<std::uint32_t>(std::count_if(
+            edges.begin(),edges.end(),[](const auto& edge) {
+                return (edge.kind&source_sc_device_island_no_response_bit)==0u;
+            }));
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,static_cast<std::uint32_t>(edges.size()),
-            sources.contact_managers);
+            sources.contact_managers,responses,
+            sources.actor_slot_end);
+        std::vector<fyzz::native::GpuDyCandidateEdge> candidates;
+        if(sources.edge_revision) {
+            candidates.reserve(edges.size());
+            for(const auto& edge:edges)
+                candidates.push_back({edge.edge_index,edge.node_a,edge.node_b,edge.kind});
+        }
+        const auto edge_bytes=sources.edge_revision
+            ?candidates.size()*sizeof(candidates[0]):edges.size()*sizeof(edges[0]);
+        const void* edge_data=sources.edge_revision
+            ?static_cast<const void*>(candidates.data()):edges.data();
         const auto input_bytes=std::max<std::size_t>(
-            sizeof(SourceScDeviceIslandEdge),
-            edges.size()*sizeof(SourceScDeviceIslandEdge));
+            sizeof(SourceScDeviceIslandEdge),edge_bytes+sources.actor_ids.size_bytes());
         const auto edge_buffer=context.create_buffer(
             input_bytes,MemoryPlacement::DeviceLocal);
         const auto touch_bytes=std::max<std::size_t>(
@@ -126,17 +159,15 @@ void verify(Context& context,const char* filename) {
             output_buffer,0u,layout.bytes);
         const auto dispatch_addr=addresses.register_slice(
             dispatch_buffer,0u,sizeof(SourceScDeviceIslandDispatch));
-        if(!edges.empty())
-            context.upload(edge_buffer,0u,edges.data(),
-                           edges.size()*sizeof(edges[0]));
-        if(!node_flags.empty())
-            context.upload(node_buffer,0u,node_flags.data(),
-                           node_flags.size()*sizeof(node_flags[0]));
-        if(!node_count) {
-            constexpr std::array<std::uint32_t,4> prior{
-                0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
-            context.upload(output_buffer,0u,prior.data(),sizeof(prior));
-        }
+        std::vector<SourceSapUpload> uploads{
+            {edge_addr,edge_data,edge_bytes},
+            {edge_addr+edge_bytes,
+                sources.actor_ids.data(),sources.actor_ids.size_bytes()},
+            {node_addr,node_flags.data(),node_flags.size()*sizeof(node_flags[0])}};
+        constexpr std::array<std::uint32_t,4> prior{
+            0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
+        if(!node_count)
+            uploads.push_back({output_addr,prior.data(),sizeof(prior)});
         if(prior_touches.empty())prior_touches=touches;
         require(prior_touches.size()==touches.size(),
                 "Device Sc test touch snapshots have different capacities");
@@ -145,29 +176,33 @@ void verify(Context& context,const char* filename) {
             history[i*60u+18u]=touches[i];
             history[i*60u+19u]=prior_touches[i];
         }
-        if(!history.empty())
-            context.upload(touch_buffer,0u,history.data(),
-                           history.size()*sizeof(history[0]));
+        uploads.push_back({touch_addr,history.data(),
+                           history.size()*sizeof(history[0])});
         if(previous) {
             require(previous->node_count==node_count &&
                     previous->edge_count==edges.size() &&
                     previous->contact_count==sources.contact_managers &&
+                    previous->first.response_capacity==responses &&
                     previous->second.size()==layout.bytes,
                     "Retained Sc fixture layout changed");
-            context.upload(output_buffer,0u,previous->second.data(),layout.bytes);
+            uploads.push_back({output_addr,previous->second.data(),layout.bytes});
         }
         SourceSapDmaNative stream(context,addresses);
+        stream.queue_uploads(uploads);
+        const auto upload_commands=stream.commands().size();
         stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
-                     static_cast<std::uint32_t>(touches.size()),sources,
-                     previous!=nullptr);
+                     static_cast<std::uint32_t>(touches.size()),sources,layout,
+                     previous!=nullptr,retain_projection);
+        const auto admission_commands=stream.commands().size()-upload_commands;
         if(node_count<=256u && edges.size()<=256u)
-            require(stream.commands().size()==1u,
+            require(admission_commands==1u,
                 "Compact Sc device graph dispatched more than once");
         else {
-            require(stream.commands().size()>1u,
+            require(admission_commands>1u,
                 "Large Sc device graph bypassed parallel admission");
             std::array<bool,5> prefix_phases{};
+            std::array<std::uint64_t,12> radix_groups{};
             bool first_histogram=false,final_scatter=false;
             const auto passes=SourceScDeviceIslandLayout::radix_passes(node_count);
             for(const auto& command:stream.commands()) {
@@ -180,6 +215,8 @@ void verify(Context& context,const char* filename) {
                 require(!dispatch->accesses.empty(),
                         "Large Sc admission has no phase access declaration");
                 require(phase!=7u,"Radix ordering materializes identity indices");
+                if(phase>=8u && phase<20u)
+                    radix_groups[phase-8u]+=dispatch->groups.x;
                 if(phase==8u || phase==10u+3u*(passes-1u)) {
                     const auto sort_begin=layout.response_primary;
                     const auto sort_end=layout.radix_histogram;
@@ -202,16 +239,33 @@ void verify(Context& context,const char* filename) {
             }
             require(first_histogram && final_scatter,
                     "Missing radix producer or final scatter");
+            const auto numerical_items=std::uint64_t(node_count)+responses;
+            const auto aligned=(numerical_items*4u+15u)&~std::uint64_t(15u);
+            if(passes>1u)
+                require(layout.radix_histogram-layout.response_scratch==aligned,
+                        "Radix scratch retains connectivity-only indices");
+            if(passes>2u)
+                require(layout.response_scratch-layout.response_primary==aligned,
+                        "Radix primary retains connectivity-only indices");
+            for(std::uint32_t pass=0u;pass<passes;++pass) {
+                const auto items=pass==0u
+                    ?std::uint64_t(node_count)+edges.size():numerical_items;
+                const auto groups=(items+127u)/128u;
+                require(radix_groups[pass*3u]==groups &&
+                        radix_groups[pass*3u+1u]==1u &&
+                        radix_groups[pass*3u+2u]==groups,
+                        "Radix launch extent does not match its source stream");
+            }
             const bool contact_rows=sources.contact_managers!=0u;
-            const std::size_t blocks=(edges.size()+127u)/128u;
+            const std::size_t blocks=(responses+127u)/128u;
             require(prefix_phases==std::array<bool,5>{
-                        contact_rows && !edges.empty() &&
-                            (edges.size()<=128u || edges.size()>512u),
-                        contact_rows && edges.size()>512u,
+                        contact_rows && responses!=0u &&
+                            (responses<=128u || responses>512u),
+                        contact_rows && responses>512u,
                         contact_rows && blocks>128u,
-                        contact_rows && edges.size()>512u,
+                        contact_rows && responses>512u,
                         contact_rows &&
-                            edges.size()>128u && edges.size()<=512u},
+                            responses>128u && responses<=512u},
                 "Sc contact-prefix schedule includes unnecessary dispatches");
         }
         if(!node_count && (!edges.empty() || !touches.empty())) {
@@ -232,7 +286,7 @@ void verify(Context& context,const char* filename) {
             stage.append_body_remap(stream,addresses,node_addr,output_addr,
                                     dispatch_addr,node_count,static_cast<std::uint32_t>(
                                         edges.size()),
-                                    remap_capacity.value_or(node_count),
+                                    remap_capacity.value_or(node_count),layout,
                                     joint_row_capacity,
                                     static_cast<std::uint32_t>(
                                         joint_remap.size()),
@@ -245,11 +299,12 @@ void verify(Context& context,const char* filename) {
                     "Contact-only numerical remap dispatched unused response tokens");
             }
         }
-        stream.wait_at_fetch();
         std::vector<std::byte> bytes(layout.bytes);
-        context.download(output_buffer,0u,bytes.data(),bytes.size());
         SourceScDeviceIslandDispatch dispatch_args{};
-        context.download(dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args));
+        const std::array<DownloadSpan,2> outputs{{
+            {output_buffer,0u,bytes.data(),bytes.size()},
+            {dispatch_buffer,0u,&dispatch_args,sizeof(dispatch_args)}}};
+        stream.fetch(outputs);
         SourceScDeviceIslandHeader header{};
         std::memcpy(&header,bytes.data(),sizeof(header));
         const auto group_limits=source_sc_indirect_group_limits(context.device_info());
@@ -279,6 +334,9 @@ void verify(Context& context,const char* filename) {
         context.destroy_buffer(node_buffer);
         context.destroy_buffer(touch_buffer);
         context.destroy_buffer(edge_buffer);
+        std::cerr<<"Sc admission case "<<case_number<<" completed in "
+                 <<std::chrono::duration<double>(Clock::now()-start).count()
+                 <<" s\n";
         return DeviceResult{layout,std::move(bytes),node_count,
                             static_cast<std::uint32_t>(edges.size()),
                             sources.contact_managers};
@@ -416,15 +474,6 @@ void verify(Context& context,const char* filename) {
             if((record.kind&source_sc_device_island_joint_bit)==0u) {
                 contact_bits[record.source_index/32u]|=
                     1u<<(record.source_index%32u);
-                const auto offset=result.first.contact_endpoints+
-                    std::size_t(record.source_index)*8u;
-                const bool reversed=(record.kind&
-                    source_sc_device_island_reverse_contact_bit)!=0u;
-                require(load<std::uint32_t>(result.second,offset)==
-                            (reversed?record.node_b:record.node_a) &&
-                        load<std::uint32_t>(result.second,offset+4u)==
-                            (reversed?record.node_a:record.node_b),
-                    "Device Sc numerical endpoints lost interaction ordering");
             }
         }
         for(std::size_t word=0u;word<contact_bits.size();++word)
@@ -440,6 +489,67 @@ void verify(Context& context,const char* filename) {
                 "Device accurate island rejected valid source topology: error=" +
                     std::to_string(errors));
     };
+
+    for(const std::uint32_t nodes:{3u,257u}) {
+        // Sparse authored actor slots project into the same compact graph
+        // on both admission schedules. Touch changes retain the projection;
+        // replacing membership at equal capacity must rebuild it.
+        std::vector<fyzz::BodyId> ids{201u,57u,9u};
+        while(ids.size()<nodes)ids.push_back(201u+3u*static_cast<std::uint32_t>(ids.size()-2u));
+        if(nodes>3u)std::iter_swap(ids.end()-2,ids.end()-1);
+        SourceScDeviceIslandSources sources{};
+        sources.contact_managers=2u;
+        sources.edge_revision=1u;
+        sources.actor_ids=ids;
+        sources.actor_slot_end=*std::max_element(ids.begin(),ids.end())+1u;
+        std::vector<SourceScDeviceIslandEdge> edges{
+            {0u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
+        const std::vector<std::uint32_t> flags(nodes,
+            4u|source_sc_device_island_active_bit);
+        const auto next=[&](const DeviceResult* previous,bool retained,
+                            std::vector<std::uint32_t> touches) {
+            return evaluate(nodes,edges,std::move(touches),flags,{},sources,
+                {},std::nullopt,{},0u,previous,retained);
+        };
+        const auto initial=next(nullptr,false,{0x10101u,0x10101u});
+        no_errors(initial);
+        check_task_mapping(initial);
+        require(root(initial,2u)==0u &&
+                admitted(initial,0u).source_index==0u &&
+                admitted(initial,1u).source_index==1u &&
+                admitted(initial,1u).node_a==1u &&
+                admitted(initial,1u).node_b==2u,
+                "Stable actor endpoints were not projected into device ordinals");
+        // Rebuild a projection with unchanged topology, then retain it
+        // across a physical-touch change.
+        const auto projected=next(&initial,false,{0x10101u,0x10101u});
+        no_errors(projected);
+        check_task_mapping(projected);
+        require(header(projected).connectivity_reused==1u &&
+                header(projected).ordering_reused(),
+                "Actor projection rebuild discarded unchanged numerical roots");
+        const auto retained=next(&projected,true,{0x10101u,0x10000u});
+        no_errors(retained);
+        check_task_mapping(retained);
+        require(root(retained,2u)==2u &&
+                admitted(retained,1u).node_b==2u,
+                "Retained endpoint projection lost physical touch changes");
+        edges[1].node_b=201u;
+        const auto replaced=next(&retained,false,{0x10101u,0x10101u});
+        no_errors(replaced);
+        check_task_mapping(replaced);
+        require(root(replaced,2u)==2u &&
+                admitted(replaced,1u).node_a==1u &&
+                admitted(replaced,1u).node_b==0u,
+                "Replaced stable endpoint retained its old device ordinal");
+        // A retired identity must not inherit a different actor's
+        // ordinal from a previous use of the shared remap scratch.
+        ids[1]=58u;
+        const auto missing=next(&replaced,false,{0x10101u,0x10101u});
+        require((header(missing).errors&2u)!=0u &&
+                header(missing).dispatch_x==0u,
+                "Absent stable endpoint acquired another actor's ordinal");
+    }
 
     for(const std::uint32_t nodes:{3u,257u}) {
         const std::vector<SourceScDeviceIslandEdge> edges{
@@ -616,19 +726,22 @@ void verify(Context& context,const char* filename) {
         check_task_mapping(result);
         require(header(result).admitted_edges==nodes,
                 "Device Sc numerical extent omitted a live contact source");
-        std::uint32_t expected_prefix=0u;
+        std::uint32_t expected_prefix=0u,expected_publication=0u;
         for(std::uint32_t i=0u;i<nodes;++i) {
             const auto source=load<std::uint32_t>(
                 result.second,result.first.response_order+i*4u);
             const auto extent=load<std::uint32_t>(
                 result.second,result.first.response_extents+i*4u);
             const auto prefix=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*4u);
+                result.second,result.first.response_prefixes+i*8u);
+            const auto publication=load<std::uint32_t>(
+                result.second,result.first.response_prefixes+i*8u+4u);
             const auto contacts=count(source);
             const bool local=(source&1u)==0u || contacts==1u;
             const auto expected_extent=0x80000000u|contacts|
                 (local?0x40000000u:0u);
-            if(source>=nodes || extent!=expected_extent || prefix!=expected_prefix)
+            if(source>=nodes || extent!=expected_extent || prefix!=expected_prefix ||
+               publication!=expected_publication)
                 throw std::runtime_error(
                     "Device Sc numerical extent or contact prefix mismatch: nodes="+
                     std::to_string(nodes)+" source="+std::to_string(source)+
@@ -637,6 +750,49 @@ void verify(Context& context,const char* filename) {
                     " prefix="+std::to_string(prefix)+
                     " expected_prefix="+std::to_string(expected_prefix));
             if(!local)expected_prefix+=contacts;
+            expected_publication+=contacts;
+        }
+    }
+    // A large candidate graph can have few possible responses, and
+    // physical touch can reduce the numerical scan further.
+    for(const std::uint32_t capacity:{0u,1u,128u,129u,512u,513u,1024u}) {
+        constexpr std::uint32_t nodes=1024u;
+        std::vector<SourceScDeviceIslandEdge> edges;
+        std::vector<std::uint32_t> touches(nodes,0u);
+        for(std::uint32_t i=0u;i<nodes;++i) {
+            const bool responds=i<capacity;
+            edges.push_back({i,i,invalid,i,responds?0u:
+                source_sc_device_island_no_response_bit});
+            if(!responds || i%127u==0u)
+                touches[i]=0x20201u;
+        }
+        const std::vector<std::uint32_t> flags(nodes,
+            4u|source_sc_device_island_active_bit|
+            source_sc_device_island_contact_task_bit);
+        const auto result=evaluate(nodes,edges,touches,flags);
+        no_errors(result);
+        check_task_mapping(result);
+        const auto expected=capacity?(capacity-1u)/127u+1u:0u;
+        require(header(result).admitted_edges==expected &&
+                result.first.response_capacity==capacity,
+                "Sc response extent followed connectivity-only edges");
+        const auto aligned=(std::size_t(capacity)*4u+15u)&~std::size_t(15u);
+        require(result.first.body_order-result.first.response_order==aligned &&
+                result.first.response_tokens-result.first.body_order==
+                    ((std::size_t(nodes)*4u+15u)&~std::size_t(15u)) &&
+                result.first.response_extents-result.first.response_tokens==aligned &&
+                result.first.response_prefixes-result.first.response_extents==aligned &&
+                result.first.contact_admissions-result.first.response_prefixes==
+                    ((std::size_t(capacity)*8u+15u)&~std::size_t(15u)),
+                "Sc numerical response storage retained candidate capacity");
+        for(std::uint32_t i=0u;i<expected;++i) {
+            require(load<std::uint32_t>(result.second,
+                        result.first.response_order+i*4u)==i*127u &&
+                    load<std::uint32_t>(result.second,
+                        result.first.response_prefixes+i*8u)==i*2u &&
+                    load<std::uint32_t>(result.second,
+                        result.first.response_prefixes+i*8u+4u)==i*2u,
+                    "Sparse Sc numerical prefix lost admitted rows");
         }
     }
     // One-point contacts in a coupled island require physical rows.
@@ -660,10 +816,12 @@ void verify(Context& context,const char* filename) {
             const auto extent=load<std::uint32_t>(
                 result.second,result.first.response_extents+i*4u);
             const auto prefix=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*4u);
+                result.second,result.first.response_prefixes+i*8u);
             require(source==i && extent==(i==2u?0xc0000001u:0x80000001u) &&
-                    prefix==i,
-                    "Coupled normals lost their materialized prefix or exclusive owner");
+                    prefix==i &&
+                    load<std::uint32_t>(result.second,
+                        result.first.response_prefixes+i*8u+4u)==i,
+                    "Coupled normals lost their materialized or publication prefix");
         }
     }
     {
@@ -1297,6 +1455,121 @@ void verify(Context& context,const char* filename) {
             header(dormant).admitted_edges==0u,
             "Dormant source islands generated redundant GPU Dy tasks");
 
+    // An authored seed reaches two accurate roots through a real SAP
+    // bridge, both before and after that bridge leaves the candidate set.
+    const std::vector<SourceScDeviceIslandEdge> seeded_edges{
+        {71u,0u,1u,0u,1u},{72u,2u,3u,1u,1u},{73u,4u,5u,2u,1u}};
+    constexpr auto sleeping=fyzz::native::gpu_dy_speculative_wake_sleeping;
+    for(const auto nodes:{6u,257u}) {
+        for(const bool retired:{false,true}) {
+            auto candidates=seeded_edges;
+            if(!retired)candidates.push_back({0u,1u,2u,0u,2u});
+            SourceScDeviceIslandSources seeded_sources{0u,0u,3u,true};
+            std::vector<std::uint32_t> flags(nodes*2u,0u);
+            std::fill_n(flags.begin(),nodes,4u);
+            // Sleep metadata includes unrelated components and nodes.
+            std::fill(flags.begin()+nodes,flags.end(),sleeping);
+            flags[nodes]=0u;
+            if(retired) {
+                seeded_sources.speculative_bridge_count=1u;
+                flags.insert(flags.end(),{1u,2u});
+            }
+            seeded_sources.speculative_seed_count=1u;
+            flags.push_back(0u);
+            const auto seeded=evaluate(nodes,candidates,retired?
+                std::vector<std::uint32_t>{}:std::vector<std::uint32_t>{0u},
+                std::move(flags),{},seeded_sources);
+            no_errors(seeded);
+            check_task_mapping(seeded);
+            require(header(seeded).runnable_components==2u &&
+                    header(seeded).responding_nodes==4u &&
+                    header(seeded).admitted_edges==2u &&
+                    count(seeded,4u).active_seeds==0u &&
+                    root(seeded,0u)!=root(seeded,2u),
+                "Device speculative union changed accurate connectivity or wake reach");
+        }
+    }
+
+    for(const auto nodes:{6u,257u}) {
+        std::vector<fyzz::BodyId> ids(nodes);
+        for(std::uint32_t i=0u;i<nodes;++i)ids[i]=9u+i*3u;
+        auto candidates=seeded_edges;
+        // Place the retired bridge in a distinct workgroup on the
+        // parallel schedule, beyond an entirely dormant live chain.
+        if(nodes>128u)
+            for(std::uint32_t i=3u;i<128u;++i)
+                candidates.push_back({100u+i,i+3u,i+4u,i,1u});
+        for(auto& edge:candidates) {
+            edge.node_a=ids[edge.node_a];
+            edge.node_b=ids[edge.node_b];
+        }
+        SourceScDeviceIslandSources sources{0u,0u,
+            static_cast<std::uint32_t>(candidates.size()),true};
+        sources.actor_ids=ids;
+        sources.actor_slot_end=ids.back()+1u;
+        sources.speculative_bridge_count=1u;
+        std::vector<std::uint32_t> flags(nodes*2u,4u);
+        std::fill(flags.begin()+nodes,flags.end(),sleeping);
+        flags[nodes]=0u;
+        sources.speculative_seed_count=3u;
+        flags.insert(flags.end(),{ids[1],ids[2],ids[0],ids[0]+1u,ids.back()+1u});
+        const auto next=[&](const DeviceResult* previous,bool retained) {
+            return evaluate(nodes,candidates,{},flags,{},sources,
+                {},std::nullopt,{},0u,previous,retained);
+        };
+        const auto initial=next(nullptr,false);
+        const auto retained=next(&initial,true);
+        for(const auto* result:{&initial,&retained}) {
+            no_errors(*result);
+            check_task_mapping(*result);
+            require(header(*result).runnable_components==2u &&
+                    header(*result).responding_nodes==4u &&
+                    header(*result).admitted_edges==2u &&
+                    count(*result,4u).active_seeds==0u &&
+                    root(*result,0u)!=root(*result,2u),
+                "Stable retired endpoint changed wake reach or accurate connectivity");
+        }
+        // An absent BodyId in the inverse projection's address range
+        // must not alias a current responding actor.
+        flags[nodes*2u+1u]=ids[2]+1u;
+        const auto missing=next(&retained,true);
+        require((header(missing).errors&16u)!=0u &&
+                header(missing).dispatch_x==0u,
+                "Absent retired BodyId acquired a speculative wake endpoint");
+    }
+
+    // A new physical touch propagates through the SAP component without
+    // a host wake-membership mask. Authored wake takes precedence and
+    // propagates only to sleeping members; disconnected roots stay dormant.
+    const std::vector<SourceScDeviceIslandEdge> conditional_edges{
+        {71u,0u,1u,0u,1u},{72u,2u,3u,1u,1u},
+        {73u,4u,5u,2u,1u},{74u,6u,7u,3u,1u},
+        {0u,1u,2u,0u,2u},{1u,3u,4u,1u,2u},{2u,0u,invalid,2u,2u}};
+    for(const auto nodes:{8u,257u}) {
+        for(const bool authored:{false,true}) {
+            std::vector<std::uint32_t> flags(nodes*2u,0u);
+            std::fill_n(flags.begin(),nodes,4u);
+            flags[nodes+2u]=flags[nodes+3u]=sleeping;
+            flags[nodes+6u]=flags[nodes+7u]=sleeping;
+            SourceScDeviceIslandSources sources{0u,0u,4u,true};
+            if(authored) {
+                sources.speculative_seed_count=1u;
+                flags.push_back(0u);
+            }
+            const auto conditional=evaluate(nodes,conditional_edges,{0u,0u,1u},
+                std::move(flags),{0u,0u,0u},sources);
+            no_errors(conditional);
+            check_task_mapping(conditional);
+            require(header(conditional).runnable_components==(authored?2u:3u) &&
+                    header(conditional).responding_nodes==(authored?4u:6u) &&
+                    header(conditional).admitted_edges==(authored?2u:3u) &&
+                    count(conditional,2u).active_seeds!=0u &&
+                    (count(conditional,4u).active_seeds!=0u)==!authored &&
+                    count(conditional,6u).active_seeds==0u,
+                "Device speculative wake lost source-specific reach");
+        }
+    }
+
     // A physically new contact wakes an otherwise dormant dynamic
     // component before Sc has consumed its host Gu witness. A persistent
     // touch does not repeatedly wake it; losing that touch does not
@@ -1508,7 +1781,7 @@ void verify(Context& context,const char* filename) {
             "Device Sc prefix reordered roots or cross-block response offsets");
 
     // Interleaved response streams span multiple radix tiles and root
-    // bytes; dormant and no-response edges sort past runnable work.
+    // bytes; dormant and no-response edges never enter numerical ordering.
     constexpr std::uint32_t radix_nodes=257u;
     std::vector<std::uint32_t> radix_flags(radix_nodes,4u|0x100u);
     for(const auto id:{0u,127u,256u})
@@ -1530,6 +1803,42 @@ void verify(Context& context,const char* filename) {
             header(radix).runnable_components==3u &&
             header(radix).admitted_edges>300u,
             "Device Sc multi-tile response scatter missed runnable components");
+
+    // Repeated admission must not read stale compact indices when the
+    // runnable stream becomes empty, then expands across radix blocks.
+    {
+        constexpr std::uint32_t nodes=257u;
+        constexpr std::uint32_t candidates=1024u;
+        std::vector<SourceScDeviceIslandEdge> edges;
+        std::vector<std::uint32_t> touches(candidates,0x10101u);
+        for(std::uint32_t i=0u;i<candidates;++i)
+            edges.push_back({i,i%nodes,invalid,i,
+                i%4u==0u?0u:source_sc_device_island_no_response_bit});
+        std::vector<std::uint32_t> flags(nodes,4u);
+        // Stable physical touch alone does not activate dormant nodes.
+        const auto dormant=evaluate(nodes,edges,touches,flags);
+        no_errors(dormant);
+        check_task_mapping(dormant);
+        require(header(dormant).responding_nodes==0u &&
+                header(dormant).admitted_edges==0u,
+                "Dormant graph produced a numerical sort stream");
+        for(auto& word:flags)word|=source_sc_device_island_active_bit;
+        const auto active=evaluate(nodes,edges,touches,flags,{},std::nullopt,
+                                   {},std::nullopt,{},0u,&dormant);
+        no_errors(active);
+        check_task_mapping(active);
+        require(header(active).responding_nodes==nodes &&
+                header(active).admitted_edges==candidates/4u,
+                "Expanded numerical sort stream lost runnable identities");
+        for(auto& word:flags)word&=~source_sc_device_island_active_bit;
+        const auto again=evaluate(nodes,edges,touches,flags,{},std::nullopt,
+                                  {},std::nullopt,{},0u,&active);
+        no_errors(again);
+        check_task_mapping(again);
+        require(header(again).responding_nodes==0u &&
+                header(again).admitted_edges==0u,
+                "Retained graph republished dormant numerical identities");
+    }
 
     // A single radix pass publishes directly without an index stream.
     std::vector<std::uint32_t> short_flags(5u,4u|0x100u);
@@ -1650,13 +1959,13 @@ void verify(Context& context,const char* filename) {
 
 int main(int argc,char** argv) {
     try {
-        require(argc==2,"Expected device Sc accurate island shader");
+        require(argc==5,"Expected Sc publication, compact, topology and radix shaders");
 #ifdef FYZZXYZZY_TEST_D3D12
         Context context(Backend::D3D12);
 #else
         Context context(Backend::Vulkan);
 #endif
-        verify(context,argv[1]);
+        verify(context,argv[1],argv[2],argv[3],argv[4]);
         std::cout<<"Source Sc device accurate island admission PASS\n";
         return 0;
     } catch(const std::exception& error) {

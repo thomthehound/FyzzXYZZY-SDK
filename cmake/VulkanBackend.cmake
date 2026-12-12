@@ -618,14 +618,29 @@ if(FYZZXYZZY_BUILD_VULKAN)
     fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
       cs_6_0 main)
+    set(FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_compact_islands_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_COMPACT_ADMISSION=1)
+    set(FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_topology_islands_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_TOPOLOGY_ADMISSION=1)
+    set(FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV
+      "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sc_radix_islands_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sc_device_islands_native.hlsl"
+      cs_6_0 main FLAGS -DFYZZ_SC_RADIX_ADMISSION=1)
     add_custom_target(fyzzxyzzy_source_sc_device_island_shader
-      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}")
+      DEPENDS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
     fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_sc_device_islands
       SOURCES tests/physx_gpu_source_sc_device_islands_native.cpp
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
       LIBRARIES FyzzXYZZY::Compute fyzzxyzzy_source_gpu_primitives
       DEPENDS fyzzxyzzy_source_sc_device_island_shader
-      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}")
+      ARGS "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}" "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
     # Source aggregate.cu::updateAggregateBounds, original 32-lane
     # aggregate member reduction (4 warps per native workgroup).
     set(FYZZXYZZY_SOURCE_AGGREGATE_BOUNDS_SPV
@@ -835,6 +850,10 @@ if(FYZZXYZZY_BUILD_VULKAN)
       fyzzxyzzy_owned_source_sap_shaders
       fyzzxyzzy_owned_report_shaders
       fyzzxyzzy_owned_clear_new_shader)
+    set(FYZZXYZZY_SOURCE_FINITE_PAIRS_SPV "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sap_finite_pairs_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_FINITE_PAIRS_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sap_finite_pairs_native.hlsl" cs_6_0 main)
+    set(FYZZXYZZY_SOURCE_CANDIDATE_ENVELOPE_SPV "${CMAKE_CURRENT_BINARY_DIR}/kernels/physx_source_sap_candidate_envelope_native.spv")
+    fyzzxyzzy_compile_hlsl("${FYZZXYZZY_SOURCE_CANDIDATE_ENVELOPE_SPV}" "${CMAKE_CURRENT_SOURCE_DIR}/src/physx_gpu/kernels/physx_source_sap_candidate_envelope_native.hlsl" cs_6_0 main)
     set(FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES
       "${FYZZXYZZY_OWNED_TRANSLATE_AABBS_SPV}"
       "${FYZZXYZZY_OWNED_CREATED_SPV}"
@@ -868,10 +887,12 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_OWNED_CLEAR_NEW_SPV}"
       "${FYZZXYZZY_SC_BOX_BOUNDS_SPV}"
       "${FYZZXYZZY_OWNED_RADIX_COUNT_WAVE_SPV}"
-      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}")
+      "${FYZZXYZZY_OWNED_RADIX_SCATTER_WAVE_SPV}"
+      "${FYZZXYZZY_SOURCE_FINITE_PAIRS_SPV}"
+      "${FYZZXYZZY_SOURCE_CANDIDATE_ENVELOPE_SPV}")
     list(LENGTH FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES _sap_shader_count)
-    if(NOT _sap_shader_count EQUAL 37)
-      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 37 stages")
+    if(NOT _sap_shader_count EQUAL 39)
+      message(FATAL_ERROR "Native SPIRV SAP shader bundle does not contain 39 stages")
     endif()
     set(_sap_names
       TranslateAabbs
@@ -911,9 +932,11 @@ if(FYZZXYZZY_BUILD_VULKAN)
       BoxTransformBounds
       RadixCountWave
       RadixScatterWave
+      FinitePairs
+      CandidateEnvelope
     )
     set(_sap_manifest "FYZZXYZZY_SOURCE_SAP_1 SPIRV\n")
-    foreach(_idx RANGE 0 36)
+    foreach(_idx RANGE 0 38)
       list(GET _sap_names ${_idx} _stage)
       list(GET FYZZXYZZY_NATIVE_GPU_SAP_SPIRV_BINARIES ${_idx} _binary)
       get_filename_component(_filename "${_binary}" NAME)
@@ -935,11 +958,14 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_SOURCE_PCM_EPA_ARGS_RESET_SPV}"
       "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}"
       "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}"
-       "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}"
-      "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}")
-    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused)
+      "${FYZZXYZZY_SOURCE_SC_DEVICE_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}"
+      "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
+    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands TopologyIslands RadixIslands)
     set(_pcm_manifest "FYZZXYZZY_SOURCE_PCM_1 SPIRV\n")
-    foreach(_idx RANGE 0 11)
+    foreach(_idx RANGE 0 14)
       list(GET _pcm_stages ${_idx} _stage)
       list(GET _pcm_binaries ${_idx} _binary)
       get_filename_component(_name "${_binary}" NAME)
@@ -957,10 +983,10 @@ if(FYZZXYZZY_BUILD_VULKAN)
       DEPENDS fyzzxyzzy_native_gpu_sap_shaders fyzzxyzzy_native_gpu_aggregate_shaders fyzzxyzzy_native_gpu_pcm_shaders fyzzxyzzy_source_dy_distance_shader fyzzxyzzy_source_dy_convex_shader
       ARGS "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest" "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_pcm_spv.manifest" "${FYZZXYZZY_SOURCE_DY_DISTANCE_SPV}" "${FYZZXYZZY_SOURCE_DY_CONVEX_SPV}" scene)
     foreach(_scene_case IN ITEMS
-        compound_shapes sap_overlap compound_solver sphere_solver
+        compound_shapes sap_overlap compound_solver sphere_solver capsule_solver
         convex_plane convex_finite sparse_contacts coupled_stack
         coupled_solver legacy_gu_solver mixed_solver distance_solver
-        host_packed free_integration wide_islands indirect_api)
+        host_packed free_integration wide_islands indirect_api hardware_dense_smoke)
       add_test(NAME fyzzxyzzy_source_sc_gpu_pcm_scene_${_scene_case}
         COMMAND fyzzxyzzy_source_sc_gpu_pcm_scene
           "${CMAKE_CURRENT_BINARY_DIR}/kernels/fyzzxyzzy_native_sap_spirv.manifest"

@@ -17,10 +17,14 @@ RWByteAddressBuffer edgeCaches:register(u1,space0);
 [[vk::binding(2,0)]]
 #endif
 RWByteAddressBuffer checkpoint:register(u2,space0);
+#ifdef __spirv__
+[[vk::binding(3,0)]]
+#endif
+RWByteAddressBuffer witnesses:register(u3,space0);
 
 struct Parameters {
     uint pairBias,edgeBias,checkpointBias,phase;
-    uint wordStart,wordCount,edgeCapacity,clearBegin;
+    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -48,49 +52,71 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         }else edgeCaches.Store2(cache,checkpoint.Load2(journal));
         return;
     }
-    if(p.phase==3u || p.phase==4u) {
-        // A host-only epoch snapshots and publishes its touch in one lane.
-        // Mixed epochs have already journaled GPU and host-owned edges.
-        const uint edge=pairInputs.Load(p.pairBias+word*84u);
+    if(p.phase==4u || p.phase==5u) {
+        const uint record=word/23u,lane=word%23u;
+        const uint source=p.pairBias+record*84u;
+        const uint edge=pairInputs.Load(source);
         if(edge>=p.edgeCapacity)return;
-        const uint packed=pairInputs.Load(p.pairBias+word*84u+4u);
-        const uint transition=(packed>>13u)&3u;
+        const uint saved=p.checkpointBias+word*4u;
         const uint cache=p.edgeBias+edge*240u+72u;
-        if(p.phase==4u)
-            checkpoint.Store2(p.checkpointBias+word*8u,
-                              edgeCaches.Load2(cache));
+        if(lane<2u) {
+            if(p.phase==4u) {
+                const uint packed=pairInputs.Load(source+4u);
+                const uint transition=(packed>>13u)&3u;
+                const uint emitted=(packed>>10u)&7u;
+                checkpoint.Store(saved,edgeCaches.Load(cache+lane*4u));
+                const uint value=lane==0u
+                    ?(transition==1u || transition==2u?1u:0u)|0x10000u|(emitted<<8u)
+                    :(transition==2u || transition==3u?1u:0u);
+                edgeCaches.Store(cache+lane*4u,value);
+            }else edgeCaches.Store(cache+lane*4u,checkpoint.Load(saved));
+        }else {
+            const uint dst=p.witnessBias+edge*84u+(lane-2u)*4u;
+            if(p.phase==4u) {
+                checkpoint.Store(saved,witnesses.Load(dst));
+                witnesses.Store(dst,pairInputs.Load(source+(lane-2u)*4u));
+            }else witnesses.Store(dst,checkpoint.Load(saved));
+        }
+        return;
+    }
+    if(p.phase==3u) {
+        const uint scheduled=p.pairBias+word*4u;
+        const uint source=scheduled+pairInputs.Load(scheduled);
+        if((pairInputs.Load(source+16u)&0x10000000u)==0u)return;
+        const uint edge=pairInputs.Load(source+8u);
+        if(edge>=p.edgeCapacity)return;
+        const uint packed=witnesses.Load(p.witnessBias+edge*84u+4u);
+        const uint transition=(packed>>13u)&3u;
         const uint emitted=(packed>>10u)&7u;
-        edgeCaches.Store2(cache,uint2(
-            (transition==1u || transition==2u?1u:0u)|
-                0x10000u|(emitted<<8u),
+        edgeCaches.Store2(p.edgeBias+edge*240u+72u,uint2(
+            (transition==1u || transition==2u?1u:0u)|0x10000u|(emitted<<8u),
             transition==2u || transition==3u?1u:0u));
         return;
     }
-    if(p.phase==5u) {
-        const uint edge=pairInputs.Load(p.pairBias+word*84u);
-        if(edge>=p.edgeCapacity)return;
-        edgeCaches.Store2(p.edgeBias+edge*240u+72u,
-            checkpoint.Load2(p.checkpointBias+word*8u));
-        return;
-    }
-    const uint record=word/60u;
-    const uint lane=word%60u;
+    const uint record=word/81u,lane=word%81u;
     if(p.phase==0u) {
         const uint edge=p.clearBegin+record;
-        if(edge<p.edgeCapacity)
-            edgeCaches.Store(p.edgeBias+edge*240u+lane*4u,0u);
+        if(edge>=p.edgeCapacity)return;
+        if(lane<60u)edgeCaches.Store(p.edgeBias+edge*240u+lane*4u,0u);
+        else witnesses.Store(p.witnessBias+edge*84u+(lane-60u)*4u,
+            lane==60u?0xffffffffu:0u);
         return;
     }
-    // Primitive Gu does not own numerical PCM cache state.
-    if((pairInputs.Load(p.pairBias+record*20u+16u)&0x10000000u)!=0u &&
-       lane!=18u && lane!=19u)
-        return;
-    const uint edge=pairInputs.Load(p.pairBias+record*20u+8u);
+    const uint scheduled=p.pairBias+record*4u;
+    const uint source=scheduled+pairInputs.Load(scheduled);
+    const uint edge=pairInputs.Load(source+8u);
     if(edge>=p.edgeCapacity)return;
-    const uint cache=p.edgeBias+edge*240u+lane*4u;
     const uint saved=p.checkpointBias+word*4u;
-    if(p.phase==1u)
-        checkpoint.Store(saved,edgeCaches.Load(cache));
-    else
-        edgeCaches.Store(cache,checkpoint.Load(saved));
+    if(lane<60u) {
+        // Host Gu owns world witnesses and touch, not local PCM geometry.
+        if((pairInputs.Load(source+16u)&0x10000000u)!=0u &&
+           lane!=18u && lane!=19u)return;
+        const uint cache=p.edgeBias+edge*240u+lane*4u;
+        if(p.phase==1u)checkpoint.Store(saved,edgeCaches.Load(cache));
+        else edgeCaches.Store(cache,checkpoint.Load(saved));
+    }else {
+        const uint dst=p.witnessBias+edge*84u+(lane-60u)*4u;
+        if(p.phase==1u)checkpoint.Store(saved,witnesses.Load(dst));
+        else witnesses.Store(dst,checkpoint.Load(saved));
+    }
 }

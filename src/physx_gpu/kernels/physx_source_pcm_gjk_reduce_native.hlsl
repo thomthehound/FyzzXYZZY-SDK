@@ -65,7 +65,8 @@ void main(uint3 thread:SV_DispatchThreadID) {
     if(i>=p.pairCount)return;
     const uint result=p.resultBias+i*32u;
     if(results.Load(result+8u)!=3u)return;
-    const uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     const uint edge=pairs.Load(source+8u);
     if(edge>=p.edgeCapacity)return;
     const uint cache=p.edgeCacheBias+edge*240u;

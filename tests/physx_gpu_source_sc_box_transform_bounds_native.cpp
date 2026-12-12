@@ -50,7 +50,7 @@ ShaderBinary load(const char* path) {
 void verify(Context& context,const char* shader) {
     using namespace fyzz::physx_gpu;
     constexpr float c=0.7071067811865476f;
-    std::array<SourceScBoxTransformInputNative,4> shapes{{
+    std::array<SourceScBoxTransformInputNative,5> shapes{{
         {1u,{2.f,3.f,4.f},{0.f,0.f,0.f,1.f},
          {1.f,2.f,3.f},0.25f},
         {6u,{4.f,-2.f,0.f},{0.f,0.f,c,c},
@@ -59,8 +59,15 @@ void verify(Context& context,const char* shader) {
          {1.f,2.f,3.f},0.25f},
         {12u,{1.5f,-2.2f,0.75f},
          {0.09539871f,0.19079742f,0.28619614f,0.93412376f},
-         {0.5f,1.2f,2.3f},1.25f}
+         {0.5f,1.2f,2.3f},1.25f},{}
     }};
+    fyzz::native::GpuBroadphaseBox capsule{};
+    capsule.position={10.f,3.f,-1.f};
+    capsule.orientation={0.f,0.f,0.3826834323650898f,0.9238795325112867f};
+    capsule.half_extents={1.75f,0.5f,0.5f};
+    capsule.geometry_kind=3u;
+    capsule.capsule_half_height=1.25f;
+    shapes[4]=source_shape_transform_input(capsule,10u);
     shapes[0].local_position[0]=0.75f;
     shapes[0].local_position[1]=-0.25f;
     shapes[0].local_orientation[2]=c;shapes[0].local_orientation[3]=c;
@@ -125,6 +132,12 @@ void verify(Context& context,const char* shader) {
         check_bounds(31u,{-1.f,7.f,-2.f},{1.f,13.f,2.f});
         check_bounds(12u,{-0.42506928f,-3.62586260f,-1.83653189f},
                          {3.42506928f,-0.77413740f,3.33653189f});
+        constexpr float capsule_extent=1.25f*c+0.5f;
+        check_bounds(10u,{10.f-capsule_extent,3.f-capsule_extent,-1.5f},
+                         {10.f+capsule_extent,3.f+capsule_extent,-0.5f});
+        require(geometry[10u].geometry_kind==3u &&
+                std::bit_cast<float>(geometry[10u].reserved[2])==1.25f,
+                "Sc capsule geometry lost its axial half-height");
         for(std::size_t shape=0;shape<shapes.size();++shape) {
             const auto index=shapes[shape].element_index;
             for(unsigned i=0;i<4u;++i)

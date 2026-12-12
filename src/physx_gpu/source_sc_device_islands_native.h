@@ -17,8 +17,8 @@
 namespace fyzz::physx_gpu {
 
 // Transient view of stable Sc contact-manager and constraint identities.
-// Only responding solver nodes have a dense ordinal. Static and
-// kinematic endpoints use invalid_node and cannot bridge two islands.
+// Complete candidate endpoints retain BodyId until device admission.
+// Static and kinematic endpoints are invalid and cannot bridge islands.
 using SourceScDeviceIslandEdge=native::GpuDyIslandEdge;
 using SourceScDeviceIslandSources=native::GpuDyIslandSources;
 static_assert(sizeof(SourceScDeviceIslandEdge)==20u);
@@ -56,6 +56,8 @@ inline constexpr std::uint32_t source_sc_device_island_reverse_contact_bit=4u;
 inline constexpr std::uint32_t source_sc_device_island_device_joint_bit=16u;
 // A connected active kinematic vetoes deactivation without merging nodes.
 inline constexpr std::uint32_t source_sc_device_island_kinematic_awake_bit=32u;
+inline constexpr std::uint32_t source_sc_device_island_retained_contact_bit=
+    native::gpu_dy_island_retained_contact_bit;
 
 // Entries preserve the source input order. They are GPU-consumed Dy
 // admission records, not another persistent edge or island registry.
@@ -124,13 +126,12 @@ struct SourceScDeviceIslandLayout {
     std::size_t block_offsets=0u,block_tiles=0u;
     std::size_t response_primary=0u,response_scratch=0u;
     std::size_t response_order=0u,body_order=0u;
-    std::size_t contact_endpoints=0u;
     std::size_t response_tokens=0u,response_extents=0u;
-    std::size_t response_prefixes=0u,contact_admissions=0u;
+    std::size_t response_prefixes=0u,contact_admissions=0u,body_admissions=0u;
     std::size_t body_remap=0u,joint_remap=0u;
     bool device_contact_prefix=false;
     std::size_t radix_histogram=0u,bytes=0u;
-    std::uint32_t node_count=0u;
+    std::uint32_t node_count=0u,response_capacity=0u;
     static std::uint32_t radix_passes(std::uint32_t nodes) noexcept {
         // Body, joint and contact identities share root-ordered
         // keys, with 1D constraints preceding contact managers.
@@ -140,12 +141,16 @@ struct SourceScDeviceIslandLayout {
     }
     static SourceScDeviceIslandLayout for_counts(
         std::uint32_t node_count,std::uint32_t edge_count,
-        std::uint32_t contact_manager_count) {
+        std::uint32_t contact_manager_count,std::uint32_t response_capacity,
+        std::uint64_t actor_slot_end=0u) {
+        if(response_capacity>edge_count)
+            throw std::invalid_argument("Device Sc response capacity exceeds source edges");
         const auto align=[](std::uint64_t value) {
             return (value+15u)&~std::uint64_t{15u};
         };
         SourceScDeviceIslandLayout result{};
         result.node_count=node_count;
+        result.response_capacity=response_capacity;
         result.counts=static_cast<std::size_t>(
             align(std::uint64_t(result.roots)+
                   std::uint64_t(node_count)*4u));
@@ -175,49 +180,64 @@ struct SourceScDeviceIslandLayout {
         }
         const bool parallel=node_count>256u || edge_count>256u;
         const auto passes=radix_passes(node_count);
-        // The primary range also holds speculative wake bits. Only
-        // intermediate radix passes need complete index streams.
+        // The first radix pass compacts runnable identities. Intermediate
+        // index streams need only the structural numerical capacity.
+        const auto numerical_items=std::uint64_t(node_count)+response_capacity;
         auto bytes=align(std::uint64_t(result.response_primary)+
-                         (parallel && passes>2u?combined:node_count)*4u);
+                         (parallel && passes>2u?numerical_items:node_count)*4u);
         if(parallel) {
             if(passes>1u) {
                 result.response_scratch=static_cast<std::size_t>(bytes);
-                bytes=align(bytes+combined*4u);
+                bytes=align(bytes+numerical_items*4u);
             }
             result.radix_histogram=static_cast<std::size_t>(bytes);
             bytes=align(bytes+((combined+127u)/128u)*256u*4u);
         }
+        // Connectivity-only edges retain admission records, not numerical slots.
+        const auto response_bytes=std::uint64_t(response_capacity)*4u;
         result.response_order=static_cast<std::size_t>(align(bytes));
         result.body_order=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_order)+
-                  std::uint64_t(edge_count)*4u));
-        result.contact_endpoints=static_cast<std::size_t>(
+            align(std::uint64_t(result.response_order)+response_bytes));
+        result.response_tokens=static_cast<std::size_t>(
             align(std::uint64_t(result.body_order)+
                   std::uint64_t(node_count)*4u));
-        result.response_tokens=static_cast<std::size_t>(
-            align(std::uint64_t(result.contact_endpoints)+
-                  std::uint64_t(contact_manager_count)*8u));
         result.response_extents=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_tokens)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_tokens)+response_bytes));
         result.response_prefixes=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_extents)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_extents)+response_bytes));
         result.contact_admissions=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_prefixes)+
-                  std::uint64_t(edge_count)*4u));
+            align(std::uint64_t(result.response_prefixes)+response_bytes*2u));
         result.device_contact_prefix=true;
-        bytes=align(std::uint64_t(result.contact_admissions)+
-                    ((std::uint64_t(contact_manager_count)+31u)/32u)*4u);
+        result.body_admissions=result.contact_admissions+
+            ((std::uint64_t(contact_manager_count)+31u)/32u)*4u;
+        bytes=align(std::uint64_t(result.body_admissions)+
+                    ((std::uint64_t(node_count)+31u)/32u)*4u);
         result.body_remap=static_cast<std::size_t>(bytes);
         result.joint_remap=static_cast<std::size_t>(
             align(bytes+std::uint64_t(node_count)*4u));
+        // Actor projection precedes numerical remapping and shares its scratch.
         bytes=align(std::uint64_t(result.joint_remap)+
-                    std::uint64_t(edge_count)*4u);
+                    std::max(std::uint64_t(edge_count),actor_slot_end)*4u);
         if(bytes>std::numeric_limits<std::uint32_t>::max())
             throw std::out_of_range("Device Sc island work exceeds 32-bit view");
         result.bytes=static_cast<std::size_t>(bytes);
         return result;
+    }
+};
+
+// Complete graphs already carry lifecycle-owned contact classification.
+// Explicit numerical subgraphs classify their own partial connectivity.
+struct SourceScContactExclusivity {
+    std::span<const native::GpuDyCandidateEdge> candidates{};
+    std::span<const std::uint8_t> subgraph{};
+    bool contains(std::size_t source) const noexcept {
+        if(!candidates.empty())
+            return source<candidates.size() &&
+                (candidates[source].kind&
+                    (native::gpu_dy_island_isolated_contact_bit|
+                     source_sc_device_island_no_response_bit))==
+                    native::gpu_dy_island_isolated_contact_bit;
+        return source<subgraph.size() && subgraph[source]!=0u;
     }
 };
 
@@ -234,13 +254,19 @@ struct SourceScDeviceIslandDyView {
     bool deferred_joint_remap=false;
     std::uint32_t joint_source_count=0u;
     std::span<const std::uint32_t> source_to_solver_row{};
-    std::span<const std::uint8_t> exclusive_contacts{};
+    SourceScContactExclusivity exclusive_contacts{};
     bool singleton_contact_topology=false;
+    bool retained_edges=false;
+    native::GpuDyPcmNumericalCapacity pcm_capacity{};
+    std::span<std::uint32_t> admission_words{};
+    bool admission_in_witness=false;
 };
 class SourceScDeviceIslandsNativeStage final {
 public:
     SourceScDeviceIslandsNativeStage(
-            compute::Context& context,compute::ShaderBinary shader)
+            compute::Context& context,compute::ShaderBinary shader,
+            compute::ShaderBinary compact_shader,
+            compute::ShaderBinary topology_shader,compute::ShaderBinary radix_shader)
         :context_(context) {
         const auto& info=context_.device_info();
         if(info.max_workgroup_invocations<128u ||
@@ -259,8 +285,24 @@ public:
             5u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
+        try {
+            pipeline.shader=std::move(compact_shader);
+            compact_pipeline_=context_.create_compute_pipeline(pipeline);
+            pipeline.shader=std::move(topology_shader);
+            topology_pipeline_=context_.create_compute_pipeline(pipeline);
+            pipeline.shader=std::move(radix_shader);
+            radix_pipeline_=context_.create_compute_pipeline(pipeline);
+        }catch(...) {
+            if(topology_pipeline_)context_.destroy_compute_pipeline(topology_pipeline_);
+            if(compact_pipeline_)context_.destroy_compute_pipeline(compact_pipeline_);
+            context_.destroy_compute_pipeline(pipeline_);
+            throw;
+        }
 #if defined(FYZZXYZZY_PROFILE_GPU)
-        context_.set_pipeline_profile_label(pipeline_,"sc.device_islands");
+        context_.set_pipeline_profile_label(pipeline_,"sc.device_islands.publication");
+        context_.set_pipeline_profile_label(compact_pipeline_,"sc.device_islands.compact");
+        context_.set_pipeline_profile_label(topology_pipeline_,"sc.device_islands.topology");
+        context_.set_pipeline_profile_label(radix_pipeline_,"sc.device_islands.radix");
 #endif
     }
     SourceScDeviceIslandsNativeStage(
@@ -268,7 +310,10 @@ public:
     SourceScDeviceIslandsNativeStage& operator=(
         const SourceScDeviceIslandsNativeStage&)=delete;
     ~SourceScDeviceIslandsNativeStage() {
-        if(pipeline_)context_.destroy_compute_pipeline(pipeline_);
+        context_.destroy_compute_pipeline(radix_pipeline_);
+        context_.destroy_compute_pipeline(topology_pipeline_);
+        context_.destroy_compute_pipeline(compact_pipeline_);
+        context_.destroy_compute_pipeline(pipeline_);
     }
 
     // Appends one ordered device-only frame-topology transaction to the
@@ -286,31 +331,44 @@ public:
                 std::uint32_t node_count,std::uint32_t edge_count,
                 std::uint32_t edge_capacity,
                 SourceScDeviceIslandSources sources,
-                bool retain_roots=false) const {
+                const SourceScDeviceIslandLayout& layout,
+                bool retain_roots=false,bool retain_projection=false) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
-        const auto layout=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,sources.contact_managers);
+        if(layout.node_count!=node_count || layout.response_capacity>edge_count)
+            throw std::invalid_argument("Device Sc island layout disagrees with its source");
+        const bool stable_endpoints=!sources.actor_ids.empty();
+        const auto actor_slots=sources.actor_slot_end;
+        if(stable_endpoints!=(actor_slots!=0u) ||
+           (stable_endpoints && (sources.actor_ids.size()!=node_count ||
+           actor_slots<node_count || layout.joint_remap>layout.bytes ||
+           actor_slots>(layout.bytes-layout.joint_remap)/4u)))
+            throw std::invalid_argument("Device Sc actor projection extent invalid");
         if(!output || !task_dispatch || (node_count && !node_flags) ||
-           (edge_count && !edges) ||
+           ((edge_count || stable_endpoints) && !edges) ||
            (edge_capacity && !touch_history))
             throw std::invalid_argument("Missing device Sc island resource");
         if(layout.bytes>max_view_)
             throw std::out_of_range("Device Sc island output view unavailable");
         // Unused source bindings reuse a real read-only input whenever
         // an edge, node, or contact-history allocation exists.
-        const auto edge_bytes=edge_count
-            ?source_allocation_bytes(edge_count,
-                sizeof(SourceScDeviceIslandEdge))
+        const auto edge_bytes=edge_count || stable_endpoints
+            ?std::size_t(edge_count)*(sources.edge_revision
+                ?sizeof(native::GpuDyCandidateEdge):sizeof(SourceScDeviceIslandEdge))+
+                sources.actor_ids.size_bytes()
             :node_count?source_allocation_bytes(node_count,4u)
             :edge_capacity?source_allocation_bytes(edge_capacity,240u)
             :layout.bytes;
-        const auto edge_address=edge_count?edges:
+        const auto edge_address=edge_count || stable_endpoints?edges:
             node_count?node_flags:edge_capacity?touch_history:output;
+        if((!sources.speculative_wake || !node_count) &&
+           (sources.speculative_bridge_count || sources.speculative_seed_count))
+            throw std::invalid_argument("Device Sc wake sources lack participating nodes");
         const auto node_bytes=node_count
-            ?source_allocation_bytes(node_count,
-                sources.speculative_wake_groups?8u:4u):edge_bytes;
+            ?source_allocation_bytes(node_count,sources.speculative_wake?8u:4u)+
+                std::uint64_t(sources.speculative_bridge_count)*8u+
+                std::uint64_t(sources.speculative_seed_count)*4u:edge_bytes;
         const auto node_address=node_count?node_flags:edge_address;
         const auto touch_bytes=edge_capacity
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
@@ -340,7 +398,8 @@ public:
         args[5]=offset(layout.counts,args[3]);
         args[6]=offset(layout.admissions,args[3]);
         args[7]=offset(layout.tasks,args[3]);
-        args[8]=offset(layout.block_offsets,args[3]);
+        const auto block_bias=offset(layout.block_offsets,args[3]);
+        args[8]=block_bias;
         args[9]=node_count;
         args[10]=edge_count;
         args[11]=edge_capacity;
@@ -348,24 +407,35 @@ public:
         const auto limits=source_sc_indirect_group_limits(context_.device_info());
         args[14]=limits[0];
         args[29]=limits[1];
-        args[15]=static_cast<std::uint32_t>(
+        const auto block_count=static_cast<std::uint32_t>(
             (std::uint64_t(node_count)+127u)/128u);
+        args[15]=block_count;
         args[16]=offset(layout.response_primary,args[3]);
         args[17]=layout.response_scratch
             ?offset(layout.response_scratch,args[3]):args[16];
-        args[18]=layout.radix_histogram
+        const auto histogram_bias=layout.radix_histogram
             ?offset(layout.radix_histogram,args[3]):args[16];
+        const auto projection_bias=offset(layout.joint_remap,args[3]);
+        args[18]=histogram_bias;
         args[20]=offset(layout.response_tokens,args[3]);
-        args[21]=SourceScDeviceIslandLayout::radix_passes(node_count);
+        const auto radix_passes=SourceScDeviceIslandLayout::radix_passes(node_count);
+        // Wake sources also consume the inverse projection. Its scratch
+        // can have been overwritten by the preceding solve.
+        const bool project_endpoints=stable_endpoints &&
+            (!retain_projection || sources.speculative_bridge_count!=0u ||
+             sources.speculative_seed_count!=0u);
+        args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
+            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
-            std::uint64_t(node_count)+edge_count);
+            std::uint64_t(node_count)+layout.response_capacity);
         args[24]=offset(layout.response_order,args[3]);
         args[19]=sources.contact_managers;
-        args[25]=sources.joint_rows;
+        args[25]=sources.joint_sources;
         args[26]=sources.full_descriptors;
-        args[27]=layout.block_tiles
+        const auto block_tiles_bias=layout.block_tiles
             ?offset(layout.block_tiles,args[3]):args[8];
+        args[27]=block_tiles_bias;
         args[28]=offset(layout.response_extents,args[3]);
         args[30]=offset(layout.contact_admissions,args[3]);
         args[31]=offset(layout.response_prefixes,args[3]);
@@ -373,8 +443,15 @@ public:
         // A bounded single-workgroup graph avoids the multi-dispatch
         // union, prefix and response-ordering schedule.
         if(node_count<=256u && edge_count<=256u) {
-            args[12]=sources.speculative_wake_groups?39u:32u;
+            dispatch.pipeline=compact_pipeline_;
+            args[8]=actor_slots;
+            args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
+            if(project_endpoints)args[18]=projection_bias;
+            if(sources.speculative_wake) {
+                args[15]=sources.speculative_seed_count;
+                args[27]=sources.speculative_bridge_count;
+            }
             dispatch.groups={1u,1u,1u};
             std::memcpy(dispatch.push_constants.data(),
                         args.data(),sizeof(args));
@@ -387,9 +464,17 @@ public:
         const auto launch=[&](std::uint32_t phase,std::uint32_t count) {
             if(!count)return;
             args[12]=phase;
+            args[15]=phase==40u?sources.speculative_seed_count:block_count;
+            args[27]=(phase==40u || phase==45u)
+                ?sources.speculative_bridge_count:block_tiles_bias;
+            args[18]=project_endpoints &&
+                (phase==0u || phase==1u || phase==40u ||
+                 (phase>=42u && phase<=45u))
+                ?projection_bias:histogram_bias;
             declare_phase_accesses(dispatch,layout,node_count,edge_count,
                                    sources.contact_managers,edge_capacity,phase,
-                                   0u,retain_roots);
+                                   0u,retain_roots,stable_endpoints,
+                                   project_endpoints?static_cast<std::size_t>(actor_slots):0u);
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -402,62 +487,75 @@ public:
                     count-first,groups*128u));
             }
         };
+        dispatch.pipeline=topology_pipeline_;
+        args[8]=actor_slots;
         const auto initialize=retain_roots
-            ?(sources.speculative_wake_groups?44u:43u)
-            :(sources.speculative_wake_groups?42u:0u);
+            ?(sources.speculative_wake?44u:43u)
+            :(sources.speculative_wake?42u:0u);
         launch(initialize,std::max(
-            std::max(std::max(1u,node_count),retain_roots?edge_count:0u),
+            std::max(std::max(1u,node_count),
+                retain_roots && !project_endpoints?edge_count:0u),
             static_cast<std::uint32_t>(
-                (std::uint64_t(sources.contact_managers)+31u)/32u)));
-        launch(1u,edge_count);
-        launch(sources.speculative_wake_groups?40u:2u,
-               std::max(node_count,edge_count));
-        if(sources.speculative_wake_groups)launch(41u,node_count);
+                (std::uint64_t(sources.contact_managers)+31u)/32u+
+                (std::uint64_t(node_count)+31u)/32u)));
+        if(sources.speculative_wake)
+            launch(45u,edge_count+sources.speculative_bridge_count);
+        else launch(1u,edge_count);
+        launch(sources.speculative_wake?40u:2u,
+               std::max({node_count,edge_count,sources.speculative_seed_count}));
+        if(sources.speculative_wake)launch(41u,node_count);
         // Stable task ordinals are the exclusive prefix of runnable
         // roots. The compact block scan avoids atomic task ordering,
         // and the final scatter preserves the canonical root order.
+        dispatch.pipeline=pipeline_;
+        args[8]=block_bias;
         launch(3u,std::max(std::max(1u,node_count),
-                          retain_roots?edge_count:0u));
+                          retain_roots?layout.response_capacity:0u));
         const auto blocks=static_cast<std::uint32_t>(
             (std::uint64_t(node_count)+127u)/128u);
         launch(4u,blocks>128u?blocks:1u);
         if(blocks>128u)launch(5u,1u);
         launch(6u,node_count);
-        // A single root/type sort generates both body and response spans.
+        // The first root/type pass reads the graph; later passes consume
+        // only the compact numerical identity stream.
         const auto combined=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+edge_count);
-        for(std::uint32_t pass=0u;
-            pass<SourceScDeviceIslandLayout::radix_passes(node_count);
-            ++pass) {
-            launch(8u+pass*3u,combined);
+        dispatch.pipeline=radix_pipeline_;
+        for(std::uint32_t pass=0u;pass<radix_passes;++pass) {
+            const auto items=pass==0u?combined:args[23];
+            launch(8u+pass*3u,items);
             launch(9u+pass*3u,1u);
-            launch(10u+pass*3u,combined);
+            launch(10u+pass*3u,items);
         }
         // Response extents already belong to the device. Scan their
         // exact counts in bounded workgroups and retain the global
         // source-ordered row prefix for Dy's numerical submission.
-        if(edge_count && sources.contact_managers!=0u) {
-            if(edge_count<=128u) {
-                launch(34u,edge_count);
-            } else if(edge_count<=512u) {
+        dispatch.pipeline=pipeline_;
+        const auto responses=layout.response_capacity;
+        if(responses && sources.contact_managers!=0u) {
+            // Prefix phases consume the response stream, not graph edges.
+            args[10]=responses;
+            if(responses<=128u) {
+                launch(34u,responses);
+            } else if(responses<=512u) {
                 // One workgroup scans bounded exact numerical extents
                 // without a block-prefix submission or scratch histogram.
                 launch(38u,1u);
             } else {
                 const auto contact_blocks=
-                    (std::uint64_t(edge_count)+127u)/128u;
+                    (std::uint64_t(responses)+127u)/128u;
                 const auto contact_groups=(contact_blocks+127u)/128u;
                 if(!layout.radix_histogram ||
                    layout.response_order<layout.radix_histogram ||
-                   (contact_blocks+contact_groups)*sizeof(std::uint32_t)>
+                   (contact_blocks+contact_groups)*2u*sizeof(std::uint32_t)>
                        layout.response_order-layout.radix_histogram)
                     throw std::out_of_range(
                         "Device Sc contact prefix has no scan workspace");
-                launch(34u,edge_count);
+                launch(34u,responses);
                 if(contact_blocks>1u) {
                     launch(35u,static_cast<std::uint32_t>(contact_blocks));
                     if(contact_blocks>128u)launch(36u,1u);
-                    launch(37u,edge_count);
+                    launch(37u,responses);
                 }
             }
         }
@@ -477,12 +575,12 @@ public:
                            std::uint32_t node_count,
                            std::uint32_t edge_count,
                            std::uint32_t solver_row_capacity,
+                           const SourceScDeviceIslandLayout& layout,
                            std::uint32_t joint_row_capacity=0u,
                            std::uint32_t joint_source_count=0u,
                            std::uint32_t contact_manager_count=0u) const {
-        const auto layout=SourceScDeviceIslandLayout::for_counts(
-            node_count,edge_count,contact_manager_count);
-        if(!mapping || !output || !task_dispatch || !node_count || !solver_row_capacity ||
+        if(layout.node_count!=node_count || layout.response_capacity>edge_count ||
+           !mapping || !output || !task_dispatch || !node_count || !solver_row_capacity ||
            (joint_source_count && !joint_row_capacity) ||
            layout.bytes>max_view_)
             throw std::invalid_argument("Missing Sc numerical remap resource");
@@ -527,7 +625,7 @@ public:
         // Contact and full-descriptor tokens are already final. Only
         // device-joint tokens can require a numerical source remap.
         const auto total=joint_source_count
-            ?std::max(node_count,edge_count):node_count;
+            ?std::max(node_count,layout.response_capacity):node_count;
         for(std::uint64_t first=0u;first<total;) {
             const auto groups=std::min<std::uint64_t>(
                 max_groups,(std::uint64_t(total)-first+127u)/128u);
@@ -556,7 +654,8 @@ private:
             compute::DispatchCommand& dispatch,const SourceScDeviceIslandLayout& layout,
             std::size_t nodes,std::size_t edges,std::size_t contacts,
             std::size_t edge_capacity,std::uint32_t phase,
-            std::size_t joint_sources=0u,bool retain_roots=false) {
+            std::size_t joint_sources=0u,bool retain_roots=false,
+            bool stable_endpoints=false,std::size_t projection_slots=0u) {
         using A=compute::BufferAccess;
         auto& accesses=dispatch.accesses;
         accesses.clear();
@@ -593,21 +692,22 @@ private:
             work(layout.response_primary,nodes*4u,access);
         };
         const auto contact_bits=[&](A access) {
-            work(layout.contact_admissions,((contacts+31u)/32u)*4u,access);
+            work(layout.contact_admissions,
+                (((contacts+31u)/32u)+((nodes+31u)/32u))*4u,access);
         };
         const auto keys=[&]() {
             header(A::Read);roots(A::Read);counts(A::Read);admissions(A::Read);
             if(nodes)input(2u);
         };
+        const auto response_bytes=std::size_t(layout.response_capacity)*4u;
         const auto scatter=[&]() {
             header(A::ReadWrite);tasks(A::Read);
             if(edge_capacity)input(1u);
             work(layout.body_order,nodes*4u,A::Write);
-            work(layout.response_order,edges*4u,
+            work(layout.response_order,response_bytes,
                  retain_roots?A::ReadWrite:A::Write);
-            work(layout.response_tokens,edges*4u,A::Write);
-            work(layout.response_extents,edges*4u,A::Write);
-            work(layout.contact_endpoints,contacts*8u,A::Write);
+            work(layout.response_tokens,response_bytes,A::Write);
+            work(layout.response_extents,response_bytes,A::Write);
             contact_bits(A::ReadWrite);
         };
         if(phase==0u || phase==42u || phase==43u || phase==44u) {
@@ -615,27 +715,43 @@ private:
             header(retained?A::ReadWrite:A::Write);
             counts(retained?A::ReadWrite:A::Write);contact_bits(A::Write);
             work(layout.body_remap,nodes*4u,A::Write);
-            if(retained) {
+            if(projection_slots) {
+                input(0u);
+                work(layout.joint_remap,projection_slots*4u,A::Write);
+            }else if(retained) {
                 roots(A::Read);admissions(A::Read);
-                if(edges)input(0u);
+                if(edges && !stable_endpoints)input(0u);
                 if(edge_capacity)input(1u);
                 if(nodes)input(2u);
             }
             if(phase==42u || phase==44u)wake_bits(A::Write);
-        }else if(phase==1u || phase==2u || phase==40u) {
+        }else if(phase==1u || phase==45u || phase==2u || phase==40u) {
             header(A::ReadWrite);
             work(layout.body_remap,nodes*4u,A::ReadWrite);
-            if(phase!=1u)roots(A::ReadWrite);
-            if(edges)input(0u);
+            const bool unions=phase==1u || phase==45u;
+            if(!unions)roots(A::ReadWrite);
+            if(edges && !stable_endpoints)input(0u);
             if(edge_capacity)input(1u);
             if(nodes)input(2u);
-            if(phase!=1u) {
-                counts(A::ReadWrite);admissions(A::Write);
-                if(phase==40u)wake_bits(A::ReadWrite);
+            if(unions) {
+                if(projection_slots) {
+                    input(0u);
+                    work(layout.joint_remap,projection_slots*4u,A::Read);
+                    if(retain_roots)roots(A::Read);
+                    admissions(retain_roots?A::ReadWrite:A::Write);
+                }else if(stable_endpoints)admissions(A::Read);
+            }else {
+                counts(A::ReadWrite);
+                admissions(stable_endpoints?A::ReadWrite:A::Write);
+            }
+            if(phase==45u || phase==40u)wake_bits(A::ReadWrite);
+            if(phase==40u && projection_slots) {
+                input(0u);
+                work(layout.joint_remap,projection_slots*4u,A::Read);
             }
         }else if(phase==41u) {
             header(A::ReadWrite);roots(A::Read);counts(A::ReadWrite);
-            wake_bits(A::Read);input(2u);
+            wake_bits(A::ReadWrite);input(2u);
         }else if(phase==3u || phase==6u) {
             header(phase==3u?A::ReadWrite:A::Read);
             roots(A::Read);counts(phase==3u?A::Read:A::ReadWrite);
@@ -644,7 +760,7 @@ private:
             if(phase==3u && retain_roots) {
                 admissions(A::Read);tasks(A::Read);
                 work(layout.body_order,nodes*4u,A::Read);
-                work(layout.response_order,edges*4u,A::Read);
+                work(layout.response_order,response_bytes,A::Read);
             }
             if(phase==6u) {
                 block_tiles(A::Read);tasks(retain_roots?A::ReadWrite:A::Write);
@@ -658,30 +774,31 @@ private:
         }else if(phase==33u) {
             header(A::ReadWrite);input(2u);
             work(layout.body_order,nodes*4u,A::ReadWrite);
-            if(joint_sources)work(layout.response_tokens,edges*4u,A::ReadWrite);
+            if(joint_sources)work(layout.response_tokens,response_bytes,A::ReadWrite);
         }else if(phase>=34u && phase<=38u) {
-            const auto contact_blocks=(edges+127u)/128u;
+            const auto contact_blocks=(std::size_t(layout.response_capacity)+127u)/128u;
             const auto contact_groups=(contact_blocks+127u)/128u;
-            header(phase==38u?A::ReadWrite:A::Read);
+            header(phase==34u || phase==38u?A::ReadWrite:A::Read);
             if(phase==34u || phase==38u) {
-                work(layout.response_extents,edges*4u,A::Read);
-                work(layout.response_prefixes,edges*4u,A::Write);
-                if(phase==34u)work(layout.radix_histogram,contact_blocks*4u,A::Write);
+                work(layout.response_extents,response_bytes,A::Read);
+                work(layout.response_prefixes,response_bytes*2u,A::Write);
+                if(phase==34u)work(layout.radix_histogram,contact_blocks*8u,A::Write);
             }else if(phase==35u) {
-                work(layout.radix_histogram,contact_blocks*4u,A::ReadWrite);
-                work(layout.radix_histogram+contact_blocks*4u,contact_groups*4u,A::Write);
+                work(layout.radix_histogram,contact_blocks*8u,A::ReadWrite);
+                work(layout.radix_histogram+contact_blocks*8u,contact_groups*8u,A::Write);
             }else if(phase==36u) {
-                work(layout.radix_histogram+contact_blocks*4u,contact_groups*4u,A::ReadWrite);
+                work(layout.radix_histogram+contact_blocks*8u,contact_groups*8u,A::ReadWrite);
             }else {
-                work(layout.radix_histogram,(contact_blocks+contact_groups)*4u,A::Read);
-                work(layout.response_prefixes,edges*4u,A::ReadWrite);
+                work(layout.radix_histogram,(contact_blocks+contact_groups)*8u,A::Read);
+                work(layout.response_prefixes,response_bytes*2u,A::ReadWrite);
             }
         }else if(phase>=8u && phase<20u) {
             const auto pass=(phase-8u)/3u;
             const auto operation=(phase-8u)%3u;
             const auto source=pass&1u?layout.response_scratch:layout.response_primary;
             const auto target=pass&1u?layout.response_primary:layout.response_scratch;
-            const auto items=nodes+edges;
+            const auto numerical_items=nodes+layout.response_capacity;
+            const auto items=pass==0u?nodes+edges:numerical_items;
             const auto histogram=((items+127u)/128u)*1024u;
             if(operation==1u) {
                 header(A::ReadWrite);
@@ -694,7 +811,7 @@ private:
                 if(operation==2u) {
                     if(pass+1u==SourceScDeviceIslandLayout::radix_passes(
                             static_cast<std::uint32_t>(nodes)))scatter();
-                    else work(target,items*4u,A::Write);
+                    else work(target,numerical_items*4u,A::Write);
                 }
             }
         }else throw std::logic_error("Unknown Sc admission phase access");
@@ -710,7 +827,8 @@ private:
     }
 
     compute::Context& context_;
-    compute::PipelineId pipeline_=0u;
+    compute::PipelineId pipeline_=0u,compact_pipeline_=0u;
+    compute::PipelineId topology_pipeline_=0u,radix_pipeline_=0u;
     std::size_t alignment_=0u;
     std::uint64_t max_view_=0u;
 };

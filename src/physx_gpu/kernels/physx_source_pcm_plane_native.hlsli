@@ -20,12 +20,14 @@ void planeCacheStore(uint edgeBase,uint slot,float3 localA,
 // The plane generator publishes final Sc contacts directly, including
 // its compact classification header for the host admission boundary.
 void planePublishHeader(uint index,uint edge,uint counts,float3 normal) {
-    const uint dst=p.outputBias+index*84u;
-    streamContacts.Store2(dst,uint2(edge,counts));
-    streamContacts.Store3(dst+8u,asuint(normal));
+    const uint dst=p.outputBias+edge*84u;
+    if(edge<p.edgeCapacity) {
+        streamContacts.Store2(dst,uint2(edge,counts));
+        streamContacts.Store3(dst+8u,asuint(normal));
+    }
     if(p.headerBias!=0xffffffffu) {
         const uint header=p.headerBias+index*8u;
-        streamContacts.Store2(header,uint2(edge,counts));
+        results.Store2(header,uint2(edge,counts));
     }
 }
 
@@ -33,7 +35,7 @@ void planePublishHeader(uint index,uint edge,uint counts,float3 normal) {
 // resident Gu stream. The infinite plane has no AABB ElementSim volume.
 void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
                        float planeHeight,float contactDistance,uint flags) {
-    const uint dst=p.outputBias+index*84u;
+    const uint dst=p.outputBias+edge*84u;
     if(boxElement>=p.shapeCapacity || edge>=p.edgeCapacity ||
        !isfinite(planeHeight) || !isfinite(contactDistance) ||
        contactDistance<0.f) {
@@ -79,6 +81,47 @@ void sourcePcmPlanePair(uint index,uint boxElement,uint edge,uint result,
         planePublishHeader(index,edge,count|(count<<6u)|
             (1u<<9u)|(count<<10u)|(transition<<13u),
             float3(0.f,1.f,0.f));
+        return;
+    }
+    if(kind==3u) {
+        const float radius=asfloat(geometry.Load(boxGeo+4u));
+        const float halfHeight=asfloat(geometry.Load(boxGeo+60u));
+        const float3 center=asfloat(transforms.Load3(boxPose+16u));
+        const float4 rotation=asfloat(transforms.Load4(boxPose));
+        const uint cache=p.edgeCacheBias+edge*240u;
+        const float3 relative=center-float3(0.f,planeHeight,0.f);
+        if(!(radius>0.f) || !(halfHeight>0.f) ||
+           !isfinite(radius) || !isfinite(halfHeight) ||
+           !all(isfinite(relative)) || !all(isfinite(rotation))) {
+            edgeCaches.Store(cache+12u,0u);
+            publishPair(result,0u,0u,1u,edge,0u,0u,0u);
+            sourceScTouchTransition(edge,0u,1u,p.edgeCacheBias,p.edgeCapacity);
+            planePublishHeader(index,edge,8u,float3(0.f,0.f,0.f));
+            return;
+        }
+        // Each end-cap supplies the point with minimum plane distance.
+        // Refresh the radial witness with the current capsule orientation.
+        const float3 radial=rotateSource(conjugate(rotation),float3(0.f,-radius,0.f));
+        uint count=0u;
+        [unroll]
+        for(uint end=0u;end<2u;++end) {
+            const float3 localA=radial+float3(end==0u?-halfHeight:halfHeight,0.f,0.f);
+            const float3 witness=relative+rotateSource(rotation,localA);
+            if(witness.y>=contactDistance)continue;
+            const float3 projected=float3(witness.x,0.f,witness.z);
+            planeCacheStore(cache,count,localA,projected,witness.y);
+            streamContacts.Store4(dst+20u+count*16u,
+                asuint(float4(projected.x,planeHeight,projected.z,witness.y)));
+            ++count;
+        }
+        edgeCaches.Store(cache+12u,count);
+        edgeCaches.Store(cache+64u,1u);
+        edgeCaches.Store(cache+68u,0u);
+        publishPair(result,count,count!=0u?1u:0u,0u,edge,count,0u,1u);
+        const uint transition=sourceScTouchTransition(
+            edge,count,0u,p.edgeCacheBias,p.edgeCapacity);
+        planePublishHeader(index,edge,count|(count<<6u)|(1u<<9u)|
+            (count<<10u)|(transition<<13u),float3(0.f,1.f,0.f));
         return;
     }
     if(kind!=0u && kind!=2u) {

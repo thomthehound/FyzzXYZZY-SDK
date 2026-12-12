@@ -45,30 +45,103 @@ bool contactImpulse(uint a,uint b,
     return true;
 }
 static const uint sourceDyLocalFrictionRow=0xfffffffeu;
+static const uint sourceDyFrictionBasisBytes=24u;
+static const uint sourceDyFrictionPayloadBytes=40u;
+static const uint sourceDyFrictionAnchorBytes=104u;
+static const uint sourceDyFrictionImpulseOffset=36u;
 bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
-    physical=patch.x;
+    physical=0u;
     const uint rows=patch.z*2u;
+    if(sourceDyDeviceAnchorPublication()) {
+        if(patch.z>2u)return false;
+        if(rows==0u)return true;
+        physical=patch.x;
+        if(physical==sourceDyLocalFrictionRow)return true;
+        const uint capacity=arena.Load(p.integrationBias+84u);
+        const uint bytes=sourceDyFrictionBasisBytes+rows*sourceDyFrictionPayloadBytes;
+        return (physical&3u)==0u && physical<=capacity && bytes<=capacity-physical;
+    }
     if(patch.x>p.frictionCount || patch.z>2u ||
        rows>p.frictionCount-patch.x || (patch.x&1u)!=0u)return false;
     if(rows==0u)return true;
-    if((patch.w&0x02000000u)==0u)return true;
-    const uint map=p.patchBias+p.patchCount*32u;
-    const uint capacity=arena.Load(map);
-    if(capacity==0u) {
+    if((patch.w&0x02000000u)==0u) {
+        physical=(patch.x/2u)*sourceDyFrictionAnchorBytes;
+        return true;
+    }
+    const uint map=sourceDyFrictionMapAddress();
+    const uint header=arena.Load(map);
+    if(header==0u) {
         physical=sourceDyLocalFrictionRow;
         return true;
     }
-    physical=arena.Load(map+4u+patch.x/2u*4u);
-    if(physical==sourceDyLocalFrictionRow)
-        return rows==2u || (rows==4u &&
-            arena.Load(map+8u+patch.x/2u*4u)==sourceDyLocalFrictionRow);
-    if(physical>capacity || rows>capacity-physical)return false;
-    if(rows==4u && arena.Load(map+8u+patch.x/2u*4u)!=physical+2u)return false;
+    if(header==0xfffffffcu) {
+        const uint capacity=arena.Load(map+4u);
+        if((patch.x&3u)!=0u)return false;
+        physical=(patch.x/4u)*(2u*sourceDyFrictionAnchorBytes-sourceDyFrictionBasisBytes);
+        const uint bytes=sourceDyFrictionBasisBytes+rows*sourceDyFrictionPayloadBytes;
+        return physical<=capacity && bytes<=capacity-physical;
+    }
+    if(header==0xfffffffdu) {
+        const uint capacity=arena.Load(map+4u);
+        const uint anchor=patch.x/2u,bit=anchor&31u;
+        const uint block=map+8u+(anchor>>5u)*12u;
+        const uint3 rank=arena.Load3(block);
+        const uint flag=1u<<bit;
+        const bool local=(rank.x&flag)!=0u;
+        if(rows==4u) {
+            const uint2 next=bit==31u?arena.Load2(block+12u):rank.xy;
+            const uint nextFlag=1u<<((bit+1u)&31u);
+            if(local!=((next.x&nextFlag)!=0u) ||
+               (!local && (next.y&nextFlag)==0u))return false;
+        }
+        if(local) {
+            physical=sourceDyLocalFrictionRow;
+            return true;
+        }
+        if((rank.y&flag)!=0u)return false;
+        const uint lower=flag-1u;
+        const uint globalBefore=bit-countbits(rank.x&lower);
+        const uint sharedBefore=countbits(rank.y&lower);
+        physical=rank.z+globalBefore*sourceDyFrictionAnchorBytes-
+            sharedBefore*sourceDyFrictionBasisBytes;
+        const uint bytes=sourceDyFrictionBasisBytes+rows*sourceDyFrictionPayloadBytes;
+        return physical<=capacity && bytes<=capacity-physical;
+    }
+    const uint capacity=header&0x7fffffffu;
+    if((header&0x80000000u)!=0u) {
+        const uint prefix=arena.Load(map+4u);
+        if(patch.x<prefix) {
+            physical=sourceDyLocalFrictionRow;
+            return rows<=prefix-patch.x;
+        }
+        const uint first=patch.x-prefix;
+        if(first>capacity || rows>capacity-first)return false;
+        physical=(first/2u)*sourceDyFrictionAnchorBytes;
+        return true;
+    }
+    const uint anchor=patch.x/2u,bit=anchor&31u;
+    const uint block=map+4u+(anchor>>5u)*8u;
+    const uint2 rank=arena.Load2(block);
+    const bool local=(rank.x&(1u<<bit))!=0u;
+    if(rows==4u) {
+        const uint nextMask=bit==31u?arena.Load(block+8u):rank.x;
+        const bool nextLocal=(nextMask&(1u<<((bit+1u)&31u)))!=0u;
+        if(local!=nextLocal)return false;
+    }
+    if(local) {
+        physical=sourceDyLocalFrictionRow;
+        return true;
+    }
+    const uint before=rank.y+countbits(rank.x&((1u<<bit)-1u));
+    if(before>anchor)return false;
+    const uint first=(anchor-before)*2u;
+    if(first>capacity || rows>capacity-first)return false;
+    physical=(first/2u)*sourceDyFrictionAnchorBytes;
     return true;
 }
 struct SourceDyContactSpan {
     uint4 manager;
-    uint sourceBegin,normalBegin;
+    uint sourceBegin,normalBegin,publicationBegin;
     float impulseLimit;
     uint guNormalBase;
     float3 pcmNormal;
@@ -90,8 +163,15 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     // Zero-response descriptors carry source endpoint ordinals in the
     // otherwise unused patch offsets. They have no contact rows to read.
     if(span.manager.y==0u)return true;
+    if(span.manager.x>=p.patchCount ||
+       span.manager.y>p.patchCount-span.manager.x) {
+        sourceDyTaskErrorOr(errorAddress,64u);
+        return false;
+    }
     span.sourceBegin=arena.Load(managerAddress+20u);
     span.normalBegin=span.manager.z;
+    span.publicationBegin=sourceDyDeviceAdmission()
+        ?arena.Load(sourceDyPatchReportAddress(span.manager.x)+4u):span.sourceBegin;
     if(!sourceDyDeviceAdmission() || span.normalBegin==sourceDyLocalNormalRow)
         span.manager.z=span.sourceBegin;
     const uint4 manager=span.manager;
@@ -102,6 +182,7 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         (manager.w!=0u && span.normalBegin!=sourceDyLocalNormalRow))) ||
        manager.z>logicalCount || manager.w>logicalCount-manager.z ||
        span.sourceBegin>logicalCount || manager.w>logicalCount-span.sourceBegin ||
+       span.publicationBegin>logicalCount || manager.w>logicalCount-span.publicationBegin ||
        !sourceDyNormalStorageValid(span.normalBegin,manager.w)) {
         sourceDyTaskErrorOr(errorAddress,64u);
         return false;
@@ -112,19 +193,23 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         return false;
     }
     const uint pair=sourceDyPrepAddress(prepIndex);
-    const uint pcmIndex=arena.Load(pair+32u);
-    const bool pcm=pcmIndex!=invalidBody;
-    if(pcm)
+    const bool pcm=contactPreps.Load(pair+12u)!=invalidBody;
+    if(pcm) {
+        const uint pcmIndex=contactPreps.Load(pair+12u);
+        if(pcmIndex>=arena.Load(p.prepBias+36u)) {
+            sourceDyTaskErrorOr(errorAddress,64u);
+            return false;
+        }
         span.pcmNormal=asfloat(pcmContacts.Load3(p.pcmBias+pcmIndex*84u+8u));
-    else {
-        const uint cpuOffset=arena.Load(pair+44u);
+    }else {
+        const uint cpuOffset=contactPreps.Load(pair+16u);
         if(cpuOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,64u);
             return false;
         }
-        span.guNormalBase=p.prepBias+16u+p.prepCount*48u+cpuOffset*28u;
+        span.guNormalBase=sourceDyGuBase()+cpuOffset*28u;
     }
-    span.impulseLimit=asfloat(arena.Load(pair+40u));
+    span.impulseLimit=asfloat(contactMaterials.Load(sourceDyPrepMaterial(pair)+24u));
     // Patch ranges and coefficients are immutable during PGS.
     if(dySinglePatchContact || manager.y==1u) {
         const uint po=p.patchBias+manager.x*32u;
@@ -287,7 +372,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                       SourceDyPreparedFriction preparedFriction) {
     const uint4 manager=span.manager;
     if(manager.y==0u)return true;
-    const uint sourceBegin=span.sourceBegin;
+    const uint publicationBegin=span.publicationBegin;
     const bool singlePatch=dySinglePatchContact || manager.y==1u;
     const uint a=descriptor.y,b=descriptor.z;
     const float ma=state.ma,mb=state.mb;
@@ -371,7 +456,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
             }
             if(finalPass)
                 arena.Store(p.writebackBias+p.resultContactOffset+
-                    (sourceBegin+(pointIndex-manager.z))*4u,asuint(nextForce));
+                    (publicationBegin+(pointIndex-manager.z))*4u,asuint(nextForce));
             else if(!dyPointContact && !retainNormal)
                 arena.Store(co+sourceDyNormalImpulseOffset,asuint(nextForce));
             normalImpulse+=nextForce;
@@ -384,30 +469,39 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         bool broken=false;
         const bool publishAnchors=finalPass &&
             (p.launchControl&0x20000000u)!=0u;
+        const uint anchorBegin=publishAnchors
+            ?sourceDyAnchorPublicationBegin(patchIndex,patch.x/2u):0u;
         precise float3 firstImpulse=0.0f;
         const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
-        const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase*52u;
+        const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase;
+        float3 basis0=0.0f,basis1=0.0f;
+        if(!localFriction) {
+            basis0=asfloat(arena.Load3(frictionAddress));
+            basis1=asfloat(arena.Load3(frictionAddress+12u));
+        }
         const uint rows=patch.z*2u;
         for(uint rowIndex=0u;rowIndex<rows;++rowIndex) {
             const uint k=patch.x+rowIndex;
-            const uint fo=localFriction?0u:frictionAddress+rowIndex*52u;
+            const uint fo=localFriction?0u:frictionAddress+
+                sourceDyFrictionBasisBytes+rowIndex*sourceDyFrictionPayloadBytes;
             float3 n,ja,jb,coefficients;
             if(localFriction) {
                 const SourceDyFrictionRow row=sourceDyReadRetainedFriction(
                     preparedFriction,rowIndex);
                 n=row.tangent;ja=row.ja;jb=row.jb;coefficients=row.coefficients;
             }else {
-                n=asfloat(arena.Load3(fo));
-                ja=asfloat(arena.Load3(fo+12u));
-                jb=asfloat(arena.Load3(fo+24u));
-                coefficients=asfloat(arena.Load3(fo+36u));
+                n=(rowIndex&1u)==0u?basis0:basis1;
+                ja=asfloat(arena.Load3(fo));
+                jb=asfloat(arena.Load3(fo+12u));
+                coefficients=asfloat(arena.Load3(fo+24u));
             }
             precise float tangentDelta=
                 sourceDyDot3(n,va)-sourceDyDot3(n,vb)+
                 sourceDyDot3(aa,ja)-sourceDyDot3(ab,jb);
             float oldForce;
             if(dyPointContact || cacheFriction)oldForce=sourceDyCachedImpulse(impulses,rowIndex);
-            else oldForce=dyWideInitial?0.0f:asfloat(arena.Load(fo+48u));
+            else oldForce=dyWideInitial?0.0f:
+                asfloat(arena.Load(fo+sourceDyFrictionImpulseOffset));
             float bias=biased?coefficients.y:0.0;
             precise float candidate=oldForce+
                 (coefficients.z-bias-tangentDelta)*coefficients.x;
@@ -428,7 +522,8 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                                va,vb,aa,ab,nextForce-oldForce,
                                ma,mb,errorAddress))return false;
             if(dyPointContact || cacheFriction)sourceDySetCachedImpulse(impulses,rowIndex,nextForce);
-            else if(!finalPass)arena.Store(fo+48u,asuint(nextForce));
+            else if(!finalPass)
+                arena.Store(fo+sourceDyFrictionImpulseOffset,asuint(nextForce));
             broken=broken||saturated;
             if(publishAnchors) {
                 // Consecutive tangent rows form one world-space anchor.
@@ -442,7 +537,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
                         return false;
                     }
                     arena.Store3(p.writebackBias+p.resultFrictionOffset+
-                        ((k-1u)/2u)*12u,asuint(impulse));
+                        (anchorBegin+rowIndex/2u)*24u,asuint(impulse));
                 }
             } else if(finalPass) {
                 const uint target=p.writebackBias+p.resultFrictionOffset+k*16u;
@@ -453,12 +548,18 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         if(finalPass) {
             bool gpuGrowth=(patch.w&0x80000000u)!=0u;
             arena.Store(po+12u,broken?1u:0u);
-            uint reportAddress=p.writebackBias+p.resultPatchOffset+
-                patchIndex*4u;
+            uint reportAddress=sourceDyPatchReportAddress(patchIndex);
             uint report=(gpuGrowth ||
                 sourceDyDeviceAdmission())
                 ?arena.Load(reportAddress):0u;
             arena.Store(reportAddress,(report&~1u)|(broken?1u:0u));
+            if(gpuGrowth && broken) {
+                const uint prep=arena.Load(p.manifoldBias+descriptor.x*24u+16u);
+                const uint edge=contactPreps.Load(sourceDyPrepAddress(prep)+12u);
+                const uint history=sourceDyHistoryAddress(edge);
+                frictionHistory.Store(history,
+                    frictionHistory.Load(history)|sourceDyHistoryBroken);
+            }
         }
     }
     if(!singlePatch && contactCursor!=manager.w) {
@@ -498,16 +599,15 @@ float3 prepSlop(float3 value,float slop) {
                   abs(value.z)<slop?0.0f:value.z);
 }
 // Packed body references distinguish inline standalone data (00),
-// integrated solver rows (01), and resident immovable actors (11).
-uint prepBodyOffset(uint source,uint offset) {
-    if((source&3u)==0u)return p.prepBias+source+offset;
-    const uint ordinal=source>>2u;
-    const uint base=p.integrationBias+44u+ordinal*36u;
-    return base+offset;
-}
+// integrated solver rows (01), and actor-local relative offsets (11).
 bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
-    if((source&3u)==3u) {
-        const uint local=source&~3u;
+    position=0.0f;orientation=0.0f;
+    const uint tag=source&3u;
+    [branch]
+    if(source==invalidBody || tag==2u)return false;
+    [branch]
+    if(tag==3u) {
+        const uint local=arena.Load(p.integrationBias+48u)+(source&~3u);
         const float3 actorPosition=asfloat(
             scActorLocals.Load3(local+116u));
         const float4 actorAxes=asfloat(
@@ -516,13 +616,19 @@ bool prepBodyPose(uint source,out float3 position,out float4 orientation) {
         const float4 massAxes=asfloat(scActorLocals.Load4(local+12u));
         position=actorPosition+sourceRigidRotate(actorAxes,massLocal);
         orientation=sourceRigidMultiply(actorAxes,massAxes);
-    } else if((source&3u)==0u) {
+    } else if(tag==0u) {
         const uint base=p.prepBias+source;
         position=asfloat(arena.Load3(base));
         orientation=asfloat(arena.Load4(base+80u));
     } else {
-        const uint input=p.integrationBias+44u+(source>>2u)*36u;
-        return sourceDyMassPose(input,position,orientation);
+        const uint ordinal=source>>2u;
+        [branch]
+        if(ordinal>=p.bodyCount)return false;
+        const uint input=sourceDyIntegrationRecord(ordinal);
+        const uint flags=integrationRecords.Load(input+4u);
+        const uint local=sourceDyIntegrationLocal(input);
+        if((flags&1u)==0u || local==invalidBody)return false;
+        return sourceDyMassPose(input,flags,local,position,orientation);
     }
     return all(isfinite(position)) && all(isfinite(orientation));
 }
@@ -535,25 +641,34 @@ struct SourceDyContactBody {
 };
 bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady,
                              inout SourceDyContactBody body) {
-    body.immovable=(source&3u)==3u;
-    if((source&3u)==1u) {
+    const uint tag=source&3u;
+    [branch]
+    if(source==invalidBody || tag==2u)return false;
+    body.immovable=tag==3u;
+    [branch]
+    if(tag==1u) {
         const uint ordinal=source>>2u;
-        const uint input=p.integrationBias+44u+ordinal*36u;
-        const uint flags=arena.Load(input+8u);
-        const uint local=arena.Load(input+20u);
+        [branch]
+        if(ordinal>=p.bodyCount)return false;
+        const uint input=sourceDyIntegrationRecord(ordinal);
+        const uint flags=integrationRecords.Load(input+4u);
+        const uint local=sourceDyIntegrationLocal(input);
+        if((flags&1u)==0u || local==invalidBody)return false;
         if(!poseReady && !sourceDyMassPose(input,flags,local,body.position,body.orientation))
             return false;
         sourceDyPreparedVelocity(ordinal,input,flags,local,owned,body.velocity,body.angular);
-        body.mass=sourceDyLocalBodies()
-            ?(local==invalidBody?0.0f:asfloat(scActorLocals.Load(local+28u)))
-            :asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
+        [branch]
+        if(sourceDyLocalBodies())
+            body.mass=asfloat(scActorLocals.Load(local+28u));
+        else
+            body.mass=asfloat(arena.Load(p.bodyBias+ordinal*52u+48u));
         const SourceDyWorldInertia inertia=sourceDyReadWorldInertia(ordinal,owned);
         body.inertia0=inertia.c0;
         body.inertia1=inertia.c1;
         body.inertia2=inertia.c2;
     }else if(body.immovable) {
         if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
-        const uint local=source&~3u;
+        const uint local=arena.Load(p.integrationBias+48u)+(source&~3u);
         body.velocity=asfloat(scActorLocals.Load3(local+64u));
         body.angular=asfloat(scActorLocals.Load3(local+76u));
         body.mass=0.0f;
@@ -562,7 +677,7 @@ bool sourceDyLoadContactBody(uint source,SourceDyLaneBodies owned,bool poseReady
         body.inertia2=0.0f;
     }else {
         if(!poseReady && !prepBodyPose(source,body.position,body.orientation))return false;
-        const uint base=prepBodyOffset(source,0u);
+        const uint base=p.prepBias+source;
         body.velocity=asfloat(arena.Load3(base+12u));
         body.angular=asfloat(arena.Load3(base+24u));
         body.mass=asfloat(arena.Load(base+72u));
@@ -593,19 +708,20 @@ bool sourceDyEnsurePatchPose(uint source,uint bit,inout uint poseMask,
     poseMask|=bit;
     return true;
 }
-bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
+bool sourceDyEnsureContactFrame(uint pair,uint2 refs,uint contactCount,uint errorAddress,
                                 SourceDyLaneBodies owned,
                                 inout SourceDyContactFrame frame,inout bool ready,
                                 inout uint poseMask) {
     if(ready)return true;
-    if(!sourceDyLoadContactBody(arena.Load(pair),owned,(poseMask&1u)!=0u,frame.a) ||
-       !sourceDyLoadContactBody(arena.Load(pair+4u),owned,(poseMask&2u)!=0u,frame.b)) {
+    if(!sourceDyLoadContactBody(refs.x,owned,(poseMask&1u)!=0u,frame.a) ||
+       !sourceDyLoadContactBody(refs.y,owned,(poseMask&2u)!=0u,frame.b)) {
         sourceDyTaskErrorOr(errorAddress,524288u);
         return false;
     }
-    const float4 coefficients=asfloat(arena.Load4(pair+8u));
+    const uint material=sourceDyPrepMaterial(pair);
+    const float4 coefficients=asfloat(contactMaterials.Load4(material));
     poseMask=3u;
-    const uint4 settings=arena.Load4(pair+24u);
+    const uint2 settings=contactMaterials.Load2(material+16u);
     const float4 timing=asfloat(arena.Load4(p.prepBias));
     frame.restDistance=coefficients.x;
     frame.slop=coefficients.y;
@@ -617,13 +733,17 @@ bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
     frame.seconds=timing.y;
     frame.rigidBias=timing.z;
     frame.bounceThreshold=timing.w;
-    const uint pcmIndex=arena.Load(pair+32u);
-    frame.pcmGeometry=pcmIndex!=invalidBody;
+    frame.pcmGeometry=contactPreps.Load(pair+12u)!=invalidBody;
     if(frame.pcmGeometry) {
+        const uint pcmIndex=contactPreps.Load(pair+12u);
+        if(pcmIndex>=arena.Load(p.prepBias+36u)) {
+            sourceDyTaskErrorOr(errorAddress,65536u);
+            return false;
+        }
         const uint source=p.pcmBias+pcmIndex*84u;
         const uint packed=pcmContacts.Load(source+4u);
         if(contactCount>4u ||
-           pcmContacts.Load(source)!=arena.Load(pair+36u) ||
+           pcmContacts.Load(source)!=contactPreps.Load(pair+12u) ||
            ((packed>>3u)&7u)!=0u ||
            contactCount!=((packed>>10u)&7u)) {
             sourceDyTaskErrorOr(errorAddress,65536u);
@@ -632,12 +752,12 @@ bool sourceDyEnsureContactFrame(uint pair,uint contactCount,uint errorAddress,
         frame.geometryBase=source+20u;
         frame.pcmNormal=asfloat(pcmContacts.Load3(source+8u));
     }else {
-        const uint cpuOffset=arena.Load(pair+44u);
+        const uint cpuOffset=contactPreps.Load(pair+16u);
         if(cpuOffset==invalidBody) {
             sourceDyTaskErrorOr(errorAddress,131072u);
             return false;
         }
-        frame.geometryBase=p.prepBias+16u+p.prepCount*48u+cpuOffset*28u;
+        frame.geometryBase=sourceDyGuBase()+cpuOffset*28u;
     }
     ready=true;
     return true;
@@ -766,7 +886,7 @@ void prepareContactRow(uint index,uint contactBegin,
     }
 }
 
-SourceDyFrictionRow prepareFrictionRow(uint index,float3 tangent,float3 r0,float3 r1,
+SourceDyFrictionRow prepareFrictionRow(uint address,float3 tangent,float3 r0,float3 r1,
                         float3 error,SourceDyContactBody a,SourceDyContactBody b,
                         float slop,float invDt,float rigidBias,uint errorAddress,
                         bool retain) {
@@ -792,58 +912,56 @@ SourceDyFrictionRow prepareFrictionRow(uint index,float3 tangent,float3 r0,float
     row.tangent=tangent;row.ja=ja;row.jb=jb;
     row.coefficients=float3(velocityMultiplier,bias,targetVelocity);
     if(!dyPointContact && !retain) {
-        const uint fo=p.frictionBias+index*52u;
-        arena.Store3(fo,asuint(row.tangent));
-        arena.Store3(fo+12u,asuint(row.ja));
-        arena.Store3(fo+24u,asuint(row.jb));
-        arena.Store4(fo+36u,asuint(float4(row.coefficients,0.0f)));
+        arena.Store3(address,asuint(row.ja));
+        arena.Store3(address+12u,asuint(row.jb));
+        arena.Store4(address+24u,asuint(float4(row.coefficients,0.0f)));
     }
     return row;
 }
 
-// GPU PCM supplies exactly one Gu normal/contact patch for each active
-// box pair. DyFrictionCorrelation's retained anchors remain Sc-owned;
-// this device pass chooses replacements directly from the original PCM
-// contact stream, before constructing the same source tangent rows.
+// Each PCM edge owns its persistent friction history. This pass correlates
+// its anchors against the current witnesses before preparing tangent rows.
 // Source output: broken bit 0, resulting count bits 1-2, and changed
 // Gu contact indices (+1) in bits 3-5 and 6-8. Zero means retained.
-void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
+void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
                             uint errorAddress,inout SourceDyContactFrame frame,
                             inout uint poseMask) {
     uint po=p.patchBias+patchIndex*32u;
     uint4 patch=arena.Load4(po);
     uint pair=sourceDyPrepAddress(pairIndex);
-    uint pcmIndex=arena.Load(pair+32u);
+    uint pcmIndex=contactPreps.Load(pair+12u);
     const bool singleAnchor=(patch.w&0x08000000u)!=0u;
+    const bool residentHistory=(patch.w&sourceDyPcmResidentHistory)!=0u;
+    const bool probeHistory=(patch.w&sourceDyPcmProbeHistory)!=0u;
     const uint capacity=singleAnchor?1u:2u;
-    if(pcmIndex==0xffffffffu || patch.y>4u || patch.z>capacity ||
+    if(contactPreps.Load(pair+12u)==invalidBody || pcmIndex>=arena.Load(p.prepBias+36u) ||
+       (probeHistory && !residentHistory) || patch.y>4u || patch.z>capacity ||
+       (residentHistory && (patch.z!=0u || (patch.w&0x78000000u)!=0u)) ||
        (singleAnchor && (patch.y>1u || patch.z!=0u ||
                          (patch.w&0x30000000u)!=0u)) ||
-       (patch.x&1u)!=0u || patch.x>p.frictionCount ||
-       capacity*2u>p.frictionCount-patch.x) {
+       (!sourceDyDeviceAnchorPublication() && ((patch.x&1u)!=0u ||
+        patch.x>p.frictionCount || capacity*2u>p.frictionCount-patch.x))) {
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }
     uint stream=p.pcmBias+pcmIndex*84u;
     uint packed=pcmContacts.Load(stream+4u);
     if(((packed>>3u)&7u)!=0u || ((packed>>10u)&7u)!=patch.y ||
-       pcmContacts.Load(stream)!=arena.Load(pair+36u)) {
+       pcmContacts.Load(stream)!=contactPreps.Load(pair+12u)) {
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }
-    uint body0=arena.Load(pair);
-    uint body1=arena.Load(pair+4u);
-    // One Sc-owned EdgeIndex physical mirror feeds both patch growth
-    // and Dy tangent preparation. Only a rejected-frame recovery reads
-    // the compact host anchor input through PCM's spare Gu offset slot.
-    uint history=sourceDyHistoryAddress(arena.Load(pair+36u));
+    const uint body0=refs.x;
+    const uint body1=refs.y;
+    // The edge record supplies both correlation and tangent preparation.
+    const uint edge=contactPreps.Load(pair+12u);
+    const uint history=sourceDyHistoryAddress(edge);
     // A reserved contact manager can resolve to no physical touch.
     // Discard its previous anchors before any friction-row preparation.
     if(patch.y==0u) {
-        frictionHistory.Store(history,0u);
+        frictionHistory.Store2(history,sourceDyHistoryState(0u));
         arena.Store(po+8u,0u);
-        const uint report=p.writebackBias+p.resultPatchOffset+
-            patchIndex*4u;
+        const uint report=sourceDyPatchReportAddress(patchIndex);
         arena.Store(report,arena.Load(report)&
             (sourceDyPcmExtentValid|(7u<<sourceDyPcmExtentShift)|sourceDyPcmCompacted));
         return;
@@ -864,15 +982,85 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         extent.z*extent.z;
     uint count=patch.z;
     uint retainedOrdinal=0u;
-    const float3 current=(patch.w&0x30000000u)!=0u
-        ?asfloat(pcmContacts.Load3(stream+8u)):float3(0.0f,0.0f,0.0f);
-    // Multiple valid source patches share one numerical contact patch.
-    // Select the first matching historical normal against PCM's current
-    // resident normal, then borrow its anchors in the same EdgeIndex slot.
+    const float3 current=asfloat(pcmContacts.Load3(stream+8u));
+    bool normalOwned=false;
+    bool normalChanged=false;
+    bool residentAccepted=false;
+    if(residentHistory) {
+        const uint previous=sourceDyPreviousHistoryAddress(edge);
+        const uint2 state=frictionHistory.Load2(previous);
+        const uint2 epoch=uint2(state.y,state.x>>3u);
+        const bool currentEpoch=all(epoch==sourceDyCompletedHistoryEpoch()) &&
+            any(epoch!=0u);
+        const bool available=currentEpoch &&
+            (!probeHistory || ((packed>>13u)&3u)==2u);
+        if((!available && !probeHistory) ||
+           (available && (state.x&sourceDyHistoryCountMask)>capacity)) {
+            sourceDyTaskErrorOr(errorAddress,262144u);
+            return;
+        }
+        if(available) {
+            count=state.x&sourceDyHistoryCountMask;
+            if((state.x&sourceDyHistoryBroken)!=0u || count==0u) {
+                normalChanged=true;
+                count=0u;
+            } else {
+                if(!sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a) ||
+                   !sourceDyEnsurePatchPose(body1,2u,poseMask,frame.b)) {
+                    sourceDyTaskErrorOr(errorAddress,262144u);
+                    return;
+                }
+                const float4 qa=frame.a.orientation,qb=frame.b.orientation;
+                const float4 invA=float4(-qa.xyz,qa.w);
+                const float3 localA=asfloat(frictionHistory.Load3(previous+56u));
+                const float3 localB=asfloat(frictionHistory.Load3(previous+68u));
+                const float3 worldA=sourceRigidRotate(qa,localA);
+                const float3 worldB=sourceRigidRotate(qb,localB);
+                const float3 normalBInA=sourceRigidRotate(invA,worldB);
+                if(!all(isfinite(localA)) || !all(isfinite(normalBInA)) ||
+                   !all(isfinite(worldA)) || !all(isfinite(current))) {
+                    sourceDyTaskErrorOr(errorAddress,262144u);
+                    return;
+                }
+                bool valid=sourceDyDot3(localA,normalBInA)>0.999f &&
+                           sourceDyDot3(worldA,current)>=0.999f;
+                [loop]
+                for(uint k=0u;k<count && valid;++k) {
+                    const float3 a=asfloat(frictionHistory.Load3(previous+8u+k*24u));
+                    const float3 b=asfloat(frictionHistory.Load3(previous+20u+k*24u));
+                    const float3 world=sourceRigidRotate(qb,b)+frame.b.position;
+                    const float3 inA=sourceRigidRotate(invA,world-frame.a.position);
+                    const float separation=sourceDyDot3(a-inA,localA);
+                    if(!isfinite(separation)) {
+                        sourceDyTaskErrorOr(errorAddress,262144u);
+                        return;
+                    }
+                    valid=abs(separation)<0.025f;
+                    if(valid) {
+                        frictionHistory.Store3(history+8u+k*24u,asuint(a));
+                        frictionHistory.Store3(history+20u+k*24u,asuint(b));
+                    }
+                }
+                if(valid) {
+                    frictionHistory.Store(history,count);
+                    frictionHistory.Store3(history+56u,asuint(localA));
+                    frictionHistory.Store3(history+68u,asuint(localB));
+                }
+                normalOwned=valid;
+                residentAccepted=valid;
+                normalChanged=!valid;
+                if(!valid)count=0u;
+            }
+        }
+    }
+    // Host-owned history imports retain their source order. The selected
+    // record becomes the resident edge history, including both local normals.
     if((patch.w&0x10000000u)!=0u) {
         const uint candidates=(patch.w>>8u)&63u;
         const uint first=arena.Load(po+28u);
-        if(candidates==0u || candidates>32u ||
+        const uint2 imported=arena.Load2(p.prepBias+48u);
+        if(candidates==0u || candidates>32u || first>imported.y ||
+           candidates>imported.y-first ||
            !sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a)) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
@@ -883,10 +1071,11 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         }
         [loop]
         for(uint j=0u;j<candidates;++j) {
-            const uint src=first+j*68u;
+            const uint src=imported.x+(first+j)*80u;
             const float3 local=asfloat(retainedSources.Load3(src));
+            const float3 localB=asfloat(retainedSources.Load3(src+68u));
             const float3 previous=sourceRigidRotate(frame.a.orientation,local);
-            if(!all(isfinite(previous))) {
+            if(!all(isfinite(previous)) || !all(isfinite(localB))) {
                 sourceDyTaskErrorOr(errorAddress,262144u);
                 return;
             }
@@ -900,6 +1089,9 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
             count=anchors;
             retainedOrdinal=ordinal+1u;
             frictionHistory.Store(history,count);
+            frictionHistory.Store3(history+56u,asuint(local));
+            frictionHistory.Store3(history+68u,asuint(localB));
+            normalOwned=true;
             [unroll]
             for(uint k=0u;k<2u;++k) {
                 if(k>=count)break;
@@ -914,9 +1106,9 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }
+        normalChanged=retainedOrdinal==0u;
         arena.Store(po+8u,count);
     }
-    bool normalChanged=false;
     if((patch.w&0x20000000u)!=0u) {
         if(!sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a)) {
             sourceDyTaskErrorOr(errorAddress,524288u);
@@ -943,7 +1135,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
     }
     if(count>0u) {
         if((patch.w&0x40000000u)!=0u) {
-            uint backward=arena.Load(pair+44u);
+            uint backward=contactPreps.Load(pair+16u);
             if(backward==0xffffffffu || backward==0u ||
                backward>p.contactBias-p.writebackBias) {
                 sourceDyTaskErrorOr(errorAddress,262144u);
@@ -958,7 +1150,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
                 frictionHistory.Store3(history+20u+k*24u,
                              arena.Load3(source+k*24u+12u));
             }
-        }else if(frictionHistory.Load(history)!=count) {
+        }else if((frictionHistory.Load(history)&sourceDyHistoryCountMask)!=count) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }
@@ -986,7 +1178,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         }
         if(count==1u)
             anchor0=sourceRigidRotate(frame.a.orientation,local0)+frame.a.position;
-        float limit=asfloat(arena.Load(pair+8u))+0.04f;
+        float limit=asfloat(contactMaterials.Load(sourceDyPrepMaterial(pair)))+0.04f;
         [loop]
         for(uint j=0u;j<patch.y;++j) {
             const float4 contactData=asfloat(pcmContacts.Load4(stream+20u+j*16u));
@@ -1044,21 +1236,37 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,
         sourceDyTaskErrorOr(errorAddress,262144u);
         return;
     }
-    frictionHistory.Store(history,count);
+    // A newly correlated patch owns exact normals in both mass frames.
+    if(count!=0u && !normalOwned && (patch.z==0u || normalChanged)) {
+        if(!sourceDyEnsurePatchPose(body0,1u,poseMask,frame.a) ||
+           !sourceDyEnsurePatchPose(body1,2u,poseMask,frame.b) ||
+           !all(isfinite(current))) {
+            sourceDyTaskErrorOr(errorAddress,262144u);
+            return;
+        }
+        const float4 qa=frame.a.orientation,qb=frame.b.orientation;
+        frictionHistory.Store3(history+56u,
+            asuint(sourceRigidRotate(float4(-qa.xyz,qa.w),current)));
+        frictionHistory.Store3(history+68u,
+            asuint(sourceRigidRotate(float4(-qb.xyz,qb.w),current)));
+        normalOwned=true;
+    }
+    frictionHistory.Store2(history,sourceDyHistoryState(count));
     arena.Store(po+8u,count);
     uint report=(count<<1u) |
+        (normalOwned || count==0u?sourceDyPcmHistoryOwnedReport:0u) |
+        (residentAccepted?sourceDyPcmHistoryRetainedReport:0u) |
         ((changed0?(selected0+1u):0u)<<3u) |
         ((changed1?(selected1+1u):0u)<<6u) |
         (normalChanged?0x200u:0u) |
         (retainedOrdinal<<19u);
-    const uint reportAddress=p.writebackBias+p.resultPatchOffset+
-        patchIndex*4u;
+    const uint reportAddress=sourceDyPatchReportAddress(patchIndex);
     report|=arena.Load(reportAddress)&
         (sourceDyPcmExtentValid|(7u<<sourceDyPcmExtentShift)|sourceDyPcmCompacted);
     arena.Store(reportAddress,report);
 }
 
-bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
+bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint2 refs,uint orderOffset,
                                 uint errorAddress,bool exclusive,
                                 inout uint4 patch,out uint frictionBase,
                                 inout SourceDyContactFrame frame,inout uint poseMask) {
@@ -1068,13 +1276,33 @@ bool sourceDyAdmitFrictionPatch(uint patchIndex,uint pairIndex,uint orderOffset,
         return false;
     }
     if((patch.w&0x80000000u)!=0u) {
-        growPcmFrictionAnchors(patchIndex,pairIndex,errorAddress,frame,poseMask);
+        growPcmFrictionAnchors(patchIndex,pairIndex,refs,errorAddress,frame,poseMask);
         patch=arena.Load4(p.patchBias+patchIndex*32u);
     }
     if(patch.z==0u)return false;
-    if(patch.y==0u || !sourceDyContactOrderValid(orderOffset,patch.y) ||
-       !sourceDyFrictionStorage(patch,frictionBase) ||
-       (dyPointContact && frictionBase!=sourceDyLocalFrictionRow) ||
+    if(patch.y==0u || patch.z>2u || !sourceDyContactOrderValid(orderOffset,patch.y)) {
+        sourceDyTaskErrorOr(errorAddress,16384u);
+        return false;
+    }
+    if(sourceDyDeviceAnchorPublication()) {
+        if(exclusive) {
+            frictionBase=sourceDyLocalFrictionRow;
+        }else {
+            const uint bytes=sourceDyFrictionBasisBytes+patch.z*2u*sourceDyFrictionPayloadBytes;
+            arena.InterlockedAdd(p.integrationBias+80u,bytes,frictionBase);
+            const uint capacity=arena.Load(p.integrationBias+84u);
+            if(frictionBase>capacity || bytes>capacity-frictionBase) {
+                sourceDyTaskErrorOr(errorAddress,16384u);
+                return false;
+            }
+        }
+        // The expanded patch owns the numerical address after correlation.
+        arena.Store(p.patchBias+patchIndex*32u,frictionBase);
+    }else if(!sourceDyFrictionStorage(patch,frictionBase)) {
+        sourceDyTaskErrorOr(errorAddress,16384u);
+        return false;
+    }
+    if((dyPointContact && frictionBase!=sourceDyLocalFrictionRow) ||
        (frictionBase==sourceDyLocalFrictionRow &&
         (!exclusive || (!FYZZXYZZY_DY_TWO_ANCHOR_LOCAL && patch.z>1u)))) {
         sourceDyTaskErrorOr(errorAddress,16384u);
@@ -1120,10 +1348,10 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
         return;
     }
     uint anchorBase;
-    const bool residentAnchors=arena.Load(pair+32u)!=invalidBody;
+    const bool residentAnchors=contactPreps.Load(pair+12u)!=invalidBody;
     if(residentAnchors) {
-        uint history=sourceDyHistoryAddress(arena.Load(pair+36u));
-        if(frictionHistory.Load(history)<patch.z) {
+        uint history=sourceDyHistoryAddress(contactPreps.Load(pair+12u));
+        if((frictionHistory.Load(history)&sourceDyHistoryCountMask)<patch.z) {
             sourceDyTaskErrorOr(errorAddress,262144u);
             return;
         }
@@ -1143,6 +1371,21 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
     if(local) {
         prepared.tangent0=tangent0;
         prepared.tangent1=tangent1;
+    }else {
+        const uint basis=p.frictionBias+frictionBase;
+        arena.Store3(basis,asuint(tangent0));
+        arena.Store3(basis+12u,asuint(tangent1));
+    }
+    uint publicationBegin=patch.x/2u;
+    if(sourceDyDeviceAnchorPublication()) {
+        // Correlation owns the exact anchor extent before either result is written.
+        arena.InterlockedAdd(p.integrationBias+76u,patch.z,publicationBegin);
+        const uint capacity=(p.resultPatchOffset-p.resultFrictionOffset)/24u;
+        if(publicationBegin>capacity || patch.z>capacity-publicationBegin) {
+            sourceDyTaskErrorOr(errorAddress,16384u);
+            return;
+        }
+        arena.Store(sourceDyPatchReportAddress(patchIndex)+8u,publicationBegin);
     }
     for(uint anchor=0u;anchor<patch.z;++anchor) {
         const uint address=anchorBase+anchor*24u;
@@ -1152,11 +1395,19 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
             ?frictionHistory.Load3(address+12u):arena.Load3(address+12u));
         const float3 r0=sourceRigidRotate(a.orientation,localA);
         const float3 r1=sourceRigidRotate(b.orientation,localB);
-        const float3 error=prepSlop((r0+a.position)-(r1+b.position),slop);
-        const uint row=local?0u:frictionBase+anchor*2u;
+        const float3 worldA=r0+a.position;
+        if((p.launchControl&0x20000000u)!=0u) {
+            const uint result=p.writebackBias+p.resultFrictionOffset+
+                (publicationBegin+anchor)*24u;
+            arena.Store3(result+12u,asuint(worldA));
+        }
+        const float3 error=prepSlop(worldA-(r1+b.position),slop);
+        const uint row=local?0u:p.frictionBias+frictionBase+
+            sourceDyFrictionBasisBytes+anchor*2u*sourceDyFrictionPayloadBytes;
         [loop]
         for(uint axis=0u;axis<2u;++axis) {
-            const SourceDyFrictionRow tangent=prepareFrictionRow(row+axis,
+            const SourceDyFrictionRow tangent=prepareFrictionRow(
+                row+axis*sourceDyFrictionPayloadBytes,
                 axis==0u?tangent0:tangent1,r0,r1,error,a,b,
                 slop,invDt,rigidBias,errorAddress,local);
             if(local) {

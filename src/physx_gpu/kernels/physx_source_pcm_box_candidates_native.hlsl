@@ -423,7 +423,8 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
     uint geometryPolicy=pairs.Load(source+12u);
@@ -485,9 +486,18 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             min(ea.x,min(ea.y,ea.z));
         const float marginB=kindB==2u?asfloat(geometry.Load(gb+60u)):
             min(eb.x,min(eb.y,eb.z));
-        if(kindA==2u || kindB==2u) {
-            // Convex finite pairs skip box SAT. Only the sparse
-            // continuation owns hull support searches and EPA facets.
+        const bool capsule=kindA==3u || kindB==3u;
+        const float halfA=kindA==3u?asfloat(geometry.Load(ga+60u)):0.f;
+        const float halfB=kindB==3u?asfloat(geometry.Load(gb+60u)):0.f;
+        if(capsule &&
+           (kindA==1u || kindA==3u) && (kindB==1u || kindB==3u)) {
+            sourcePcmRoundedPair(i,a,b,edge,limit,result,pa,pb,qa,qb,
+                ea.y,eb.y,halfA,halfB,distance);
+            return;
+        }
+        if(kindA>=2u || kindB>=2u) {
+            // Support-mapped pairs skip box SAT. Rounded witnesses
+            // are regenerated at the current orientation.
             const uint startA=geometry.Load(ga+52u);
             const uint countA=geometry.Load(ga+56u);
             const uint startB=geometry.Load(gb+52u);
@@ -498,15 +508,18 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             const bool validB=kindB!=2u ||
                 (countB>=4u && startB<=p.hullCount &&
                  countB<=p.hullCount-startB);
-            if((kindA>2u || kindB>2u) || !validA || !validB ||
-               !(marginA>0.f) || !(marginB>0.f)) {
+            if((kindA>3u || kindB>3u) || !validA || !validB ||
+               !(marginA>0.f) || !(marginB>0.f) ||
+               (kindA==3u && (!(halfA>0.f) || !isfinite(halfA))) ||
+               (kindB==3u && (!(halfB>0.f) || !isfinite(halfB)))) {
                 publishPair(result,0u,0u,1u,edge,0u,0u,0u);
                 publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                     p.transformBias,p.geometryBias,p.edgeCacheBias,
                     p.shapeCapacity,p.edgeCapacity);
                 return;
             }
-            bool regenerate=refreshEdge(
+            bool regenerate=true;
+            if(!capsule)regenerate=refreshEdge(
                 edgeBase,pa,pb,qa,qb,ea,eb,marginA,marginB,distance);
             if(!regenerate) {
                 const uint cached=edgeCaches.Load(edgeBase+12u);
@@ -536,6 +549,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
                 return;
             }
             edgeCaches.Store(edgeBase+12u,0u);
+            if(capsule)edgeCaches.Store(edgeBase+64u,1u);
             edgeCaches.Store(edgeBase+68u,1u);
             publishPair(result,0u,1u,3u,edge,0u,0u,1u);
             publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,

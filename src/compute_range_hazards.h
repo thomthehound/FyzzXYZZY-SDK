@@ -5,6 +5,7 @@
 #include "fyzzxyzzy/compute.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -273,6 +274,48 @@ public:
                 return;
             }
         }
+        if(writes) {
+            // A write replaces every covered interval with one producer.
+            // Emit the prior dependencies, then splice the replacement once.
+            auto last=i;
+            while(last<intervals_.size() && intervals_[last].begin<end) {
+                const auto& prior=intervals_[last++];
+                auto dependency=prior.state.writer;
+                dependency.stages|=prior.state.readers.stages;
+                if(dependency.stages)
+                    emit(std::max(begin,prior.begin),std::min(end,prior.end),
+                         dependency,scope);
+            }
+            std::array<Interval,3> replacement{};
+            std::size_t count=0u;
+            const auto append=[&](Interval value) {
+                if(count && replacement[count-1u].end==value.begin &&
+                   replacement[count-1u].state==value.state)
+                    replacement[count-1u].end=value.end;
+                else replacement[count++]=value;
+            };
+            if(i<last && intervals_[i].begin<begin)
+                append({intervals_[i].begin,begin,intervals_[i].state});
+            append({begin,end,{scope,{},publish_to_host}});
+            if(i<last && intervals_[last-1u].end>end)
+                append({end,intervals_[last-1u].end,intervals_[last-1u].state});
+            if(i && intervals_[i-1u].end==replacement[0].begin &&
+               intervals_[i-1u].state==replacement[0].state)
+                replacement[0].begin=intervals_[--i].begin;
+            if(last<intervals_.size() &&
+               replacement[count-1u].end==intervals_[last].begin &&
+               replacement[count-1u].state==intervals_[last].state)
+                replacement[count-1u].end=intervals_[last++].end;
+            const auto removed=last-i;
+            std::copy_n(replacement.begin(),std::min(count,removed),
+                        intervals_.begin()+i);
+            if(count<removed)
+                intervals_.erase(intervals_.begin()+i+count,intervals_.begin()+last);
+            else if(count>removed)
+                intervals_.insert(intervals_.begin()+last,
+                                  replacement.begin()+removed,replacement.begin()+count);
+            return;
+        }
         const auto first=i;
         while(begin<end) {
             if(i==intervals_.size() || intervals_[i].begin>begin) {
@@ -294,32 +337,25 @@ public:
             }
             auto& interval=intervals_[i];
             auto& state=interval.state;
-            RangeAccessScope dependency{};
-            if(writes) {
-                dependency=state.writer;
-                dependency.stages|=state.readers.stages;
-                state={scope,{},publish_to_host};
-            }else {
-                if(!state.readers.covers(scope))
-                    dependency=state.writer;
-                state.readers.include(scope);
-            }
-            if(dependency.stages)
-                emit(interval.begin,interval.end,dependency,scope);
+            if(!state.readers.covers(scope) && state.writer.stages)
+                emit(interval.begin,interval.end,state.writer,scope);
+            state.readers.include(scope);
             begin=interval.end;
             ++i;
         }
-        // Coalesce equal states without revisiting unrelated intervals.
-        auto j=first?first-1u:0u;
-        while(j+1u<intervals_.size() && j<i) {
-            auto& left=intervals_[j];
-            const auto& right=intervals_[j+1u];
-            if(left.end==right.begin && left.state==right.state) {
-                left.end=right.end;
-                intervals_.erase(intervals_.begin()+j+1u);
-                --i;
-            }else ++j;
+        // Compact the affected window in place, including its neighbors.
+        const auto start=first?first-1u:0u;
+        const auto stop=std::min(i+1u,intervals_.size());
+        auto next=start;
+        for(auto read=start;read<stop;++read) {
+            const auto current=intervals_[read];
+            if(next>start && intervals_[next-1u].end==current.begin &&
+               intervals_[next-1u].state==current.state)
+                intervals_[next-1u].end=current.end;
+            else intervals_[next++]=current;
         }
+        if(next<stop)
+            intervals_.erase(intervals_.begin()+next,intervals_.begin()+stop);
     }
 
     // Publish only current-batch writes to mappable storage. Host

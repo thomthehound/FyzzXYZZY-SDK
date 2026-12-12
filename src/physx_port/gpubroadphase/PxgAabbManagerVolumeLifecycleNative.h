@@ -103,22 +103,24 @@ inline void add_source_sap_single_volume_actor_native(
     physx::PxU32 index,
     physx::PxReal contact_distance,
     physx::Bp::FilterGroup::Enum group,
-    void* user_data,BodyId actor,
+    void* user_data,ShapeId shape,BodyId body,
     physx::Bp::ElementType::Enum volume_type=physx::Bp::ElementType::eSHAPE) {
     if(identity.volume_data.data()!=manager.volume_data.data() ||
        identity.volume_data.size()!=manager.volume_data.size())
         throw std::invalid_argument(
             "Source actor identity does not alias original AABB volume owner");
     if(index>=identity.volume_to_actor.size() ||
-       actor==std::numeric_limits<BodyId>::max())
-        throw std::out_of_range("Source AABB actor identity outside volume mapping");
+       shape==std::numeric_limits<ShapeId>::max() ||
+       body==std::numeric_limits<BodyId>::max())
+        throw std::out_of_range("Source AABB shape or body identity outside volume mapping");
     const auto previous=identity.volume_to_actor[index];
-    if(previous!=std::numeric_limits<BodyId>::max() && previous!=actor)
+    if(previous!=std::numeric_limits<BodyId>::max() && previous!=shape)
         throw std::logic_error(
             "Source AABB handle reused before GPU lost-pair publication");
     add_source_sap_single_volume_native(
         manager,index,contact_distance,group,user_data,volume_type);
-    identity.volume_to_actor[index]=actor;
+    manager.volume_data[index].setNativeBodyId(body);
+    identity.volume_to_actor[index]=shape;
 }
 
 // Bp::AABBManagerBase::removeBPEntry and PxgAABBManager::removeBounds,

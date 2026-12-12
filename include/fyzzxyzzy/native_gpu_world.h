@@ -53,6 +53,8 @@ enum class NativeGpuSapStage : std::size_t {
     BoxTransformBounds,
     RadixCountWave,
     RadixScatterWave,
+    FinitePairs,
+    CandidateEnvelope,
     Count
 };
 using NativeGpuSapShaders = std::array<
@@ -75,7 +77,7 @@ NativeGpuAggregateShaders load_native_gpu_aggregate_shaders(
 // GuPCMContactBoxBox and sparse GuGJK/GuEPA run in the source Sc
 // contact-manager stream. These are separate from the SAP shader bundle.
 enum class NativeGpuPcmStage : std::size_t {
-    Candidates,EpaCompact,GjkContact,EpaContact,FaceContacts,GjkReduce,GjkPublish,EpaArgsReset,GjkPrimitive,ContactJournal,DeviceIslands,GjkFused,Count
+    Candidates,EpaCompact,GjkContact,EpaContact,FaceContacts,GjkReduce,GjkPublish,EpaArgsReset,GjkPrimitive,ContactJournal,DeviceIslands,GjkFused,CompactIslands,TopologyIslands,RadixIslands,Count
 };
 struct NativeGpuPcmShaders {
     using Storage = std::array<

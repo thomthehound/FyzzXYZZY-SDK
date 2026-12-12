@@ -27,6 +27,26 @@ struct SourcePcmBoxPairNative {
     std::uint32_t candidate_capacity;
 };
 static_assert(sizeof(SourcePcmBoxPairNative)==20u);
+// Routing slots precede a compact worklist of relative byte offsets.
+inline std::size_t source_pcm_route_bytes(std::uint32_t capacity) {
+    return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative)+4u);
+}
+inline std::uint32_t source_pcm_schedule_bias(std::uint32_t base,
+        std::uint32_t capacity,std::uint32_t first=0u) {
+    const auto offset=std::uint64_t(base)+
+        std::uint64_t(capacity)*sizeof(SourcePcmBoxPairNative)+
+        std::uint64_t(first)*4u;
+    if(offset>std::numeric_limits<std::uint32_t>::max())
+        throw std::overflow_error("PCM schedule offset exceeds native address space");
+    return static_cast<std::uint32_t>(offset);
+}
+inline std::uint32_t source_pcm_route_offset(std::uint32_t capacity,
+        std::uint32_t ordinal,std::uint32_t slot) {
+    if(ordinal>=capacity || slot>=capacity)
+        throw std::out_of_range("PCM route slot exceeds source capacity");
+    return static_cast<std::uint32_t>(std::uint64_t(slot)*sizeof(SourcePcmBoxPairNative))-
+        source_pcm_schedule_bias(0u,capacity,ordinal);
+}
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
 // Plane descriptors store height and contact distance in their geometry words.
 constexpr std::uint32_t source_pcm_plane_bit=0x40000000u;
@@ -129,8 +149,8 @@ public:
                 std::uint32_t edge_capacity,
                 bool compact_header=false) const {
         if(!pair_count)return;
-        if(!shape_capacity || !edge_capacity)
-            throw std::invalid_argument("Source PCM GPU requires shapes and edges");
+        if(!shape_capacity || pair_count>edge_capacity)
+            throw std::invalid_argument("Source PCM GPU requires valid shape and route capacity");
         const auto groups=(std::uint64_t(pair_count)+63u)/64u;
         if(groups>context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM GPU dispatch exceeds device limit");
@@ -155,15 +175,14 @@ public:
                  0u,compute::BufferAccess::Read),
             view(geometry,source_allocation_bytes(shape_capacity,64u),
                  1u,compute::BufferAccess::Read),
-            view(pairs,source_allocation_bytes(pair_count,20u),
+            view(pairs,source_pcm_route_bytes(edge_capacity),
                  2u,compute::BufferAccess::Read),
-            view(results,source_allocation_bytes(pair_count,32u),
+            view(results,source_allocation_bytes(pair_count,compact_header?40u:32u),
                  3u,compute::BufferAccess::ReadWrite),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
                  4u,compute::BufferAccess::ReadWrite),
             view(dispatch_args,12u,5u,compute::BufferAccess::ReadWrite),
-            view(output,source_allocation_bytes(
-                     pair_count,compact_header?92u:84u),
+            view(output,source_allocation_bytes(edge_capacity,84u),
                  6u,compute::BufferAccess::Write),
             view(vertex_count?convex_vertices:transforms,
                  vertex_count?source_allocation_bytes(vertex_count,12u):
@@ -173,8 +192,9 @@ public:
             if(i!=5u && dispatch.buffers[i].buffer==dispatch.buffers[5].buffer)
                 throw std::invalid_argument(
                     "Source PCM indirect arguments alias Sc data");
+        params[3]=source_pcm_schedule_bias(params[3],edge_capacity);
         if(compact_header) {
-            const auto offset=std::uint64_t(params[9])+pair_count*84ull;
+            const auto offset=std::uint64_t(params[4])+pair_count*32ull;
             if(offset>std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error("Source PCM compact header offset overflow");
             params[12]=static_cast<std::uint32_t>(offset);

@@ -67,10 +67,10 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 
 [numthreads(64,1,1)]
 void main(uint3 thread : SV_DispatchThreadID) {
-    if(p.surfaceBytes==0u)return;
     const uint i=thread.x;
     if(i>=p.pairCount)return;
-    const uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     if((pairs.Load(source+16u)&0x10000000u)!=0u)return;
     const uint result=p.resultBias+i*32u;
     // GJK/EPA transfer publication ownership for regenerated face pairs.
@@ -85,11 +85,20 @@ void main(uint3 thread : SV_DispatchThreadID) {
     GjkBoxPair pair=(GjkBoxPair)0;
     pair.kindA=geometry.Load(ga+28u);
     pair.kindB=geometry.Load(gb+28u);
-    if(pair.kindA!=2u && pair.kindB!=2u)return;
-    if(pair.kindA>2u || pair.kindB>2u ||
+    if(pair.kindA<2u && pair.kindB<2u)return;
+    if(pair.kindA>3u || pair.kindB>3u ||
        pair.kindA==1u || pair.kindB==1u)return;
+    if((pair.kindA==2u || pair.kindB==2u) && p.surfaceBytes==0u)return;
     pair.halfA=asfloat(geometry.Load3(ga));
     pair.halfB=asfloat(geometry.Load3(gb));
+    if(pair.kindA==3u) {
+        pair.radiusA=pair.halfA.y;
+        pair.halfA.x=asfloat(geometry.Load(ga+60u));
+    }
+    if(pair.kindB==3u) {
+        pair.radiusB=pair.halfB.y;
+        pair.halfB.x=asfloat(geometry.Load(gb+60u));
+    }
     pair.firstA=geometry.Load(ga+52u);
     pair.countA=geometry.Load(ga+56u);
     pair.firstB=geometry.Load(gb+52u);

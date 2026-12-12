@@ -89,7 +89,8 @@ void main(uint3 thread : SV_DispatchThreadID) {
     if(i>=p.pairCount)return;
     uint result=p.resultBias+i*32u;
     if(results.Load(result+8u)!=3u)return;
-    uint source=p.pairBias+i*20u;
+    const uint scheduled=p.pairBias+i*4u;
+    const uint source=scheduled+pairs.Load(scheduled);
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint edge=pairs.Load(source+8u);
     const uint geometryPolicy=pairs.Load(source+12u);
@@ -109,9 +110,11 @@ void main(uint3 thread : SV_DispatchThreadID) {
     boxPair.relative=quatProduct(conjugate(qb),qa);
     boxPair.kindA=geometry.Load(ga+28u);
     boxPair.kindB=geometry.Load(gb+28u);
-    if(boxPair.kindA>2u || boxPair.kindB>2u)return;
-    boxPair.radiusA=boxPair.kindA==1u?boxPair.halfA.x:0.f;
-    boxPair.radiusB=boxPair.kindB==1u?boxPair.halfB.x:0.f;
+    if(boxPair.kindA>3u || boxPair.kindB>3u)return;
+    boxPair.radiusA=boxPair.kindA==1u?boxPair.halfA.x:boxPair.kindA==3u?boxPair.halfA.y:0.f;
+    boxPair.radiusB=boxPair.kindB==1u?boxPair.halfB.x:boxPair.kindB==3u?boxPair.halfB.y:0.f;
+    if(boxPair.kindA==3u)boxPair.halfA.x=asfloat(geometry.Load(ga+60u));
+    if(boxPair.kindB==3u)boxPair.halfB.x=asfloat(geometry.Load(gb+60u));
     boxPair.firstA=geometry.Load(ga+52u);
     boxPair.countA=geometry.Load(ga+56u);
     boxPair.firstB=geometry.Load(gb+52u);
@@ -271,7 +274,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     results.Store(result+8u,0u);
     if(admitted && geometryPolicy!=0u &&
        boxPair.kindA!=1u && boxPair.kindB!=1u &&
-       (boxPair.kindA==2u || boxPair.kindB==2u) &&
+       (boxPair.kindA>=2u || boxPair.kindB>=2u) &&
        results.Load(result+28u)!=0u) {
         results.Store(result+16u,1u);
         return;

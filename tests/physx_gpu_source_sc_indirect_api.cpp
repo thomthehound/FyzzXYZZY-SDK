@@ -35,12 +35,15 @@ ShaderBinary load_shader(const char* filename) {
     return shader;
 }
 
-void verify(const char* source_shader,const char* consumer_shader) {
+void verify(const char* source_shader,const char* compact_shader,
+            const char* topology_shader,const char* radix_shader,
+            const char* consumer_shader) {
     Context context(Backend::D3D12);
     CudaDeviceAddressMap addresses;
     SourceSapDmaNative stream(context,addresses);
     SourceScDeviceIslandsNativeStage stage(
-        context,load_shader(source_shader));
+        context,load_shader(source_shader),load_shader(compact_shader),
+        load_shader(topology_shader),load_shader(radix_shader));
 
     ComputePipelineDesc desc{};
     desc.shader=load_shader(consumer_shader);
@@ -52,7 +55,7 @@ void verify(const char* source_shader,const char* consumer_shader) {
     const auto consumer=context.create_compute_pipeline(desc);
 
     const auto exercise=[&](std::uint32_t node_count) {
-        const auto layout=SourceScDeviceIslandLayout::for_counts(node_count,0u,0u);
+        const auto layout=SourceScDeviceIslandLayout::for_counts(node_count,0u,0u,0u);
         const auto node_bytes=std::size_t(node_count)*sizeof(std::uint32_t);
         const auto result_bytes=std::size_t(node_count)*4u*sizeof(std::uint32_t);
         const auto node_buffer=context.create_buffer(
@@ -80,7 +83,7 @@ void verify(const char* source_shader,const char* consumer_shader) {
         context.upload(result_buffer,0u,output.data(),result_bytes);
 
         stage.append(stream,addresses,0u,0u,node_address,work_address,
-                     indirect_address,node_count,0u,0u,SourceScDeviceIslandSources{});
+                     indirect_address,node_count,0u,0u,SourceScDeviceIslandSources{},layout);
 
         DispatchCommand dispatch{};
         dispatch.pipeline=consumer;
@@ -202,8 +205,8 @@ void verify(const char* source_shader,const char* consumer_shader) {
 
 int main(int argc,char** argv) {
     try {
-        require(argc==3,"Expected Sc producer and indirect consumer shaders");
-        verify(argv[1],argv[2]);
+        require(argc==6,"Expected four Sc producer shaders and indirect consumer shader");
+        verify(argv[1],argv[2],argv[3],argv[4],argv[5]);
         std::cout<<"Source Sc device indirect ABI PASS\n";
         return 0;
     }catch(const std::exception& error) {

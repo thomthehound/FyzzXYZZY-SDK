@@ -4,7 +4,7 @@
 #pragma once
 
 #include "physx_gpu/source_sap_dma_native.h"
-#include "physx_gpu/source_native_view.h"
+#include "physx_gpu/source_pcm_box_candidates_native.h"
 
 #include <algorithm>
 #include <array>
@@ -89,6 +89,8 @@ public:
                 std::uint32_t compact_header_pair_count=0u,
                 std::uint32_t first_pair=0u) const {
         if(!pair_count)return;
+        if(first_pair>edge_capacity || pair_count>edge_capacity-first_pair)
+            throw std::invalid_argument("Source PCM continuation exceeds route capacity");
         if(compact_header_pair_count &&
            (first_pair>compact_header_pair_count ||
             pair_count>compact_header_pair_count-first_pair))
@@ -125,9 +127,13 @@ public:
                  0u,compute::BufferAccess::Read,1u),
             view(geometry,source_allocation_bytes(shape_capacity,64u),
                  1u,compute::BufferAccess::Read,2u),
-            view(pairs,source_allocation_bytes(pair_count,20u),
+            view(pairs,source_pcm_route_bytes(edge_capacity),
                  2u,compute::BufferAccess::Read,3u),
-            view(results,source_allocation_bytes(pair_count,32u),
+            view(results,compact_header_pair_count && publishes_
+                    ?source_allocation_bytes(1u,
+                        (std::size_t(compact_header_pair_count)-first_pair)*32u+
+                        (std::size_t(first_pair)+pair_count)*8u)
+                    :source_allocation_bytes(pair_count,32u),
                  3u,publishes_?compute::BufferAccess::ReadWrite:
                                compute::BufferAccess::Read,4u),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
@@ -140,11 +146,7 @@ public:
                                             compute::BufferAccess::Read,6u));
         const auto output_slot=face_geometry_?5u:6u;
         dispatch.buffers.push_back(
-            view(output,source_allocation_bytes(1u,
-                     compact_header_pair_count
-                         ? (std::size_t(compact_header_pair_count)-first_pair)*84u+
-                           (std::size_t(first_pair)+pair_count)*8u
-                         : std::size_t(pair_count)*84u),
+            view(output,source_allocation_bytes(edge_capacity,84u),
                  output_slot,compute::BufferAccess::Write,9u));
         dispatch.buffers.push_back(
             view(convex_vertex_count?convex_vertices:transforms,
@@ -153,10 +155,12 @@ public:
                      :source_allocation_bytes(shape_capacity,32u),
                  output_slot+1u,compute::BufferAccess::Read,10u));
         if(face_geometry_) {
-            if(!convex_surface || !convex_surface_bytes || !convex_vertex_count)
+            if(convex_vertex_count && (!convex_surface || !convex_surface_bytes))
                 throw std::invalid_argument("Convex face expansion requires cooked hull surfaces");
             dispatch.buffers.push_back(
-                view(convex_surface,convex_surface_bytes,7u,
+                view(convex_surface_bytes?convex_surface:transforms,
+                     convex_surface_bytes?convex_surface_bytes:
+                         source_allocation_bytes(shape_capacity,32u),7u,
                      compute::BufferAccess::Read,12u));
         }
         if(producer_admission_) {
@@ -186,9 +190,9 @@ public:
         }
         const auto header_index=face_geometry_?16u:
             (step_parameters_?13u:12u);
-        if(compact_header_pair_count) {
-            const auto offset=std::uint64_t(params[9])+
-                (std::uint64_t(compact_header_pair_count)-first_pair)*84u+
+        if(compact_header_pair_count && publishes_) {
+            const auto offset=std::uint64_t(params[4])+
+                (std::uint64_t(compact_header_pair_count)-first_pair)*32u+
                 std::uint64_t(first_pair)*8u;
             if(offset>std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error(
@@ -197,12 +201,12 @@ public:
         }else params[header_index]=0xffffffffu;
         if(!publishes_ || (face_geometry_ && compact_header_pair_count)) {
             for(const auto& binding:dispatch.buffers) {
-                if(binding.slot==output_slot) {
-                    if(!publishes_)continue;
-                    dispatch.accesses.push_back({output_slot,
-                        {params[9],std::size_t(pair_count)*84u},
-                        compute::BufferAccess::Write});
-                    dispatch.accesses.push_back({output_slot,
+                if(binding.slot==output_slot && !publishes_)continue;
+                if(binding.slot==3u && face_geometry_ && compact_header_pair_count) {
+                    dispatch.accesses.push_back({3u,
+                        {params[4],std::size_t(pair_count)*32u},
+                        compute::BufferAccess::ReadWrite});
+                    dispatch.accesses.push_back({3u,
                         {params[header_index],std::size_t(pair_count)*8u},
                         compute::BufferAccess::Write});
                 }else {
@@ -211,6 +215,7 @@ public:
                 }
             }
         }
+        params[3]=source_pcm_schedule_bias(params[3],edge_capacity,first_pair);
         if(face_geometry_)
             std::move(params.begin()+7,params.end(),params.begin()+6);
         const auto params_bytes=face_geometry_?16u*sizeof(std::uint32_t):

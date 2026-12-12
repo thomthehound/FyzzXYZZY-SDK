@@ -155,13 +155,75 @@ void convexEmit(ConvexClip c,float3 incidentPoint,
     }
     if(omit!=4u)contacts[omit]=candidate;
 }
+bool capsuleClipInterval(float value,float slope,inout float lo,inout float hi) {
+    if(slope==0.f)return value>=0.f;
+    const float t=-value/slope;
+    if(slope>0.f)lo=max(lo,t);
+    else hi=min(hi,t);
+    return lo<=hi;
+}
+
+// Parallel capsule axes clip against the supporting polygon in B's frame.
+uint capsuleFaceContacts(GjkBoxPair pair,float contactDistance,
+                         GjkWitness witness,out GjkWitness contacts[4]) {
+    const bool capsuleA=pair.kindA==3u;
+    const bool polyA=!capsuleA;
+    const float3 outward=polyA?-witness.normalB:witness.normalB;
+    uint face=0u;
+    float alignment=-2.f;
+    const uint faces=convexFaceCount(pair,polyA);
+    for(uint f=0u;f<faces;++f) {
+        const float d=gjkDot(outward,convexFaceNormalB(pair,polyA,f));
+        if(d>alignment){alignment=d;face=f;}
+    }
+    if(alignment<0.9999f)return 0u;
+    const float3 n=convexFaceNormalB(pair,polyA,face);
+    const float h=capsuleA?pair.halfA.x:pair.halfB.x;
+    const float radius=capsuleA?pair.radiusA:pair.radiusB;
+    const float3 axis=capsuleA?
+        rotateSource(pair.relative,float3(1.f,0.f,0.f)):float3(1.f,0.f,0.f);
+    const float3 a=(capsuleA?pair.aInB:0.f)-axis*h;
+    const float3 segment=axis*(2.f*h);
+    const float axialLength=length(segment);
+    if(!(axialLength>0.f) || abs(gjkDot(n,segment))>1.e-5f*axialLength)
+        return 0u;
+    const uint nr=convexFaceVertexCount(pair,polyA,face);
+    if(nr<3u)return 0u;
+    float lo=0.f,hi=1.f;
+    for(uint j=0u;j<nr;++j) {
+        const float3 start=convexFaceVertex(pair,polyA,face,j);
+        const float3 edge=convexFaceVertex(pair,polyA,face,(j+1u)%nr)-start;
+        if(!capsuleClipInterval(gjkDot(n,cross(edge,a-start)),
+                               gjkDot(n,cross(edge,segment)),lo,hi))return 0u;
+    }
+    const float3 anchor=convexFaceVertex(pair,polyA,face,0u);
+    if(!capsuleClipInterval(contactDistance+radius-gjkDot(n,a-anchor),
+                           -gjkDot(n,segment),lo,hi) ||
+       (hi-lo)*axialLength<=1.e-5f*radius)return 0u;
+    [unroll]
+    for(uint j=0u;j<2u;++j) {
+        const float3 surface=a+segment*(j==0u?lo:hi)-n*radius;
+        const float separation=gjkDot(n,surface-anchor);
+        const float3 projected=surface-n*separation;
+        GjkWitness candidate;
+        candidate.localA=rotateSource(conjugate(pair.relative),
+            (capsuleA?surface:projected)-pair.aInB);
+        candidate.localB=capsuleA?projected:surface;
+        candidate.normalB=capsuleA?n:-n;
+        candidate.separation=separation;
+        contacts[j]=candidate;
+    }
+    return 2u;
+}
 uint convexFaceContacts(GjkBoxPair pair,float contactDistance,
                         GjkWitness witness,
                         out GjkWitness contacts[4]) {
-    if(p.surfaceBytes==0u ||
-       (pair.kindA!=2u && pair.kindB!=2u) ||
-       pair.kindA==1u || pair.kindB==1u)
+    if(pair.kindA==1u || pair.kindB==1u ||
+       ((pair.kindA==2u || pair.kindB==2u) && p.surfaceBytes==0u))
         return 0u;
+    if(pair.kindA==3u || pair.kindB==3u)
+        return capsuleFaceContacts(pair,contactDistance,witness,contacts);
+    if(pair.kindA!=2u && pair.kindB!=2u)return 0u;
     const float3 normal=witness.normalB;
     if(!(gjkLength2(normal)>0.f))return 0u;
     uint faceA=0u,faceB=0u;

@@ -57,12 +57,14 @@ constexpr std::array<std::string_view,
     "BoxTransformBounds",
     "RadixCountWave",
     "RadixScatterWave",
+    "FinitePairs",
+    "CandidateEnvelope",
 }};
 constexpr std::array<std::string_view,
     static_cast<std::size_t>(NativeGpuPcmStage::Count)> pcm_stage_names{{
     "Candidates","EpaCompact","GjkContact","EpaContact","FaceContacts",
     "GjkReduce","GjkPublish","EpaArgsReset","GjkPrimitive","ContactJournal",
-    "DeviceIslands","GjkFused"
+    "DeviceIslands","GjkFused","CompactIslands","TopologyIslands","RadixIslands"
 }};
 constexpr std::array<std::string_view,
     static_cast<std::size_t>(NativeGpuAggregateStage::Count)> aggregate_stage_names{{
@@ -191,7 +193,7 @@ World create_native_gpu_world(
         stages.pcm.has_value() && stages.dy.has_value();
     return World(create_native_gpu_broadphase_backend(
         std::make_unique<physx_gpu::SourceScOwnedGpuBroadphaseNative>(
-            backend,std::move(stages.sap),32768u,32768u,
+            backend,std::move(stages.sap),options.gpu_sap_report_capacity,32768u,
             std::move(stages.aggregates),std::move(stages.pcm),
             std::move(stages.dy),std::move(stages.convex_dy)),
         options.contact_notifications,options.enhanced_determinism,

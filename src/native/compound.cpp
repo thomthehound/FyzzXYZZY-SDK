@@ -19,6 +19,8 @@ Transform Scene::validated_pose(Transform pose) {
 
 void Scene::refresh_shape_links(BodyId id) {
     auto& body=actors_[id];
+    const auto prior_first=body.first_simulation_shape;
+    const auto prior_count=body.simulation_shape_count;
     body.first_simulation_shape=invalid_shape;
     body.simulation_shape_count=0;
     ShapeId previous=invalid_shape;
@@ -37,14 +39,35 @@ void Scene::refresh_shape_links(BodyId id) {
         ++body.simulation_shape_count;
     }
     if(previous!=invalid_shape)link(previous,invalid_shape);
+    if(gpu_broadphase_ && (prior_first!=body.first_simulation_shape ||
+                           prior_count!=body.simulation_shape_count)) {
+        if(body.motion==Motion::Dynamic &&
+           (prior_count==0u)!=(body.simulation_shape_count==0u))
+            gpu_dy_activity_retainable_=false;
+        mark_gpu_dy_actor_edit(id);
+        gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
+    }
 }
 
 void Scene::wake_shape_partners(ShapeId id) {
-    const auto& shape=shapes_[id];
-    for(const auto& manifold:manifolds_) {
-        if(manifold.pair.a!=id && manifold.pair.b!=id)continue;
-        const Pair bodies=body_pair(manifold.pair);
-        const BodyId other=bodies.a==shape.body?bodies.b:bodies.a;
+    const BodyId body=shapes_[id].body;
+    if(body>=speculative_node_first_.size())return;
+    std::vector<EdgeIndex> wake_edges;
+    for(auto instance=speculative_node_first_[body];instance!=invalid_instance;) {
+        const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+        const auto& edge=island_edges_[edge_id];
+        instance=edge.speculative[instance&1u].next;
+        if(edge.type==IslandEdgeType::ContactManager && edge.connected &&
+           (edge.shapes.a==id || edge.shapes.b==id))
+            wake_edges.push_back(edge_id);
+    }
+    // Wake events retain the order of the last Gu publication.
+    std::sort(wake_edges.begin(),wake_edges.end(),[&](EdgeIndex a,EdgeIndex b) {
+        return manifold_by_edge_[a].index<manifold_by_edge_[b].index;
+    });
+    for(EdgeIndex edge_id:wake_edges) {
+        const Pair bodies=island_edges_[edge_id].pair;
+        const BodyId other=bodies.a==body?bodies.b:bodies.a;
         auto& partner=actors_[other];
         if(partner.alive && partner.motion==Motion::Dynamic) {
             if(partner.sleeping && !partner.activating)queue_node_activation(other);
@@ -52,6 +75,8 @@ void Scene::wake_shape_partners(ShapeId id) {
             authored_activation_pending_|=partner.sleeping;
             partner.sleeping=false;
             partner.ready_for_sleep=false;
+            mark_gpu_dy_actor_edit(other);
+            partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
             partner.wake_counter=std::max(partner.wake_counter,0.4f);
             partner.sleep_linear_acc={};
             partner.sleep_angular_acc={};
@@ -65,7 +90,7 @@ void Scene::detach_shape(ShapeId id) {
     speculative_islands_.activating_nodes.reserve(actors_.size());
     accurate_islands_.activating_nodes.reserve(actors_.size());
     if(gpu_broadphase_)gpu_broadphase_->retire_shape(id);
-    erase_shape_friction_history(id);
+    invalidate_contact_history(id,false,false);
     wake_shape_partners(id);
     if(shape.previous!=invalid_shape)shapes_[shape.previous].next=shape.next;
     else actor.first_shape=shape.next;
@@ -90,11 +115,8 @@ void Scene::set_shape_local_pose(ShapeId id,Transform pose) {
     speculative_islands_.activating_nodes.reserve(actors_.size());
     accurate_islands_.activating_nodes.reserve(actors_.size());
     if(gpu_broadphase_)gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
-    erase_shape_friction_history(id);
+    invalidate_contact_history(id,false,true);
     wake_shape_partners(id);
-    for(EdgeIndex edge:active_edge_handles_)
-        if(island_edges_[edge].shapes.a==id || island_edges_[edge].shapes.b==id)
-            island_edges_[edge].pcm_cache={};
     shape.local_pose=pose;
     refresh_shape_pose(shape);
     shape.cached_bounds_current=false;
@@ -126,6 +148,9 @@ void Scene::update_mass_properties(BodyId id,float density) {
             return static_cast<float>(shape.convex->mass_properties().volume);
         if(shape.geometry==Geometry::Sphere)
             return (4.0f/3.0f)*PxPi*shape.radius*shape.radius*shape.radius;
+        if(shape.geometry==Geometry::Capsule)
+            return PxPi*shape.radius*shape.radius*
+                (2.0f*shape.capsule_half_height+(4.0f/3.0f)*shape.radius);
         throw std::logic_error("Plane geometry has no finite mass");
     };
     float mass=0.0f;
@@ -175,6 +200,14 @@ void Scene::update_mass_properties(BodyId id,float density) {
                 const auto h=shape.half_extents;
                 diagonal=PxVec3(h.y*h.y+h.z*h.z,h.x*h.x+h.z*h.z,
                                 h.x*h.x+h.y*h.y)*(m/3.0f);
+            } else if(shape.geometry==Geometry::Capsule) {
+                const float r=shape.radius,h=shape.capsule_half_height;
+                const float cylinder=density*PxPi*r*r*(2.f*h);
+                const float sphere=density*(4.f/3.f)*PxPi*r*r*r;
+                const float axial=(0.5f*cylinder+0.4f*sphere)*r*r;
+                const float transverse=cylinder*(0.25f*r*r+h*h/3.f)+
+                    sphere*(0.4f*r*r+h*(h+0.75f*r));
+                diagonal=PxVec3(axial,transverse,transverse);
             } else diagonal=PxVec3((2.0f/5.0f)*m*shape.radius*shape.radius);
             local_tensor=PxMat33::createDiagonal(diagonal);
         }
@@ -194,6 +227,10 @@ void Scene::update_mass_properties(BodyId id,float density) {
         throw std::invalid_argument("Compound inverse mass/inertia outside supported range");
     // Friction anchors are expressed in the old mass frames.
     erase_body_friction_history(id);
+    if(body.motion==Motion::Dynamic &&
+       (!body.angular_inertia_available || body.inverse_mass<=0.f))
+        gpu_dy_activity_retainable_=false;
+    mark_gpu_dy_actor_edit(id);
     if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     body.inverse_mass=inverse_mass;
     body.inverse_inertia_local={inverse.x,inverse.y,inverse.z};
