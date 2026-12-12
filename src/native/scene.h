@@ -2295,11 +2295,9 @@ private:
     std::size_t uploaded_convex_vertex_count_=0;
     std::size_t rigid_shape_count_=0;
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
-    void prepare_gpu_dy_joint_order();
     void invalidate_gpu_dy_joint_actor(BodyId id);
     void stage_gpu_dy_joint_sources();
-    void prepare_gpu_dy_joint_sources(std::span<const EdgeIndex> edges,
-                                   bool source_order,bool staged_sources);
+    void prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources);
     void mark_gpu_dy_actor_edit(BodyId id) noexcept;
     bool gpu_dy_actor_source_selected(BodyId id) const;
     void pack_gpu_dy_actor_input(
@@ -3083,10 +3081,8 @@ private:
     bool gpu_dy_staged_node_inertia_valid_=true;
     bool gpu_dy_staged_free_sources_ready_=true;
     bool gpu_dy_cached_node_preparation_=false;
-    // Canonical descending Dy row order is independent of authored geometry.
-    std::vector<EdgeIndex> gpu_dy_ordered_joint_edges_;
-    std::span<const EdgeIndex> gpu_dy_early_joint_edges_{};
-    bool gpu_dy_joint_order_dirty_=true;
+    // The joint prefix of gpu_dy_island_edges_ follows descending constraint slots.
+    std::size_t gpu_dy_early_joint_count_=0u;
     bool gpu_dy_early_islands_=false;
     bool gpu_dy_prewitness_solve_=false;
     std::size_t gpu_dy_prewitness_contact_rows_=0u;

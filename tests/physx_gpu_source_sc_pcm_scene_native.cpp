@@ -747,7 +747,7 @@ struct GpuPcmFrictionAnchorFixture {
                 scene.island_edges_[edge].connected &&
                 scene.island_edges_[edge].pcm_cache.device_history &&
                 (scene.gpu_dy_island_edges_[
-                    scene.gpu_dy_early_joint_edges_.size()+i].kind&
+                    scene.gpu_dy_early_joint_count_+i].kind&
                     physx_gpu::source_sc_device_island_retained_contact_bit)!=0u;
             if(slot>=scene.gpu_dy_contact_prep_pairs_.size() ||
                slot>=scene.gpu_dy_contact_prep_sources_.size() ||
@@ -860,7 +860,7 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static bool has_identity_device_body_order(const Scene& scene) {
         if(!scene.gpu_dy_source_body_order_ ||
-           !scene.gpu_dy_early_joint_edges_.empty() ||
+           scene.gpu_dy_early_joint_count_!=0u ||
            scene.gpu_dy_early_actor_ids_.size()!=scene.solver_active_ids_.size())
             return false;
         for(std::size_t i=0u;i<scene.gpu_dy_early_actor_ids_.size();++i) {
@@ -1090,7 +1090,7 @@ struct GpuPcmFrictionAnchorFixture {
                 ++selected;
             }else if(stamped)++selected;
         }
-        const auto joints=scene.gpu_dy_early_joint_edges_.size();
+        const auto joints=scene.gpu_dy_early_joint_count_;
         const bool source_body_order=scene.gpu_dy_source_body_order_;
         if(source_body_order && !scene.gpu_dy_prewitness_solve_) {
             const auto owned=std::accumulate(
@@ -1196,8 +1196,9 @@ struct GpuPcmFrictionAnchorFixture {
                scene.actors_[endpoints.b].motion==Scene::Motion::Kinematic)
                 kinematic_edges.push_back(i);
             if(i<joints) {
-                if(edge.edge_index!=scene.gpu_dy_early_joint_edges_[i] ||
-                   (edge.kind&~veto)!=17u)
+                if((edge.kind&~veto)!=17u ||
+                   (i && scene.island_edges_[scene.gpu_dy_island_edges_[i-1u].edge_index].constraint_id<=
+                         scene.island_edges_[edge.edge_index].constraint_id))
                     throw std::runtime_error(
                         "Early device Sc graph lost its typed joint row");
                 const auto& joint=scene.constraint_records_[
@@ -1542,7 +1543,7 @@ struct GpuPcmFrictionAnchorFixture {
         const auto it=std::lower_bound(scene.previous_pairs_.begin(),
             scene.previous_pairs_.end(),pair);
         if(it==scene.previous_pairs_.end() || !(*it==pair))return false;
-        const auto index=scene.gpu_dy_early_joint_edges_.size()+
+        const auto index=scene.gpu_dy_early_joint_count_+
             static_cast<std::size_t>(it-scene.previous_pairs_.begin());
         return (scene.gpu_dy_island_edges_.at(index).kind&
             gpu_dy_island_retained_contact_bit)!=0u;
@@ -1557,28 +1558,28 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.gpu_dy_pcm_route_visits_;
     }
     static void verify_resident_joint_rows(const Scene& scene) {
-        const std::span<const Scene::EdgeIndex> edges=scene.gpu_dy_source_body_order_
-            ?scene.gpu_dy_early_joint_edges_
-            :std::span<const Scene::EdgeIndex>{scene.indexed_joints_};
-        if(scene.gpu_dy_source_body_order_ &&
-           (scene.gpu_dy_joint_order_dirty_ ||
-            edges.size()!=scene.active_constraint_handles_.size() ||
-            edges.data()!=scene.gpu_dy_ordered_joint_edges_.data()))
+        const bool canonical=scene.gpu_dy_source_body_order_;
+        const auto edge_count=canonical?scene.gpu_dy_early_joint_count_:
+            scene.indexed_joints_.size();
+        if(canonical && edge_count!=scene.active_constraint_handles_.size())
             throw std::runtime_error("Early numerical admission lost canonical joint order");
         if(!scene.joint_rows_.empty() ||
-           scene.gpu_dy_joint_inputs_.size()<edges.size() ||
-           scene.gpu_dy_joint_sources_.size()!=edges.size())
+           scene.gpu_dy_joint_inputs_.size()<edge_count ||
+           scene.gpu_dy_joint_sources_.size()!=edge_count)
             throw std::runtime_error(
                 "GPU joint preparation retained CPU rows or omitted compact sources");
         std::size_t expected_rows=0u;
-        for(std::size_t i=0u;i<edges.size();++i) {
-            const auto& edge=scene.island_edges_[edges[i]];
+        for(std::size_t i=0u;i<edge_count;++i) {
+            const auto id=canonical?scene.gpu_dy_island_edges_[i].edge_index:
+                scene.indexed_joints_[i];
+            const auto& edge=scene.island_edges_[id];
             const auto& joint=scene.constraint_records_[edge.constraint_id];
             const auto& source=scene.gpu_dy_joint_sources_[i];
             const auto count=joint.kind==Scene::JointKind::Distance?1u:
                 joint.kind==Scene::JointKind::Spherical?3u:
                 joint.kind==Scene::JointKind::Fixed?6u:5u;
-            if(source.row_offset!=expected_rows ||
+            if((canonical && i && scene.gpu_dy_joint_sources_[i-1u].source_slot<=source.source_slot) ||
+               source.row_offset!=expected_rows ||
                (source.row_count&255u)!=count ||
                source.source_slot!=edge.constraint_id ||
                source.source_generation!=joint.generation)
@@ -10475,6 +10476,7 @@ void verify_joint_only_device_admission(
         if(frame==0u)
             native::GpuPcmFrictionAnchorFixture::
                 verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::verify_resident_joint_rows(gpu);
         const auto responding=frame<2u?3u:frame<4u?2u:1u;
         const bool device_graph=responding>1u;
         const auto stats=producer->dy_launch_stats();
