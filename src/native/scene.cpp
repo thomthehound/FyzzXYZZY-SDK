@@ -6042,6 +6042,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }else {
                 gpu_dy_early_joint_sources_valid_=false;
                 prepare_gpu_dy_joint_sources(gpu_dy_early_joint_edges_,true,true);
+                if(gpu_dy_joint_admission_revision_==std::numeric_limits<std::uint64_t>::max())
+                    throw std::overflow_error("Sc joint admission revision exhausted");
+                ++gpu_dy_joint_admission_revision_;
                 gpu_dy_early_joint_sources_valid_=gpu_dy_early_graph_valid_;
             }
             if(gpu_dy_joint_row_count_!=early_joint_rows ||
@@ -6776,7 +6779,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             {},false,true,
             gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,wide_bounds,
             resident_capacity,gpu_dy_joint_sources_,gpu_dy_resident_managers(),
-            gpu_dy_pcm_patch_sources(),gpu_dy_contact_sources());
+            gpu_dy_pcm_patch_sources(),gpu_dy_contact_sources(),
+            gpu_dy_joint_sources_.empty()?0u:gpu_dy_joint_admission_revision_);
         gpu_dy_prewitness_solve_=true;
     }
     FYZZ_PROFILE_COUNTER("pcm.prewitness_body_inputs",
@@ -12400,7 +12404,9 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
         gpu_dy_late_joint_inputs_,false,device_admission,
         gpu_dy_contact_prep_pairs_,gpu_dy_history_candidates_,{},resident_capacity,
         gpu_dy_joint_sources_,gpu_dy_resident_managers(),gpu_dy_pcm_patch_sources(),
-        gpu_dy_contact_sources());
+        gpu_dy_contact_sources(),
+        early_device_admission && !gpu_dy_joint_sources_.empty()
+            ?gpu_dy_joint_admission_revision_:0u);
     }else {
         // Consume submitted ordinals without rewriting borrowed storage.
         if(!gpu_dy_source_body_order_ ||

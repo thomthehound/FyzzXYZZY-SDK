@@ -1181,7 +1181,8 @@ public:
         std::span<const GpuDyJointSource> /*joint_sources*/={},
         GpuDyResidentManagerSources /*resident_managers*/={},
         GpuDyPcmPatchSources /*pcm_patches*/={},
-        GpuDyContactSources /*contact_sources*/={}) {
+        GpuDyContactSources /*contact_sources*/={},
+        std::uint64_t /*joint_admission_revision*/=0u) {
         throw std::logic_error("Source GPU Dy shader is not installed");
     }
     virtual std::size_t finish_gpu_dy_distance() {
@@ -3032,6 +3033,7 @@ private:
     std::span<const GpuDyJointSource> gpu_dy_joint_sources_{};
     std::vector<GpuDyJointSource> gpu_dy_early_joint_sources_,gpu_dy_late_joint_sources_;
     bool gpu_dy_early_joint_sources_valid_=false;
+    std::uint64_t gpu_dy_joint_admission_revision_=0u;
     std::size_t gpu_dy_joint_admission_prepared_count_=0u;
     std::size_t gpu_dy_joint_row_count_=0u;
     std::span<const GpuDyJointInput> gpu_dy_joint_inputs_{};

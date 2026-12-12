@@ -267,6 +267,7 @@ struct SourceDyLaunchStats {
     std::size_t resident_joint_source_bytes=0u;
     std::size_t device_joint_metadata_upload_spans=0u;
     std::size_t device_joint_metadata_reuses=0u;
+    std::size_t joint_admission_validation_visits=0u;
     std::size_t device_preintegrated_bodies=0u;
     std::size_t force_mod_upload_bytes=0u;
     std::size_t free_velocity_readback_bytes=0u;
@@ -383,6 +384,7 @@ public:
         result_download_ranges_.clear();
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
         std::fill(joint_source_valid_.begin(),joint_source_valid_.end(),0u);
+        validated_joint_admission_revision_=0u;
         actor_local_live_slots_=0u;
         joint_source_live_slots_=0u;
         if(history_relocation_pending_)
@@ -458,6 +460,8 @@ public:
                 prewitness_joint_source_slots_.push_back(slot);
             }
         }
+        if(!prewitness_joint_source_slots_.empty())
+            validated_joint_admission_revision_=0u;
         std::sort(prewitness_joint_source_slots_.begin(),
                   prewitness_joint_source_slots_.end());
         if(std::adjacent_find(prewitness_joint_source_slots_.begin(),
@@ -807,7 +811,8 @@ public:
           native::GpuDyPcmPatchSources pcm_patches={},
           native::GpuDyContactSources contact_sources={},
           SourceDyShapeAdmission shape_admission={},
-          std::uint32_t pcm_edge_capacity=0u) {
+          std::uint32_t pcm_edge_capacity=0u,
+          std::uint64_t joint_admission_revision=0u) {
         const auto pcm_source_count=pcm_patches.seeds.empty()
             ?std::size_t(pcm_refresh_count):pcm_patches.size();
         if((pcm_refresh_count || pcm_source_count) &&
@@ -1719,8 +1724,23 @@ public:
         std::size_t logical_joint_rows=rows.size();
         std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
         std::size_t joint_slot_end=0u;
-        if(compact_joint_rows) {
-            if(++joint_row_source_epoch_==0u) {
+        // A canonical Sc admission revision identifies the exact ordered
+        // row table. Geometry uploads revoke its validation before reuse.
+        if(joint_admission_revision &&
+           (!compact_joint_rows || !prewitness_joint_authored_updates_))
+            throw std::logic_error("Canonical Dy joint admission lacks authored sources");
+        const bool reuse_joint_admission=joint_admission_revision!=0u &&
+            joint_admission_revision==validated_joint_admission_revision_;
+        validated_joint_admission_revision_=0u;
+        if(reuse_joint_admission) {
+            first_joint_slot=joint_records.back().source_slot;
+            joint_slot_end=std::size_t(joint_records.front().source_slot)+1u;
+            logical_joint_rows=std::size_t(joint_records.back().row_offset)+
+                (joint_records.back().row_count&255u);
+            last_schedule_.device_joint_metadata_reuses=joint_records.size();
+        }else if(compact_joint_rows) {
+            last_schedule_.joint_admission_validation_visits=joint_records.size();
+            if(!joint_admission_revision && ++joint_row_source_epoch_==0u) {
                 std::fill(joint_row_source_seen_.begin(),joint_row_source_seen_.end(),0u);
                 joint_row_source_epoch_=1u;
             }
@@ -1745,11 +1765,16 @@ public:
                 }else input=&joint_inputs[i];
                 if(input->source_slot!=slot || input->source_generation!=record.source_generation)
                     throw std::logic_error("Dy joint source identity disagrees with resident geometry");
-                if(slot>=joint_row_source_seen_.size())
-                    joint_row_source_seen_.resize(std::size_t(slot)+1u,0u);
-                if(joint_row_source_seen_[slot]==joint_row_source_epoch_)
-                    throw std::logic_error("Source Dy joint input lacks a unique source");
-                joint_row_source_seen_[slot]=joint_row_source_epoch_;
+                if(joint_admission_revision) {
+                    if(i && joint_records[i-1u].source_slot<=slot)
+                        throw std::logic_error("Canonical Dy joint sources are not strictly descending");
+                }else {
+                    if(slot>=joint_row_source_seen_.size())
+                        joint_row_source_seen_.resize(std::size_t(slot)+1u,0u);
+                    if(joint_row_source_seen_[slot]==joint_row_source_epoch_)
+                        throw std::logic_error("Source Dy joint input lacks a unique source");
+                    joint_row_source_seen_[slot]=joint_row_source_epoch_;
+                }
                 first_joint_slot=std::min(first_joint_slot,std::size_t(slot));
                 joint_slot_end=std::max(joint_slot_end,std::size_t(slot)+1u);
                 const auto kind=input->kind;
@@ -1762,6 +1787,7 @@ public:
                 logical_joint_rows+=count;
             }
         }
+        validated_joint_admission_revision_=joint_admission_revision;
         last_schedule_.device_joint_input_rows=compact_joint_rows
             ?logical_joint_rows:std::count_if(rows.begin(),rows.end(),
                 [](const auto& row){return row.reserved==1u;});
@@ -6441,6 +6467,7 @@ private:
     std::vector<std::uint8_t> joint_source_valid_;
     std::vector<std::uint32_t> joint_row_source_seen_;
     std::uint32_t joint_row_source_epoch_=0u;
+    std::uint64_t validated_joint_admission_revision_=0u;
     std::vector<std::uint32_t> joint_source_dirty_,local_joint_rows_,local_normal_managers_,
                                friction_row_map_;
     std::vector<std::uint32_t> joint_source_late_upload_slots_;

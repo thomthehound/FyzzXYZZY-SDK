@@ -6651,8 +6651,9 @@ void verify_single_pcm_joint_island_admission(
             "Compact mixed device graph depended on host speculative publication");
         const auto stats=producer->dy_launch_stats();
         require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==
-                    (frame==0u?2u:0u),
-            "Sc rebuilt retained joint admission after actor-only mutations");
+                    (frame==0u?2u:0u) &&
+                stats.joint_admission_validation_visits==(frame==0u?2u:0u),
+            "Dy revisited retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyCandidateEdge)+
             6u*sizeof(BodyId);
@@ -10488,6 +10489,10 @@ void verify_joint_only_device_admission(
                 stats.device_joint_metadata_upload_bytes==
                     stats.prewitness_joint_source_upload_bytes,
             "Joint-only numerical sources were restaged after Sc admission");
+        if(frame<4u)
+            require(stats.joint_admission_validation_visits==
+                        (frame==0u || frame==2u?responding:0u),
+                "Joint-only admission validation did not follow source retirement");
         require(cpu.contacts().empty() && gpu.contacts().empty() &&
                 producer->pcm_header_join_bytes()==0u &&
                 producer->dy_pcm_device_contact_rows()==0u &&
