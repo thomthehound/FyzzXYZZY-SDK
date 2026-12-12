@@ -5681,7 +5681,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 actors_[pair.b].motion==Motion::Dynamic;
         };
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
-        const auto prior_actor_count=gpu_dy_early_actor_ids_.size();
         bool roster_changed=!retain_actor_roster;
         bool admitted=early_contacts_eligible;
         bool bridge_members_added=false,has_preloss_bridge=false;
@@ -6015,11 +6014,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u});
                 gpu_dy_early_islands_=true;
             }
-            // Joint actors occupy the retained dynamic prefix. Kinematic
-            // rows follow the dynamic roster and move when its size changes.
-            const bool retain_joint_rows=retain_actor_roster &&
-                (gpu_dy_joint_kinematic_ids_.empty() || prior_actor_count==count);
-            if(retain_joint_rows && gpu_dy_early_joint_sources_valid_) {
+            // Joint endpoints address their retained dynamic or kinematic roster.
+            if(retain_actor_roster && gpu_dy_early_joint_sources_valid_) {
                 gpu_dy_joint_sources_=gpu_dy_early_joint_sources_;
                 if(!gpu_dy_joint_sources_.empty()) {
                     const auto& last=gpu_dy_joint_sources_.back();
@@ -10301,7 +10297,8 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
                 const auto index=gpu_dy_source_body_index(id);
                 if(index>=invalid_solver_row)
                     throw std::overflow_error("Device joint body ordinal overflow");
-                return static_cast<std::uint32_t>(index);
+                return static_cast<std::uint32_t>(actor.motion==Motion::Kinematic
+                    ?index-gpu_dy_early_actor_ids_.size():index);
             }
             if(actor.solver_row_generation!=solver_preparation_generation_ ||
                actor.solver_row_index>=solver_ordinal_count_ ||

@@ -1308,7 +1308,11 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
         }
-        const uint4 source=jointSources.Load4(record);
+        uint4 source=jointSources.Load4(record);
+        if(source.x!=invalidBody && (source.z&0x100u)==0u)
+            source.x+=arena.Load(p.integrationBias+76u);
+        if(source.y!=invalidBody && (source.z&0x200u)==0u)
+            source.y+=arena.Load(p.integrationBias+76u);
         desc=uint4(index,source.xyz);
     }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
         if(token>=sourceCount) {

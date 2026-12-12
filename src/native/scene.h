@@ -591,6 +591,8 @@ struct GpuDyDistanceDescriptor {
     std::uint32_t index=0,row0=0,row1=0,row_count=0;
 };
 static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
+// Canonical admission addresses dynamic and kinematic rosters separately.
+// Noncanonical admission addresses solver ordinals directly.
 struct GpuDyJointSource {
     std::uint32_t row0=0xffffffffu,row1=0xffffffffu,row_count=0u;
     std::uint32_t row_offset=0u;

@@ -1749,8 +1749,11 @@ public:
         // The canonical Sc revision identifies the ordered row table.
         // Only source identity or kind changes revoke its geometry validation.
         if(joint_admission_revision &&
-           (!compact_joint_rows || !prewitness_joint_authored_updates_))
+           (!compact_joint_rows || !prewitness_joint_authored_updates_ ||
+            !device_admission || device_admission->layout.node_count>bodies.size()))
             throw std::logic_error("Canonical Dy joint admission lacks authored sources");
+        const auto joint_kinematic_base=joint_admission_revision
+            ?device_admission->layout.node_count:0u;
         const bool reuse_joint_admission=joint_admission_revision!=0u &&
             joint_admission_revision==validated_joint_admission_revision_;
         validated_joint_admission_revision_=0u;
@@ -3751,7 +3754,7 @@ public:
                 (narrow(std::size_t(params[28])+offsets[16])|
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
-            narrow(patch_report_stride),0u,0u,narrow(friction_bytes)};
+            narrow(patch_report_stride),joint_kinematic_base,0u,narrow(friction_bytes)};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,

@@ -10588,6 +10588,8 @@ void verify_joint_only_device_admission(
     // Independent PCM and free motion share the early joint submission.
     cpu.add_static_box({0.5f,0.5f,0.5f},{100.f,0.f,0.f});
     gpu.add_static_box({0.5f,0.5f,0.5f},{100.f,0.f,0.f});
+    cpu.add_static_box({0.5f,0.5f,0.5f},{110.f,0.f,0.f});
+    gpu.add_static_box({0.5f,0.5f,0.5f},{110.f,0.f,0.f});
     const auto contact_cpu=cpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{100.f,0.83f,0.f},1.f);
     const auto contact_gpu=gpu.add_dynamic_box(
@@ -10647,6 +10649,34 @@ void verify_joint_only_device_admission(
         test::compound_compare_state(
             gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.003f,
             "Kinematic endpoint displaced an independent integration ordinal");
+    }
+    // SAP membership changes move the kinematic suffix, not the joint sources.
+    for(unsigned frame=0u;frame<2u;++frame) {
+        const Vec3 position{110.f,frame==0u?0.65f:3.f,0.f};
+        cpu.set_pose(free_cpu,position,Quat{});
+        gpu.set_pose(free_gpu,position,Quat{});
+        cpu.set_velocity(free_cpu,{});
+        gpu.set_velocity(free_gpu,{});
+        const Vec3 target{80.4f+0.05f*float(frame),3.f,0.f};
+        cpu.set_kinematic_target(kcpu,target,Quat{});
+        gpu.set_kinematic_target(kgpu,target,Quat{});
+        cpu.step(dt);
+        gpu.step(dt);
+        const auto stats=producer->dy_launch_stats();
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                stats.device_admitted_bodies==(frame==0u?4u:3u) &&
+                native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==0u &&
+                stats.joint_admission_validation_visits==0u &&
+                stats.joint_admission_upload_bytes==0u,
+            "Unrelated contact membership rebuilt resident joint admission");
+        native::GpuPcmFrictionAnchorFixture::verify_kinematic_joint_source(gpu,kgpu);
+        for(std::size_t i=0u;i<2u;++i)
+            test::compound_compare_state(
+                gpu.body_state(followers_gpu[i]),cpu.body_state(followers_cpu[i]),0.003f,
+                "Kinematic joint lost its endpoint after a contact roster change");
+        test::compound_compare_state(
+            gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.04f,
+            "Contact roster change altered independent actor motion");
     }
 }
 
