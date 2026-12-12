@@ -385,7 +385,6 @@ public:
         result_download_ranges_.clear();
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
         std::fill(joint_source_valid_.begin(),joint_source_valid_.end(),0u);
-        validated_joint_admission_revision_=0u;
         resident_joint_admission_revision_=0u;
         actor_local_live_slots_=0u;
         joint_source_live_slots_=0u;
@@ -435,8 +434,8 @@ public:
         if(inputs.empty())return;
         std::size_t capacity=joint_source_capacity_;
         for(const auto& joint:inputs) {
-            if(joint.source_slot==0xffffffffu)
-                throw std::logic_error("Native Dy joint has no live Sc slot");
+            if(joint.source_slot==0xffffffffu || joint.kind>4u)
+                throw std::logic_error("Native Dy joint has invalid authored identity or kind");
             capacity=std::max(capacity,std::size_t(joint.source_slot)+1u);
         }
         if(capacity>
@@ -459,11 +458,6 @@ public:
             const auto& previous=joint_source_host_[slot];
             if(!joint_source_valid_[slot] ||
                std::memcmp(&previous,&joint,sizeof(joint))!=0) {
-                // Geometry motion does not change the compact admission contract.
-                if(!joint_source_valid_[slot] ||
-                   previous.source_generation!=joint.source_generation ||
-                   previous.kind!=joint.kind)
-                    validated_joint_admission_revision_=0u;
                 joint_source_valid_[slot]=0u;
                 joint_source_host_[slot]=joint;
                 prewitness_joint_source_slots_.push_back(slot);
@@ -1736,7 +1730,10 @@ public:
                 ?active_integration_count:0u;
         last_schedule_.device_sleep_bodies=
             last_schedule_.device_preintegrated_bodies;
-        const bool compact_joint_rows=!joint_records.empty();
+        const bool canonical_joints=joint_admission_revision!=0u;
+        const auto joint_source_count=canonical_joints && device_admission
+            ?std::size_t(device_admission->joint_source_count):joint_records.size();
+        const bool compact_joint_rows=joint_source_count!=0u;
         if((!compact_joint_rows && !joint_inputs.empty()) ||
            (compact_joint_rows && (!rows.empty() || !device_world_motion)) ||
            (prewitness_joint_authored_updates_ && !joint_inputs.empty()) ||
@@ -1746,27 +1743,22 @@ public:
         std::size_t logical_joint_rows=rows.size();
         std::size_t first_joint_slot=std::numeric_limits<std::size_t>::max();
         std::size_t joint_slot_end=0u;
-        // The canonical Sc revision identifies the ordered row table.
-        // Only source identity or kind changes revoke its geometry validation.
-        if(joint_admission_revision &&
-           (!compact_joint_rows || !prewitness_joint_authored_updates_ ||
-            !device_admission || device_admission->layout.node_count>bodies.size()))
-            throw std::logic_error("Canonical Dy joint admission lacks authored sources");
-        const bool reuse_joint_admission=joint_admission_revision!=0u &&
-            joint_admission_revision==validated_joint_admission_revision_;
-        validated_joint_admission_revision_=0u;
-        if(reuse_joint_admission) {
-            first_joint_slot=joint_records.back().source_slot;
-            joint_slot_end=std::size_t(joint_records.front().source_slot)+1u;
-            logical_joint_rows=validated_joint_row_capacity_;
-            // Canonical admission contains every live authored joint.
-            if(prewitness_joint_source_slots_.size()>joint_records.size())
-                throw std::logic_error("Canonical Dy geometry updates exceed joint admission");
+        if(canonical_joints) {
+            if(!compact_joint_rows || !joint_records.empty() || !descriptors.empty() ||
+               !prewitness_joint_authored_updates_ || !device_admission ||
+               device_admission->layout.node_count>bodies.size() ||
+               !joint_source_live_slots_ || prewitness_joint_source_slots_.size()>joint_source_count ||
+               resident_capacity.joint_rows<joint_source_count ||
+               resident_capacity.joint_rows>std::numeric_limits<std::uint32_t>::max())
+                throw std::logic_error("Canonical Dy joint admission lacks authored sources");
+            first_joint_slot=0u;
+            joint_slot_end=joint_source_live_slots_;
+            logical_joint_rows=resident_capacity.joint_rows;
             last_schedule_.device_joint_metadata_reuses=
-                joint_records.size()-prewitness_joint_source_slots_.size();
+                joint_source_count-prewitness_joint_source_slots_.size();
         }else if(compact_joint_rows) {
             last_schedule_.joint_admission_validation_visits=joint_records.size();
-            if(!joint_admission_revision && ++joint_row_source_epoch_==0u) {
+            if(++joint_row_source_epoch_==0u) {
                 std::fill(joint_row_source_seen_.begin(),joint_row_source_seen_.end(),0u);
                 joint_row_source_epoch_=1u;
             }
@@ -1791,36 +1783,27 @@ public:
                 }else input=&joint_inputs[i];
                 if(input->source_slot!=slot || input->source_generation!=record.source_generation)
                     throw std::logic_error("Dy joint source identity disagrees with resident geometry");
-                if(joint_admission_revision) {
-                    if(i && joint_records[i-1u].source_slot<=slot)
-                        throw std::logic_error("Canonical Dy joint sources are not strictly descending");
-                }else {
-                    if(slot>=joint_row_source_seen_.size())
-                        joint_row_source_seen_.resize(std::size_t(slot)+1u,0u);
-                    if(joint_row_source_seen_[slot]==joint_row_source_epoch_)
-                        throw std::logic_error("Source Dy joint input lacks a unique source");
-                    joint_row_source_seen_[slot]=joint_row_source_epoch_;
-                }
+                if(slot>=joint_row_source_seen_.size())
+                    joint_row_source_seen_.resize(std::size_t(slot)+1u,0u);
+                if(joint_row_source_seen_[slot]==joint_row_source_epoch_)
+                    throw std::logic_error("Source Dy joint input lacks a unique source");
+                joint_row_source_seen_[slot]=joint_row_source_epoch_;
                 first_joint_slot=std::min(first_joint_slot,std::size_t(slot));
                 joint_slot_end=std::max(joint_slot_end,std::size_t(slot)+1u);
                 const auto kind=input->kind;
                 const auto count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
                 if(kind>4u || (record.row_count&255u)!=count ||
                    (record.row_count&~0x3ffu)!=0u ||
-                   (joint_admission_revision?(record.row_offset!=invalid ||
-                     record.row0!=invalid || record.row1!=invalid):
-                    record.row_offset!=logical_joint_rows) ||
+                   record.row_offset!=logical_joint_rows ||
                    logical_joint_rows>std::numeric_limits<std::uint32_t>::max()-count)
                     throw std::logic_error("Source Dy joint kind and row extent disagree");
                 logical_joint_rows+=count;
             }
         }
-        validated_joint_admission_revision_=joint_admission_revision;
-        validated_joint_row_capacity_=joint_admission_revision?logical_joint_rows:0u;
         last_schedule_.device_joint_input_rows=compact_joint_rows
             ?logical_joint_rows:std::count_if(rows.begin(),rows.end(),
                 [](const auto& row){return row.reserved==1u;});
-        last_schedule_.device_joint_geometry_count=joint_records.size();
+        last_schedule_.device_joint_geometry_count=joint_source_count;
         last_schedule_.device_joint_metadata_upload_bytes=
             prewitness_joint_source_upload_bytes_;
         last_schedule_.device_joint_metadata_upload_spans=
@@ -2617,8 +2600,9 @@ public:
                 "Source Dy device solver-body masses exceed address space");
         const std::size_t mass_bytes=upload_body_masses
             ? bodies.size()*sizeof(float):0u;
-        // Admission records follow the stable geometry slots in the joint buffer.
-        const auto joint_table_bytes=joint_records.size_bytes();
+        // Numerical row addresses follow the stable geometry slots.
+        const auto joint_table_bytes=canonical_joints
+            ?joint_source_count*sizeof(std::uint32_t):joint_records.size_bytes();
         const auto joint_admission_bytes=joint_table_bytes+
             (joint_admission_revision?sizeof(std::uint32_t):0u);
         const auto joint_table_begin=next_joint_capacity*sizeof(native::GpuDyJointInput);
@@ -2634,8 +2618,7 @@ public:
                                    sparse_candidate_begin)
             throw std::overflow_error("Source Dy sparse candidate list exceeds address space");
         const std::size_t integration_bytes=sparse_candidate_begin+sparse_candidate_bytes;
-        last_schedule_.compact_joint_source_bytes=
-            static_cast<std::size_t>(joint_table_bytes);
+        last_schedule_.compact_joint_source_bytes=joint_records.size_bytes();
         last_schedule_.joint_row_input_bytes=compact_joint_rows?0u:rows.size_bytes();
         // Contact-only native rigid bodies derive their world inertia from
         // resident actor mass properties. Separate that GPU-written matrix
@@ -2980,7 +2963,7 @@ public:
             static_cast<std::size_t>(partition_input_bytes),inertia_bytes,
             dedicated_workspace_bytes};
         const std::array<std::size_t,count> elements{
-            bodies.size(),compact_joint_rows?joint_records.size():logical_joint_rows,
+            bodies.size(),compact_joint_rows?joint_source_count:logical_joint_rows,
             descriptor_capacity,partition_count,
             ordinal_capacity,task_capacity,materialized_normal_rows,friction_count,
             patches.size(),manager_count,contact_order.size(),
@@ -3896,7 +3879,7 @@ public:
                             9u*sizeof(float));
             }
         }
-        // Joint records retain relative numerical row offsets and the canonical allocator.
+        // Canonical row addresses are device-owned; host-ordered sources retain their records.
         const auto joint_table_bias=compact_joint_rows
             ?narrow(std::size_t(joint_source_bias)+joint_table_begin):0u;
         const std::array<std::uint32_t,7> source_header{
@@ -3907,12 +3890,16 @@ public:
             history_bias,joint_source_bias,joint_table_bias};
         write_input(offsets[12]-sizeof(source_header),
                     source_header.data(),sizeof(source_header));
-        const auto retained_joint_revision=local_joint_rows_.empty()
-            ?joint_admission_revision:0u;
-        const std::uint32_t empty_joint_allocator=0u;
-        if(compact_joint_rows &&
-           (!retained_joint_revision ||
-            retained_joint_revision!=resident_joint_admission_revision_)) {
+        if(canonical_joints) {
+            if(joint_admission_revision!=resident_joint_admission_revision_) {
+                joint_row_address_init_.assign(joint_source_count+1u,invalid);
+                joint_row_address_init_.back()=0u;
+                joint_source_uploads_.push_back({
+                    joint_sources_.getDevicePtr()+joint_table_begin,
+                    joint_row_address_init_.data(),joint_admission_bytes});
+                last_schedule_.joint_admission_upload_bytes=joint_admission_bytes;
+            }
+        }else if(compact_joint_rows) {
             auto records=joint_records;
             if(!local_joint_rows_.empty()) {
                 relocated_joint_records_.assign(joint_records.begin(),joint_records.end());
@@ -3940,13 +3927,9 @@ public:
             joint_source_uploads_.push_back({
                 joint_sources_.getDevicePtr()+joint_table_begin,
                 records.data(),joint_table_bytes});
-            if(retained_joint_revision)
-                joint_source_uploads_.push_back({
-                    joint_sources_.getDevicePtr()+joint_table_begin+joint_table_bytes,
-                    &empty_joint_allocator,sizeof(empty_joint_allocator)});
             last_schedule_.joint_admission_upload_bytes=joint_admission_bytes;
         }
-        resident_joint_admission_revision_=retained_joint_revision;
+        resident_joint_admission_revision_=joint_admission_revision;
         // Changed actor-local fields share contiguous source DMA spans.
         build_actor_local_uploads();
         for(const auto& upload:actor_local_uploads_)
@@ -4122,7 +4105,7 @@ public:
                         task_writes?A::ReadWrite:A::Read);
                 if(expands) {
                     const auto response_bytes=descriptor_capacity*sizeof(std::uint32_t);
-                    if(resolve_contact_admission || joint_admission_revision)
+                    if(resolve_contact_admission)
                         sc_region(layout.admissions,layout.tasks-layout.admissions,A::Read);
                     if(resolve_contact_admission)
                         sc_region(layout.response_order,response_bytes,A::Read);
@@ -4131,6 +4114,9 @@ public:
                     if(layout.device_contact_prefix)
                         sc_region(layout.response_prefixes,response_bytes*2u,A::Read);
                 }
+                if(canonical_joints && (expands || (joint_phase && prepares)) &&
+                   !(expands && resolve_contact_admission))
+                    sc_region(layout.admissions,joint_source_count*sizeof(SourceScDeviceIslandAdmission),A::Read);
                 if(expands && device_admission->deferred_joint_remap)
                     sc_region(layout.joint_remap,
                         device_admission->joint_source_count*sizeof(std::uint32_t),
@@ -4285,7 +4271,8 @@ public:
                                  actor_slot_end,A::Read);
                 }
             }
-            if(joint_phase && prepares && first_joint_slot<joint_slot_end)
+            if(((joint_phase && prepares) || (canonical_joints && expands)) &&
+               first_joint_slot<joint_slot_end)
                 region(island_slot+1u,first_joint_slot*sizeof(native::GpuDyJointInput),
                     (joint_slot_end-first_joint_slot)*sizeof(native::GpuDyJointInput),A::Read);
             if(contact_phase && prepares && retained_source_count)binding(island_slot+2u,A::Read);
@@ -6526,10 +6513,9 @@ private:
     std::vector<std::uint8_t> joint_source_valid_;
     std::vector<std::uint32_t> joint_row_source_seen_;
     std::uint32_t joint_row_source_epoch_=0u;
-    std::uint64_t validated_joint_admission_revision_=0u;
-    std::size_t validated_joint_row_capacity_=0u;
     std::uint64_t resident_joint_admission_revision_=0u;
     std::vector<native::GpuDyJointSource> relocated_joint_records_;
+    std::vector<std::uint32_t> joint_row_address_init_;
     std::vector<std::uint32_t> joint_source_dirty_,local_joint_rows_,local_normal_managers_,
                                friction_row_map_;
     std::vector<std::uint32_t> joint_source_late_upload_slots_;

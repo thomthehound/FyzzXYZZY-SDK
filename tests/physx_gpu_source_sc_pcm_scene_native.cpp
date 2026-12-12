@@ -1192,18 +1192,19 @@ struct GpuPcmFrictionAnchorFixture {
         for(std::size_t i=0u;i<scene.gpu_dy_island_edges_.size();++i) {
             const auto& edge=scene.gpu_dy_island_edges_[i];
             dynamic_links+=edge.node_a!=0xffffffffu && edge.node_b!=0xffffffffu;
-            const auto endpoints=scene.island_edges_[edge.edge_index].pair;
+            const auto id=i<joints?scene.constraint_records_.at(edge.edge_index).edge:edge.edge_index;
+            const auto endpoints=scene.island_edges_[id].pair;
             if(scene.actors_[endpoints.a].motion==Scene::Motion::Kinematic ||
                scene.actors_[endpoints.b].motion==Scene::Motion::Kinematic)
                 kinematic_edges.push_back(i);
             if(i<joints) {
                 if((edge.kind&~veto)!=17u ||
-                   (i && scene.island_edges_[scene.gpu_dy_island_edges_[i-1u].edge_index].constraint_id<=
-                         scene.island_edges_[edge.edge_index].constraint_id))
+                   (i && scene.gpu_dy_island_edges_[i-1u].edge_index<=edge.edge_index))
                     throw std::runtime_error(
                         "Early device Sc graph lost its typed joint row");
-                const auto& joint=scene.constraint_records_[
-                    scene.island_edges_[edge.edge_index].constraint_id];
+                const auto& joint=scene.constraint_records_[edge.edge_index];
+                if(!joint.live || scene.island_edges_[joint.edge].constraint_id!=edge.edge_index)
+                    throw std::runtime_error("Canonical joint graph lost constraint identity");
                 joint_row+=joint.kind==Scene::JointKind::Distance?1u:
                     joint.kind==Scene::JointKind::Spherical?3u:
                     joint.kind==Scene::JointKind::Fixed?6u:5u;
@@ -1386,23 +1387,20 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error(
                 "Early device Sc joint graph omitted Dy source membership");
         if(source_body_order) {
-            if(joint_row!=owner.dy_launch_stats().device_joint_input_rows)
+            if(!scene.gpu_dy_joint_sources_.empty() ||
+               joint_row!=scene.live_joint_row_count_ ||
+               joint_row!=owner.dy_launch_stats().device_joint_input_rows)
                 throw std::runtime_error("Early Dy joint capacity differs from authored rows");
             for(std::size_t i=0u;i<joints;++i) {
                 const auto& edge=scene.gpu_dy_island_edges_[i];
-                const auto& joint=scene.constraint_records_[
-                    scene.island_edges_[edge.edge_index].constraint_id];
-                const auto& source=scene.gpu_dy_joint_sources_[i];
-                const auto pair=scene.island_edges_[edge.edge_index].pair;
+                const auto& joint=scene.constraint_records_[edge.edge_index];
+                const auto pair=scene.island_edges_[joint.edge].pair;
                 const auto a=joint.swapped?pair.b:pair.a;
                 const auto b=joint.swapped?pair.a:pair.b;
                 const auto responding=[&](BodyId id) {
                     return scene.actors_[id].motion==Scene::Motion::Dynamic?id:0xffffffffu;
                 };
-                if(source.source_slot!=scene.island_edges_[edge.edge_index].constraint_id ||
-                   source.source_generation!=joint.generation || source.row_offset!=0xffffffffu ||
-                   edge.node_a!=responding(a) || edge.node_b!=responding(b) ||
-                   source.row0!=0xffffffffu || source.row1!=0xffffffffu)
+                if(edge.node_a!=responding(a) || edge.node_b!=responding(b))
                     throw std::runtime_error(
                         "Device joint token does not address its authored source");
             }
@@ -1575,26 +1573,28 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.joint_rows_.empty() ||
            (!scene.gpu_dy_joint_geometry_staged_ &&
             scene.gpu_dy_joint_input_scratch_.size()!=edge_count) ||
-           scene.gpu_dy_joint_sources_.size()!=edge_count)
+           scene.gpu_dy_joint_sources_.size()!=(canonical?0u:edge_count))
             throw std::runtime_error(
                 "GPU joint preparation retained CPU rows or omitted compact sources");
         std::size_t expected_rows=0u;
         for(std::size_t i=0u;i<edge_count;++i) {
-            const auto id=canonical?scene.gpu_dy_island_edges_[i].edge_index:
+            const auto id=canonical?scene.constraint_records_.at(scene.gpu_dy_island_edges_[i].edge_index).edge:
                 scene.indexed_joints_[i];
             const auto& edge=scene.island_edges_[id];
             const auto& joint=scene.constraint_records_[edge.constraint_id];
-            const auto& source=scene.gpu_dy_joint_sources_[i];
             const auto count=joint.kind==Scene::JointKind::Distance?1u:
                 joint.kind==Scene::JointKind::Spherical?3u:
                 joint.kind==Scene::JointKind::Fixed?6u:5u;
-            if((canonical && i && scene.gpu_dy_joint_sources_[i-1u].source_slot<=source.source_slot) ||
-               source.row_offset!=(canonical?0xffffffffu:expected_rows) ||
-               (source.row_count&255u)!=count ||
-               source.source_slot!=edge.constraint_id ||
-               source.source_generation!=joint.generation)
-                throw std::runtime_error(
-                    "Compact GPU joint source changed logical row or constraint identity");
+            if(canonical) {
+                if(!joint.live || scene.gpu_dy_island_edges_[i].edge_index!=edge.constraint_id ||
+                   (i && scene.gpu_dy_island_edges_[i-1u].edge_index<=edge.constraint_id))
+                    throw std::runtime_error("Canonical graph changed constraint identity");
+            }else {
+                const auto& source=scene.gpu_dy_joint_sources_[i];
+                if(source.row_offset!=expected_rows || (source.row_count&255u)!=count ||
+                   source.source_slot!=edge.constraint_id || source.source_generation!=joint.generation)
+                    throw std::runtime_error("Host-ordered joint source changed row or constraint identity");
+            }
             expected_rows+=count;
         }
         const auto& owner=static_cast<const physx_gpu::SourceScOwnedGpuBroadphaseNative&>(
@@ -6668,11 +6668,10 @@ void verify_single_pcm_joint_island_admission(
                 !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
             "Compact mixed device graph depended on host speculative publication");
         const auto stats=producer->dy_launch_stats();
-        require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==
-                    (frame==0u?2u:0u) &&
-                stats.joint_admission_validation_visits==(frame==0u?2u:0u) &&
+        require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==0u &&
+                stats.joint_admission_validation_visits==0u &&
                 stats.joint_admission_upload_bytes==
-                    (frame==0u?2u*sizeof(native::GpuDyJointSource)+sizeof(std::uint32_t):0u),
+                    (frame==0u?3u*sizeof(std::uint32_t):0u),
             "Dy revisited retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyCandidateEdge)+
@@ -6708,7 +6707,7 @@ void verify_single_pcm_joint_island_admission(
                 native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
                     (frame==0u?2u:0u) &&
                 stats.joint_row_input_bytes==0u &&
-                stats.compact_joint_source_bytes==2u*sizeof(native::GpuDyJointSource) &&
+                stats.compact_joint_source_bytes==0u &&
                 stats.joint_source_relocations==0u &&
                 (frame!=0u ||
                     (stats.prewitness_actor_local_upload_bytes>=
@@ -10513,11 +10512,10 @@ void verify_joint_only_device_admission(
                     (frame==0u?3u:0u),
             "Joint-only numerical sources were restaged after Sc admission");
         if(frame<4u)
-            require(stats.joint_admission_validation_visits==
-                        (frame==0u || frame==2u?responding:0u) &&
+            require(stats.joint_admission_validation_visits==0u &&
                     stats.joint_admission_upload_bytes==
                         (frame==0u || frame==2u
-                            ?responding*sizeof(native::GpuDyJointSource)+sizeof(std::uint32_t):0u),
+                            ?(responding+1u)*sizeof(std::uint32_t):0u),
                 "Joint-only admission residency did not follow source retirement");
         require(cpu.contacts().empty() && gpu.contacts().empty() &&
                 producer->pcm_header_join_bytes()==0u &&
@@ -10591,9 +10589,9 @@ void verify_joint_only_device_admission(
         require(stats.prewitness_joint_source_upload_bytes==
                     (frame==0u?2u*sizeof(native::GpuDyJointInput):0u) &&
                 stats.device_joint_metadata_reuses==(frame==0u?0u:2u) &&
-                stats.joint_admission_validation_visits==(frame==0u?2u:0u) &&
+                stats.joint_admission_validation_visits==0u &&
                 stats.joint_admission_upload_bytes==
-                    (frame==0u?2u*sizeof(native::GpuDyJointSource)+sizeof(std::uint32_t):0u) &&
+                    (frame==0u?3u*sizeof(std::uint32_t):0u) &&
                 native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
                     (frame==0u?2u:0u),
             "Moving kinematic actor restaged unchanged joint geometry");
@@ -13299,6 +13297,7 @@ void verify_host_lane_packed_islands(
     gpu.set_angular_velocity(fixed_gpu_b,{0.1f,-0.2f,0.15f});
     // Three joint-connected bodies require a cooperative numerical task.
     std::array<BodyId,3> chain_cpu{},chain_gpu{};
+    ConstraintId chain_joint_cpu{},chain_joint_gpu{};
     for(std::size_t i=0u;i<chain_cpu.size();++i) {
         const Vec3 position{-48.f+2.f*float(i),4.f,0.f};
         chain_cpu[i]=cpu.add_dynamic_box({0.3f,0.3f,0.3f},position,1.f);
@@ -13309,8 +13308,8 @@ void verify_host_lane_packed_islands(
             cpu.create_center_distance_constraint(chain_cpu[0],chain_cpu[1],1.8f);
             gpu.create_center_distance_constraint(chain_gpu[0],chain_gpu[1],1.8f);
         }else if(i==2u) {
-            cpu.create_spherical_constraint(chain_cpu[2],chain_cpu[1],{},{{1.8f,0.f,0.f},{}});
-            gpu.create_spherical_constraint(chain_gpu[2],chain_gpu[1],{},{{1.8f,0.f,0.f},{}});
+            chain_joint_cpu=cpu.create_spherical_constraint(chain_cpu[2],chain_cpu[1],{},{{1.8f,0.f,0.f},{}});
+            chain_joint_gpu=gpu.create_spherical_constraint(chain_gpu[2],chain_gpu[1],{},{{1.8f,0.f,0.f},{}});
         }
     }
     cpu.add_static_sphere(0.5f,{-64.f,4.f,0.f});
@@ -13319,6 +13318,15 @@ void verify_host_lane_packed_islands(
     const auto contact_gpu=gpu.add_dynamic_sphere(0.5f,{-64.f,4.83f,0.f},1.f);
     bool saw_dependent_task=false;
     for(unsigned frame=0;frame<3u;++frame) {
+        if(device_admission && frame==2u) {
+            cpu.retire_constraint(chain_joint_cpu);
+            gpu.retire_constraint(chain_joint_gpu);
+            cpu.create_center_distance_constraint(chain_cpu[1],chain_cpu[2],1.8f);
+            const auto replacement=gpu.create_center_distance_constraint(chain_gpu[1],chain_gpu[2],1.8f);
+            require(static_cast<std::uint32_t>(replacement)==static_cast<std::uint32_t>(chain_joint_gpu) &&
+                    replacement!=chain_joint_gpu,
+                "Cooperative joint did not recycle its authored constraint slot");
+        }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto schedule=producer->dy_launch_stats();
@@ -13368,9 +13376,13 @@ void verify_host_lane_packed_islands(
                 "Mixed packed and cooperative joints lost physical row ownership");
         else
             require(schedule.local_joint_rows==0u &&
-                    schedule.joint_numerical_bytes==
-                        schedule.device_joint_input_rows*52u,
-                "Device-admitted joint capacity lost its conservative bound");
+                    schedule.device_joint_input_rows==(frame==2u?12u:14u) &&
+                    schedule.joint_numerical_bytes==schedule.device_joint_input_rows*52u &&
+                    schedule.compact_joint_source_bytes==0u &&
+                    schedule.joint_admission_validation_visits==0u &&
+                    schedule.joint_admission_upload_bytes==
+                        (frame==1u?0u:6u*sizeof(std::uint32_t)),
+                "Device joint row placement did not follow authored constraint recycling");
         if(frame==0u) {
             std::size_t contacts=0u;
             for(const auto& manager:gpu.contacts())contacts+=manager.count;

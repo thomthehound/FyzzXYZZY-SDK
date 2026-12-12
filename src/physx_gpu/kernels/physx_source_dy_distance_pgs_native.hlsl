@@ -155,12 +155,31 @@ uint2 sourceDyCompletedHistoryEpoch() {
 uint sourceDyJointTable() {
     return arena.Load(p.integrationBias-4u);
 }
+bool sourceDyCanonicalJoints() {
+    return arena.Load(p.integrationBias+92u)!=0u;
+}
 uint sourceDyJointSource(uint index,uint table) {
-    return index<p.rowCount?table+index*24u:invalidBody;
+    return index<p.rowCount?table+index*(sourceDyCanonicalJoints()?4u:24u):invalidBody;
 }
 uint sourceDyJointRowAddress(uint record) {
-    const uint row=jointSources.Load(record+12u);
+    const uint row=jointSources.Load(record+(sourceDyCanonicalJoints()?0u:12u));
     return row==invalidBody?invalidBody:(p.distanceBias&~1u)+row*52u;
+}
+uint sourceDyCanonicalJointGeometry(uint slot) {
+    const uint base=arena.Load(p.integrationBias-8u);
+    if(slot>=(sourceDyJointTable()-base)/160u)return invalidBody;
+    const uint source=base+slot*160u;
+    return jointSources.Load(source+144u)==slot && jointSources.Load(source+148u)!=0u
+        ?source:invalidBody;
+}
+uint sourceDyJointCount(uint kind) {
+    return kind==0u?1u:kind==2u?3u:kind==1u?6u:kind<=4u?5u:0u;
+}
+uint sourceDyJointFlags(uint4 desc,uint record) {
+    [branch]
+    if(sourceDyCanonicalJoints())
+        return desc.w|(desc.y!=invalidBody?0x100u:0u)|(desc.z!=invalidBody?0x200u:0u);
+    return jointSources.Load(record+8u);
 }
 bool sourceDyJointExtentValid(uint index,uint count) {
     if(index>=p.rowCount || count==0u)return false;
@@ -383,7 +402,7 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                 return false;
             }
             first=sourceDyJointRowAddress(record);
-            const uint flags=jointSources.Load(record+8u);
+            const uint flags=sourceDyJointFlags(desc,record);
             [branch]
             if((flags&0x100u)!=0u) {
                 if(desc.y>=p.bodyCount) {
@@ -1303,24 +1322,27 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             return false;
         }
         const uint table=sourceDyJointTable();
-        const uint record=table!=0u?sourceDyJointSource(index,table):invalidBody;
-        if(record==invalidBody) {
+        if(table==0u) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
         }
-        uint4 source=jointSources.Load4(record);
         const uint admission=arena.Load(p.integrationBias+92u);
         if(admission!=0u) {
-            // The joint prefix retains its authored endpoint order. Sc has
-            // already projected the responding BodyIds into solver ordinals.
+            // The graph owns endpoint projection and stable constraint identity.
             const uint4 identity=scIslandWork.Load4(admission+index*24u);
-            if(identity.x!=index) {
+            const uint source=sourceDyCanonicalJointGeometry(identity.y);
+            if(identity.x!=index || source==invalidBody) {
                 sourceDyTaskErrorOr(errorAddress,1048576u);
                 return false;
             }
-            source.xy=identity.zw;
-        }
-        desc=uint4(index,source.xyz);
+            const uint count=sourceDyJointCount(jointSources.Load(source+140u));
+            if(count==0u) {
+                sourceDyTaskErrorOr(errorAddress,1048576u);
+                return false;
+            }
+            desc=uint4(index,identity.zw,count|
+                (identity.z!=invalidBody?0x100u:0u)|(identity.w!=invalidBody?0x200u:0u));
+        }else desc=uint4(index,jointSources.Load3(table+index*24u));
     }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
         if(token>=sourceCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
@@ -1620,7 +1642,7 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
             }
             bool invalidCoefficient=false;
             const uint jointTable=sourceDyJointTable();
-            if(jointTable!=0u) {
+            if(jointTable!=0u && !sourceDyCanonicalJoints()) {
                 const uint source=sourceDyJointSource(desc.x,jointTable);
                 if(source==invalidBody) {
                     sourceDyTaskErrorOr(errorAddress,1048576u);
@@ -2130,16 +2152,26 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   bool retainSingle,SourceDyLaneBodies owned,
                                   inout SourceDyPreparedJoint prepared) {
     uint first=sourceDyJointRowAddress(record);
-    const uint slot=jointSources.Load(record+16u);
-    const uint source=arena.Load(p.integrationBias-8u)+slot*160u;
-    if(jointSources.Load(source+144u)!=slot ||
-       jointSources.Load(source+148u)!=jointSources.Load(record+20u)) {
-        sourceDyTaskErrorOr(endError,8192u);
-        return false;
+    const uint admission=arena.Load(p.integrationBias+92u);
+    uint source;
+    if(admission!=0u) {
+        source=sourceDyCanonicalJointGeometry(scIslandWork.Load(admission+desc.x*24u+4u));
+        if(source==invalidBody) {
+            sourceDyTaskErrorOr(endError,8192u);
+            return false;
+        }
+    }else {
+        const uint slot=jointSources.Load(record+16u);
+        source=arena.Load(p.integrationBias-8u)+slot*160u;
+        if(jointSources.Load(source+144u)!=slot ||
+           jointSources.Load(source+148u)!=jointSources.Load(record+20u)) {
+            sourceDyTaskErrorOr(endError,8192u);
+            return false;
+        }
     }
     const uint kind=jointSources.Load(source+140u);
-    const uint count=kind==0u?1u:kind==2u?3u:kind==1u?6u:5u;
-    if(kind>4u || desc.w!=count) {
+    const uint count=sourceDyJointCount(kind);
+    if(count==0u || desc.w!=count) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
     }
@@ -2152,21 +2184,21 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
             return false;
         }
         uint row;
-        jointSources.InterlockedAdd(sourceDyJointTable()+p.rowCount*24u,count,row);
+        jointSources.InterlockedAdd(sourceDyJointTable()+p.rowCount*4u,count,row);
         if(row>capacity || count>capacity-row) {
             sourceDyTaskErrorOr(endError,8192u);
             return false;
         }
-        jointSources.Store(record+12u,row);
+        jointSources.Store(record,row);
         first=(p.distanceBias&~1u)+row*52u;
     }
     const float3 localA=asfloat(jointSources.Load3(source));
     const float4 localQA=asfloat(jointSources.Load4(source+12u));
     const float3 localB=asfloat(jointSources.Load3(source+28u));
     const float4 localQB=asfloat(jointSources.Load4(source+40u));
-    const uint flags=jointSources.Load(record+8u);
+    const uint flags=sourceDyJointFlags(desc,record);
     uint2 immovable=uint2(invalidBody,invalidBody);
-    if(arena.Load(p.integrationBias+92u)!=0u && (flags&0x300u)!=0x300u) {
+    if(admission!=0u && (flags&0x300u)!=0x300u) {
         const uint2 slots=jointSources.Load2(source+152u);
         const uint base=arena.Load(p.integrationBias+48u);
         if(desc.y==invalidBody && slots.x!=invalidBody)immovable.x=base+slots.x*144u;

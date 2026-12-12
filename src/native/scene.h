@@ -594,9 +594,7 @@ struct GpuDyDistanceDescriptor {
     std::uint32_t index=0,row0=0,row1=0,row_count=0;
 };
 static_assert(sizeof(GpuDyDistanceDescriptor)==16u);
-// Canonical admission leaves endpoint ordinals and row offsets unassigned.
-// Dy resolves responding endpoints from the graph and immovable actor frames
-// from the authored joint source.
+// Host-ordered admission supplies numerical endpoint and row ordinals.
 struct GpuDyJointSource {
     std::uint32_t row0=0xffffffffu,row1=0xffffffffu,row_count=0u;
     std::uint32_t row_offset=0u;
@@ -623,6 +621,7 @@ struct GpuDyIslandEdge {
 };
 static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Complete candidate streams derive typed source indices from stream order.
+// Joint entries carry constraint slots; contact entries carry EdgeIndex.
 struct GpuDyCandidateEdge {
     std::uint32_t edge_index=0;
     std::uint32_t node_a=0xffffffffu,node_b=0xffffffffu;
@@ -648,7 +647,7 @@ inline constexpr std::uint32_t gpu_dy_wide_task_threshold=4u*128u;
 inline constexpr std::uint32_t gpu_dy_cross_group_color_min=129u;
 // Device-owned schedule ranges have no host records.
 struct GpuDyResidentScheduleCapacity {
-    std::size_t tasks=0u,body_ordinals=0u;
+    std::size_t tasks=0u,body_ordinals=0u,joint_rows=0u;
 };
 // Candidate topology bounds the portable indirect command envelope.
 struct GpuDyWideScheduleBounds {
@@ -2303,7 +2302,7 @@ private:
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
     void invalidate_gpu_dy_joint_static_pose(BodyId id);
     void stage_gpu_dy_joint_sources();
-    void prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources);
+    void prepare_gpu_dy_joint_sources(bool staged_sources);
     void mark_gpu_dy_actor_edit(BodyId id) noexcept;
     bool gpu_dy_actor_source_selected(BodyId id) const;
     void pack_gpu_dy_actor_input(
@@ -2447,6 +2446,12 @@ private:
     };
     std::vector<ConstraintRecord> constraint_records_;
     std::vector<EdgeIndex> free_constraint_ids_;
+    std::size_t live_joint_row_count_=0u;
+    std::uint64_t gpu_dy_joint_admission_revision_=0u;
+    static constexpr std::uint32_t joint_row_count(JointKind kind) noexcept {
+        return kind==JointKind::Distance?1u:kind==JointKind::Spherical?3u:
+            kind==JointKind::Fixed?6u:5u;
+    }
     EdgeIndex add_constraint_edge(BodyId a, BodyId b);
     // Center-anchor equal-limit PxDistanceJoint: its source
     // Px1DConstraint has one translational row and no angular Jacobian.
@@ -3034,10 +3039,7 @@ private:
     std::vector<BodyId> gpu_dy_free_ids_;
     bool gpu_dy_pose_ready_=false;
     bool gpu_dy_source_body_order_=false;
-    std::span<const GpuDyJointSource> gpu_dy_joint_sources_{};
-    std::vector<GpuDyJointSource> gpu_dy_early_joint_sources_,gpu_dy_late_joint_sources_;
-    bool gpu_dy_early_joint_sources_valid_=false;
-    std::uint64_t gpu_dy_joint_admission_revision_=0u;
+    std::vector<GpuDyJointSource> gpu_dy_joint_sources_;
     std::size_t gpu_dy_joint_admission_prepared_count_=0u;
     // Packing storage for authored edits or host-ordered numerical sources.
     std::vector<GpuDyJointInput> gpu_dy_joint_input_scratch_;
