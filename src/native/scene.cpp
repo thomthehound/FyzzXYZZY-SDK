@@ -11547,10 +11547,8 @@ std::uint32_t Scene::gpu_dy_authored_candidate_word(
 }
 std::uint32_t Scene::gpu_dy_candidate_node_word(
         const Actor& actor) noexcept {
-    const auto& dynamics=actor.dynamics;
     return (!actor.sleeping && !actor.ready_for_sleep?(1u<<16u):0u)|
-        (1u<<18u)|dynamics.position_iterations|
-        (std::uint32_t(dynamics.velocity_iterations)<<8u);
+        (1u<<18u);
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {

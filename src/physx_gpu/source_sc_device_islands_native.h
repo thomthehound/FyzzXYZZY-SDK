@@ -347,8 +347,9 @@ public:
            actor_slots<node_count || layout.joint_remap>layout.bytes ||
            actor_slots>(layout.bytes-layout.joint_remap)/4u)))
             throw std::invalid_argument("Device Sc actor projection extent invalid");
-        if(actor_words.first && (!sources.edge_revision || sources.full_descriptors ||
-           actor_words.second<std::size_t(actor_slots)*4u))
+        if((sources.edge_revision!=0u)!=(actor_words.first!=0u) ||
+           (actor_words.first && (!stable_endpoints || sources.full_descriptors ||
+            actor_words.second<std::size_t(actor_slots)*4u)))
             throw std::invalid_argument("Device Sc resident actor view disagrees with candidate extent");
         if(!output || !task_dispatch || (node_count && !node_flags) ||
            ((edge_count || stable_endpoints) && !edges) ||
@@ -434,8 +435,7 @@ public:
             (!retain_projection || sources.speculative_bridge_count!=0u ||
              sources.speculative_seed_count!=0u);
         args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
-            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u)|
-            (actor_words.first?0x800u:0u);
+            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+layout.response_capacity);
@@ -760,7 +760,7 @@ private:
             }else {
                 counts(A::ReadWrite);
                 admissions(stable_endpoints?A::ReadWrite:A::Write);
-                if(resident_actor_words && edges) {
+                if(resident_actor_words && (nodes || edges)) {
                     if(phase!=40u || !projection_slots)input(0u);
                     input(5u);
                 }

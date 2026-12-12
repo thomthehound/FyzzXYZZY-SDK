@@ -68,7 +68,7 @@ static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact
     kinematicAwake|retainedContact;
 static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
-static const uint orderedCandidates=0x400u,actorWordsPresent=0x800u;
+static const uint orderedCandidates=0x400u;
 static const uint kinematicA=256u,kinematicB=512u;
 static const uint actorKinematicAwake=1u<<19u;
 
@@ -88,6 +88,12 @@ uint4 graphEdge(uint item,out uint kind) {
 uint actorId(uint ordinal) {
     const uint stride=(p.radixFlags&orderedCandidates)!=0u?16u:20u;
     return scEdges.Load(p.edgeBias+p.edgeCount*stride+ordinal*4u);
+}
+uint admissionNodeWord(uint node) {
+    const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
+    if((p.radixFlags&orderedCandidates)==0u)return flags;
+    return (flags&0xffff0000u)|
+        (actorWords.Load(p.fullDescriptorCount+actorId(node)*4u)&0xffffu);
 }
 // During admission blockBias carries the actor slot extent.
 void scatterActorOrdinal(uint ordinal) {
@@ -183,7 +189,6 @@ bool validSource(uint source,uint kind) {
 }
 bool kinematicWake(uint item,uint kind) {
     if((kind&(kinematicA|kinematicB))==0u)return (kind&kinematicAwake)!=0u;
-    if((p.radixFlags&actorWordsPresent)==0u) {reject(1u);return false;}
     // Only connected edges with a responding endpoint reach this query.
     const uint actor=scEdges.Load(p.edgeBias+item*16u+
         ((kind&kinematicA)!=0u?4u:8u));
@@ -663,7 +668,7 @@ void admitCompact(uint lane,bool speculativeWake) {
             ?findRoot(node,p.rootBias,invalid):work.Load(p.rootBias+node*4u);
         if(root<p.nodeCount) {
             if(compactTopologyChanged!=0u)work.Store(p.rootBias+node*4u,root);
-            const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
+            const uint flags=admissionNodeWord(node);
             const uint position=flags&255u;
             const bool responds=(flags&nonrespondingNode)==0u;
             if((flags&0xfff80000u)!=0u ||
@@ -1061,7 +1066,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                 work.Load(p.rootBias+index*4u);
             if(root<p.nodeCount) {
                 if(rebuild)work.Store(p.rootBias+index*4u,root);
-                const uint flags=nodeFlags.Load(p.nodeBias+index*4u);
+                const uint flags=admissionNodeWord(index);
                 const uint position=flags&255u;
                 const uint velocity=(flags>>8u)&255u;
                 const bool responds=(flags&nonrespondingNode)==0u;

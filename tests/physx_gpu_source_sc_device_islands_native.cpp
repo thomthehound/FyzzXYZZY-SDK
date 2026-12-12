@@ -513,16 +513,20 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         std::vector<SourceScDeviceIslandEdge> edges{
             {0u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
         const std::vector<std::uint32_t> flags(nodes,
-            4u|source_sc_device_island_active_bit);
+            source_sc_device_island_active_bit);
+        std::vector<std::uint32_t> words(sources.actor_slot_end,0u);
+        for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u);
         const auto next=[&](const DeviceResult* previous,bool retained,
                             std::vector<std::uint32_t> touches) {
             return evaluate(nodes,edges,std::move(touches),flags,{},sources,
-                {},std::nullopt,{},0u,previous,retained);
+                {},std::nullopt,{},0u,previous,retained,words);
         };
         const auto initial=next(nullptr,false,{0x10101u,0x10101u});
         no_errors(initial);
         check_task_mapping(initial);
         require(root(initial,2u)==0u &&
+                task(initial,0u).position_iterations==4u &&
+                task(initial,0u).velocity_iterations==0u &&
                 admitted(initial,0u).source_index==0u &&
                 admitted(initial,1u).source_index==1u &&
                 admitted(initial,1u).node_a==1u &&
@@ -530,12 +534,15 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 "Stable actor endpoints were not projected into device ordinals");
         // Rebuild a projection with unchanged topology, then retain it
         // across a physical-touch change.
+        words[ids[1]]=8u|(3u<<8u)|(1u<<16u)|(1u<<18u);
         const auto projected=next(&initial,false,{0x10101u,0x10101u});
         no_errors(projected);
         check_task_mapping(projected);
         require(header(projected).connectivity_reused==1u &&
-                header(projected).ordering_reused(),
-                "Actor projection rebuild discarded unchanged numerical roots");
+                header(projected).ordering_reused() &&
+                task(projected,0u).position_iterations==8u &&
+                task(projected,0u).velocity_iterations==3u,
+                "Actor projection rebuild lost current resident iteration counts");
         const auto retained=next(&projected,true,{0x10101u,0x10000u});
         no_errors(retained);
         check_task_mapping(retained);
@@ -552,6 +559,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 "Replaced stable endpoint retained its old device ordinal");
         // A retired identity must not inherit a different actor's
         // ordinal from a previous use of the shared remap scratch.
+        words[58u]=words[ids[1]];
         ids[1]=58u;
         const auto missing=next(&replaced,false,{0x10101u,0x10101u});
         require((header(missing).errors&2u)!=0u &&
@@ -1653,8 +1661,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         const std::vector<SourceScDeviceIslandEdge> edges{
             {0u,ids[0],kin,0u,fyzz::native::gpu_dy_island_kinematic_b_bit},
             {1u,kin,ids[1],1u,fyzz::native::gpu_dy_island_kinematic_a_bit}};
-        const std::vector<std::uint32_t> flags(nodes,4u);
+        const std::vector<std::uint32_t> flags(nodes,0u);
         std::vector<std::uint32_t> words(kin+1u,0u);
+        for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u);
         const auto next=[&](const DeviceResult* previous,bool awake) {
             words[kin]=awake?fyzz::native::gpu_dy_candidate_kinematic_awake_bit:0u;
             return evaluate(nodes,edges,{1u,1u},flags,{1u,1u},sources,
