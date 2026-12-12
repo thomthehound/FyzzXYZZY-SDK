@@ -277,7 +277,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(!node_count && (!edges.empty() || !touches.empty())) {
             const auto* dispatch=std::get_if<DispatchCommand>(
                 &stream.commands().back());
-            require(dispatch && dispatch->buffers.size()==5u &&
+            require(dispatch && dispatch->buffers.size()==6u &&
                     dispatch->buffers[2].buffer!=output_buffer,
                     "Nonresponding Sc node input aliases writable task output");
         }
