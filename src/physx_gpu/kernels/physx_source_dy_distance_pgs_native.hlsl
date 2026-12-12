@@ -159,7 +159,7 @@ uint sourceDyJointSource(uint index,uint table) {
     return index<p.rowCount?table+index*24u:invalidBody;
 }
 uint sourceDyJointRowAddress(uint record) {
-    const uint row=arena.Load(record+12u);
+    const uint row=jointSources.Load(record+12u);
     return row==invalidBody?invalidBody:(p.distanceBias&~1u)+row*52u;
 }
 bool sourceDyJointExtentValid(uint index,uint count) {
@@ -383,7 +383,7 @@ bool sourceDyLoadSolverPair(uint4 desc,uint errorAddress,bool response,
                 return false;
             }
             first=sourceDyJointRowAddress(record);
-            const uint flags=arena.Load(record+8u);
+            const uint flags=jointSources.Load(record+8u);
             [branch]
             if((flags&0x100u)!=0u) {
                 if(desc.y>=p.bodyCount) {
@@ -1308,7 +1308,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             sourceDyTaskErrorOr(errorAddress,1048576u);
             return false;
         }
-        const uint4 source=arena.Load4(record);
+        const uint4 source=jointSources.Load4(record);
         desc=uint4(index,source.xyz);
     }else if(kind==0u && FYZZXYZZY_DY_STAGE!=1 && !dySinglePatchContact) {
         if(token>=sourceCount) {
@@ -1615,7 +1615,7 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     continue;
                 }
-                const uint flags=arena.Load(source+8u);
+                const uint flags=jointSources.Load(source+8u);
                 if((flags&255u)!=rowCount) {
                     sourceDyTaskErrorOr(errorAddress,1048576u);
                     continue;
@@ -2117,10 +2117,10 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   bool retainSingle,SourceDyLaneBodies owned,
                                   inout SourceDyPreparedJoint prepared) {
     const uint first=sourceDyJointRowAddress(record);
-    const uint slot=arena.Load(record+16u);
+    const uint slot=jointSources.Load(record+16u);
     const uint source=arena.Load(p.integrationBias-8u)+slot*152u;
     if(jointSources.Load(source+144u)!=slot ||
-       jointSources.Load(source+148u)!=arena.Load(record+20u)) {
+       jointSources.Load(source+148u)!=jointSources.Load(record+20u)) {
         sourceDyTaskErrorOr(endError,8192u);
         return false;
     }
@@ -2135,7 +2135,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
     const float4 localQA=asfloat(jointSources.Load4(source+12u));
     const float3 localB=asfloat(jointSources.Load3(source+28u));
     const float4 localQB=asfloat(jointSources.Load4(source+40u));
-    const uint flags=arena.Load(record+8u);
+    const uint flags=jointSources.Load(record+8u);
     float3 pA,pB,cA,cB;
     float4 qA,qB;
     float mass0,mass1;

@@ -268,6 +268,7 @@ struct SourceDyLaunchStats {
     std::size_t device_joint_metadata_upload_spans=0u;
     std::size_t device_joint_metadata_reuses=0u;
     std::size_t joint_admission_validation_visits=0u;
+    std::size_t joint_admission_upload_bytes=0u;
     std::size_t device_preintegrated_bodies=0u;
     std::size_t force_mod_upload_bytes=0u;
     std::size_t free_velocity_readback_bytes=0u;
@@ -385,6 +386,7 @@ public:
         std::fill(actor_state_.begin(),actor_state_.end(),0u);
         std::fill(joint_source_valid_.begin(),joint_source_valid_.end(),0u);
         validated_joint_admission_revision_=0u;
+        resident_joint_admission_revision_=0u;
         actor_local_live_slots_=0u;
         joint_source_live_slots_=0u;
         if(history_relocation_pending_)
@@ -445,6 +447,7 @@ public:
         joint_source_host_.resize(capacity);
         joint_source_valid_.resize(capacity,0u);
         if(capacity>joint_source_capacity_) {
+            resident_joint_admission_revision_=0u;
             joint_sources_.allocateCopyPrefixAsync(
                 capacity*sizeof(native::GpuDyJointInput)+127u,
                 joint_source_live_slots_*sizeof(native::GpuDyJointInput),
@@ -2588,15 +2591,15 @@ public:
                 "Source Dy device solver-body masses exceed address space");
         const std::size_t mass_bytes=upload_body_masses
             ? bodies.size()*sizeof(float):0u;
-        const std::size_t joint_table_begin=mass_offset+mass_bytes;
-        // Compact joint tokens address six-word source records directly.
-        const std::uint64_t joint_table_bytes=compact_joint_rows
-            ?std::uint64_t(joint_records.size())*sizeof(native::GpuDyJointSource):0u;
-        if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-
-                                joint_table_begin)
-            throw std::overflow_error("Source Dy joint table exceeds address space");
-        const std::size_t sparse_candidate_begin=joint_table_begin+
-            static_cast<std::size_t>(joint_table_bytes);
+        // Admission records follow the stable geometry slots in the joint buffer.
+        const auto joint_table_bytes=joint_records.size_bytes();
+        const auto joint_table_begin=next_joint_capacity*sizeof(native::GpuDyJointInput);
+        if(joint_table_bytes>std::numeric_limits<std::uint32_t>::max()-127u-
+                                joint_table_begin ||
+           joint_table_begin+joint_table_bytes>max_view_)
+            throw std::overflow_error("Source Dy joint table exceeds device view");
+        const auto joint_storage_bytes=joint_table_begin+joint_table_bytes;
+        const std::size_t sparse_candidate_begin=mass_offset+mass_bytes;
         const auto sparse_candidate_bytes=
             sparse_candidate_ordinals_.size()*sizeof(std::uint32_t);
         if(sparse_candidate_bytes>std::numeric_limits<std::uint32_t>::max()-
@@ -3532,9 +3535,11 @@ public:
         }
         last_schedule_.friction_history_capacity=friction_history_.getSize();
         friction_history_capacity_=next_history_capacity_;
-        if(next_joint_capacity>joint_source_capacity_) {
+        if(next_joint_capacity!=joint_source_capacity_ ||
+           (joint_storage_bytes && joint_storage_bytes+127u>joint_sources_.getSize())) {
+            resident_joint_admission_revision_=0u;
             joint_sources_.allocateCopyPrefixAsync(
-                next_joint_capacity*sizeof(native::GpuDyJointInput)+127u,
+                joint_storage_bytes+127u,
                 joint_source_live_slots_*sizeof(native::GpuDyJointInput),
                 stream_,PX_FL);
             joint_source_capacity_=next_joint_capacity;
@@ -3746,7 +3751,7 @@ public:
         // The transient body stream carries only the per-actor byte offset.
         const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
         last_schedule_.actor_view_bytes=actor_slot_end*sizeof(SourceDyActorLocalNative);
-        last_schedule_.joint_view_bytes=joint_slot_end*sizeof(native::GpuDyJointInput);
+        last_schedule_.joint_view_bytes=compact_joint_rows?joint_storage_bytes:0u;
         std::uint32_t actor_local_bias=0u;
         dispatch.buffers.push_back(source_native_view(
             addresses_,actor_slot_end
@@ -3859,9 +3864,8 @@ public:
             }
         }
         // Joint records use relative numerical row offsets.
-        const auto joint_table=offsets[12]+joint_table_begin;
         const auto joint_table_bias=compact_joint_rows
-            ?narrow(std::size_t(params[28])+joint_table):0u;
+            ?narrow(std::size_t(joint_source_bias)+joint_table_begin):0u;
         const std::array<std::uint32_t,7> source_header{
             static_cast<std::uint32_t>(history_epoch_),
             static_cast<std::uint32_t>(history_epoch_>>32u),
@@ -3870,29 +3874,41 @@ public:
             history_bias,joint_source_bias,joint_table_bias};
         write_input(offsets[12]-sizeof(source_header),
                     source_header.data(),sizeof(source_header));
-        write_input(joint_table,joint_records.data(),joint_records.size_bytes());
-        if(!local_joint_rows_.empty()) {
-            std::size_t local_cursor=0u,local_row_count=0u;
-            for(std::size_t i=local_joint_rows_.front();i<joint_records.size();++i) {
-                const auto& joint=joint_records[i];
-                const auto count=joint.row_count&255u;
-                const bool local=local_cursor<local_joint_rows_.size() &&
-                    local_joint_rows_[local_cursor]==i;
-                if(joint.row_offset<local_row_count)
-                    throw std::logic_error("Packed Dy joint row extent disagrees with owner");
-                const auto row=local?invalid:narrow(joint.row_offset-local_row_count);
-                if(local) {
-                    ++local_cursor;
-                    local_row_count+=count;
+        const auto retained_joint_revision=local_joint_rows_.empty()
+            ?joint_admission_revision:0u;
+        if(compact_joint_rows &&
+           (!retained_joint_revision ||
+            retained_joint_revision!=resident_joint_admission_revision_)) {
+            auto records=joint_records;
+            if(!local_joint_rows_.empty()) {
+                relocated_joint_records_.assign(joint_records.begin(),joint_records.end());
+                records=relocated_joint_records_;
+                std::size_t local_cursor=0u,local_row_count=0u;
+                for(std::size_t i=local_joint_rows_.front();i<joint_records.size();++i) {
+                    const auto& joint=joint_records[i];
+                    const auto count=joint.row_count&255u;
+                    const bool local=local_cursor<local_joint_rows_.size() &&
+                        local_joint_rows_[local_cursor]==i;
+                    if(joint.row_offset<local_row_count)
+                        throw std::logic_error("Packed Dy joint row extent disagrees with owner");
+                    const auto row=local?invalid:narrow(joint.row_offset-local_row_count);
+                    if(local) {
+                        ++local_cursor;
+                        local_row_count+=count;
+                    }
+                    relocated_joint_records_[i].row_offset=row;
+                    ++last_schedule_.joint_source_relocations;
                 }
-                write_input(joint_table+i*sizeof(native::GpuDyJointSource)+
-                    offsetof(native::GpuDyJointSource,row_offset),&row,sizeof(row));
-                ++last_schedule_.joint_source_relocations;
+                if(local_cursor!=local_joint_rows_.size() ||
+                   local_row_count!=local_joint_row_count)
+                    throw std::logic_error("Source Dy numerical row ownership disagrees with allocation");
             }
-            if(local_cursor!=local_joint_rows_.size() ||
-               local_row_count!=local_joint_row_count)
-                throw std::logic_error("Source Dy numerical row ownership disagrees with allocation");
+            joint_source_uploads_.push_back({
+                joint_sources_.getDevicePtr()+joint_table_begin,
+                records.data(),joint_table_bytes});
+            last_schedule_.joint_admission_upload_bytes=joint_table_bytes;
         }
+        resident_joint_admission_revision_=retained_joint_revision;
         // Changed actor-local fields share contiguous source DMA spans.
         build_actor_local_uploads();
         for(const auto& upload:actor_local_uploads_)
@@ -4038,9 +4054,9 @@ public:
                 7u*sizeof(std::uint32_t)+integration_read_bytes,A::Read);
             if(integration_record_bytes)binding(14u,A::Read);
             if(actor_numerical_bytes)binding(15u,A::Read);
-            if(colors && compact_joint_rows && !prepares)
-                arena_region(offsets[12]+joint_table_begin,
-                             static_cast<std::size_t>(joint_table_bytes),A::Read);
+            if(compact_joint_rows && (colors || packed ||
+               (joint_phase && (prepares || solves))))
+                region(8u,joint_table_begin,joint_table_bytes,A::Read);
             if(device_partitions) {
                 if(colors)table(15u,A::ReadWrite);
                 else
@@ -6468,6 +6484,8 @@ private:
     std::vector<std::uint32_t> joint_row_source_seen_;
     std::uint32_t joint_row_source_epoch_=0u;
     std::uint64_t validated_joint_admission_revision_=0u;
+    std::uint64_t resident_joint_admission_revision_=0u;
+    std::vector<native::GpuDyJointSource> relocated_joint_records_;
     std::vector<std::uint32_t> joint_source_dirty_,local_joint_rows_,local_normal_managers_,
                                friction_row_map_;
     std::vector<std::uint32_t> joint_source_late_upload_slots_;
