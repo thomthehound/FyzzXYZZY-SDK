@@ -1117,7 +1117,8 @@ struct GpuPcmFrictionAnchorFixture {
                     throw std::runtime_error("Joined Sc source exceeds numerical extent");
                 const auto source=scene.gpu_dy_integration_source(ordinal);
                 if(source.source_actor!=id ||
-                   (kinematic?source.active!=16u:!(source.active&1u)))
+                   (kinematic?source.active!=(16u|native::gpu_dy_staged_actor_local):
+                              !(source.active&1u)))
                     throw std::runtime_error("Joined Sc source lost its task identity");
             };
             for(const auto id:scene.solver_active_ids_)
@@ -1330,7 +1331,7 @@ struct GpuPcmFrictionAnchorFixture {
                 for(std::size_t i=0u;i<scene.gpu_dy_joint_kinematic_ids_.size();++i) {
                     const auto ordinal=scene.gpu_dy_early_actor_ids_.size()+i;
                     const auto& input=scene.gpu_dy_integration_source(ordinal);
-                    if(input.active!=16u ||
+                    if(input.active!=(16u|native::gpu_dy_staged_actor_local) ||
                        input.source_actor!=scene.gpu_dy_joint_kinematic_ids_[i] ||
                        scene.actors_[input.source_actor].last_ccd_generation==
                             scene.rigid_integration_generation_)
@@ -1508,7 +1509,8 @@ struct GpuPcmFrictionAnchorFixture {
         const auto ordinal=scene.gpu_dy_body_index(id);
         if(count!=1 || ordinal>=scene.gpu_dy_body_count_ ||
            ordinal>=scene.gpu_dy_integration_sources_.size() ||
-           scene.gpu_dy_integration_source(ordinal).active!=16u ||
+           scene.gpu_dy_integration_source(ordinal).active!=
+               (16u|native::gpu_dy_staged_actor_local) ||
            scene.gpu_dy_integration_source(ordinal).source_actor!=id ||
            std::count_if(sources.begin(),sources.end(),
                          [id](const auto& input) {
@@ -10568,12 +10570,14 @@ void verify_joint_only_device_admission(
                     gpu.accurate_island_id(followers_gpu[1]),
             "Shared kinematic endpoint merged independent responding tasks");
         require(stats.prewitness_joint_source_upload_bytes==
-                    2u*sizeof(native::GpuDyJointInput) &&
-                stats.device_joint_metadata_reuses==0u &&
+                    (frame==0u?2u*sizeof(native::GpuDyJointInput):0u) &&
+                stats.device_joint_metadata_reuses==(frame==0u?0u:2u) &&
                 stats.joint_admission_validation_visits==(frame==0u?2u:0u) &&
                 stats.joint_admission_upload_bytes==
-                    (frame==0u?2u*sizeof(native::GpuDyJointSource):0u),
-            "Moving joint geometry invalidated unchanged numerical admission");
+                    (frame==0u?2u*sizeof(native::GpuDyJointSource):0u) &&
+                native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==
+                    (frame==0u?2u:0u),
+            "Moving kinematic actor restaged unchanged joint geometry");
         for(std::size_t i=0u;i<2u;++i)
             test::compound_compare_state(
                 gpu.body_state(followers_gpu[i]),
@@ -10907,8 +10911,10 @@ void verify_gpu_distance_solver(
         require(producer->dy_launch_stats().device_joint_input_rows>=4u &&
                 producer->dy_launch_stats().device_joint_geometry_count>=4u &&
                 producer->dy_launch_stats().device_joint_metadata_upload_bytes<=
-                    4u*sizeof(native::GpuDyJointInput),
-            "Native GPU Dy skipped moving kinematic 1D joint preparation");
+                    (frame==0u?4u*sizeof(native::GpuDyJointInput):0u) &&
+                (frame==0u ||
+                 native::GpuPcmFrictionAnchorFixture::prepared_joint_geometry(gpu)==0u),
+            "Native GPU Dy restaged moving kinematic joint geometry");
         const auto expected=cpu.body_state(follower_cpu);
         const auto actual=gpu.body_state(follower_gpu);
         require(std::abs(expected.position.x-actual.position.x)<0.003f &&

@@ -2067,10 +2067,9 @@ void sourceDyPartitionTask(uint taskId,uint scratch,uint errorAddress,
     }
 }
 
-// Sc admits immutable joint local frames and non-dynamic authored poses.
-// Active rigid endpoints read the same BodyId-resident actor state as PCM
-// contact preparation and integrateCore. Dy constructs every 1D Jacobian
-// before source-order PGS, with no host world-frame joint row dependency.
+// Sc admits immutable joint local frames and static authored poses.
+// Rigid endpoints read the same BodyId-resident actor state as PCM contact
+// preparation. Dy constructs every 1D Jacobian before source-order PGS.
 bool sourceDyJointEndpoint(uint ordinal,bool responding,uint authoredFrame,uint authoredCenter,
                            out float3 actorPosition,out float4 actorAxes,
                            out float3 massCenter,out float mass) {

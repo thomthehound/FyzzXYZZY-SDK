@@ -1096,6 +1096,8 @@ public:
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
         std::size_t first_actor_slot=std::numeric_limits<std::size_t>::max();
+        std::size_t first_joint_kinematic_slot=std::numeric_limits<std::size_t>::max();
+        std::size_t joint_kinematic_slot_end=0u;
         std::size_t active_prefix_end=0u,active_prefix_count=0u;
         bool exclusively_responding_rows=true;
         constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
@@ -1509,17 +1511,30 @@ public:
             }else if(source.active&16u) {
                 // Infinite-mass kinematic joints contribute current
                 // velocity without creating a GPU-integrated actor.
-                const auto& input=load_input();
-                record.active=16u|(63u<<8u)|(device_world_motion?8u:0u);
-                record.velocity_offset=narrow(
-                    prepared_velocity_components_.size()*sizeof(float));
-                prepared_velocity_components_.insert(
-                    prepared_velocity_components_.end(),
-                    input.linear_velocity,input.linear_velocity+3u);
-                prepared_velocity_components_.insert(
-                    prepared_velocity_components_.end(),
-                    input.angular_velocity,input.angular_velocity+3u);
-                ++last_schedule_.prepared_velocity_updated_bodies;
+                if(source.active&native::gpu_dy_staged_actor_local) {
+                    constexpr auto required=actor_prewitness_staged|
+                        actor_metadata_valid|actor_pose_valid;
+                    if(!device_world_motion || id>=actor_state_.size() ||
+                       (actor_state_[id]&required)!=required ||
+                       actor_local_host_[id].inverse_mass!=0.0f)
+                        throw std::logic_error("Dy kinematic joint lacks staged actor state");
+                    record.active=16u|8u|128u;
+                    record.actor_slot=id;
+                    first_joint_kinematic_slot=std::min(first_joint_kinematic_slot,std::size_t(id));
+                    joint_kinematic_slot_end=std::max(joint_kinematic_slot_end,std::size_t(id)+1u);
+                }else {
+                    const auto& input=load_input();
+                    record.active=16u|(63u<<8u)|(device_world_motion?8u:0u);
+                    record.velocity_offset=narrow(
+                        prepared_velocity_components_.size()*sizeof(float));
+                    prepared_velocity_components_.insert(
+                        prepared_velocity_components_.end(),
+                        input.linear_velocity,input.linear_velocity+3u);
+                    prepared_velocity_components_.insert(
+                        prepared_velocity_components_.end(),
+                        input.angular_velocity,input.angular_velocity+3u);
+                    ++last_schedule_.prepared_velocity_updated_bodies;
+                }
             }
             if(source_indexed_integration) {
                 record.active|=source_dy_compact_result_flag;
@@ -3757,6 +3772,8 @@ public:
             integration_header[2]));
         // Stable BodyIds index one actor-local and world-motion state pool.
         // The transient body stream carries only the per-actor byte offset.
+        first_immovable_slot=std::min(first_immovable_slot,first_joint_kinematic_slot);
+        immovable_slot_end=std::max(immovable_slot_end,joint_kinematic_slot_end);
         const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
         last_schedule_.actor_view_bytes=actor_slot_end*sizeof(SourceDyActorLocalNative);
         last_schedule_.joint_view_bytes=compact_joint_rows?joint_storage_bytes:0u;
@@ -4238,7 +4255,7 @@ public:
                 };
                 if(initializes || integrates) {
                     actor_region(first_actor_slot,needed_actor_slots,A::ReadWrite);
-                    if(prepares) {
+                    if(prepares || (initializes && joint_kinematic_slot_end)) {
                         // Immovable endpoints outside the dynamic range are read-only.
                         actor_region(first_immovable_slot,
                             std::min(immovable_slot_end,first_actor_slot),A::Read);

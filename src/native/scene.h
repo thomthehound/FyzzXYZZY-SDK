@@ -563,8 +563,8 @@ struct GpuDyJointRow {
 static_assert(sizeof(GpuDyJointRow)==64u &&
               offsetof(GpuDyJointRow,constant)==48u &&
               offsetof(GpuDyJointRow,applied_force)==60u);
-// Source-ordered Sc joint admission. Dynamic actor frames come from the
-// resident Dy BodyId pool; non-dynamic endpoint frames are authored inputs.
+// Source-ordered Sc joint admission. Rigid actor frames come from the
+// resident Dy BodyId pool; static endpoint frames are authored inputs.
 struct GpuDyJointInput {
     float local_a_position[3]{},local_a_orientation[4]{};
     float local_b_position[3]{},local_b_orientation[4]{};
@@ -2295,7 +2295,7 @@ private:
     std::size_t uploaded_convex_vertex_count_=0;
     std::size_t rigid_shape_count_=0;
     GpuDyJointInput pack_gpu_dy_joint_input(EdgeIndex edge) const;
-    void invalidate_gpu_dy_joint_actor(BodyId id);
+    void invalidate_gpu_dy_joint_static_pose(BodyId id);
     void stage_gpu_dy_joint_sources();
     void prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources);
     void mark_gpu_dy_actor_edit(BodyId id) noexcept;
