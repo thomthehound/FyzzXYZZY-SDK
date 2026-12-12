@@ -853,7 +853,7 @@ public:
         history_epoch_+=advance;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
         const auto prior_integration_prefix=std::exchange(resident_integration_prefix_,
-            std::array<std::uint64_t,3>{});
+            std::array<std::uint64_t,2>{});
         const auto prior_actor_numerical_count=actor_numerical_.size();
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
@@ -1080,8 +1080,9 @@ public:
         if(scheduled_prefix.count &&
            (scheduled_prefix.count!=integration.size() || !source_indexed_integration))
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
-        const std::array<std::uint64_t,3> integration_prefix_identity{
-            scheduled_prefix.graph_revision,scheduled_prefix.node_revision,scheduled_prefix.count};
+        // Readiness changes are carried by dirty ordinals and prior conditional records.
+        const std::array<std::uint64_t,2> integration_prefix_identity{
+            scheduled_prefix.graph_revision,scheduled_prefix.count};
         const bool retain_integration_prefix=scheduled_prefix.complete && scheduled_prefix.count!=0u &&
             source_indexed_integration && device_world_motion && device_unconstrained_preparation &&
             integration.ownership().empty() && scheduled_prefix.graph_revision!=0u && prior_actor_numerical &&
@@ -6473,7 +6474,7 @@ private:
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
     std::vector<std::uint64_t> integration_ownership_;
-    std::array<std::uint64_t,3> resident_integration_prefix_{};
+    std::array<std::uint64_t,2> resident_integration_prefix_{};
     std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_,
         conditional_motion_sources_;
     bool awake_sleep_candidates_=false;

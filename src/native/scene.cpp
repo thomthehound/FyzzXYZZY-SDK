@@ -11746,7 +11746,6 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
         prefix=gpu_dy_staged_integration_prefix_;
         prefix.count=sources.size();
         prefix.graph_revision=gpu_dy_early_graph_revision_;
-        prefix.node_revision=gpu_dy_early_node_revision_;
         prefix.complete=gpu_dy_cached_node_preparation_ && gpu_dy_early_graph_valid_;
         prefix.dirty_ordinals=gpu_dy_integration_dirty_ordinals_;
     }

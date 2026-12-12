@@ -82,7 +82,7 @@ struct SourceScDeviceIslandFixture {
     }
     static std::size_t committed_integration_prefix(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
-        return static_cast<std::size_t>(dy.resident_integration_prefix_[2]);
+        return static_cast<std::size_t>(dy.resident_integration_prefix_[1]);
     }
     static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
@@ -7725,6 +7725,14 @@ void verify_sleeping_new_touch_device_admission(
     };
     const auto ready_c=make_ready_chain(ready_cpu);
     const auto ready_g=make_ready_chain(ready_gpu);
+    const auto add_awake_free=[&](native::Scene& scene) {
+        const auto id=scene.add_dynamic_box({0.5f,0.5f,0.5f},{0.f,30.f,0.f},1.f);
+        scene.set_dynamics(id,dynamics);
+        scene.set_velocity(id,{4.f,0.f,0.f});
+        return id;
+    };
+    const auto free_c=add_awake_free(ready_cpu);
+    const auto free_g=add_awake_free(ready_gpu);
     bool mixed_ready=false;
     for(unsigned frame=0u;frame<20u;++frame) {
         ready_cpu.set_velocity(ready_c[0],{});
@@ -7761,13 +7769,20 @@ void verify_sleeping_new_touch_device_admission(
     }
     require(mixed_ready,"Joint component never reached mixed sleep readiness");
     const auto publication=native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
+    const auto node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(ready_gpu);
     ready_cpu.set_velocity(ready_c[0],{});
     ready_gpu.set_velocity(ready_g[0],{});
     ready_cpu.step(seconds);
     ready_gpu.step(seconds);
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
-            ready_producer->dy_gpu_integrated_body_count()==3u,
+            ready_producer->dy_gpu_integrated_body_count()==4u,
         "Mixed-readiness component waited for Sc integration authorization");
+    require(native::GpuPcmFrictionAnchorFixture::early_node_revision(ready_gpu)!=node_revision &&
+            ready_producer->dy_launch_stats().retained_integration_prefix_records==1u &&
+            ready_producer->dy_launch_stats().integration_admission_visits==3u,
+        "Readiness changes invalidated unrelated resident integration records");
+    test::compound_compare_state(ready_gpu.body_state(free_g),ready_cpu.body_state(free_c),
+        0.003f,"Readiness changes disturbed independent free-flight motion");
     const auto published=native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
     require(std::get<0>(publication)==std::get<0>(published) &&
             std::get<2>(publication)==std::get<2>(published) &&
@@ -7793,8 +7808,9 @@ void verify_sleeping_new_touch_device_admission(
                     ready_gpu.body_is_sleeping(ready_g[2]),
                 "Ready component did not deactivate together");
             require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
-                    ready_producer->dy_gpu_integrated_body_count()==0u &&
-                    ready_producer->dy_launch_stats().device_admitted_tasks==0u,
+                    ready_producer->dy_gpu_integrated_body_count()==1u &&
+                    ready_producer->dy_launch_stats().device_admitted_tasks==0u &&
+                    !ready_gpu.body_is_sleeping(free_g),
                 "Inactive accurate component executed numerical integration");
             const auto sources=ready_producer->gpu_dy_deactivated_motion_sources();
             const auto deactivated=ready_gpu.deactivating_accurate_nodes();
