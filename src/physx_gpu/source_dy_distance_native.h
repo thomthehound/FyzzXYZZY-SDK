@@ -388,6 +388,8 @@ public:
         resident_joint_admission_revision_=0u;
         actor_local_live_slots_=0u;
         joint_source_live_slots_=0u;
+        first_resident_joint_actor_=std::numeric_limits<std::size_t>::max();
+        resident_joint_actor_end_=0u;
         if(history_relocation_pending_)
             physx::PxgCudaBuffer::swapBuffer(friction_history_,previous_friction_history_);
         history_relocation_pending_=false;
@@ -434,6 +436,11 @@ public:
             if(joint.source_slot==0xffffffffu || joint.kind>4u)
                 throw std::logic_error("Native Dy joint has invalid authored identity or kind");
             capacity=std::max(capacity,std::size_t(joint.source_slot)+1u);
+            for(const auto id:{joint.rigid_a,joint.rigid_b})
+                if(id!=0xffffffffu) {
+                    first_resident_joint_actor_=std::min(first_resident_joint_actor_,std::size_t(id));
+                    resident_joint_actor_end_=std::max(resident_joint_actor_end_,std::size_t(id)+1u);
+                }
         }
         if(capacity>
                (std::numeric_limits<std::uint32_t>::max()-127u)/
@@ -612,8 +619,6 @@ public:
         for(const auto id:prewitness_actor_slots_)
             actor_state_[id]&=~actor_prewitness_mask;
         prewitness_actor_slots_.clear();
-        prewitness_first_immovable_=std::numeric_limits<std::size_t>::max();
-        prewitness_immovable_end_=0u;
         prewitness_actor_local_upload_bytes_=0u;
         prewitness_actor_local_upload_spans_=0u;
         prewitness_actor_metadata_reuses_=0u;
@@ -682,8 +687,6 @@ public:
                 dirty|=2u;
             }
             if(immovable) {
-                prewitness_first_immovable_=std::min(prewitness_first_immovable_,std::size_t(id));
-                prewitness_immovable_end_=std::max(prewitness_immovable_end_,std::size_t(id)+1u);
                 if(input.source_inverse_mass!=0.0f)
                     throw std::logic_error(
                         "Immovable Dy source has responding inverse mass");
@@ -3756,10 +3759,11 @@ public:
         // The transient body stream carries only the per-actor byte offset.
         first_immovable_slot=std::min(first_immovable_slot,first_joint_kinematic_slot);
         immovable_slot_end=std::max(immovable_slot_end,joint_kinematic_slot_end);
-        // Canonical joint endpoints address staged actor-local motion directly.
+        // Canonical joint identities retain actor-local access across frames.
         if(canonical_joints) {
-            first_immovable_slot=std::min(first_immovable_slot,prewitness_first_immovable_);
-            immovable_slot_end=std::max(immovable_slot_end,prewitness_immovable_end_);
+            first_immovable_slot=std::min(first_immovable_slot,first_resident_joint_actor_);
+            immovable_slot_end=std::max(immovable_slot_end,
+                std::min(resident_joint_actor_end_,actor_local_live_slots_));
         }
         const auto actor_slot_end=std::max(needed_actor_slots,immovable_slot_end);
         last_schedule_.actor_view_bytes=actor_slot_end*sizeof(SourceDyActorLocalNative);
@@ -6515,8 +6519,8 @@ private:
     std::vector<std::uint32_t> prewitness_joint_source_slots_;
     bool prewitness_joint_authored_updates_=false;
     std::vector<std::uint32_t> prewitness_actor_slots_;
-    std::size_t prewitness_first_immovable_=std::numeric_limits<std::size_t>::max();
-    std::size_t prewitness_immovable_end_=0u;
+    std::size_t first_resident_joint_actor_=std::numeric_limits<std::size_t>::max();
+    std::size_t resident_joint_actor_end_=0u;
     std::size_t prewitness_actor_local_upload_bytes_=0u;
     std::size_t prewitness_actor_local_upload_spans_=0u;
     std::size_t prewitness_actor_metadata_reuses_=0u;

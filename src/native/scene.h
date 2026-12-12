@@ -1964,6 +1964,7 @@ private:
         // Shape overlaps and constraints both contribute to the
         // PxsBodyCore lifetime interaction count used by Dy sleep.
         std::uint32_t num_counted_interactions=0;
+        std::uint32_t joint_count=0;
         // IslandSim::Node::eACTIVATING, set by a genuine authored
         // sleep-to-wake transition; consumed by wakeIslands after Gu
         // publication. Active nodes do not reawaken peers every frame.
@@ -3044,6 +3045,7 @@ private:
     // Packing storage for authored edits or host-ordered numerical sources.
     std::vector<GpuDyJointInput> gpu_dy_joint_input_scratch_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
+    std::vector<BodyId> gpu_dy_joint_kinematic_edits_;
     bool gpu_dy_joint_geometry_valid_=false,gpu_dy_joint_geometry_staged_=false;
     std::size_t gpu_dy_joint_prepared_count_=0u,gpu_dy_joint_geometry_visits_=0u;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
@@ -3065,11 +3067,11 @@ private:
     bool gpu_dy_pcm_complete_schedule_valid_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
-    std::vector<BodyId> gpu_dy_joint_kinematic_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;
     GpuDyActorMetadataView gpu_dy_actor_metadata_view_{};
     std::vector<std::uint32_t> gpu_dy_actor_selection_epochs_;
     std::vector<BodyId> gpu_dy_actor_edits_;
+    bool gpu_dy_all_dynamic_selected_=false;
     bool gpu_dy_activity_retainable_=false;
     bool gpu_dy_activity_reused_=false;
     std::uint32_t gpu_dy_actor_selection_epoch_=0u;

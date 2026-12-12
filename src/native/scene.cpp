@@ -726,6 +726,8 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         if(invalidated)dirty_=true;
     }
     if(!changing_pose)return;
+    if(actor.motion==Motion::Kinematic && actor.joint_count && gpu_dy_joint_geometry_valid_)
+        gpu_dy_joint_kinematic_edits_.push_back(id);
     if(!rigid_node(actor.motion))invalidate_gpu_dy_joint_static_pose(id);
     // Authored transforms are discontinuities: retained strong-friction
     // anchors must not bridge either a translation or an orientation edit.
@@ -1039,6 +1041,8 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
     if(!rigid_node(actor.motion))
         throw std::logic_error("Kinematic flag requires a rigid box");
     if((actor.motion==Motion::Kinematic)==enabled)return;
+    if(enabled && actor.joint_count && gpu_dy_joint_geometry_valid_)
+        gpu_dy_joint_kinematic_edits_.push_back(id);
     gpu_dy_early_graph_valid_=false;
 
     // Source ScBodySim::setKinematic removes the node from its rigid
@@ -2450,6 +2454,7 @@ void Scene::set_gpu_dy_enabled(bool enabled) {
             gpu_broadphase_->mark_shape_bounds_changed(id,shape.contact_offset);
     }
     gpu_dy_early_graph_valid_=false;
+    gpu_dy_joint_geometry_valid_=false;
     gpu_dy_enabled_=enabled;
 }
 
@@ -3348,6 +3353,8 @@ Scene::EdgeIndex Scene::add_joint(BodyId a,BodyId b,ConstraintRecord record) {
         constraint_records_[id]=record;
     }
     island_edges_[edge].constraint_id=id;
+    ++actors_[a].joint_count;
+    ++actors_[b].joint_count;
     live_joint_row_count_+=joint_row_count(record.kind);
     ++gpu_dy_joint_admission_revision_;
     if(gpu_dy_joint_geometry_valid_)gpu_dy_joint_dirty_slots_.push_back(id);
@@ -3438,6 +3445,9 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
         // The next admitted World token will have a different identity.
         if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_joint(
             constraint_id,{invalid_edge,invalid_edge});
+        const auto pair=island_edges_[id].pair;
+        --actors_[pair.a].joint_count;
+        --actors_[pair.b].joint_count;
         live_joint_row_count_-=joint_row_count(record.kind);
         ++gpu_dy_joint_admission_revision_;
         record.edge=invalid_edge;
@@ -5235,10 +5245,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool device_wake_sources=defer_device_points && gpu_broadphase_ &&
         gpu_broadphase_->has_gpu_pcm_box() &&
         gpu_dy_device_admission_enabled_ && !enhanced_determinism_;
-    // Awake dynamics are selected during SAP overlap; PCM selects
-    // immovable endpoints after the responding sources are known.
-    const bool all_dynamic_available=defer_device_points &&
-        gpu_dy_selected_actor_count_==live_dynamic_count_;
+    // The SAP-overlap dynamic selection is complete independently of
+    // authored joint and contact endpoint staging.
+    const bool all_dynamic_available=defer_device_points && gpu_dy_all_dynamic_selected_;
     const bool may_have_dormant=device_wake_sources && !all_dynamic_available;
     if(may_have_dormant)
         wake_inputs_pending=!speculative.activating_nodes.empty() ||
@@ -5720,7 +5729,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const auto joint_count=gpu_dy_early_joint_count_;
             if(!retain_actor_roster) {
                 gpu_dy_early_actor_ids_.clear();
-                gpu_dy_joint_kinematic_ids_.clear();
                 gpu_dy_island_edges_.clear();
                 gpu_dy_kinematic_graph_edges_.clear();
                 gpu_dy_early_graph_dynamic_link_count_=0u;
@@ -5728,14 +5736,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }
             if(gpu_dy_source_ordinals_.size()<actors_.size())
                 gpu_dy_source_ordinals_.resize(actors_.size());
-            // The source lists validate cached ordinals even after
+            // The source list validates cached ordinals even after
             // rejected frames and actor-slot reuse.
-            const auto contains_source=[&](const std::vector<BodyId>& ids,BodyId id) {
+            const auto contains_source=[&](BodyId id) {
+                const auto& ids=gpu_dy_early_actor_ids_;
                 const auto ordinal=gpu_dy_source_ordinals_[id];
                 return ordinal<ids.size() && ids[ordinal]==id;
             };
-            const auto append_source=[&](std::vector<BodyId>& ids,BodyId id) {
-                if(contains_source(ids,id))return;
+            const auto append_source=[&](BodyId id) {
+                auto& ids=gpu_dy_early_actor_ids_;
+                if(contains_source(id))return;
                 if(ids.size()>=invalid_solver_row)
                     throw std::overflow_error("Sc source body ordinal overflow");
                 gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ids.size());
@@ -5752,7 +5762,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         const auto& actor=actors_[id];
                         if(actor.motion!=Motion::Dynamic ||
                            actor.num_counted_interactions!=0u ||
-                           !contains_source(ids,id))
+                           !contains_source(id))
                             continue;
                         const auto ordinal=gpu_dy_source_ordinals_[id];
                         ids[ordinal]=ids.back();
@@ -5765,7 +5775,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     const auto pair=body_pair(shapes);
                     for(const BodyId id:{pair.a,pair.b})
                         if(actors_[id].motion==Motion::Dynamic)
-                            append_source(ids,id);
+                            append_source(id);
                 }
             }
             FYZZ_PROFILE_COUNTER("sc.early_actor_roster_reused",
@@ -5803,14 +5813,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 for(std::size_t side=0u;side<2u;++side) {
                     const BodyId id=side?endpoints.b:endpoints.a;
                     const auto& actor=actors_[id];
-                    if(actor.motion==Motion::Kinematic)
-                        append_source(gpu_dy_joint_kinematic_ids_,id);
                     if(actor.motion!=Motion::Dynamic)continue;
                     if(!actor.dynamics.position_iterations) {
                         admitted=false;
                         break;
                     }
-                    append_source(gpu_dy_early_actor_ids_,id);
+                    append_source(id);
                     nodes[side]=id;
                 }
                 if(!admitted)break;
@@ -5841,7 +5849,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     if(actor.motion!=Motion::Dynamic)return invalid;
                     if(!actor.dynamics.position_iterations)admitted=false;
                     if(!retain_actor_roster)
-                        append_source(gpu_dy_early_actor_ids_,id);
+                        append_source(id);
                     return id;
                 };
                 GpuDyCandidateEdge candidate{edge,node(id0),node(id1),0u};
@@ -5898,12 +5906,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     if(!dynamic_bridge(pair))continue;
                     has_preloss_bridge=true;
                     for(const BodyId id:{pair.a,pair.b}) {
-                        if(contains_source(gpu_dy_early_actor_ids_,id))continue;
+                        if(contains_source(id))continue;
                         if(!actors_[id].dynamics.position_iterations) {
                             admitted=false;
                             break;
                         }
-                        append_source(gpu_dy_early_actor_ids_,id);
+                        append_source(id);
                         bridge_members_added=true;
                     }
                     if(!admitted)break;
@@ -6037,12 +6045,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_early_joint_count_=0u;
             gpu_dy_island_edges_.clear();
             gpu_dy_island_node_flags_.clear();
-            gpu_dy_joint_kinematic_ids_.clear();
         }
     }else {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_early_actor_ids_.clear();
-        gpu_dy_joint_kinematic_ids_.clear();
     }
     FYZZ_PROFILE_COUNTER("pcm.legacy_gu_overlap",overlap_legacy_gu?1u:0u);
     const bool early_graph_admitted=gpu_dy_early_islands_ || early_device_graph_awaits_gu;
@@ -6744,12 +6750,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_integration_ownership_.clear();
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         finalize_gpu_dy_contact_stream();
-        if(!gpu_dy_joint_kinematic_ids_.empty()) {
-            begin_gpu_dy_actor_staging();
-            for(const auto id:gpu_dy_joint_kinematic_ids_)
-                append_gpu_dy_actor_source(id,true);
-            submit_gpu_dy_actor_staging();
-        }
         gpu_broadphase_->enqueue_gpu_dy_distance(
             GpuDyBodyView{gpu_dy_body_count_},{},{},{},{},gpu_dy_tasks_,
             GpuDyOutputView<float>{gpu_dy_contact_force_count_},gpu_dy_gu_inputs_,{},gpu_dy_friction_anchors_,
@@ -10222,10 +10222,16 @@ void Scene::invalidate_gpu_dy_joint_static_pose(BodyId id) {
 void Scene::stage_gpu_dy_joint_sources() {
     auto& slots=gpu_dy_joint_dirty_slots_;
     auto& inputs=gpu_dy_joint_input_scratch_;
+    const auto stage_joint=[&](EdgeIndex edge) {
+        const auto input=pack_gpu_dy_joint_input(edge);
+        for(const auto id:{input.rigid_a,input.rigid_b})
+            if(id!=invalid_edge && actors_[id].motion==Motion::Kinematic)
+                append_gpu_dy_actor_source(id,true);
+        inputs.push_back(input);
+    };
     if(!gpu_dy_joint_geometry_valid_) {
         inputs.reserve(active_constraint_handles_.size());
-        for(const auto edge:active_constraint_handles_)
-            inputs.push_back(pack_gpu_dy_joint_input(edge));
+        for(const auto edge:active_constraint_handles_)stage_joint(edge);
         gpu_dy_joint_geometry_visits_=active_constraint_handles_.size();
     }else {
         std::sort(slots.begin(),slots.end());
@@ -10234,9 +10240,15 @@ void Scene::stage_gpu_dy_joint_sources() {
         gpu_dy_joint_geometry_visits_=slots.size();
         for(const auto slot:slots) {
             const auto& record=constraint_records_[slot];
-            if(record.live)inputs.push_back(pack_gpu_dy_joint_input(record.edge));
+            if(record.live)stage_joint(record.edge);
         }
     }
+    // Existing immovable endpoints change only through authored motion or mode edits.
+    for(const auto id:active_kinematic_targets_)
+        if(actors_[id].joint_count)append_gpu_dy_actor_source(id,true);
+    for(const auto id:gpu_dy_joint_kinematic_edits_)
+        if(actors_[id].joint_count && actors_[id].motion==Motion::Kinematic)
+            append_gpu_dy_actor_source(id,true);
     gpu_dy_joint_prepared_count_=inputs.size();
     gpu_broadphase_->enqueue_gpu_dy_joint_sources(inputs,true);
     inputs.clear();
@@ -12244,7 +12256,7 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
                         :std::span<const GpuDyDistanceDescriptor>{
                             ordered_constraints_};
     if(early_device_admission)finalize_gpu_dy_contact_stream();
-    if(!gpu_dy_solver_kinematic_ids_.empty()) {
+    if(!early_device_admission && !gpu_dy_solver_kinematic_ids_.empty()) {
         begin_gpu_dy_actor_staging();
         for(const auto id:gpu_dy_solver_kinematic_ids_)
             append_gpu_dy_actor_source(id,true);
@@ -15103,10 +15115,7 @@ void Scene::advance_collision_internal(
         gpu_dy_joint_geometry_visits_=0u;
         gpu_dy_joint_admission_prepared_count_=0u;
         gpu_dy_joint_sources_.clear();
-        if(!gpu_dy_early_graph_valid_) {
-            gpu_dy_joint_kinematic_ids_.clear();
-            gpu_dy_early_actor_ids_.clear();
-        }
+        if(!gpu_dy_early_graph_valid_)gpu_dy_early_actor_ids_.clear();
         gpu_dy_prewitness_contact_rows_=0u;
         gpu_dy_prewitness_friction_rows_=0u;
         gpu_dy_pcm_anchor_prefix_=0u;
@@ -15121,6 +15130,7 @@ void Scene::advance_collision_internal(
             gpu_dy_actor_selection_epoch_=1u;
             gpu_dy_activity_reused_=false;
         }
+        gpu_dy_all_dynamic_selected_=false;
         gpu_dy_selected_actor_count_=gpu_dy_activity_reused_?live_dynamic_count_:0u;
         gpu_dy_actor_staging_bypasses_=gpu_dy_selected_actor_count_;
         gpu_dy_staged_node_count_=gpu_dy_activity_reused_?gpu_dy_early_actor_ids_.size():0u;
@@ -15166,16 +15176,12 @@ void Scene::advance_collision_internal(
             FYZZ_PROFILE_COUNTER("sc.dy_activity_source_visits",gpu_dy_activity_reused_
                 ?gpu_dy_actor_edits_.size():accurate_islands_.active_nodes.size()+
                     speculative_islands_.activating_nodes.size());
+            gpu_dy_all_dynamic_selected_=gpu_dy_selected_actor_count_==live_dynamic_count_;
+            if(!active_constraint_handles_.empty())stage_gpu_dy_joint_sources();
             submit_gpu_dy_actor_staging();
+            gpu_dy_joint_kinematic_edits_.clear();
         }
         gpu_dy_actor_edits_.clear();
-        // Authored joint sources are independent of SAP and Gu results.
-        // Queue them during the SAP fetch rather than after PCM begins.
-        if(defer_device_points && step_seconds>0.f &&
-           gpu_broadphase_ && gpu_dy_active() &&
-           !active_constraint_handles_.empty()) {
-            stage_gpu_dy_joint_sources();
-        }
     };
     // ScPipeline.cpp CPU ordering:
     // BP first pass -> BP update -> post-BP pair publication ->
@@ -15212,7 +15218,6 @@ void Scene::advance_collision_internal(
     } else {
         gpu_dy_early_graph_valid_=false;
         gpu_dy_early_actor_ids_.clear();
-        gpu_dy_joint_kinematic_ids_.clear();
         // A quiet query/step still publishes empty per-frame event
         // streams. Rotate only their reusable buffers so a later
         // exception can undo the publication without copying events.

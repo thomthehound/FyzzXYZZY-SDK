@@ -1495,27 +1495,26 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static void verify_kinematic_joint_source(const Scene& scene,BodyId id) {
-        const auto& ids=scene.gpu_dy_prewitness_solve_
-            ?scene.gpu_dy_joint_kinematic_ids_:scene.gpu_dy_solver_kinematic_ids_;
-        const auto count=std::count(ids.begin(),ids.end(),id);
         const auto sources=integration_sources(scene);
         const auto numerical_count=std::count_if(sources.begin(),sources.end(),
             [id](const auto& input) {return input.active && input.source_actor==id;});
-        if(count!=1 || !actor_has_selected_source(scene,id))
-            throw std::runtime_error("Joint kinematic lacks authored actor-local ownership");
+        const auto metadata=scene.gpu_broadphase_->gpu_dy_actor_metadata();
+        if(!scene.actors_[id].joint_count || !metadata.contains(id) ||
+           !(metadata.reusable_motion(id,0u)&gpu_dy_reuse_actor_pose))
+            throw std::runtime_error("Joint kinematic lacks resident actor-local ownership");
         if(scene.gpu_dy_source_body_order_) {
             if(numerical_count!=0 || scene.gpu_dy_find_source_body_index(id)!=Scene::invalid_solver_row ||
                scene.actors_[id].last_ccd_generation==scene.rigid_integration_generation_)
                 throw std::runtime_error("Canonical joint kinematic acquired numerical ownership");
         }else {
             const auto ordinal=scene.gpu_dy_body_index(id);
-            if(numerical_count!=1 || ordinal>=scene.gpu_dy_body_count_ ||
+            if(!actor_has_selected_source(scene,id) || numerical_count!=1 ||
+               ordinal>=scene.gpu_dy_body_count_ ||
                ordinal>=sources.size() || sources[ordinal].active!=(16u|native::gpu_dy_staged_actor_local) ||
                sources[ordinal].source_actor!=id)
                 throw std::runtime_error("Host-ordered joint kinematic lost its velocity row");
         }
-        if(scene.gpu_broadphase_->gpu_dy_actor_metadata().reusable_motion(id,0u)&
-           gpu_dy_reuse_actor_velocity)
+        if(metadata.reusable_motion(id,0u)&gpu_dy_reuse_actor_velocity)
             throw std::runtime_error("Joint kinematic acquired dynamic velocity ownership");
     }
     static bool uses_canonical_joint_geometry(const Scene& scene) noexcept {
@@ -10685,6 +10684,26 @@ void verify_joint_only_device_admission(
         test::compound_compare_state(
             gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.04f,
             "Contact roster change altered independent actor motion");
+    }
+    // Settling publishes zero velocity once; stationary joints retain actor-local
+    // motion without staging until an authored pose edit.
+    for(unsigned frame=0u;frame<4u;++frame) {
+        if(frame==2u) {
+            cpu.set_pose(kcpu,{80.55f,3.f,0.f},Quat{});
+            gpu.set_pose(kgpu,{80.55f,3.f,0.f},Quat{});
+        }
+        cpu.step(dt);
+        gpu.step(dt);
+        using Fixture=native::GpuPcmFrictionAnchorFixture;
+        Fixture::verify_kinematic_joint_source(gpu,kgpu);
+        require(Fixture::has_prewitness_solve(gpu) &&
+                Fixture::actor_has_selected_source(gpu,kgpu)==(frame==0u || frame==2u) &&
+                Fixture::prepared_joint_geometry(gpu)==0u,
+            "Stationary kinematic joint did not retain its actor-local source");
+        for(std::size_t i=0u;i<2u;++i)
+            test::compound_compare_state(
+                gpu.body_state(followers_gpu[i]),cpu.body_state(followers_cpu[i]),0.003f,
+                "Resident kinematic joint motion diverged from CPU PGS");
     }
 }
 
