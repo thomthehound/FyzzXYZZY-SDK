@@ -3050,7 +3050,6 @@ private:
     std::vector<std::size_t> gpu_dy_kinematic_graph_edges_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
     std::uint64_t gpu_dy_early_node_revision_=0u;
-    std::uint32_t gpu_dy_early_graph_joint_rows_=0u;
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
     std::size_t gpu_dy_early_graph_non_singleton_count_=0u;
     std::size_t gpu_dy_early_graph_dynamic_link_count_=0u;

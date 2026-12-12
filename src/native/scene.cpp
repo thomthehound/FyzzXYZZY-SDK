@@ -5656,7 +5656,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::uint32_t speculative_bridge_count=0u,speculative_seed_count=0u;
     const bool early_host_pcm=host_pcm_seen;
     bool early_actor_inputs_valid=true;
-    std::uint32_t early_joint_rows=0u;
     if(early_device_graph) {
         constexpr std::uint32_t invalid=0xffffffffu;
         constexpr std::uint32_t kinematic_awake=32u;
@@ -5708,15 +5707,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         };
         gpu_dy_early_graph_valid_=false;
         if(reuse_graph) {
-            early_joint_rows=gpu_dy_early_graph_joint_rows_;
             if(refresh_kinematic_edges() || retained_contact_kind_changed)
                 advance_graph_revision();
         }else if(admitted) {
             auto& graph=gpu_dy_island_edges_;
             const auto joint_count=gpu_dy_early_joint_count_;
-            if(retain_actor_roster) {
-                early_joint_rows=gpu_dy_early_graph_joint_rows_;
-            }else {
+            if(!retain_actor_roster) {
                 gpu_dy_early_actor_ids_.clear();
                 gpu_dy_joint_kinematic_ids_.clear();
                 gpu_dy_island_edges_.clear();
@@ -5812,17 +5808,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     nodes[side]=id;
                 }
                 if(!admitted)break;
-                const std::uint32_t rows=joint.kind==JointKind::Distance?1u:
-                    joint.kind==JointKind::Spherical?3u:
-                    joint.kind==JointKind::Fixed?6u:5u;
-                if(i>=0x40000000u ||
-                   early_joint_rows>std::numeric_limits<std::uint32_t>::max()-rows)
+                if(i>=0x40000000u)
                     throw std::overflow_error("Early Sc joint source extent exceeds address space");
                 const GpuDyCandidateEdge candidate{
                     edge,nodes[0],nodes[1],17u};
                 register_graph_edge(candidate,endpoints,i);
                 graph.push_back(candidate);
-                early_joint_rows+=rows;
             }
             if(admitted && !retain_actor_roster && graph.size()!=joint_count)
                 throw std::logic_error("Early Sc joint graph omitted a constraint");
@@ -5917,7 +5908,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(admitted) {
                 if(response_capacity>std::numeric_limits<std::uint32_t>::max())
                     throw std::overflow_error("Sc response capacity exceeds device addressing");
-                gpu_dy_early_graph_joint_rows_=early_joint_rows;
                 gpu_dy_early_graph_response_capacity_=static_cast<std::uint32_t>(response_capacity);
                 advance_graph_revision();
             }
@@ -6035,7 +6025,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 (gpu_dy_joint_kinematic_ids_.empty() || prior_actor_count==count);
             if(retain_joint_rows && gpu_dy_early_joint_sources_valid_) {
                 gpu_dy_joint_sources_=gpu_dy_early_joint_sources_;
-                gpu_dy_joint_row_count_=early_joint_rows;
+                if(!gpu_dy_joint_sources_.empty()) {
+                    const auto& last=gpu_dy_joint_sources_.back();
+                    gpu_dy_joint_row_count_=std::size_t(last.row_offset)+(last.row_count&255u);
+                }
             }else {
                 gpu_dy_early_joint_sources_valid_=false;
                 prepare_gpu_dy_joint_sources(true,true);
@@ -6044,8 +6037,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 ++gpu_dy_joint_admission_revision_;
                 gpu_dy_early_joint_sources_valid_=gpu_dy_early_graph_valid_;
             }
-            if(gpu_dy_joint_row_count_!=early_joint_rows ||
-               gpu_dy_joint_sources_.size()!=gpu_dy_early_joint_count_)
+            if(gpu_dy_joint_sources_.size()!=gpu_dy_early_joint_count_)
                 throw std::logic_error("Early Sc joint admission extent changed");
             FYZZ_PROFILE_COUNTER("sc.early_joint_admission_prepared",
                 gpu_dy_joint_admission_prepared_count_);
@@ -10296,8 +10288,8 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
     sources.clear();
     gpu_dy_joint_row_count_=0u;
     sources.reserve(edge_count);
-    if(source_order && staged_sources && edge_count!=gpu_dy_joint_inputs_.size())
-        throw std::logic_error("Canonical Dy joint order differs from staged inputs");
+    if(source_order && (!staged_sources || edge_count!=gpu_dy_joint_inputs_.size()))
+        throw std::logic_error("Canonical Dy joint admission differs from staged inputs");
     if(!source_order) {
         gpu_dy_late_joint_inputs_.clear();
         if(!staged_sources)gpu_dy_late_joint_inputs_.reserve(edge_count);
@@ -10319,21 +10311,8 @@ void Scene::prepare_gpu_dy_joint_sources(bool source_order,bool staged_sources) 
         const auto& body1=actors_[id1];
         if(index>=std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Native GPU joint admission count overflow");
-        if(source_order && !staged_sources)
-            throw std::logic_error("Canonical joint admission lacks staged inputs");
-        if(staged_sources) {
-            const auto slot=edge.constraint_id;
-            if(slot>=gpu_dy_joint_snapshot_indices_.size())
-                throw std::logic_error("Pre-witness joint snapshot omitted a responding source");
-            const auto source_index=gpu_dy_joint_snapshot_indices_[slot];
-            if(source_index>=gpu_dy_joint_snapshot_.size())
-                throw std::logic_error("Pre-witness joint snapshot omitted a responding source");
-            const auto& input=gpu_dy_joint_snapshot_[source_index];
-            if(input.source_slot!=slot || input.source_generation!=joint.generation)
-                throw std::logic_error("Pre-witness joint source changed before Dy admission");
-        }else {
+        if(!staged_sources)
             gpu_dy_late_joint_inputs_.push_back(pack_gpu_dy_joint_input(edge_id));
-        }
         const auto count=joint.kind==JointKind::Distance?1u:
             joint.kind==JointKind::Spherical?3u:
             joint.kind==JointKind::Fixed?6u:5u;
