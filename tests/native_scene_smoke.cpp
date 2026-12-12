@@ -2308,6 +2308,29 @@ struct ConstraintIslandSourceFixture {
                 throw std::runtime_error(
                     "Constraint actor retirement retained an orphan island edge");
         }
+        {
+            Scene owned;
+            const auto fixed=owned.add_static_box(
+                {0.5f,0.5f,0.5f},{0,5,0});
+            const auto x=owned.add_dynamic_box(
+                {0.5f,0.5f,0.5f},{5,5,0},1.f);
+            const auto y=owned.add_dynamic_box(
+                {0.5f,0.5f,0.5f},{10,5,0},1.f);
+            const auto first=owned.add_constraint_edge(fixed,x);
+            const auto unrelated=owned.add_constraint_edge(x,y);
+            const auto last=owned.add_constraint_edge(fixed,y);
+            owned.advance_collision();
+            owned.remove(fixed);
+            owned.advance_collision();
+            if(owned.active_constraint_handles_.size()!=1 ||
+               owned.active_constraint_handles_[0]!=unrelated ||
+               owned.island_edges_[first].live ||
+               owned.island_edges_[last].live ||
+               owned.accurate_island_count()!=1 ||
+               owned.speculative_island_count()!=1)
+                throw std::runtime_error(
+                    "Static endpoint retirement lost constraint ownership");
+        }
     }
     static void verify_counted_interaction_lifetime() {
         Scene scene{Scene::ContactGenerator::DiagnosticLegacyGu};

@@ -1321,55 +1321,24 @@ void Scene::remove(BodyId id) {
     auto& actor=require(id);
     gpu_dy_early_graph_valid_=false;
     const bool dynamic_node=actor.motion==Motion::Dynamic;
-    // Retirement may wake multiple sleeping Gu partners. Reserve both
-    // graph-local event queues before touching partner motion flags.
-    if(!manifolds_.empty()) {
-        speculative_islands_.activating_nodes.reserve(actors_.size());
-        accurate_islands_.activating_nodes.reserve(actors_.size());
-    }
-    // Before removing the source volume, reserve all native graph work
-    // that can grow during contact-manager and constraint retirement.
-    std::size_t incident=0;
-    for(EdgeIndex edge:active_constraint_handles_) {
-        const Pair pair=island_edges_[edge].pair;
-        incident+=(pair.a==id || pair.b==id);
-    }
-    retired_edge_handles_.reserve(retired_edge_handles_.size()+incident);
-    // The source AABB retains its actor identity through GPU lost fetch.
+    // The speculative adjacency owns all incident constraints, including
+    // static endpoints. Its head insertion order reverses admission order.
+    std::vector<EdgeIndex> constraints;
+    if(id<speculative_node_first_.size())
+        for(auto instance=speculative_node_first_[id];instance!=invalid_instance;) {
+            const auto edge_id=static_cast<EdgeIndex>(instance/2u);
+            const auto& edge=island_edges_[edge_id];
+            instance=edge.speculative[instance&1u].next;
+            if(edge.type==IslandEdgeType::Constraint)
+                constraints.push_back(edge_id);
+        }
+    retired_edge_handles_.reserve(retired_edge_handles_.size()+constraints.size());
+    // Detachment wakes each shape's published contact partners. The
+    // source AABB retains their identities through the lost-pair fetch.
     while(actor.first_shape!=invalid_shape)detach_shape(actor.first_shape);
-    // Sc actor retirement removes physical contact-manager edges. A
-    // dormant or sleep-ready rigid body resting on the retired actor
-    // cannot continue sleeping without its supporting contact: revoke
-    // prior-frame readiness before third-pass deactivation and reenter
-    // gravity/Gu contact generation on the next native step.
-    // Traverse the published Gu pairs only on this explicit edit path.
-    for(const auto& manifold:manifolds_) {
-        const Pair bodies=body_pair(manifold.pair);
-        if(bodies.a!=id && bodies.b!=id)continue;
-        const BodyId other=bodies.a==id?bodies.b:bodies.a;
-        auto& partner=actors_[other];
-        if(!partner.alive || partner.motion!=Motion::Dynamic ||
-           (!partner.sleeping && !partner.ready_for_sleep))continue;
-        if(!partner.activating)queue_node_activation(other);
-        partner.activating=true;
-        authored_activation_pending_=true;
-        partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
-        partner.sleeping=false;
-        partner.ready_for_sleep=false;
-        partner.wake_counter=std::max(partner.wake_counter,0.4f);
-        partner.sleep_linear_acc={};
-        partner.sleep_angular_acc={};
-    }
-    // ScConstraintInteraction retires every edge incident to an actor
-    // before the island node can be invalidated. The same shared handle
-    // pool and edge-instance disconnect path handles explicit deletion.
-    for(std::size_t cursor=0;cursor<active_constraint_handles_.size();) {
-        const EdgeIndex edge=active_constraint_handles_[cursor];
-        const Pair pair=island_edges_[edge].pair;
-        if(pair.a==id || pair.b==id)
-            remove_constraint_edge(edge);
-        else ++cursor;
-    }
+    // Retire constraints in admission order before invalidating the node.
+    for(auto it=constraints.rbegin();it!=constraints.rend();++it)
+        remove_constraint_edge(*it);
     if(gpu_broadphase_) {
         gpu_broadphase_->set_gpu_dy_candidate_actor(id,0u);
         gpu_broadphase_->release_rigid_actor(id);
@@ -3062,10 +3031,9 @@ void Scene::link_contact_edge(EdgeIndex id, bool accurate) {
     };
     for(std::size_t side=0;side<2;++side) {
         const BodyId node=side==0?edge.pair.a:edge.pair.b;
-        // Static contact endpoints own speculative adjacency for authored
+        // Static endpoints own speculative adjacency for authored
         // interaction edits, but never participate in island traversal.
-        if(!rigid_node(actors_[node].motion) &&
-           (accurate || edge.type!=IslandEdgeType::ContactManager))continue;
+        if(accurate && !rigid_node(actors_[node].motion))continue;
         auto& link=(accurate?edge.accurate:edge.speculative)[side];
         if(link.linked)continue;
         const std::size_t index=static_cast<std::size_t>(id)*2+side;
@@ -10282,13 +10250,7 @@ void Scene::invalidate_gpu_dy_joint_actor(BodyId id) {
         if(edge.live && !edge.retiring && edge.type==IslandEdgeType::Constraint)
             gpu_dy_joint_dirty_slots_.push_back(edge.constraint_id);
     };
-    // Static endpoints have no IslandSim node.
-    if(!rigid_node(actors_[id].motion)) {
-        for(const auto edge_id:active_constraint_handles_) {
-            const auto& edge=island_edges_[edge_id];
-            if(edge.pair.a==id || edge.pair.b==id)mark(edge);
-        }
-    }else if(id<speculative_node_first_.size()) {
+    if(id<speculative_node_first_.size()) {
         for(auto index=speculative_node_first_[id];index!=invalid_instance;) {
             const auto& edge=island_edges_[index/2u];
             const auto next=edge.speculative[index&1u].next;
