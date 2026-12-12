@@ -8322,8 +8322,16 @@ void verify_sparse_large_device_response_graph(
     };
     cpu.step(dt);
     gpu.step(dt);
-    if(gpu.pairs().size()!=inactive+1u || gpu.contacts().size()!=2u ||
-       cpu.contacts().size()!=gpu.contacts().size())
+    // The unedited responder can separate during this frame. Compare
+    // actual contact identities rather than require both touches to persist.
+    if(gpu.pairs().size()!=inactive+1u ||
+       !std::equal(cpu.pairs().begin(),cpu.pairs().end(),
+                   gpu.pairs().begin(),gpu.pairs().end()) ||
+       !std::equal(cpu.contacts().begin(),cpu.contacts().end(),
+                   gpu.contacts().begin(),gpu.contacts().end(),
+                   [](const auto& a,const auto& b) {return a.pair==b.pair;}) ||
+       std::none_of(gpu.contacts().begin(),gpu.contacts().end(),
+                   [&](const auto& contact) {return contact.pair==edited_pair;}))
         throw std::runtime_error(
             "Static shape offset edit changed unrelated contact membership: CPU"+
             report_membership(cpu,cpu_responders)+" GPU"+
