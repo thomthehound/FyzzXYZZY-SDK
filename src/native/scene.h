@@ -1815,13 +1815,9 @@ public:
     std::size_t motion_rollback_journal_size() const noexcept {
         return step_checkpoint_.motions.size();
     }
-    // Read the existing accurate-node batch boundaries without exposing
-    // transient solver arrays or allocating diagnostic copies.
-    // Dy::DynamicsContext::iterateIslandsNodes receives only currently
-    // active accurate island batches. The indices reference the existing
-    // source island-node sequence; there is no second actor registry.
+    // The accurate IslandSim owns the active Dy batch permutation.
     std::size_t active_accurate_island_count() const noexcept {
-        return active_accurate_island_batches_.size();
+        return accurate_islands_.active_islands.size();
     }
     // The independent speculative IslandSim owns its own rigid active
     // list, reverse indices and wakeIslands initial-active boundary.
@@ -2255,7 +2251,8 @@ private:
         bool capture_speculative_order=false) noexcept;
     void synchronize_active_island_nodes_for_graph(
         bool accurate,bool capture_speculative_order,bool reconcile_membership) noexcept;
-    void prepare_active_accurate_island_batches();
+    void retire_active_node(BodyId id,bool accurate) noexcept;
+    void retire_active_island(std::uint32_t handle,bool accurate) noexcept;
     // IslandSim::wakeIslands lowering, shared by collision-only and
     // full-frame source publications. No duplicated activation owner.
     void activate_published_islands() noexcept;
@@ -2592,11 +2589,6 @@ private:
     // not a duplicated actor or solver-body registry.
     std::vector<BodyId> accurate_island_nodes_;
     std::vector<std::size_t> accurate_island_offsets_;
-    // Source IslandSim::mActiveIslands equivalent for the serial Dy
-    // handoff: indexes into the authoritative accurate island offsets.
-    // Reconstructed after the third-pass sleep decision, not a second
-    // registry of actors, island handles, or solver bodies.
-    std::vector<std::size_t> active_accurate_island_batches_;
     // Independent IslandSim route traversal and split migration storage.
     // Generations retain capacity without scanning dormant actor slots.
     struct IslandRouteScratch {
@@ -2839,6 +2831,12 @@ private:
         // Bit 0 is speculative, bit 1 accurate; published after copy.
         std::atomic<std::uint8_t> graph_ownership_mask{0};
         std::array<bool,2> active_nodes_saved{},active_islands_saved{};
+        // Ordinary activity edits are reversible append/swap-last operations.
+        struct ActiveEdit {
+            std::uint32_t id;
+            std::size_t index, prefix_tail=invalid_instance;
+        };
+        std::array<std::vector<ActiveEdit>,2> active_node_edits,active_island_edits;
         // Edge publication does not change component ownership. Journal
         // only the modified slots preceding a structural snapshot.
         struct IslandEdgeListUndo {
@@ -2858,9 +2856,6 @@ private:
         std::vector<StaticTouchUndo> static_touch_undo;
         std::vector<BodyId> accurate_nodes;
         std::vector<std::size_t> accurate_offsets;
-        // Swap-only checkpoint for the transient active Dy batch view:
-        // no O(active islands) per-frame copying or undo allocation.
-        std::vector<std::size_t> active_accurate_batches;
         std::vector<std::size_t> indexed_managers;
         std::size_t speculative_count=0, accurate_count=0;
         std::uint64_t topology_revision=0, frame_index=0;
@@ -2876,7 +2871,7 @@ private:
         bool plane_pair_membership_dirty=false;
         bool authored_activation_pending=false;
         bool includes_solver_state=true;
-        bool active_accurate_batches_saved=false,indexed_managers_saved=false;
+        bool indexed_managers_saved=false;
         void capture(Scene& scene, bool capture_solver_state=true);
         void save_motion(Scene& scene, BodyId id) noexcept;
         void save_manifold_solver_metadata(Scene& scene,

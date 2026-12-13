@@ -2261,7 +2261,8 @@ void Scene::after_integration_cached_bounds() {
     if(gpu_dy_pose_ready_)return;
     for(const auto& task:solver_tasks_)
         for(std::size_t batch=task.first_batch;batch<task.batch_end;++batch) {
-            const auto island=active_accurate_island_batches_[batch];
+            const auto island=accurate_islands_.islands[
+                accurate_islands_.active_islands[batch]].accurate_batch;
             for(std::size_t index=accurate_island_offsets_[island];
                 index<accurate_island_offsets_[island+1];++index) {
                 const BodyId id=accurate_island_nodes_[index];
@@ -8821,12 +8822,10 @@ bool Scene::process_third_pass_island_task(bool accurate) {
     // route repair, active-node reconciliation, and sleep decision in
     // that order. Neither task waits for the OTHER graph's result.
     const bool split=repair_lost_island_graph(accurate);
-    const auto& graph=accurate?accurate_islands_:speculative_islands_;
     // Merge already maintains active handle ownership. Without a split,
-    // actor-lifecycle change or wake, existing active indices remain valid.
-    const bool reconcile_membership=!gpu_dy_prewitness_solve_ || split ||
-        step_checkpoint_.topology_dirty || !graph.activating_nodes.empty();
-    synchronize_active_island_nodes_for_graph(accurate,!accurate,reconcile_membership);
+    // actor-lifecycle change, existing indices remain valid; wakes append.
+    synchronize_active_island_nodes_for_graph(accurate,!accurate,
+        split || step_checkpoint_.topology_dirty);
     if(accurate) {
         if(gpu_dy_prewitness_solve_) {
             accurate_islands_.nodes_to_deactivate.clear();
@@ -8935,6 +8934,7 @@ void Scene::deactivate_accurate_island(std::uint32_t handle) noexcept {
         if(actor.sleeping)continue;
         step_checkpoint_.save_motion(*this,node);
         accurate_islands_.nodes_to_deactivate.push_back(node);
+        retire_active_node(node,true);
         // ScBodySim::deactivate clears velocities and pending motion.
         // The surviving Gu contact managers are not retired here.
         actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_velocity|gpu_dy_reuse_actor_sleep|
@@ -8972,6 +8972,7 @@ void Scene::deactivate_accurate_island(std::uint32_t handle) noexcept {
                 deactivate_contact_edge(edge_id,true,true);
         }
     }
+    retire_active_island(handle,true);
 }
 
 void Scene::publish_device_accurate_deactivations() {
@@ -9149,37 +9150,10 @@ void Scene::deactivate_ready_speculative_islands() noexcept {
             // while its SAP island still has an awake neighbor.
             auto& graph=speculative_islands_;
             if(graph.active_node_index[node]==invalid_instance)continue;
-            step_checkpoint_.save_active_nodes(*this,false);
             graph.nodes_to_deactivate.push_back(node);
-            std::size_t at=graph.active_node_index[node];
-            if(at<graph.initial_active_node_count) {
-                const std::size_t tail=graph.initial_active_node_count-1;
-                const BodyId previous=graph.active_nodes[tail];
-                graph.active_nodes[at]=previous;
-                graph.active_node_index[previous]=at;
-                graph.active_nodes[tail]=node;
-                graph.active_node_index[node]=tail;
-                --graph.initial_active_node_count;
-                at=tail;
-            }
-            const BodyId replacement=graph.active_nodes.back();
-            graph.active_nodes[at]=replacement;
-            graph.active_node_index[replacement]=at;
-            graph.active_nodes.pop_back();
-            graph.active_node_index[node]=invalid_instance;
+            retire_active_node(node,false);
         }
-        // markIslandInactive uses replace-with-last, not a full active
-        // island inventory rebuild or a Sc actor sleep scan.
-        auto& graph=speculative_islands_;
-        const std::size_t at=graph.islands[candidate.handle].active_index;
-        if(at!=invalid_instance) {
-            step_checkpoint_.save_active_islands(*this,false);
-            const auto moved=graph.active_islands.back();
-            graph.active_islands[at]=moved;
-            graph.islands[moved].active_index=at;
-            graph.active_islands.pop_back();
-            graph.islands[candidate.handle].active_index=invalid_instance;
-        }
+        retire_active_island(candidate.handle,false);
     }}
 // ScPipeline.cpp::activateEdgesInternal(eCONTACT_MANAGER) consumes the
 // speculative graph's mActivatedEdges, then postThirdPassIslandGen
@@ -9241,7 +9215,39 @@ void Scene::synchronize_active_island_nodes_for_graph(
             record.generation=0;
         speculative_pre_retirement_generation_=1;
     }
-    if(!reconcile_membership)return;
+    auto& graph=accurate?accurate_islands_:speculative_islands_;
+    if(!reconcile_membership) {
+        if(graph.activating_nodes.empty())return;
+        if(++graph.active_island_visit_stamp==0) {
+            std::fill(graph.active_island_seen.begin(),graph.active_island_seen.end(),0);
+            graph.active_island_visit_stamp=1;
+        }
+        const auto stamp=graph.active_island_visit_stamp;
+        for(BodyId waking:graph.activating_nodes) {
+            if(waking>=graph.node_island.size())continue;
+            const auto handle=graph.node_island[waking];
+            if(handle==IslandGraph::invalid || graph.active_island_seen[handle]==stamp)
+                continue;
+            graph.active_island_seen[handle]=stamp;
+            auto& island=graph.islands[handle];
+            for(BodyId id=island.root;id!=std::numeric_limits<BodyId>::max();
+                id=graph.node_next[id]) {
+                if(!actors_[id].alive || (accurate && actors_[id].sleeping) ||
+                   graph.active_node_index[id]!=invalid_instance)continue;
+                if(activity_checkpoint_active_ && !step_checkpoint_.active_nodes_saved[accurate])
+                    step_checkpoint_.active_node_edits[accurate].push_back({id,invalid_instance});
+                graph.active_node_index[id]=graph.active_nodes.size();
+                graph.active_nodes.push_back(id);
+                if(island.active_index!=invalid_instance)continue;
+                if(activity_checkpoint_active_ && !step_checkpoint_.active_islands_saved[accurate])
+                    step_checkpoint_.active_island_edits[accurate].push_back({handle,invalid_instance});
+                island.active_index=graph.active_islands.size();
+                graph.active_islands.push_back(handle);
+            }
+        }
+        graph.activating_nodes.clear();
+        return;
+    }
     const auto preserve_order=[&](IslandGraph::IslandId handle,std::size_t index) {
         if(!capture_speculative_order)return;
         auto& record=speculative_pre_retirement_index_[handle];
@@ -9263,7 +9269,6 @@ void Scene::synchronize_active_island_nodes_for_graph(
     // ScBodySim::sleeping. Only the accurate graph's active nodes are
     // removed when Sc rigid sleep is published; speculative nodes are
     // retired by their own third pass instead.
-    auto& graph=accurate?accurate_islands_:speculative_islands_;
     if(++graph.active_island_visit_stamp==0) {
         std::fill(graph.active_island_seen.begin(),
                   graph.active_island_seen.end(),0);
@@ -9371,27 +9376,39 @@ void Scene::synchronize_active_island_nodes_for_graph(
         graph.active_islands.push_back(handle);
     }
 }
-void Scene::prepare_active_accurate_island_batches() {
-    FYZZ_PROFILE_SCOPE("sc.accurate_batches");
-    // Active handles retain their accurate node-range indices until the
-    // graph changes. Reverse ownership rejects retired or reused slots.
-    const auto& graph=accurate_islands_;
-    if(activity_checkpoint_active_ && !step_checkpoint_.active_accurate_batches_saved) {
-        active_accurate_island_batches_.swap(step_checkpoint_.active_accurate_batches);
-        step_checkpoint_.active_accurate_batches_saved=true;
+void Scene::retire_active_node(BodyId id,bool accurate) noexcept {
+    auto& graph=accurate?accurate_islands_:speculative_islands_;
+    auto at=graph.active_node_index[id];
+    if(at==invalid_instance)return;
+    const auto prefix_tail=at<graph.initial_active_node_count
+        ? graph.initial_active_node_count-1 : invalid_instance;
+    if(activity_checkpoint_active_ && !step_checkpoint_.active_nodes_saved[accurate])
+        step_checkpoint_.active_node_edits[accurate].push_back({id,at,prefix_tail});
+    if(prefix_tail!=invalid_instance) {
+        const auto previous=graph.active_nodes[prefix_tail];
+        graph.active_nodes[at]=previous;
+        graph.active_node_index[previous]=at;
+        at=prefix_tail;
+        --graph.initial_active_node_count;
     }
-    active_accurate_island_batches_.clear();
-    if(accurate_island_offsets_.size()<2)return;
-    for(const auto handle:graph.active_islands) {
-        if(handle>=graph.islands.size())
-            throw std::logic_error("Active accurate island handle is invalid");
-        const auto& island=graph.islands[handle];
-        const auto batch=island.accurate_batch;
-        if(!island.live || batch>=accurate_island_offsets_.size()-1u ||
-           graph.node_island[accurate_island_nodes_[accurate_island_offsets_[batch]]]!=handle)
-            continue;
-        active_accurate_island_batches_.push_back(batch);
-    }
+    const auto replacement=graph.active_nodes.back();
+    graph.active_nodes[at]=replacement;
+    graph.active_node_index[replacement]=at;
+    graph.active_nodes.pop_back();
+    graph.active_node_index[id]=invalid_instance;
+}
+void Scene::retire_active_island(std::uint32_t handle,bool accurate) noexcept {
+    auto& graph=accurate?accurate_islands_:speculative_islands_;
+    auto& island=graph.islands[handle];
+    const auto at=island.active_index;
+    if(at==invalid_instance)return;
+    if(activity_checkpoint_active_ && !step_checkpoint_.active_islands_saved[accurate])
+        step_checkpoint_.active_island_edits[accurate].push_back({handle,at});
+    const auto moved=graph.active_islands.back();
+    graph.active_islands[at]=moved;
+    graph.islands[moved].active_index=at;
+    graph.active_islands.pop_back();
+    island.active_index=invalid_instance;
 }
 // Active native CPU stages remain within the one Scene owner:
 //   DyBodyCoreIntegrator: unconstrained velocity/force preparation
@@ -9669,12 +9686,10 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     {
     FYZZ_PROFILE_SCOPE("sc.active_island_publication_prepare");
     for(std::size_t batch_index=0;
-        batch_index<active_accurate_island_batches_.size();++batch_index) {
-        const auto batch=active_accurate_island_batches_[batch_index];
-        const std::size_t offset=accurate_island_offsets_[batch];
-        const BodyId root=accurate_island_nodes_[offset];
-        const auto handle=accurate_islands_.node_island[root];
+        batch_index<accurate_islands_.active_islands.size();++batch_index) {
+        const auto handle=accurate_islands_.active_islands[batch_index];
         const auto& island=accurate_islands_.islands[handle];
+        const auto batch=island.accurate_batch;
         // Responding endpoints belong to this accurate island; complete
         // its edge admission before preparing its numerical bodies.
         if(island.node_type_counts[rigid_node_type_index]!=island.count)
@@ -9780,11 +9795,11 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
         }
     }
     if(gpu_dy_prewitness_solve_) {
-        if(!active_accurate_island_batches_.empty())
-            solver_tasks_.push_back({0u,active_accurate_island_batches_.size(),
+        if(!accurate_islands_.active_islands.empty())
+            solver_tasks_.push_back({0u,accurate_islands_.active_islands.size(),
                                      indexed_managers_.size()});
     }else if(task_body_count)
-        emit_task(active_accurate_island_batches_.size());
+        emit_task(accurate_islands_.active_islands.size());
     }
     if(submitted_joint_count>gpu_dy_early_joint_count_)
         throw std::logic_error("Early Sc joint admission changed before Dy publication");
@@ -13592,7 +13607,6 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     shape_bounds.clear();
     shape_bounds.reserve(scene.rigid_shape_count_);
     speculative_ready_consumed=false;
-    active_accurate_batches_saved=false;
     indexed_managers_saved=false;
     speculative_ready_before.clear();
     // The consumed readiness stream rotates into the checkpoint.
@@ -13657,6 +13671,14 @@ void Scene::StepCheckpoint::capture(Scene& scene, bool capture_solver_state) {
     static_touch_undo.clear();
     active_nodes_saved.fill(false);
     active_islands_saved.fill(false);
+    for(bool accurate:{false,true}) {
+        auto& nodes=active_node_edits[accurate];
+        auto& islands=active_island_edits[accurate];
+        nodes.clear();
+        islands.clear();
+        nodes.reserve(2u*scene.live_dynamic_count_);
+        islands.reserve(2u*scene.live_dynamic_count_);
+    }
     // Source sleep-edge publication is noexcept after successful Gu
     // commit. Resize the generation scratch before any scene mutation.
     scene.speculative_sleep_seen_.resize(scene.actors_.size(),0);
@@ -13979,6 +14001,55 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
         for(std::size_t i=0;i<previous.active_nodes.size();++i)
             live.active_node_index[previous.active_nodes[i]]=i;
     };
+    // Reverse activity edits before restoring structural ownership.
+    // Structural reconciliation retains its existing lazy snapshots.
+    for(bool accurate:{false,true}) {
+        auto& graph=accurate?scene.accurate_islands_:scene.speculative_islands_;
+        if(!active_nodes_saved[accurate]) {
+            auto& edits=active_node_edits[accurate];
+            for(auto it=edits.rbegin();it!=edits.rend();++it) {
+                if(it->index==invalid_instance) {
+                    graph.active_nodes.pop_back();
+                    graph.active_node_index[it->id]=invalid_instance;
+                    continue;
+                }
+                const auto at=it->prefix_tail==invalid_instance?it->index:it->prefix_tail;
+                const auto tail=graph.active_nodes.size();
+                if(at<tail) {
+                    const auto moved=graph.active_nodes[at];
+                    graph.active_nodes.push_back(moved);
+                    graph.active_node_index[moved]=tail;
+                    graph.active_nodes[at]=it->id;
+                }else graph.active_nodes.push_back(it->id);
+                graph.active_node_index[it->id]=at;
+                if(at!=it->index) {
+                    const auto moved=graph.active_nodes[it->index];
+                    graph.active_nodes[at]=moved;
+                    graph.active_node_index[moved]=at;
+                    graph.active_nodes[it->index]=it->id;
+                    graph.active_node_index[it->id]=it->index;
+                }
+            }
+        }
+        if(!active_islands_saved[accurate]) {
+            auto& edits=active_island_edits[accurate];
+            for(auto it=edits.rbegin();it!=edits.rend();++it) {
+                if(it->index==invalid_instance) {
+                    graph.active_islands.pop_back();
+                    graph.islands[it->id].active_index=invalid_instance;
+                    continue;
+                }
+                const auto tail=graph.active_islands.size();
+                if(it->index<tail) {
+                    const auto moved=graph.active_islands[it->index];
+                    graph.active_islands.push_back(moved);
+                    graph.islands[moved].active_index=tail;
+                    graph.active_islands[it->index]=it->id;
+                }else graph.active_islands.push_back(it->id);
+                graph.islands[it->id].active_index=it->index;
+            }
+        }
+    }
     if(graph_mask&1u) {
         scene.speculative_islands_.islands.swap(speculative_islands.islands);
         scene.speculative_islands_.node_island.swap(speculative_islands.node_island);
@@ -14122,8 +14193,6 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
         scene.accurate_island_nodes_.swap(accurate_nodes);
         scene.accurate_island_offsets_.swap(accurate_offsets);
     }
-    if(active_accurate_batches_saved)
-        scene.active_accurate_island_batches_.swap(active_accurate_batches);
     if(indexed_managers_saved)
         scene.indexed_managers_.swap(indexed_managers);
     scene.speculative_island_count_=speculative_count;
@@ -14281,10 +14350,10 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
     constexpr float gravity = -9.81f;
     // Dy::DynamicsContext takes the accurate *active* island ranges,
     // not every actor or every dormant island in the full graph.
-    prepare_active_accurate_island_batches();
     // GPU motion and force modifiers are committed together at task publication.
     if(gpu_dy_active())return;
-    for(std::size_t island:active_accurate_island_batches_)
+    for(const auto handle:accurate_islands_.active_islands) {
+    const auto island=accurate_islands_.islands[handle].accurate_batch;
     for(std::size_t index=accurate_island_offsets_[island];
         index<accurate_island_offsets_[island+1];++index) {
         auto& actor=actors_[accurate_island_nodes_[index]];
@@ -14386,6 +14455,7 @@ void Scene::prepare_unconstrained_velocities(float seconds) {
         // velocity, not the final unbiased next-frame velocity.
         dirty_ = true;
     }
+    }
 }
 void Scene::integrate_solver_task(
     std::size_t task_index,float seconds,std::vector<BodyId>& ready_nodes) {
@@ -14405,7 +14475,8 @@ void Scene::integrate_solver_task(
     const bool gravity_overflow=gpu_dy_pose_ready_ && !std::isfinite(-9.81f*seconds);
         for(std::size_t batch=task.first_batch;
             batch<task.batch_end;++batch) {
-        const auto island=active_accurate_island_batches_[batch];
+        const auto island=accurate_islands_.islands[
+                accurate_islands_.active_islands[batch]].accurate_batch;
         const auto solved_before_island=solver_active_ids_.size();
         for(std::size_t index=accurate_island_offsets_[island];
             index<accurate_island_offsets_[island+1];++index) {
@@ -14761,6 +14832,7 @@ void Scene::step(float seconds) {
         return prior_submitted_publication && gpu_dy_prewitness_solve_ &&
             !step_checkpoint_.topology_dirty && !accurate_split &&
             !step_checkpoint_.active_islands_saved[true] &&
+            step_checkpoint_.active_island_edits[true].empty() &&
             found_contacts_.empty() && lost_contacts_.empty();
     };
     std::size_t integrated=0u;
@@ -14775,8 +14847,6 @@ void Scene::step(float seconds) {
             publish_device_accurate_deactivations();
         }
         join.finish_accurate_third_pass();
-        if(!accurate_islands_.nodes_to_deactivate.empty())
-            synchronize_active_island_nodes_for_graph(true,false,true);
     };
     // Route-only work over short independent components loses time to
     // the wake/complete handoff even with a persistent worker. Keep
@@ -15061,7 +15131,10 @@ void Scene::advance_collision(bool force_update) {
         const bool pending_wake=authored_activation_pending_;
         activate_published_islands();
         consume_contact_interaction_activity();
-        if(pending_wake)synchronize_active_island_nodes();
+        if(pending_wake) {
+            synchronize_active_island_nodes_for_graph(false,false,false);
+            synchronize_active_island_nodes_for_graph(true,false,false);
+        }
         return;
     }
     // Geometry changes, forced refreshes and pending graph retirement
@@ -15106,8 +15179,6 @@ void Scene::advance_collision(bool force_update) {
     synchronize_active_island_nodes(true);
     deactivate_ready_islands();
     consume_deactivated_contact_interactions();
-    if(!accurate_islands_.nodes_to_deactivate.empty())
-        synchronize_active_island_nodes_for_graph(true,false,true);
 }
 void Scene::advance_collision_internal(
     bool force_update,bool checkpointed,bool defer_device_points,

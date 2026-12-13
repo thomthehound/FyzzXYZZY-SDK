@@ -1009,9 +1009,26 @@ struct GpuPcmFrictionAnchorFixture {
     static auto island_activity_identity(const Scene& scene) noexcept {
         return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
             scene.speculative_islands_.active_island_visit_stamp,
-            scene.active_accurate_island_batches_.data(),
+            scene.accurate_islands_.active_islands.data(),
             scene.indexed_managers_.data(),
             scene.speculative_sleep_visit_stamp_};
+    }
+    static bool sparse_singleton_activity(const Scene& scene,BodyId id,bool wake) noexcept {
+        const auto& checkpoint=scene.step_checkpoint_;
+        for(bool accurate:{false,true}) {
+            const auto& graph=accurate?scene.accurate_islands_:scene.speculative_islands_;
+            const auto& nodes=checkpoint.active_node_edits[accurate];
+            const auto& islands=checkpoint.active_island_edits[accurate];
+            if(checkpoint.active_nodes_saved[accurate] ||
+               checkpoint.active_islands_saved[accurate] ||
+               nodes.size()!=1u || islands.size()!=1u ||
+               nodes[0].id!=id || islands[0].id!=graph.node_island[id] ||
+               (nodes[0].index==Scene::invalid_instance)!=wake ||
+               (islands[0].index==Scene::invalid_instance)!=wake ||
+               (graph.active_node_index[id]!=Scene::invalid_instance)!=wake)
+                return false;
+        }
+        return true;
     }
     static bool reused_activity(const Scene& scene) noexcept {
         return scene.gpu_dy_activity_reused_;
@@ -1036,7 +1053,7 @@ struct GpuPcmFrictionAnchorFixture {
         verify_pre_witness_immovable_sources(scene);
         if(scene.gpu_dy_prewitness_solve_) {
             if(scene.solver_tasks_.size()!=
-               (scene.active_accurate_island_batches_.empty()?0u:1u))
+               (scene.accurate_islands_.active_islands.empty()?0u:1u))
                 throw std::runtime_error("Submitted Dy retained host numerical task grouping");
             if(!scene.indexed_joints_.empty())
                 throw std::runtime_error("Submitted Dy retained a host joint index stream");
@@ -1045,7 +1062,8 @@ struct GpuPcmFrictionAnchorFixture {
                 if(task.joint_end!=0u)
                     throw std::runtime_error("Submitted task retained a host joint range");
                 for(std::size_t batch=task.first_batch;batch<task.batch_end;++batch) {
-                    const auto island=scene.active_accurate_island_batches_[batch];
+                    const auto island=scene.accurate_islands_.islands[
+                        scene.accurate_islands_.active_islands[batch]].accurate_batch;
                     for(std::size_t node=scene.accurate_island_offsets_[island];
                         node<scene.accurate_island_offsets_[island+1];++node) {
                         const auto id=scene.accurate_island_nodes_[node];
@@ -7990,6 +8008,8 @@ void verify_sleeping_new_touch_device_admission(
             native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{isolated_g}) &&
             appended.retained_integration_prefix_records==4u &&
             appended.integration_admission_visits==1u &&
+            native::GpuPcmFrictionAnchorFixture::sparse_singleton_activity(
+                ready_gpu,isolated_g,true) &&
             ready_producer->dy_gpu_integrated_body_count()==2u,
         "Independent wake rebuilt the retained numerical prefix");
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(ready_gpu);
@@ -8014,6 +8034,8 @@ void verify_sleeping_new_touch_device_admission(
                 stats.integration_admission_visits==1u &&
                 ready_producer->dy_gpu_integrated_body_count()==1u &&
                 ready_producer->gpu_dy_deactivated_motion_sources().size()==1u &&
+                native::GpuPcmFrictionAnchorFixture::sparse_singleton_activity(
+                    ready_gpu,free_g,false) &&
                 std::ranges::equal(ready_gpu.deactivating_accurate_nodes(),
                                    ready_cpu.deactivating_accurate_nodes()),
             "Independent sleep rebuilt the numerical roster or omitted its event");
