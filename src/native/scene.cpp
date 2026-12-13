@@ -221,7 +221,7 @@ BodyId Scene::add(Actor actor) {
     actors_.push_back(actor);
     if(actor.motion==Motion::Dynamic) {
         ++live_dynamic_count_;
-        gpu_dy_activity_retainable_=false;
+        mark_gpu_dy_actor_edit(id);
     }
     island_topology_dirty_|=actor.motion==Motion::Dynamic;
     dirty_=true;
@@ -6268,7 +6268,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const bool staged_nodes=(!roster_changed ||
                 (retained_activity_transfer && !bridge_members_added &&
                  gpu_dy_staged_free_sources_ready_)) &&
-                (staged_extent==live_dynamic_count_ ||
+                (staged_extent==live_dynamic_count_ || retained_activity_transfer ||
                  (!step_checkpoint_.topology_dirty &&
                   speculative.node_island.size()==actors_.size()));
             gpu_dy_cached_node_preparation_=staged_nodes;
