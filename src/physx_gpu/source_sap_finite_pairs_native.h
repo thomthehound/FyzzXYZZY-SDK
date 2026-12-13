@@ -77,7 +77,7 @@ public:
     void set_candidate_actor(BodyId id,std::uint32_t word) {
         if(candidate_)candidate_->set_actor(id,word);
     }
-    void set_candidate_actor_activity(BodyId id,std::uint32_t activity) {
+    void set_candidate_actor_activity(BodyId id,std::uint32_t activity) noexcept {
         if(candidate_)candidate_->set_actor_activity(id,activity);
     }
     void set_candidate_joint(std::uint32_t id,native::Pair pair) {

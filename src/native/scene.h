@@ -1258,7 +1258,7 @@ public:
     }
     // Candidate topology and iteration bounds are independent of activity and PCM touch.
     virtual void set_gpu_dy_candidate_actor(BodyId,std::uint32_t) {}
-    virtual void set_gpu_dy_candidate_actor_activity(BodyId,std::uint32_t) {}
+    virtual void set_gpu_dy_candidate_actor_activity(BodyId,std::uint32_t) noexcept {}
     virtual void set_gpu_dy_candidate_joint(std::uint32_t,Pair) {}
     virtual void configure_gpu_dy_candidate_envelope(bool,std::size_t) {}
     virtual GpuDyWideScheduleBounds gpu_dy_candidate_wide_bounds() const {
@@ -2349,6 +2349,7 @@ private:
         const Actor&,const RigidBodyDynamics&) noexcept;
     static std::uint32_t gpu_dy_candidate_activity_word(
         const Actor& actor) noexcept;
+    void publish_gpu_dy_candidate_activity(BodyId id) noexcept;
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
                                     bool include_dormant=false,
                                     bool collect_cached_nodes=false);

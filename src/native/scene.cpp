@@ -702,6 +702,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         actor.wake_counter=std::max(actor.wake_counter,0.4f);
         actor.ready_for_sleep=false;
         actor.sleeping=false;
+        publish_gpu_dy_candidate_activity(id);
     }
     // ScRigidSim::notifyShapesOfTransformChange calls
     // ShapeInteraction::resetManagerCachedState for every existing
@@ -752,6 +753,7 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         dynamic.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         dynamic.sleeping=false;
         dynamic.ready_for_sleep=false;
+        publish_gpu_dy_candidate_activity(other);
         dynamic.wake_counter=std::max(dynamic.wake_counter,0.4f);
         dynamic.sleep_linear_acc={};
         dynamic.sleep_angular_acc={};
@@ -861,6 +863,7 @@ void Scene::set_velocity(BodyId id, Vec3 velocity) {
     actor.wake_counter=std::max(actor.wake_counter,0.4f);
     actor.ready_for_sleep=false;
     actor.sleeping=false;
+    publish_gpu_dy_candidate_activity(id);
     // This base solver has no inter-frame constraint cache to invalidate.
     // No contact scan or broadphase rebuild is needed for velocity edits.
 }
@@ -891,6 +894,7 @@ void Scene::set_angular_velocity(BodyId id, Vec3 velocity) {
     actor.wake_counter=std::max(actor.wake_counter,0.4f);
     actor.ready_for_sleep=false;
     actor.sleeping=false;
+    publish_gpu_dy_candidate_activity(id);
 }
 void Scene::apply_torque_impulse(BodyId id, Vec3 impulse) {
     add_spatial_velocity_mod(id,impulse,ForceMode::Impulse,true);
@@ -956,6 +960,7 @@ void Scene::add_spatial_velocity_mod(BodyId id, Vec3 value,
     actor.wake_counter=std::max(actor.wake_counter,0.4f);
     actor.ready_for_sleep=false;
     actor.sleeping=false;
+    publish_gpu_dy_candidate_activity(id);
 }
 void Scene::clear_spatial_velocity_mod(BodyId id, ForceMode mode,
                                        bool angular) {
@@ -1029,6 +1034,7 @@ void Scene::set_kinematic_target(BodyId id, Vec3 position, Quat orientation) {
         partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         partner.sleeping=false;
         partner.ready_for_sleep=false;
+        publish_gpu_dy_candidate_activity(other);
         partner.wake_counter=std::max(partner.wake_counter,0.4f);
         partner.sleep_linear_acc={};
         partner.sleep_angular_acc={};
@@ -1104,6 +1110,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
         partner.sleeping=false;
         partner.ready_for_sleep=false;
+        publish_gpu_dy_candidate_activity(other);
         partner.wake_counter=std::max(partner.wake_counter,0.4f);
         partner.sleep_linear_acc={};
         partner.sleep_angular_acc={};
@@ -2458,6 +2465,12 @@ void Scene::set_gpu_dy_enabled(bool enabled) {
     }
     gpu_dy_early_graph_valid_=false;
     gpu_dy_joint_geometry_valid_=false;
+    // CPU solver tasks do not publish device activity. Import it only
+    // at the explicit transition back to device numerical ownership.
+    if(enabled)
+        for(BodyId id=0u;id<actors_.size();++id)
+            if(actors_[id].alive && actors_[id].motion==Motion::Dynamic)
+                publish_gpu_dy_candidate_activity(id);
     gpu_dy_enabled_=enabled;
 }
 
@@ -5926,8 +5939,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(roster_changed)
                     gpu_dy_early_actor_slot_end_=std::max(
                         gpu_dy_early_actor_slot_end_,id+1u);
-                gpu_broadphase_->set_gpu_dy_candidate_actor_activity(
-                    id,gpu_dy_candidate_activity_word(actor));
                 // Raw wake sources and dynamic connectivity bound the
                 // device union; only its roots select the affected bodies.
                 early_speculative_wake|=wake_graph && actor.sleeping;
@@ -8540,7 +8551,10 @@ void Scene::activate_published_islands() noexcept {
             append(speculative_islands_,id);
             step_checkpoint_.save_motion(*this,id);
             actors_[id].activating=true;
-            actors_[id].ready_for_sleep=false;
+            if(actors_[id].ready_for_sleep) {
+                actors_[id].ready_for_sleep=false;
+                publish_gpu_dy_candidate_activity(id);
+            }
         }
     }
     constexpr BodyId invalid=std::numeric_limits<BodyId>::max();
@@ -8579,6 +8593,7 @@ void Scene::activate_published_islands() noexcept {
                 body.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
                 body.sleeping=false;
                 body.ready_for_sleep=false;
+                publish_gpu_dy_candidate_activity(id);
                 body.wake_counter=std::max(body.wake_counter,0.4f);
                 body.sleep_linear_acc={};
                 body.sleep_angular_acc={};
@@ -8899,6 +8914,7 @@ void Scene::deactivate_accurate_island(std::uint32_t handle) noexcept {
             gpu_dy_velocity_components;
         actor.gpu_dy_force_mask=0u;
         actor.sleeping=true;
+        publish_gpu_dy_candidate_activity(node);
         actor.wake_counter=0.0f;
         actor.velocity={};
         actor.angular_velocity={};
@@ -11539,6 +11555,10 @@ std::uint32_t Scene::gpu_dy_candidate_activity_word(
     return actor.sleeping?gpu_dy_candidate_sleeping_bit:
         actor.ready_for_sleep?0u:gpu_dy_candidate_active_bit;
 }
+void Scene::publish_gpu_dy_candidate_activity(BodyId id) noexcept {
+    if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor_activity(
+        id,gpu_dy_candidate_activity_word(actors_[id]));
+}
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {
     if(id>=actors_.size())
@@ -11563,8 +11583,6 @@ void Scene::append_gpu_dy_actor_source(
             ?gpu_dy_source_ordinals_[id]:invalid_solver_row;
         const bool graph_node=ordinal<nodes && gpu_dy_early_actor_ids_[ordinal]==id;
         if(graph_node) {
-            gpu_broadphase_->set_gpu_dy_candidate_actor_activity(
-                id,gpu_dy_candidate_activity_word(actor));
             gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
             if(!retained)++gpu_dy_staged_node_count_;
             gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
@@ -13830,6 +13848,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
             a.sleep_angular_acc=motion.sleep_angular_acc;
             a.ready_for_sleep=motion.ready_for_sleep;
             a.sleeping=motion.sleeping;
+            if(a.motion==Scene::Motion::Dynamic)
+                scene.publish_gpu_dy_candidate_activity(motion.id);
             a.activating=motion.activating;
             a.kinematic_target_pending=motion.kinematic_target_pending;
             a.kinematic_settling=motion.kinematic_settling;
@@ -14449,6 +14469,8 @@ void Scene::integrate_solver_task(
                 actor.sleep_angular_acc=angular;
                 actor.wake_counter=sleep.wake_counter;
                 actor.ready_for_sleep=sleep.wake_counter==0.0f;
+                if(was_ready!=actor.ready_for_sleep)
+                    publish_gpu_dy_candidate_activity(id);
                 if(actor.ready_for_sleep) {
                     gpu_dy_activity_retainable_=false;
                     if(!was_ready)ready_nodes.push_back(id);
@@ -14566,6 +14588,8 @@ void Scene::integrate_solver_task(
             actor.wake_counter=wc;
             const bool was_ready=actor.ready_for_sleep;
             actor.ready_for_sleep=(wc==0.0f);
+            if(was_ready!=actor.ready_for_sleep && gpu_dy_active())
+                publish_gpu_dy_candidate_activity(id);
             if(actor.ready_for_sleep && !was_ready)
                 ready_nodes.push_back(id);
             if(actor.ready_for_sleep) {

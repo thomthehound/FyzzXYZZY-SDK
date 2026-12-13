@@ -20,7 +20,7 @@
 
 namespace fyzz::physx_gpu {
 
-// Authored actor and constraint slots are immutable between edits.
+// Actor and constraint slots retain their identity between edits.
 // Finite membership is borrowed directly from SAP, not reconstructed
 // from Sc contact-manager ordinals. The result joins the SAP witness.
 class SourceSapCandidateEnvelopeNative final {
@@ -52,18 +52,17 @@ public:
 
     void set_actor(BodyId id,std::uint32_t word) {
         if(id>actors_.size())throw std::logic_error("Candidate actor slots are not contiguous");
-        if(id==actors_.size())actors_.push_back(0u);
-        const auto prior=actors_[id];
-        if(prior==word)return;
-        if(!actor_republish_)actor_dirty_.push_back(id);
-        actors_[id]=word;
-        const auto changed=(prior^word)&~(native::gpu_dy_candidate_kinematic_awake_bit|
-            native::gpu_dy_candidate_activity_mask);
-        topology_dirty_|=(changed>>16u)!=0u;
-        iterations_dirty_|=changed!=0u;
+        if(id==actors_.size()) {
+            if(actor_dirty_.capacity()<=id)
+                actor_dirty_.reserve(std::max<std::size_t>(std::size_t(id)+1u,
+                    actor_dirty_.capacity()*2u));
+            actors_.push_back(0u);
+        }
+        update_actor(id,word);
     }
-    void set_actor_activity(BodyId id,std::uint32_t activity) {
-        set_actor(id,(actors_.at(id)&~native::gpu_dy_candidate_activity_mask)|activity);
+    void set_actor_activity(BodyId id,std::uint32_t activity) noexcept {
+        update_actor(id,(actors_[id]&~(actor_pending_bit|
+            native::gpu_dy_candidate_activity_mask))|activity);
     }
     void set_joint(std::uint32_t id,native::Pair pair) {
         if(id>joints_.size())throw std::logic_error("Candidate joint slots are not contiguous");
@@ -182,12 +181,30 @@ public:
     }
 
 private:
+    // Host-only pending bit; one dirty identity per allocated actor slot.
+    static constexpr std::uint32_t actor_pending_bit=1u<<31u;
+    void update_actor(BodyId id,std::uint32_t word) noexcept {
+        const auto prior=actors_[id];
+        const auto changed=(prior&~actor_pending_bit)^word;
+        if(!changed)return;
+        auto pending=prior&actor_pending_bit;
+        if(!actor_republish_ && !pending) {
+            actor_dirty_.push_back(id);
+            pending=actor_pending_bit;
+        }
+        actors_[id]=word|pending;
+        const auto authored=changed&~(native::gpu_dy_candidate_kinematic_awake_bit|
+            native::gpu_dy_candidate_activity_mask);
+        topology_dirty_|=(authored>>16u)!=0u;
+        iterations_dirty_|=authored!=0u;
+    }
     void append_actor_uploads(std::vector<SourceSapUpload>& uploads) {
         if(actors_.empty() || actors_.size()>std::numeric_limits<std::uint32_t>::max()/4u)
             throw std::overflow_error("Candidate actor extent exceeds device addressing");
         const auto bytes=actors_.size()*sizeof(std::uint32_t);
         if(!actor_republish_ && actor_dirty_.empty() && bytes<=actor_device_.getSize())return;
         append_authored(actor_device_,actors_,actor_dirty_,uploads,bytes,actor_republish_);
+        for(const auto id:actor_dirty_)actors_[id]&=~actor_pending_bit;
         actor_dirty_.clear();
         actor_republish_=false;
     }

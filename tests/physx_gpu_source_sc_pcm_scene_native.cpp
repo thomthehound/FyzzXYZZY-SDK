@@ -7822,6 +7822,26 @@ void verify_sleeping_new_touch_device_admission(
         }
     }
     require(slept,"Fully ready joint component did not deactivate");
+    // Multiple edits of a dormant actor share one pending identity.
+    auto edited_dynamics=dynamics;
+    edited_dynamics.position_iterations=dynamics.position_iterations==1u?2u:1u;
+    for(unsigned edit=0u;edit<64u;++edit)
+        ready_gpu.set_dynamics(ready_g[1],edit&1u?dynamics:edited_dynamics);
+    ready_cpu.set_velocity(ready_c[1],{});
+    ready_gpu.set_velocity(ready_g[1],{});
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+            ready_producer->dy_launch_stats().device_admitted_bodies==3u,
+        "Authored wake did not reach resident candidate activity");
+    for(unsigned i=0u;i<3u;++i) {
+        require(!ready_gpu.body_is_sleeping(ready_g[i]) &&
+                !ready_cpu.body_is_sleeping(ready_c[i]),
+            "Authored wake omitted a dormant joint member");
+        test::compound_compare_state(
+            ready_gpu.body_state(ready_g[i]),ready_cpu.body_state(ready_c[i]),
+            0.003f,"Resident activity wake motion diverged");
+    }
 }
 
 void verify_early_pcm_island_pipeline(
