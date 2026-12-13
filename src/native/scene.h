@@ -241,17 +241,17 @@ private:
 };
 using GpuDyBodyView=GpuDyOutputView<GpuDyDistanceBody>;
 // Host task order borrows actor ownership; explicit numerical clients supply ordinals.
-class GpuDyBodyOrdinalView {
+class GpuDyOrdinalView {
 public:
     using Loader=std::uint32_t (*)(const void*,std::size_t);
-    GpuDyBodyOrdinalView()=default;
-    GpuDyBodyOrdinalView(std::span<const std::uint32_t> rows)
+    GpuDyOrdinalView()=default;
+    GpuDyOrdinalView(std::span<const std::uint32_t> rows)
         :rows_(rows),count_(rows.size()) {}
     template<class Range>
         requires std::is_constructible_v<std::span<const std::uint32_t>,Range&>
-    GpuDyBodyOrdinalView(Range& rows)
-        :GpuDyBodyOrdinalView(std::span<const std::uint32_t>{rows}) {}
-    GpuDyBodyOrdinalView(std::size_t count,const void* owner,Loader loader)
+    GpuDyOrdinalView(Range& rows)
+        :GpuDyOrdinalView(std::span<const std::uint32_t>{rows}) {}
+    GpuDyOrdinalView(std::size_t count,const void* owner,Loader loader)
         :count_(count),owner_(owner),loader_(loader) {
         if(!owner_ || !loader_)throw std::invalid_argument("Dy ordinal view lacks owner");
     }
@@ -269,6 +269,7 @@ private:
     const void* owner_=nullptr;
     Loader loader_=nullptr;
 };
+using GpuDyBodyOrdinalView=GpuDyOrdinalView;
 // Source-indexed dynamic bodies share one integration slot, regardless
 // of whether their accurate component admits a numerical solver task.
 inline constexpr std::uint32_t gpu_dy_source_indexed_integration=0x200u;
@@ -765,7 +766,7 @@ struct GpuDyContactSources {
     std::span<const GpuDyCandidateSource> candidates{};
     GpuDyContactFrame frame{};
     bool retained_pcm_materials=false;
-    std::span<const std::uint32_t> source_ordinals{};
+    GpuDyOrdinalView source_ordinals{};
     bool retained_pcm_reservation=false;
     std::size_t pcm_history_sources=0u;
     GpuDyPcmContactStream pcm_stream{};
@@ -953,7 +954,6 @@ struct GpuDyPcmPatchSources {
     std::size_t dirty_end=std::numeric_limits<std::size_t>::max();
     std::span<const std::uint32_t> dirty_slots{};
     // The working PCM prefix selects persistent EdgeIndex seeds.
-    std::span<const std::uint32_t> source_ordinals{};
     std::span<const GpuDyCompactContactPrep> preps{};
     std::size_t size() const noexcept {return reservation_count;}
     GpuDyPcmPatchSeed& seed(std::size_t i) const noexcept {
@@ -996,14 +996,18 @@ struct GpuDyContactManifold {
 };
 static_assert(sizeof(GpuDyContactManifold)==24u);
 
-// Sc's existing candidate-to-preparation map selects resident sources.
+// The contact owner selects its working numerical preparation.
 struct GpuDyResidentManagerSources {
-    std::span<const std::uint32_t> source_indices{};
+    std::span<const std::uint32_t> source_indices{}; // EdgeIndex slots
+    std::span<const std::uint32_t> candidate_edges{};
     std::span<const GpuDyPcmPatchSeed> pcm{};
     // CPU Gu records use the preparation suffix after the PCM prefix.
     std::span<const GpuDyContactManifold> gu{};
     std::span<const GpuDyCompactContactPrep> preps{};
     std::size_t pcm_count=0u;
+    std::uint32_t slot(std::size_t candidate) const noexcept {
+        return source_indices[candidate_edges[candidate]];
+    }
 };
 
 struct GpuDyContactManagerView {
@@ -1011,13 +1015,13 @@ struct GpuDyContactManagerView {
     GpuDyResidentManagerSources resident{};
 
     std::size_t size() const noexcept {
-        return resident.source_indices.empty()?dense.size():resident.source_indices.size();
+        return resident.source_indices.empty()?dense.size():resident.candidate_edges.size();
     }
     bool empty() const noexcept {return size()==0u;}
     std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactManifold);}
     GpuDyContactManifold operator[](std::size_t index) const {
         if(resident.source_indices.empty())return dense[index];
-        const auto slot=resident.source_indices[index];
+        const auto slot=resident.slot(index);
         if(slot==0xffffffffu)return {};
         const auto prep=slot&0x7fffffffu;
         if(prep<resident.pcm_count) {
@@ -3201,7 +3205,10 @@ private:
             gpu_dy_reused_contact_preps_==pcm_count &&
             gpu_dy_contact_prep_pairs_.size()==pcm_count;
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
-                gpu_dy_contact_frame_,retained,gpu_dy_contact_prep_sources_,
+                gpu_dy_contact_frame_,retained,
+                 {gpu_dy_contact_prep_edges_.size(),this,[](const void* owner,std::size_t slot) {
+                     return static_cast<const Scene*>(owner)->gpu_dy_contact_prep_source(slot);
+                 }},
                 retained && gpu_dy_pcm_sparse_reservation_ &&
                     (gpu_dy_pcm_layout_retained_ ||
                      (gpu_dy_reused_pcm_seed_pairs_==pcm_count &&
@@ -3225,8 +3232,7 @@ private:
         return {gpu_dy_pcm_patch_seeds_,gpu_dy_candidate_sources_,
                 gpu_dy_pcm_reservation_count_,
                 gpu_dy_pcm_patch_sequence_,gpu_dy_pcm_patch_dirty_end_,
-                gpu_dy_pcm_patch_dirty_slots_,gpu_dy_contact_prep_sources_,
-                gpu_dy_contact_prep_pairs_};
+                gpu_dy_pcm_patch_dirty_slots_,gpu_dy_contact_prep_pairs_};
     }
     std::size_t gpu_dy_patch_count() const noexcept {
         return gpu_dy_pcm_reservation_count_+gpu_dy_patches_.size();
@@ -3240,7 +3246,8 @@ private:
     std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
     GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
         if(gpu_dy_pcm_reservation_count_==0u)return {};
-        return {gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_,
+        return {gpu_dy_contact_prep_indices_,active_edge_handles_,
+                gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_,
                 gpu_dy_contact_prep_pairs_,gpu_dy_pcm_reservation_count_};
     }
     GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
@@ -3249,15 +3256,19 @@ private:
     std::vector<std::uint32_t> gpu_dy_contact_order_;
     std::vector<std::size_t> gpu_dy_public_patch_permutation_;
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
-    std::vector<std::uint32_t> gpu_dy_contact_prep_sources_;
+    std::vector<EdgeIndex> gpu_dy_contact_prep_edges_;
+    std::uint32_t gpu_dy_contact_prep_source(std::size_t slot) const;
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
-    // Original Sc candidate ordinals resolve only authored numerical
-    // sources; unused source IDs have no compact preparation slot.
+    // Persistent EdgeIndex slots resolve authored numerical sources.
     static constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;
     std::vector<std::uint32_t> gpu_dy_contact_prep_indices_;
-    std::uint32_t gpu_dy_contact_prep_slot(std::size_t source) const noexcept {
-        const auto slot=gpu_dy_contact_prep_indices_[source];
+    std::uint32_t gpu_dy_contact_prep_edge_slot(EdgeIndex edge) const noexcept {
+        const auto slot=edge<gpu_dy_contact_prep_indices_.size()
+            ?gpu_dy_contact_prep_indices_[edge]:0xffffffffu;
         return slot==0xffffffffu?slot:slot&~unadmitted_dy_prep;
+    }
+    std::uint32_t gpu_dy_contact_prep_slot(std::size_t source) const noexcept {
+        return gpu_dy_contact_prep_edge_slot(active_edge_handles_[source]);
     }
     // retired slots never participate in the SAP workload again. Keep
     // registration in insertion order; retirement erases only its live

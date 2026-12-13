@@ -711,8 +711,7 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_pcm_history_source_count(const Scene& scene,std::size_t count) {
         std::size_t expected=0u;
         for(std::size_t slot=0u;slot<scene.gpu_dy_pcm_reservation_count_;++slot) {
-            const auto source=scene.gpu_dy_contact_prep_sources_.at(slot);
-            const auto edge=scene.active_edge_handles_.at(source);
+            const auto edge=scene.gpu_dy_contact_prep_edges_.at(slot);
             expected+=(scene.gpu_dy_pcm_patch_seeds_.at(edge).flags&
                        gpu_dy_pcm_resident_history)!=0u;
         }
@@ -819,8 +818,8 @@ struct GpuPcmFrictionAnchorFixture {
                     scene.gpu_dy_early_joint_count_+i].kind&
                     physx_gpu::source_sc_device_island_retained_contact_bit)!=0u;
             if(slot>=scene.gpu_dy_contact_prep_pairs_.size() ||
-               slot>=scene.gpu_dy_contact_prep_sources_.size() ||
-               scene.gpu_dy_contact_prep_sources_[slot]!=i ||
+               slot>=scene.gpu_dy_contact_prep_edges_.size() ||
+               scene.gpu_dy_contact_prep_edges_[slot]!=edge ||
                seen[slot] ||
                (retained_pcm && slot>=scene.gpu_dy_pcm_reservation_count_) ||
                scene.gpu_dy_contact_prep_pairs_[slot].pcm_source!=
@@ -907,7 +906,7 @@ struct GpuPcmFrictionAnchorFixture {
     static std::array<std::size_t,3> numerical_prep_sizes(
         const Scene& scene) {
         return {scene.gpu_dy_contact_prep_pairs_.size(),
-                scene.gpu_dy_contact_prep_sources_.size(),
+                scene.gpu_dy_contact_prep_edges_.size(),
                 scene.gpu_dy_contact_prep_indices_.size()};
     }
     static void verify_collision_only_omits_numerical_preps(
@@ -968,12 +967,24 @@ struct GpuPcmFrictionAnchorFixture {
         const auto resident=scene.gpu_dy_resident_managers();
         if(!scene.gpu_dy_manifolds_.empty() ||
            resident.source_indices.data()!=scene.gpu_dy_contact_prep_indices_.data() ||
-           resident.source_indices.size()!=scene.previous_pairs_.size() ||
+           resident.source_indices.size()!=scene.island_edges_.size() ||
+           resident.candidate_edges.data()!=scene.active_edge_handles_.data() ||
+           resident.candidate_edges.size()!=scene.previous_pairs_.size() ||
            resident.preps.data()!=scene.gpu_dy_contact_prep_pairs_.data() ||
            resident.preps.size()!=scene.gpu_dy_contact_prep_pairs_.size())
             throw std::runtime_error("Resident PCM does not borrow Sc preparation identity");
+        for(std::size_t slot=0u;slot<resident.preps.size();++slot) {
+            const auto edge=resident.preps[slot].manager_edge;
+            if(edge>=resident.source_indices.size() ||
+               scene.gpu_dy_contact_prep_edges_[slot]!=edge ||
+               scene.gpu_dy_contact_prep_edge_slot(edge)!=slot)
+                throw std::runtime_error("Persistent manager lost its working preparation");
+        }
+        for(const auto edge:scene.free_edge_handles_)
+            if(scene.gpu_dy_contact_prep_edge_slot(edge)!=0xffffffffu)
+                throw std::runtime_error("Recycled EdgeIndex retained numerical ownership");
         std::size_t gu=0u;
-        for(std::size_t i=0u;i<resident.source_indices.size();++i) {
+        for(std::size_t i=0u;i<resident.candidate_edges.size();++i) {
             const auto manager=scene.gpu_dy_contact_managers()[i];
             if(!manager.patch_count)continue;
             if(resident.preps[manager.prep_index].manager_edge!=scene.active_edge_handles_[i])
@@ -992,8 +1003,11 @@ struct GpuPcmFrictionAnchorFixture {
             }));
         if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size() ||
            scene.gpu_dy_pcm_reservation_count_!=scene.gpu_pcm_pairs_.size()+retained ||
-           !std::is_sorted(scene.gpu_dy_contact_prep_sources_.begin(),
-               scene.gpu_dy_contact_prep_sources_.begin()+resident.pcm_count))
+           !std::is_sorted(scene.gpu_dy_contact_prep_edges_.begin(),
+               scene.gpu_dy_contact_prep_edges_.begin()+resident.pcm_count,
+               [&](auto a,auto b) {
+                   return scene.island_edges_[a].shapes<scene.island_edges_[b].shapes;
+               }))
             throw std::runtime_error("Resident PCM patch sources lost producer ownership");
         std::size_t gu_patches=0u;
         for(const auto& manager:scene.gpu_dy_gu_managers_)
@@ -1361,7 +1375,7 @@ struct GpuPcmFrictionAnchorFixture {
                     if(manager.connected && scene.gpu_dy_source_body_order_ &&
                        scene.gpu_dy_pcm_reservation_count_!=0u) {
                         if(slot>=scene.gpu_dy_pcm_reservation_count_ ||
-                           scene.gpu_dy_contact_prep_sources_[slot]!=candidate ||
+                           scene.gpu_dy_contact_prep_edges_[slot]!=edge.edge_index ||
                            scene.gpu_dy_contact_prep_pairs_[slot].manager_edge!=edge.edge_index)
                             throw std::runtime_error("Retained PCM lost its numerical reservation");
                     }else if(slot!=0xffffffffu)
@@ -1457,7 +1471,7 @@ struct GpuPcmFrictionAnchorFixture {
                         "Canonical Dy numerical integration contains an immovable actor");
             constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
             for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
-                const auto source=scene.gpu_dy_contact_prep_sources_[i];
+                const auto source=scene.gpu_dy_contact_prep_source(i);
                 if(source>=scene.previous_pairs_.size() ||
                    joints+source>=scene.gpu_dy_island_edges_.size())
                     throw std::runtime_error(
@@ -2083,7 +2097,7 @@ struct GpuPcmFrictionAnchorFixture {
                 "GPU Dy duplicated CPU numerical contact rows or lost Gu order");
         for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
             const auto& prep=scene.gpu_dy_contact_prep_pairs_[i];
-            const auto source=scene.gpu_dy_contact_prep_sources_[i];
+            const auto source=scene.gpu_dy_contact_prep_source(i);
             if(source>=scene.active_edge_handles_.size() ||
                prep.manager_edge!=scene.active_edge_handles_[source])
                 throw std::runtime_error(
@@ -2113,9 +2127,9 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_pcm_candidate_ownership(const Scene& scene) {
         if(scene.gpu_dy_active() &&
            scene.gpu_dy_contact_prep_indices_.size()!=
-               scene.previous_pairs_.size())
+               scene.island_edges_.size())
             throw std::runtime_error(
-                "Dy contact preparation does not index original Sc candidates");
+                "Dy contact preparation does not index persistent Sc edges");
         std::uint32_t last=0u;
         bool first=true;
         for(const auto& request:scene.gpu_pcm_pairs_) {
@@ -2163,7 +2177,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(scene.gpu_dy_source_body_order_ && pcm &&
                    (!prepared ||
                     scene.gpu_dy_contact_prep_pairs_[index].pcm_source!=gpu_dy_reserved_pcm_source ||
-                    scene.gpu_dy_contact_prep_sources_[index]!=source))
+                    scene.gpu_dy_contact_prep_edges_[index]!=scene.active_edge_handles_[source]))
                     throw std::runtime_error(
                         "Early PCM preparation was compacted after witness publication");
             }
@@ -2196,7 +2210,7 @@ struct GpuPcmFrictionAnchorFixture {
                    request.early_host_normal ||
                    !std::has_single_bit(eligible_bit) ||
                    request.candidate_ordinal>=
-                       scene.gpu_dy_contact_prep_indices_.size() ||
+                       scene.active_edge_handles_.size() ||
                    request.edge>=scene.next_friction_by_edge_.size())
                     return false;
                 const auto slot=scene.gpu_dy_contact_prep_slot(request.candidate_ordinal);

@@ -831,8 +831,7 @@ public:
             throw std::invalid_argument("Dy PCM contact stream lacks its EdgeIndex extent");
         if(pcm_patches.seeds.empty()!=(pcm_patches.size()==0u) ||
            (!pcm_patches.seeds.empty() &&
-            (pcm_patches.source_ordinals.size()<pcm_source_count ||
-             pcm_patches.preps.size()<pcm_source_count ||
+            (pcm_patches.preps.size()<pcm_source_count ||
              pcm_patches.preps.data()!=compact_contact_prep.data() ||
              pcm_patches.seeds.size()<pcm_source_count ||
              pcm_patches.candidates.size()!=pcm_patches.seeds.size())))
@@ -842,7 +841,9 @@ public:
            (resident_managers.source_indices.empty() &&
             (!resident_managers.pcm.empty() || !resident_managers.gu.empty())) ||
            (!resident_managers.source_indices.empty() &&
-            (resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
+            (resident_managers.candidate_edges.empty() ||
+             resident_managers.source_indices.size()!=pcm_patches.seeds.size() ||
+             resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
              resident_managers.pcm.size()!=pcm_patches.seeds.size() ||
              resident_managers.pcm_count!=pcm_patches.size() ||
              resident_managers.preps.size()!=compact_contact_prep.size() ||
@@ -2291,16 +2292,16 @@ public:
             const auto manager_index=(resident_pcm_sources || authored_pcm)
                 ?std::size_t(contact_sources.source_ordinals[i]):i;
             if(authored_pcm && (manager_index>=manifolds.size() ||
-               resident_managers.source_indices[manager_index]==invalid ||
-               (resident_managers.source_indices[manager_index]&0x7fffffffu)!=i ||
+               resident_managers.slot(manager_index)==invalid ||
+               (resident_managers.slot(manager_index)&0x7fffffffu)!=i ||
                compact_contact_prep[i].manager_edge>=pcm_stream.preps.size() ||
                pcm_stream.preps[compact_contact_prep[i].manager_edge].pcm_edge!=invalid))
                 throw std::logic_error("Sc Gu numerical source lost its manager");
             if(resident_pcm_sources && !authored_pcm) {
                 ++last_schedule_.fused_pcm_source_visits;
                 if(manager_index>=manifolds.size() ||
-                   resident_managers.source_indices[manager_index]==invalid ||
-                   (resident_managers.source_indices[manager_index]&0x7fffffffu)!=i ||
+                   resident_managers.slot(manager_index)==invalid ||
+                   (resident_managers.slot(manager_index)&0x7fffffffu)!=i ||
                    compact_contact_prep[i].pcm_source!=native::gpu_dy_reserved_pcm_source)
                     throw std::logic_error("PCM preparation lost its source manager");
                 if(!reuse_retained_pcm)append_compact_source(i);
@@ -2562,7 +2563,7 @@ public:
         const auto manager_seed_bytes=manager_seed_view.size_bytes();
         const auto gu_manager_bytes=gu_manager_view.size_bytes();
         const auto gu_base=direct_manager_sources?pcm_source_count:0u;
-        const std::size_t manager_header_bytes=device_manager_sources?12u:0u;
+        const std::size_t manager_header_bytes=device_manager_sources?16u:0u;
         // Resident numerical managers address the reservation slots, not
         // the complete candidate roster used by Sc publication.
         const auto manager_count=device_manager_sources?prep_count:manifolds.size();
@@ -2952,7 +2953,8 @@ public:
                 throw std::out_of_range(
                     "Source Sc device admission capacity exceeds its typed stream");
         }
-        const bool resolve_contact_admission=authored_pcm || pending_device_contact_references;
+        const bool resolve_contact_admission=authored_pcm || pending_device_contact_references ||
+            (direct_manager_sources && !implicit_pcm_managers);
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
                 std::uint64_t(host_token_count)*4ull+
@@ -3646,9 +3648,11 @@ public:
             transfer_bytes=manager_offset-upload_begin;
             last_schedule_.retained_manager_seed_bytes=manager_seed_bytes;
         }else if(device_manager_sources) {
-            const std::array<std::uint32_t,3> header{
+            const std::array<std::uint32_t,4> header{
                 narrow(gu_base)|(implicit_pcm_managers?0x80000000u:0u),
-                narrow(gu_manager_view.size()),narrow(manifolds.size())};
+                narrow(gu_manager_view.size()),narrow(manifolds.size()),
+                direct_manager_sources && !implicit_pcm_managers
+                    ?narrow(manager_seed_view.size()):0u};
             write_input(manager_offset,header.data(),sizeof(header));
             write_input(manager_offset+manager_header_bytes,
                         manager_seed_view.data(),manager_seed_bytes);
@@ -4935,7 +4939,8 @@ public:
                     const auto count=refreshed?witnesses[refresh++].count():capacity;
                     const auto prep=pending.edge_indexed_preps?edge:i;
                     if(prep>=frame_packed_.size() || count>capacity ||
-                       frame_packed_[prep].pcm_edge!=edge || pcm.source_ordinals[i]!=source)
+                       frame_packed_[prep].pcm_edge!=edge ||
+                       pending.manifolds.resident.candidate_edges[source]!=edge)
                         throw std::logic_error("Dy numerical result exceeds PCM source");
                     if(!count)
                         throw std::logic_error("Dy admitted PCM source has no physical touch");

@@ -1125,7 +1125,14 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             uint2 gu=arena.Load2(seeds);
             const bool implicitPcm=(gu.x&0x80000000u)!=0u;
             gu.x&=0x7fffffffu;
-            const uint slot=implicitPcm?index:arena.Load(seeds+12u+index*4u);
+            const uint edgeCount=arena.Load(seeds+12u);
+            const uint mapCount=edgeCount!=0u?edgeCount:candidateCount;
+            const uint mapIndex=edgeCount!=0u?identity.y:index;
+            if(edgeCount!=0u && (admission==0u || mapIndex>=edgeCount)) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
+            const uint slot=implicitPcm?index:arena.Load(seeds+16u+mapIndex*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
             const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
             // A resident preparation slot owns its working manager.
@@ -1143,7 +1150,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
                 }
-                const uint source=seeds+12u+candidateCount*4u+(scheduleIndex-gu.x)*24u;
+                const uint source=seeds+16u+mapCount*4u+(scheduleIndex-gu.x)*24u;
                 const uint4 head=arena.Load4(source);
                 const uint2 tail=arena.Load2(source+16u);
                 if(head.y==0u || tail.x!=scheduleIndex) {
@@ -1161,7 +1168,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                         sourceDyTaskErrorOr(errorAddress,65536u);
                         return false;
                     }
-                    const uint explicitManager=seeds+12u+candidateCount*4u+prepIndex*24u;
+                    const uint explicitManager=seeds+16u+mapCount*4u+prepIndex*24u;
                     const uint2 identity=arena.Load2(explicitManager);
                     const uint2 address=arena.Load2(explicitManager+16u);
                     if(identity.y!=1u || address.x!=prepIndex) {
