@@ -803,7 +803,7 @@ void Scene::acquire_gpu_friction_history(std::span<const std::uint32_t> edges) {
     }
     for(const auto edge:edges)friction_by_edge_[edge].resident_history=false;
     gpu_dy_pcm_sparse_reservation_=false;
-    gpu_dy_pcm_complete_schedule_valid_=false;
+    gpu_dy_pcm_schedule_reusable_=false;
 }
 void Scene::erase_body_friction_history(BodyId id) {
     invalidate_contact_history(id,true,false);
@@ -4452,7 +4452,7 @@ bool Scene::cached_friction_patch_valid(
 
 void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope) {
     if(!gpu_dy_materials_valid_)return;
-    const bool complete=gpu_dy_pcm_complete_schedule_valid_ &&
+    const bool reusable=gpu_dy_pcm_schedule_reusable_ &&
         !gpu_dy_contact_preps_compacted_;
     const BodyId body=body_scope?id:shapes_[id].body;
     if(body>=speculative_node_first_.size())return;
@@ -4468,18 +4468,15 @@ void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope
         auto& source=gpu_dy_candidate_sources_[edge];
         if(!source.material.prepared)continue;
         source.material.prepared=false;
-        if(!complete && !gpu_dy_pcm_sparse_reservation_)continue;
+        if(!reusable && !gpu_dy_pcm_sparse_reservation_)continue;
         const auto i=static_cast<std::size_t>(std::lower_bound(
             previous_pairs_.begin(),previous_pairs_.end(),manager.shapes)-previous_pairs_.begin());
-        if(complete) {
-            const auto slot=gpu_dy_contact_prep_indices_[i]&~unadmitted_dy_prep;
-            if(slot<gpu_dy_pcm_patch_reports_.size())changed.push_back(static_cast<std::uint32_t>(i));
-        }else if(gpu_dy_pcm_sparse_reservation_ &&
-                 i<gpu_dy_contact_prep_indices_.size()) {
-            const auto slot=gpu_dy_contact_prep_slot(i);
-            if(slot>=gpu_pcm_pairs_.size() && slot<gpu_dy_pcm_patch_reports_.size())
-                gpu_dy_pcm_sparse_reservation_=false;
-        }
+        if(i>=gpu_dy_contact_prep_indices_.size())continue;
+        const auto slot=gpu_dy_contact_prep_slot(i);
+        if(reusable && slot<gpu_pcm_pairs_.size())
+            changed.push_back(static_cast<std::uint32_t>(i));
+        else if(slot>=gpu_pcm_pairs_.size() && slot<gpu_dy_pcm_patch_reports_.size())
+            gpu_dy_pcm_sparse_reservation_=false;
     }
     if(changed.size()!=prior_count) {
         std::sort(changed.begin(),changed.end());
@@ -5343,17 +5340,25 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool all_candidate_dynamics_available=all_dynamic_available ||
         (gpu_dy_early_graph_valid_ &&
          gpu_dy_staged_node_count_==gpu_dy_early_actor_ids_.size());
-    const bool reuse_complete_schedule=source_gpu_pcm && device_wake_sources &&
-        all_candidate_dynamics_available &&
-        gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
+    const bool complete_schedule=
+        prior_pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
+    // A partial schedule remains current until an incident cache or
+    // activity change, including the preceding accurate sleep publication.
+    const bool reuse_retained_schedule=source_gpu_pcm && device_wake_sources &&
+        (complete_schedule?all_candidate_dynamics_available:
+            reuse_refresh_membership &&
+            step_checkpoint_.accurate_islands.nodes_to_deactivate.empty()) &&
+        gpu_dy_pcm_schedule_reusable_ && gpu_dy_pcm_refresh_membership_valid_ &&
         gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
         !gpu_dy_contact_preps_compacted_ &&
         prior_pcm_count!=0u &&
-        prior_pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size() &&
         prior_pcm_count<=gpu_dy_contact_prep_pairs_.size();
+    if(reuse_retained_schedule && may_have_dormant)
+        wake_inputs_pending|=gpu_dy_pcm_refresh_has_misses_;
     gpu_dy_pcm_refresh_membership_valid_=false;
-    gpu_dy_pcm_complete_schedule_valid_=false;
+    gpu_dy_pcm_schedule_reusable_=false;
+    gpu_dy_pcm_refresh_has_misses_=false;
     const auto refresh_retained_source=[&](std::size_t pcm,bool previously_touching) {
         auto& request=gpu_pcm_pairs_[pcm];
         const auto edge=request.edge;
@@ -5391,12 +5396,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         return (current_history && !resident) || resident!=retained_resident ||
             (resident && !probe) || special;
     };
-    gpu_dy_pcm_route_visits_=source_gpu_pcm && !reuse_complete_schedule
+    gpu_dy_pcm_route_visits_=source_gpu_pcm && !reuse_retained_schedule
         ?(reuse_refresh_membership?gpu_pcm_pairs_.size():previous_pairs_.size()):0u;
-    if(reuse_complete_schedule) {
+    if(reuse_retained_schedule) {
         auto& changed=gpu_dy_pcm_recheck_;
         // Authored cache resets nominate existing PCM slots without
-        // reselecting membership in the complete awake schedule.
+        // reselecting membership in the retained schedule.
         if(!refresh_edits.empty()) {
             for(Pair pair:refresh_edits) {
                 const auto found=std::lower_bound(previous_pairs_.begin(),previous_pairs_.end(),pair);
@@ -5418,7 +5423,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(pcm>=prior_pcm_count ||
                gpu_pcm_pairs_[pcm].candidate_ordinal!=source ||
                gpu_pcm_pairs_[pcm].edge!=active_edge_handles_[source])
-                throw std::logic_error("Complete PCM schedule lost its refresh source");
+                throw std::logic_error("Retained PCM schedule lost its refresh source");
             const auto edge=active_edge_handles_[source];
             const auto& manager=island_edges_[edge];
             const bool reset_cache=!manager.pcm_cache.initialized ||
@@ -5442,7 +5447,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_pcm_recheck_.clear();
         gpu_dy_gu_candidate_ordinals_.clear();
     }
-    if(source_gpu_pcm && !reuse_complete_schedule) {
+    if(source_gpu_pcm && !reuse_retained_schedule) {
         std::size_t prior=0u,prior_end=prior_pcm_count,edited=0u;
         // Merge refresh requests with cache resets and newly found pairs.
         // A reset already in the refresh stream consumes both nominations.
@@ -6104,11 +6109,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool split_mixed_publication=defer_device_points && gpu_results_pending &&
         complete_mixed_membership && early_contacts_eligible &&
         (gpu_dy_early_islands_ || early_device_graph_awaits_gu);
-    const bool publish_complete_schedule=(direct_pcm_publication || split_mixed_publication) &&
-        device_wake_sources && all_candidate_dynamics_available && retained_pcm_schedule &&
-        early_contacts_eligible &&
-        gpu_pcm_pairs_.size()+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
-    if(publish_complete_schedule)gpu_dy_pcm_recheck_.clear();
+    const bool publish_retained_schedule=(direct_pcm_publication || split_mixed_publication) &&
+        device_wake_sources && retained_pcm_schedule && early_contacts_eligible &&
+        (gpu_pcm_pairs_.size()+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size()
+            ?all_candidate_dynamics_available
+            :sparse_pcm_publication && reset_ordinals.empty());
+    if(publish_retained_schedule)gpu_dy_pcm_recheck_.clear();
     FYZZ_PROFILE_COUNTER("pcm.direct_witness_publication",direct_pcm_publication?1u:0u);
     std::size_t gpu_pcm_index=0u;
     std::size_t gu_numerical_prepared=0u;
@@ -6819,15 +6825,18 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         };
         std::size_t special_cursor=0u;
         const auto record_pcm_recheck=[&](std::size_t index) {
-            if(!publish_complete_schedule)return;
+            if(!publish_retained_schedule)return;
             auto& request=gpu_pcm_pairs_[index];
             const auto source=request.candidate_ordinal;
+            while(special_cursor<gpu_dy_pcm_special_sources_.size() &&
+                  gpu_dy_pcm_special_sources_[special_cursor]<source)++special_cursor;
             const bool special=special_cursor<gpu_dy_pcm_special_sources_.size() &&
                 gpu_dy_pcm_special_sources_[special_cursor]==source;
             special_cursor+=special;
             auto& numerical=gpu_dy_candidate_sources_[request.edge];
             const bool probe=numerical.probe_history;
             const bool touching=gpu_pcm_results_[index].count()!=0u;
+            gpu_dy_pcm_refresh_has_misses_|=!touching;
             if(special || touching!=request.previously_touching || (touching && !probe))
                 gpu_dy_pcm_recheck_.push_back(source);
             if(probe) {
@@ -7114,7 +7123,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     found_contacts_.swap(next_found_contacts_);
     lost_contacts_.swap(next_lost_contacts_);
     ++contact_epoch_;
-    gpu_dy_pcm_complete_schedule_valid_=publish_complete_schedule;
+    gpu_dy_pcm_schedule_reusable_=publish_retained_schedule;
     for(const auto pcm:reset_ordinals)gpu_pcm_pairs_[pcm].reset_cache=false;
     // Gu extents already queued for early device admission keep their
     // original transaction. Other frames publish after the arena swap.
@@ -14354,7 +14363,8 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_early_graph_valid_=false;
     scene.gpu_dy_activity_retainable_=false;
     scene.gpu_dy_activity_reused_=false;
-    scene.gpu_dy_pcm_complete_schedule_valid_=false;
+    scene.gpu_dy_pcm_schedule_reusable_=false;
+    scene.gpu_dy_pcm_refresh_has_misses_=false;
     scene.gpu_dy_pcm_refresh_membership_valid_=false;
     scene.gpu_dy_pcm_refresh_edits_.clear();
     scene.gpu_dy_pcm_woken_nodes_.clear();

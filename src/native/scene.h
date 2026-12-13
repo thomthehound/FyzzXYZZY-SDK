@@ -3099,7 +3099,8 @@ private:
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     std::vector<Pair> gpu_dy_pcm_refresh_edits_;
     std::vector<BodyId> gpu_dy_pcm_woken_nodes_;
-    bool gpu_dy_pcm_complete_schedule_valid_=false;
+    bool gpu_dy_pcm_schedule_reusable_=false;
+    bool gpu_dy_pcm_refresh_has_misses_=false;
     std::size_t gpu_dy_pcm_route_visits_=0u;
     std::vector<BodyId> gpu_dy_early_actor_ids_;
     std::vector<std::uint32_t> gpu_dy_source_ordinals_;

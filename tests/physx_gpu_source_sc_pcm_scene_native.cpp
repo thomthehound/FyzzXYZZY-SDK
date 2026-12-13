@@ -661,14 +661,22 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Retained PCM history source count differs from seeds");
     }
     static std::size_t verify_pcm_recheck_membership(const Scene& scene) {
-        if(!scene.gpu_dy_pcm_complete_schedule_valid_)return 0u;
+        if(!scene.gpu_dy_pcm_schedule_reusable_)return 0u;
         if(scene.gpu_pcm_results_.size()!=scene.gpu_pcm_pairs_.size() ||
-           scene.gpu_dy_contact_prep_pairs_.size()!=scene.gpu_pcm_pairs_.size())
-            throw std::runtime_error("Complete PCM schedule lost its source extent");
+           scene.gpu_dy_pcm_patch_reports_.size()<scene.gpu_pcm_pairs_.size() ||
+           scene.gpu_dy_contact_prep_pairs_.size()!=
+               scene.gpu_dy_pcm_patch_reports_.size()+scene.gpu_dy_gu_managers_.size() ||
+           scene.gpu_dy_pcm_refresh_has_misses_!=std::any_of(
+               scene.gpu_pcm_results_.begin(),scene.gpu_pcm_results_.end(),
+               [](const auto& result) {return result.count()==0u;}))
+            throw std::runtime_error("Retained PCM schedule lost its source extent or touch classification");
         std::size_t persistent_probes=0u;
         for(std::size_t i=0u;i<scene.gpu_pcm_pairs_.size();++i) {
             const auto transition=scene.gpu_pcm_results_[i].touch_transition();
             const auto source=scene.gpu_pcm_pairs_[i].candidate_ordinal;
+            if(scene.gpu_dy_contact_prep_slot(source)!=i ||
+               scene.gpu_dy_contact_prep_pairs_[i].manager_edge!=scene.gpu_pcm_pairs_[i].edge)
+                throw std::runtime_error("Retained PCM recheck lost its refresh owner");
             const bool queued=std::binary_search(scene.gpu_dy_pcm_recheck_.begin(),
                 scene.gpu_dy_pcm_recheck_.end(),source);
             const bool special=std::binary_search(scene.gpu_dy_pcm_special_sources_.begin(),
@@ -7051,8 +7059,9 @@ void verify_retained_dormant_contact_admission(
             "Dormant miss refresh nomination did not follow cache invalidation");
         if(frame>=2u && frame<=5u)
             require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==
-                        (frame==5u?3u:frame-1u),
-                "Resident PCM refresh revisited dormant candidate membership");
+                        (frame==2u?0u:frame==5u?3u:frame-1u),
+                "Resident PCM refresh revisited unchanged candidate membership");
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
         if(frame==2u)
             require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u,
                 "Unchanged sparse PCM reservation rebuilt numerical seeds");
