@@ -7528,6 +7528,12 @@ void verify_sleeping_new_touch_device_admission(
                        (speculative_gpu.pairs().size()+2u)*sizeof(native::GpuDyCandidateEdge)+
                        nodes*sizeof(BodyId),
                 "Unchanged speculative wake membership was retransferred");
+            const auto stats=speculative_producer->dy_launch_stats();
+            require(stats.retained_integration_prefix_records==nodes &&
+                    stats.integration_admission_visits==0u &&
+                    stats.integration_packing_visits==0u &&
+                    stats.integration_record_upload_bytes==0u,
+                "Unchanged dormant graph repeated numerical preparation");
             for(const auto id:native::GpuPcmFrictionAnchorFixture::
                     early_actor_roster(speculative_gpu))
                 require(!native::GpuPcmFrictionAnchorFixture::
@@ -7543,6 +7549,19 @@ void verify_sleeping_new_touch_device_admission(
     dormant_dynamics.linear_damping=0.125f;
     speculative_cpu.set_dynamics(joint_cpu[0],dormant_dynamics);
     speculative_gpu.set_dynamics(joint_gpu[0],dormant_dynamics);
+    speculative_cpu.set_pose(static_cpu,group_miss,{});
+    speculative_gpu.set_pose(static_gpu,group_miss,{});
+    speculative_cpu.step(seconds);
+    speculative_gpu.step(seconds);
+    const auto edited=speculative_producer->dy_launch_stats();
+    const auto dormant_nodes=native::GpuPcmFrictionAnchorFixture::
+        early_actor_roster(speculative_gpu).size();
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(speculative_gpu) &&
+            speculative_producer->dy_gpu_integrated_body_count()==0u &&
+            edited.retained_integration_prefix_records==dormant_nodes-1u &&
+            edited.integration_admission_visits==1u &&
+            edited.integration_packing_visits==1u,
+        "Dormant property edit reconsidered unrelated numerical sources");
     const Vec3 new_touch{1.08f,2.75f,0.f};
     speculative_cpu.set_pose(static_cpu,new_touch,{});
     speculative_gpu.set_pose(static_gpu,new_touch,{});
@@ -7873,6 +7892,34 @@ void verify_sleeping_new_touch_device_admission(
         }
     }
     require(slept,"Fully ready joint component did not deactivate");
+    // Independent free flight does not own the dormant graph's records.
+    for(unsigned frame=0u;frame<2u;++frame) {
+        const Vec3 remote{22.f+0.01f*frame,20.f,0.f};
+        ready_cpu.set_pose(ready_c[3],remote,{});
+        ready_gpu.set_pose(ready_g[3],remote,{});
+        ready_cpu.step(seconds);
+        ready_gpu.step(seconds);
+        const auto stats=ready_producer->dy_launch_stats();
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+                ready_producer->dy_gpu_integrated_body_count()==1u &&
+                stats.device_admitted_tasks==0u,
+            "Dormant joint component executed beside independent free flight");
+        if(frame==1u)
+            require(stats.retained_integration_prefix_records==3u &&
+                    stats.integration_admission_visits==1u &&
+                    stats.integration_packing_visits==1u,
+                "Free flight invalidated the dormant numerical graph");
+        for(unsigned i=0u;i<3u;++i) {
+            require(ready_gpu.body_is_sleeping(ready_g[i]) &&
+                    ready_cpu.body_is_sleeping(ready_c[i]),
+                "Retained dormant graph changed component activity");
+            test::compound_compare_state(
+                ready_gpu.body_state(ready_g[i]),ready_cpu.body_state(ready_c[i]),
+                0.003f,"Retained dormant graph changed body state");
+        }
+        test::compound_compare_state(ready_gpu.body_state(free_g),ready_cpu.body_state(free_c),
+            0.003f,"Independent free-flight motion diverged beside dormant graph");
+    }
     // Multiple edits of a dormant actor share one pending identity.
     auto edited_dynamics=dynamics;
     edited_dynamics.position_iterations=dynamics.position_iterations==1u?2u:1u;

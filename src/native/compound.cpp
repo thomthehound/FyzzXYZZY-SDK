@@ -42,8 +42,14 @@ void Scene::refresh_shape_links(BodyId id) {
     if(gpu_broadphase_ && (prior_first!=body.first_simulation_shape ||
                            prior_count!=body.simulation_shape_count)) {
         if(body.motion==Motion::Dynamic &&
-           (prior_count==0u)!=(body.simulation_shape_count==0u))
+           (prior_count==0u)!=(body.simulation_shape_count==0u)) {
             gpu_dy_activity_retainable_=false;
+            if(gpu_dy_early_graph_valid_ &&
+               gpu_dy_find_source_body_index(id)!=invalid_solver_row) {
+                if(prior_count==0u)++gpu_dy_graph_shape_sources_;
+                else --gpu_dy_graph_shape_sources_;
+            }
+        }
         mark_gpu_dy_actor_edit(id);
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     }
@@ -231,8 +237,7 @@ void Scene::update_mass_properties(BodyId id,float density) {
     if(body.motion==Motion::Dynamic &&
        (!body.angular_inertia_available || body.inverse_mass<=0.f)) {
         gpu_dy_activity_retainable_=false;
-        if(!body.angular_inertia_available)
-            gpu_dy_early_graph_valid_=false;
+        gpu_dy_early_graph_valid_=false;
     }
     mark_gpu_dy_actor_edit(id);
     if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);

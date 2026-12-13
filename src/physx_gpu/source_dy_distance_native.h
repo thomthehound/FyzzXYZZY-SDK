@@ -1078,7 +1078,8 @@ public:
         const bool source_indexed_integration=integration.source_indexed(bodies.size());
         const auto scheduled_prefix=integration.scheduled_prefix();
         if(scheduled_prefix.count &&
-           (scheduled_prefix.count!=integration.size() || !source_indexed_integration))
+           (scheduled_prefix.count<bodies.size() ||
+            scheduled_prefix.count>integration.size() || !source_indexed_integration))
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
         // Retained records are invalidated by authored and activity changes.
         const std::array<std::uint64_t,2> integration_prefix_identity{
@@ -1297,6 +1298,7 @@ public:
                 return;
             }
             const auto record_seconds=integration.record_seconds(ordinal);
+            const bool dormant=(source.active&native::gpu_dy_wake_integration)!=0u;
             auto active=(source.active&1u)|
                 (device_world_motion && (source.active&1u) ?(8u|128u):0u)|
                 (device_world_motion && (source.active&32u) ?source_dy_device_inertia_flag:0u)|
@@ -1325,10 +1327,11 @@ public:
                 ++compact_result_rows;
             }
 
-            // Sc authorizes the complete resident actor state. Only the
-            // numerical row address and admission fields can change.
-            constexpr auto resident_source=native::gpu_dy_resident_actor_metadata|
-                native::gpu_dy_actor_motion_mask|native::gpu_dy_force_mask_present|1u;
+            // Dormant motion is initialized on device admission. Other
+            // resident sources retain their complete numerical state.
+            const auto resident_source=native::gpu_dy_resident_actor_metadata|
+                (dormant?native::gpu_dy_reuse_actor_pose:native::gpu_dy_actor_motion_mask)|
+                native::gpu_dy_force_mask_present|1u;
             if(device_world_motion && device_unconstrained_preparation &&
                (source.active&resident_source)==resident_source &&
                !(source.active&native::gpu_dy_staged_actor_local) &&
@@ -1407,7 +1410,7 @@ public:
                 const bool prior=device_world_motion &&
                     (state&actor_velocity_valid);
                 const auto velocity_begin=prepared_velocity_components_.size();
-                if(!(source.active&native::gpu_dy_reuse_actor_velocity)) {
+                if(!dormant && !(source.active&native::gpu_dy_reuse_actor_velocity)) {
                     const auto& input=load_input();
                     const float* prepared[2]{input.linear_velocity,input.angular_velocity};
                     if(mutation_owned_numerical) {
@@ -1444,7 +1447,7 @@ public:
                 // state between device frames and must re-authorize it.
                 auto& cached=actor_local_host_[id];
                 constexpr auto sleep_bytes=28u;
-                if(!(source.active&native::gpu_dy_reuse_actor_sleep)) {
+                if(!dormant && !(source.active&native::gpu_dy_reuse_actor_sleep)) {
                     const auto& input=load_input();
                     if(!resident_valid || !(state&actor_sleep_mirror_valid) ||
                        std::memcmp(&cached.wake_counter,
@@ -1567,12 +1570,14 @@ public:
         constexpr auto conditional_flags=source_dy_conditional_integration_flag|
             source_dy_wake_integration_flag;
         const auto visit_source=[&](std::size_t ordinal) {
-            const auto prior=retain_integration_prefix
+            const auto prior=retain_integration_prefix && ordinal<scheduled_prefix.count
                 ?packed_integration_[ordinal].active&conditional_flags:0u;
             if(native::gpu_dy_source_owned(ownership,ordinal)) {
                 const auto source=admit_source(ordinal);
                 pack_source(ordinal,source);
                 if(ordinal<scheduled_prefix.count &&
+                   (!(source.active&native::gpu_dy_wake_integration) ||
+                    packed_integration_[ordinal].force_offset!=invalid) &&
                    ((source.active&reusable_source)!=reusable_source ||
                     (source.active&native::gpu_dy_staged_actor_local)!=0u ||
                     (source.active&(native::gpu_dy_force_component_mask<<native::gpu_dy_force_mask_shift))!=0u))

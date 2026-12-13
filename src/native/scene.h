@@ -1972,6 +1972,7 @@ private:
         Vec3 pending_angular_acceleration{};
         std::uint32_t gpu_dy_motion_dirty=gpu_dy_all_motion_dirty;
         std::uint16_t gpu_dy_force_mask=0u;
+        bool gpu_dy_actor_edit_pending=false;
         // ScBodyCore::BodyCore initializes the PxsBodyCore wake counter
         // to 20 * 0.02 seconds; Dy::sleepCheck accumulates unscaled
         // motion energies until this source counter expires.
@@ -3077,7 +3078,8 @@ private:
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
     std::size_t gpu_dy_early_graph_non_singleton_count_=0u;
     std::size_t gpu_dy_early_graph_dynamic_link_count_=0u;
-    std::uint32_t gpu_dy_early_actor_slot_end_=0u;
+    GpuDyScheduledIntegrationPrefix gpu_dy_graph_integration_prefix_{};
+    std::size_t gpu_dy_graph_shape_sources_=0u;
     bool gpu_dy_early_graph_valid_=false;
     bool gpu_dy_early_actor_inputs_valid_=false;
     bool gpu_dy_pcm_refresh_membership_valid_=false;

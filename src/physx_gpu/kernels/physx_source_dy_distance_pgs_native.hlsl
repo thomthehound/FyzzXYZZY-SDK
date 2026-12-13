@@ -91,6 +91,7 @@ struct Parameters {
 ConstantBuffer<Parameters> p : register(b0,space0);
 #endif
 static const uint invalidBody = 0xffffffffu;
+static const uint sourceDyWakeIntegrationFlag=0x10000000u;
 uint sourceDyIntegrationRecord(uint ordinal) {
     return arena.Load(p.integrationBias+44u)+ordinal*24u;
 }
@@ -790,8 +791,10 @@ bool sourceDyBuildPreparedVelocity(uint input,uint inputFlags,uint local,
     velocityLinear=0.0f;angular=0.0f;
     if(local==invalidBody)return false;
     const uint flags=scActorLocals.Load(local+60u);
-    float3 rawLinear,rawAngular;
-    sourceDyAuthoredVelocity(input,inputFlags,local,rawLinear,rawAngular);
+    float3 rawLinear=0.0f,rawAngular=0.0f;
+    // Dormant sources start from the sleep contract, not stale velocity.
+    if((inputFlags&sourceDyWakeIntegrationFlag)==0u)
+        sourceDyAuthoredVelocity(input,inputFlags,local,rawLinear,rawAngular);
     const uint mask=(inputFlags>>16u)&4095u;
     float3 linearDelta=0.0f,linearAcceleration=0.0f;
     float3 angularDelta=0.0f,angularAcceleration=0.0f;
@@ -874,8 +877,8 @@ bool sourceDyPrepareSleep(uint input,uint flags,uint local,float dt,
                           out float3 linearAcc,out float3 angularAcc,
                           out float wakeCounter) {
     // Only a device-admitted dormant body reaches sleepCheck.
-    if((flags&0x10000000u)!=0u) {
-        wakeCounter=max(asfloat(scActorLocals.Load(local+88u)),0.4f);
+    if((flags&sourceDyWakeIntegrationFlag)!=0u) {
+        wakeCounter=0.4f;
         linearAcc=0.0f;
         angularAcc=0.0f;
     }else {
