@@ -6803,7 +6803,10 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_shape_simulation_enabled(extra_gpu,false);
     std::uint64_t graph_revision=0u,wake_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
-        if(frame==2u) {
+        if(frame==1u) {
+            cpu.set_position(free_cpu,{60.f,6.f,0.f});
+            gpu.set_position(free_gpu,{60.f,6.f,0.f});
+        }else if(frame==2u) {
             RigidBodyDynamics iterations{};
             iterations.gravity_enabled=false;
             iterations.position_iterations=6u;
@@ -6822,6 +6825,17 @@ void verify_single_pcm_joint_island_admission(
                 !native::GpuPcmFrictionAnchorFixture::has_early_speculative_publication(gpu),
             "Compact mixed device graph depended on host speculative publication");
         const auto stats=producer->dy_launch_stats();
+        if(frame==1u)
+            require(!native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
+                    native::GpuPcmFrictionAnchorFixture::prewitness_actor_bypasses(gpu)<
+                        producer->dy_gpu_integrated_body_count(),
+                "Activity establishment did not exercise an authored pose upload");
+        if(frame==2u)
+            require(native::GpuPcmFrictionAnchorFixture::reused_activity(gpu),
+                "Authored pose upload invalidated established activity ownership");
+        test::compound_compare_state(gpu.body_state(free_gpu),
+            cpu.body_state(free_cpu),0.003f,
+            "Authored pose upload changed independent motion");
         require(native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==0u &&
                 stats.joint_admission_validation_visits==0u &&
                 stats.joint_admission_upload_bytes==
