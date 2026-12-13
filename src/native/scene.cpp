@@ -5591,9 +5591,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     gpu_pcm_results_.resize(gpu_pcm_pairs_.size());
     const bool gpu_results_pending=
         source_gpu_pcm && !gpu_pcm_pairs_.empty();
-    // A sparse refresh schedule can omit all surviving physical touches.
-    // Only a zero-refresh wake epoch needs to discover their presence.
-    if(!gpu_results_pending && wake_inputs_pending && may_have_dormant &&
+    // Retained touches participate in numerical admission independently
+    // of wake propagation, including alongside independent free flight.
+    const bool retained_numerical_work=wake_inputs_pending ||
+        gpu_dy_selected_actor_count_!=0u;
+    if(!gpu_results_pending && retained_numerical_work && may_have_dormant &&
        !retained_touch_seen && (reuse_refresh_membership || reuse_edited_refresh_membership))
         retained_touch_seen=std::any_of(manifolds_.begin(),manifolds_.end(),
             [&](const ContactManifold& manifold) {
@@ -5601,7 +5603,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 return manager.live && !manager.retiring && manager.connected &&
                     manager.pcm_cache.device_history;
             });
-    const bool retained_only_epoch=!gpu_results_pending && wake_inputs_pending &&
+    const bool retained_only_epoch=!gpu_results_pending && retained_numerical_work &&
         retained_touch_seen;
     const bool gu_only_device_epoch=!gpu_results_pending &&
         gpu_dy_device_admission_enabled_ && gpu_dy_active() &&
