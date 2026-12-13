@@ -834,7 +834,8 @@ public:
             (pcm_patches.source_ordinals.size()<pcm_source_count ||
              pcm_patches.preps.size()<pcm_source_count ||
              pcm_patches.preps.data()!=compact_contact_prep.data() ||
-             pcm_patches.seeds.size()<pcm_source_count)))
+             pcm_patches.seeds.size()<pcm_source_count ||
+             pcm_patches.candidates.size()!=pcm_patches.seeds.size())))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
         const native::GpuDyContactPatchView patches{dense_patches,pcm_patches};
         if((!dense_manifolds.empty() && !resident_managers.source_indices.empty()) ||

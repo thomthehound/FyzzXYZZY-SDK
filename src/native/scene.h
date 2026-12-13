@@ -115,6 +115,8 @@ struct GpuDyCandidateSource {
     std::uint32_t retained_first=0u,retained_count=0u;
     std::uint32_t friction_history_mask=0u,friction_eligible_mask=0u;
     bool resident_history=false,retained_full=false,probe_history=false;
+    // Written for admitted managers by the completed numerical solve.
+    std::uint32_t pcm_report=0u;
 };
 // Gu PCM contacts remain keyed by Sc's original contact-manager EdgeIndex.
 // These are borrowed per-frame views; GPU state belongs to the same Sc edge.
@@ -942,7 +944,8 @@ struct GpuDyIslandSources {
 
 struct GpuDyPcmPatchSources {
     std::span<GpuDyPcmPatchSeed> seeds{};
-    std::span<std::uint32_t> reports{};
+    std::span<GpuDyCandidateSource> candidates{};
+    std::size_t reservation_count=0u;
     // Dirty prefix relative to the immediately preceding source reservation.
     std::uint64_t sequence=0u;
     std::size_t dirty_end=std::numeric_limits<std::size_t>::max();
@@ -950,7 +953,7 @@ struct GpuDyPcmPatchSources {
     // The working PCM prefix selects persistent EdgeIndex seeds.
     std::span<const std::uint32_t> source_ordinals{};
     std::span<const GpuDyCompactContactPrep> preps{};
-    std::size_t size() const noexcept {return reports.size();}
+    std::size_t size() const noexcept {return reservation_count;}
     GpuDyPcmPatchSeed& seed(std::size_t i) const noexcept {
         return seeds[preps[i].manager_edge];
     }
@@ -975,7 +978,7 @@ struct GpuDyContactPatchView {
     }
     void publish(std::size_t i,const GpuDyContactPatch& patch,
                  std::uint32_t report) const noexcept {
-        if(i<pcm.size())pcm.reports[i]=report;
+        if(i<pcm.size())pcm.candidates[pcm.preps[i].manager_edge].pcm_report=report;
         else dense[i-pcm.size()]=patch;
     }
 };
@@ -3188,7 +3191,7 @@ private:
     void advance_gpu_dy_pcm_material_revision();
     void advance_gpu_dy_pcm_prep_revision();
     GpuDyContactSources gpu_dy_contact_sources() const noexcept {
-        const auto pcm_count=gpu_dy_pcm_patch_reports_.size();
+        const auto pcm_count=gpu_dy_pcm_reservation_count_;
         const bool retained=!gpu_dy_contact_preps_compacted_ &&
             pcm_count!=0u &&
             gpu_dy_reused_contact_preps_==pcm_count &&
@@ -3209,31 +3212,32 @@ private:
     }
     std::vector<GpuDyContactPatch> gpu_dy_patches_;
     std::vector<GpuDyPcmPatchSeed> gpu_dy_pcm_patch_seeds_;
-    std::vector<std::uint32_t> gpu_dy_pcm_patch_reports_;
+    std::size_t gpu_dy_pcm_reservation_count_=0u;
     std::uint64_t gpu_dy_pcm_patch_sequence_=0u;
     std::size_t gpu_dy_pcm_patch_dirty_end_=0u;
     std::vector<std::uint32_t> gpu_dy_pcm_patch_dirty_slots_;
     GpuDyPcmPatchSources gpu_dy_pcm_patch_sources() noexcept {
-        if(gpu_dy_pcm_patch_reports_.empty())return {};
-        return {gpu_dy_pcm_patch_seeds_,gpu_dy_pcm_patch_reports_,
+        if(gpu_dy_pcm_reservation_count_==0u)return {};
+        return {gpu_dy_pcm_patch_seeds_,gpu_dy_candidate_sources_,
+                gpu_dy_pcm_reservation_count_,
                 gpu_dy_pcm_patch_sequence_,gpu_dy_pcm_patch_dirty_end_,
                 gpu_dy_pcm_patch_dirty_slots_,gpu_dy_contact_prep_sources_,
                 gpu_dy_contact_prep_pairs_};
     }
     std::size_t gpu_dy_patch_count() const noexcept {
-        return gpu_dy_pcm_patch_reports_.size()+gpu_dy_patches_.size();
+        return gpu_dy_pcm_reservation_count_+gpu_dy_patches_.size();
     }
     GpuDyContactPatch gpu_dy_patch_result(EdgeIndex edge,std::size_t i) const noexcept {
-        return i<gpu_dy_pcm_patch_reports_.size()
-            ?gpu_dy_pcm_patch_seeds_[edge].published(gpu_dy_pcm_patch_reports_[i])
-            :gpu_dy_patches_[i-gpu_dy_pcm_patch_reports_.size()];
+        return i<gpu_dy_pcm_reservation_count_
+            ?gpu_dy_pcm_patch_seeds_[edge].published(gpu_dy_candidate_sources_[edge].pcm_report)
+            :gpu_dy_patches_[i-gpu_dy_pcm_reservation_count_];
     }
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
     std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
     GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
-        if(gpu_dy_pcm_patch_reports_.empty())return {};
+        if(gpu_dy_pcm_reservation_count_==0u)return {};
         return {gpu_dy_contact_prep_indices_,gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_,
-                gpu_dy_contact_prep_pairs_,gpu_dy_pcm_patch_reports_.size()};
+                gpu_dy_contact_prep_pairs_,gpu_dy_pcm_reservation_count_};
     }
     GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
         return {gpu_dy_manifolds_,gpu_dy_resident_managers()};
