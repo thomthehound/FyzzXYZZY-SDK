@@ -14729,31 +14729,25 @@ void Scene::step(float seconds) {
     // its own active IslandSim, and makes its own sleep decision.
     // Dispatch once per frame when both graph tasks have actual work,
     // rather than launching separate workers for repair and sleep.
-    // The prior committed device motion established that every live
-    // dynamic is awake and not sleep-ready. With unchanged topology and
-    // no activity events, neither graph has a new arbitration decision.
     const bool device_sleep_candidates=gpu_dy_prewitness_solve_ &&
         gpu_broadphase_->gpu_dy_has_awake_sleep_candidates();
+    const bool speculative_work=!speculative_dirty_nodes_.empty() ||
+        !speculative_ready_nodes_.empty() ||
+        !speculative_split_sleep_candidates_.empty() ||
+        std::any_of(active_kinematic_targets_.begin(),active_kinematic_targets_.end(),
+            [&](BodyId id) {
+                return actors_[id].kinematic_settling && actors_[id].ready_for_sleep;
+            });
+    // Unchanged activity includes dormant components. Only topology,
+    // wake and sleep events can require another island arbitration.
     const bool retained_island_activity=gpu_dy_activity_reused_ &&
-        gpu_dy_prewitness_solve_ && !device_sleep_candidates &&
+        gpu_dy_prewitness_solve_ && !device_sleep_candidates && !speculative_work &&
+        !step_checkpoint_.topology_dirty &&
         island_topology_revision_==step_checkpoint_.topology_revision &&
-        accurate_dirty_nodes_.empty() && speculative_dirty_nodes_.empty() &&
+        accurate_dirty_nodes_.empty() &&
         accurate_islands_.activating_nodes.empty() &&
-        speculative_islands_.activating_nodes.empty() &&
-        speculative_ready_nodes_.empty() && speculative_split_sleep_candidates_.empty() &&
-        accurate_islands_.active_nodes.size()==live_dynamic_count_ &&
-        speculative_islands_.active_nodes.size()==live_dynamic_count_;
-    FYZZ_PROFILE_COUNTER("sc.retained_awake_island_activity",retained_island_activity?1u:0u);
-    bool speculative_work=!speculative_dirty_nodes_.empty() ||
-                          !speculative_ready_nodes_.empty() ||
-                          !speculative_split_sleep_candidates_.empty();
-    if(!speculative_work)
-        for(BodyId id:speculative_islands_.active_kinematic_nodes)
-            if(actors_[id].kinematic_settling &&
-               actors_[id].ready_for_sleep) {
-                speculative_work=true;
-                break;
-            }
+        speculative_islands_.activating_nodes.empty();
+    FYZZ_PROFILE_COUNTER("sc.retained_island_activity",retained_island_activity?1u:0u);
     const bool accurate_work=!accurate_dirty_nodes_.empty() ||
                              !accurate_islands_.active_islands.empty();
     const bool both_dirty=!speculative_dirty_nodes_.empty() &&
@@ -14799,9 +14793,6 @@ void Scene::step(float seconds) {
         }
         join.finish_speculative_third_pass();
         join.finish_accurate_third_pass();
-        // The existing accurate batch view remains valid; Dy already
-        // owns numerical preparation for this submitted frame.
-        dy_prepared=true;
     }else if(parallel_third_pass_enabled_ && speculative_work && accurate_work &&
        (independent_sleep_work || worthwhile_parallel_route_work())) {
         dispatch_third_pass_worker(false);

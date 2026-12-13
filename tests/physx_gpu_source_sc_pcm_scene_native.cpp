@@ -1010,7 +1010,8 @@ struct GpuPcmFrictionAnchorFixture {
         return std::tuple{scene.accurate_islands_.active_island_visit_stamp,
             scene.speculative_islands_.active_island_visit_stamp,
             scene.active_accurate_island_batches_.data(),
-            scene.indexed_managers_.data()};
+            scene.indexed_managers_.data(),
+            scene.speculative_sleep_visit_stamp_};
     }
     static bool reused_activity(const Scene& scene) noexcept {
         return scene.gpu_dy_activity_reused_;
@@ -7895,6 +7896,7 @@ void verify_sleeping_new_touch_device_admission(
     require(slept,"Fully ready joint component did not deactivate");
     // The unchanged numerical roster retains the dormant graph and free flight.
     for(unsigned frame=0u;frame<2u;++frame) {
+        const auto activity=native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
         const Vec3 remote{22.f+0.01f*frame,20.f,0.f};
         ready_cpu.set_pose(ready_c[3],remote,{});
         ready_gpu.set_pose(ready_g[3],remote,{});
@@ -7912,8 +7914,9 @@ void verify_sleeping_new_touch_device_admission(
                     native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{}) &&
                     stats.retained_integration_prefix_records==4u &&
                     stats.integration_admission_visits==0u &&
-                    stats.integration_packing_visits==0u,
-                "Mixed awake and dormant activity repeated numerical preparation");
+                    stats.integration_packing_visits==0u &&
+                    activity==native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu),
+                "Mixed awake and dormant activity repeated island or numerical preparation");
         for(unsigned i=0u;i<3u;++i) {
             require(ready_gpu.body_is_sleeping(ready_g[i]) &&
                     ready_cpu.body_is_sleeping(ready_c[i]),
@@ -8031,11 +8034,15 @@ void verify_sleeping_new_touch_device_admission(
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(ready_gpu);
     test::compound_compare_state(ready_gpu.body_state(isolated_g),ready_cpu.body_state(isolated_c),
         0.003f,"Free-flight compaction changed the displaced actor's motion");
+    const auto compacted_activity=
+        native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
     ready_cpu.step(seconds);
     ready_gpu.step(seconds);
     require(ready_producer->dy_launch_stats().retained_integration_prefix_records==4u &&
-            ready_producer->dy_launch_stats().integration_admission_visits==0u,
-        "Compacted free-flight membership repeated numerical preparation");
+            ready_producer->dy_launch_stats().integration_admission_visits==0u &&
+            compacted_activity==
+                native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu),
+        "Compacted free-flight membership repeated island or numerical preparation");
     // Multiple edits of a dormant actor share one pending identity.
     auto edited_dynamics=dynamics;
     edited_dynamics.position_iterations=dynamics.position_iterations==1u?2u:1u;
