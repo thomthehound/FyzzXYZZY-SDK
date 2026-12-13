@@ -15447,9 +15447,9 @@ void Scene::step(float seconds) {
               solver_tasks_.back().manager_end!=indexed_managers_.size()))
         throw std::logic_error(
             "Native Dy task ranges did not cover prepared solver bodies/Gu managers");
+    // Committed source membership is independent of authored payload uploads.
     gpu_dy_activity_retainable_=gpu_dy_prewitness_solve_ && gpu_dy_pose_ready_ &&
         gpu_dy_early_graph_valid_ && gpu_dy_cached_node_preparation_ &&
-        (gpu_dy_activity_reused_ || gpu_dy_actor_staging_bypasses_>=integrated) &&
         gpu_dy_staged_integration_prefix_.actor_order_epoch==gpu_dy_actor_order_epoch_;
     if(parallel_solver_split) {
         // Dy preIntegration already journaled every awake body in these
