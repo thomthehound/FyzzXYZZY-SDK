@@ -898,14 +898,9 @@ public:
                     (edges.empty() || std::memcmp(edges.data(),
                         island_edge_snapshot_.data(),edges.size_bytes())==0));
         island_edges_reused_=same_edges;
-        const auto pcm_count=sources.pcm_preps.size();
-        if(sources.pcm_source_ordinals.size()!=pcm_count ||
-           (pcm_count!=0u)!=!sources.pcm_seeds.empty())
-            throw std::logic_error("Sc PCM capacity lacks source identity");
-        const bool retain_pcm_capacity=pcm_count!=0u && same_edges &&
-            sources.pcm_layout_retained &&
-            island_pcm_capacity_.sources==pcm_count;
-        if(!retain_pcm_capacity)island_pcm_capacity_={};
+        if(sources.pcm_capacity.sources>sources.contact_managers)
+            throw std::logic_error("Sc PCM capacity exceeds candidate extent");
+        island_pcm_capacity_=sources.pcm_capacity;
         std::uint32_t response_capacity=island_response_capacity_;
         bool singleton_contacts=island_edge_singleton_;
         if(!same_edges) {
@@ -969,21 +964,6 @@ public:
             island_edge_singleton_=singleton_contacts;
             island_edge_revision_=sources.edge_revision;
             island_source_history_capacity_=edge_capacity;
-        }
-        const SourceScContactExclusivity exclusivity{
-            candidate_contacts,island_exclusive_contacts_};
-        if(!retain_pcm_capacity) {
-            // Capacity follows the PCM reservation prefix, not the graph.
-            // Dormant non-touching and Gu candidates own no PCM reservation.
-            for(std::size_t i=0u;i<pcm_count;++i) {
-                const auto source=sources.pcm_source_ordinals[i];
-                const auto& prep=sources.pcm_preps[i];
-                if(source>=sources.contact_managers || prep.pcm_pair_index!=i ||
-                   prep.manager_edge>=sources.pcm_seeds.size())
-                    throw std::logic_error("Sc PCM capacity lost its reservation");
-                island_pcm_capacity_.add(sources.pcm_seeds[prep.manager_edge],
-                    exclusivity.contains(source));
-            }
         }
         const bool same_nodes=committed && sources.node_revision!=0u &&
             sources.node_revision==island_node_revision_ &&

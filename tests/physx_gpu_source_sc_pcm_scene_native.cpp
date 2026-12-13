@@ -7215,6 +7215,12 @@ void verify_retained_dormant_contact_admission(
         "Published joint wake revisited an independent dormant manager");
     require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(joint_gpu)==1u,
         "Joint wake rebuilt the independent dormant numerical reservation");
+    const auto refreshed_stats=joint_producer->dy_launch_stats();
+    require(joint_stats.sc_pcm_capacity && refreshed_stats.sc_pcm_capacity &&
+            joint_stats.local_normal_rows==4u && joint_stats.local_friction_rows==4u &&
+            refreshed_stats.local_normal_rows==joint_stats.local_normal_rows &&
+            refreshed_stats.local_friction_rows==joint_stats.local_friction_rows,
+        "Joint wake changed independent PCM numerical capacity");
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(joint_gpu);
     for(std::size_t i=0u;i<jc.size();++i)
         test::compound_compare_state(joint_gpu.body_state(jg[i]),joint_cpu.body_state(jc[i]),

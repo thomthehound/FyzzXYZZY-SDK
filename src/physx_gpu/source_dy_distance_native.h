@@ -2185,7 +2185,7 @@ public:
             exclusive_pcm_rows=capacity.local_normal_rows;
             local_friction_rows=capacity.local_friction_rows;
             shared_friction_anchors=capacity.shared_bases;
-            single_point_managers=capacity.single_point;
+            single_point_managers=capacity.multi_point_sources==0u;
             last_schedule_.single_anchor_pcm_patches=capacity.single_anchors;
         }
         bool scattered_local_friction=false;

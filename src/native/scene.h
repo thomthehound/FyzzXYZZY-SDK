@@ -867,23 +867,34 @@ static_assert(sizeof(GpuDyPcmPatchSeed)==20u &&
 struct GpuDyPcmNumericalCapacity {
     std::size_t sources=0u,normal_rows=0u,friction_rows=0u;
     std::size_t local_normal_rows=0u,local_friction_rows=0u;
-    std::size_t shared_bases=0u,single_anchors=0u;
-    bool single_point=true;
+    std::size_t shared_bases=0u,single_anchors=0u,multi_point_sources=0u;
 
-    void add(const GpuDyPcmPatchSeed& seed,bool exclusive) noexcept {
-        ++sources;
+    template<bool Remove=false>
+    void accumulate(const GpuDyPcmPatchSeed& seed,bool exclusive) {
+        const auto adjust=[](std::size_t& total,std::size_t count) {
+            if constexpr(Remove) {
+                if(count>total)
+                    throw std::logic_error("PCM numerical capacity underflow");
+                total-=count;
+            }else total+=count;
+        };
+        adjust(sources,1u);
         const auto contacts=seed.counts&255u;
         if(!contacts)return;
         const bool single=(seed.flags&gpu_dy_pcm_single_anchor)!=0u;
         const auto friction=(seed.flags&0x80000000u)==0u?0u:single?2u:4u;
-        normal_rows+=contacts;
-        friction_rows+=friction;
-        single_point &= contacts==1u;
-        single_anchors+=single;
+        if constexpr(!Remove) {
+            if(normal_rows>=0x80000000u-contacts || friction_rows>=0x80000000u-4u)
+                throw std::overflow_error("Source PCM numerical capacity exceeds row range");
+        }
+        adjust(normal_rows,contacts);
+        adjust(friction_rows,friction);
+        adjust(multi_point_sources,contacts!=1u);
+        adjust(single_anchors,single);
         if(exclusive) {
-            local_normal_rows+=contacts;
-            local_friction_rows+=friction;
-        }else shared_bases+=friction==4u;
+            adjust(local_normal_rows,contacts);
+            adjust(local_friction_rows,friction);
+        }else adjust(shared_bases,friction==4u);
     }
 };
 // The Scene numerical path borrows every actor frame from Dy's resident
@@ -910,11 +921,8 @@ struct GpuDyIslandSources {
     std::uint64_t edge_revision=0u;
     // Revision of explicit node words or canonical wake sources.
     std::uint64_t node_revision=0u;
-    // Only the numerical PCM reservation prefix participates in capacity.
-    std::span<const std::uint32_t> pcm_source_ordinals{};
-    std::span<const GpuDyCompactContactPrep> pcm_preps{};
-    std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
-    bool pcm_layout_retained=false;
+    // The numerical reservation owner supplies exact aggregate capacity.
+    GpuDyPcmNumericalCapacity pcm_capacity{};
     // Retired endpoint pairs follow explicit node words. Complete graphs
     // supply only bridges and seeds; activity resides in the actor table.
     std::uint32_t speculative_bridge_count=0u;
@@ -2188,6 +2196,7 @@ private:
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     std::size_t gpu_pcm_refresh_index(std::uint32_t source) const noexcept;
+    bool gpu_dy_contact_isolated(Pair endpoints) const noexcept;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false,
@@ -3354,8 +3363,7 @@ private:
     std::vector<ContactManifold> gpu_dy_gu_publication_;
     std::vector<BodyId> gpu_dy_pcm_immovable_sources_;
     bool gpu_dy_pcm_sparse_reservation_=false;
-    std::size_t gpu_dy_pcm_normal_capacity_=0u;
-    std::size_t gpu_dy_pcm_friction_capacity_=0u;
+    GpuDyPcmNumericalCapacity gpu_dy_pcm_capacity_{};
     std::size_t gpu_dy_pcm_history_sources_=0u;
     bool gpu_dy_pcm_layout_retained_=false;
     std::vector<Pair> pending_pairs_;
