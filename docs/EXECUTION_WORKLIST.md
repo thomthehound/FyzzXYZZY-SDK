@@ -42,9 +42,107 @@ establishes correctness for the covered configurations and identifies
 performance targets. It does not establish full capability coverage or
 universal GPU superiority.
 
+## GPU-resident frame completion
+
+In the fully device-admitted configuration, the CPU owns authored mutations,
+application-facing identities, required publication, events and resource
+lifetimes. The device advances resident numerical state without host
+interpretation of intermediate simulation products. Explicit CPU and hybrid
+executors retain their own required producer/consumer boundaries.
+
+CPU work scales with authored changes, required publication, events and
+actual lifetime operations, plus bounded frame submission. It must not
+independently scale with the body, candidate, contact-row or island
+population merely to prepare device execution.
+
+Complete the following tranches in order. Each tranche replaces an ownership
+dependency and retires the corresponding redundant representation or pass.
+Retention is useful only for records that remain necessary.
+
+### 1. Persistent numerical ownership
+
+- Address persistent actor dynamics, contact preparation, material, joint
+  and friction records by stable source identity. Assign transient solver
+  ordinals and row ranges only for actual numerical execution.
+- Update records at authored mutations, physical membership changes and
+  retirement. Separate numerical membership and capacity from refresh
+  routing, graph classification and activity revisions.
+- Preserve unaffected records across insertions, retirement, wake and
+  sleep. Eliminate population-wide host staging, endpoint remapping and
+  capacity reconstruction where the device already owns the inputs.
+
+**Gate:** An isolated change does not invalidate or rebuild unrelated
+numerical records. Stable frames do not reconstruct numerical membership.
+
+### 2. Resident collision topology
+
+- Feed broadphase candidates and PCM touch directly into numerical admission.
+  Maintain device candidate membership and response connectivity through
+  actual lifecycle changes.
+- Remove host reconstruction of device graph inputs and speculative PCM
+  refresh dependencies. Preserve filtering, contact identity, lost-edge
+  handling and application-facing lifecycle publication.
+
+**Gate:** Overlap insertion and removal propagate through contact generation,
+admission and solving without mandatory host graph construction.
+
+### 3. Device activity authority
+
+- Resolve numerical activation, propagation, sleep and integration membership
+  from device motion, touch and connectivity. Submit authored wake requests
+  as mutations; publish actual activity events.
+- Retire host-derived numerical activity rosters and arbitration. Preserve
+  required speculative wake semantics and kinematic transitions.
+
+**Gate:** Increasing unrelated dormant population introduces no
+population-dependent host numerical preparation. Local wake/sleep changes
+do not reconstruct unaffected activity or numerical membership.
+
+### 4. Independent GPU frame execution
+
+- Consume device-produced task ranges, worklists and indirect arguments
+  without constructing host numerical solver tasks, body permutations
+  or rows. Keep explicit CPU and hybrid execution contracts.
+- Use the existing scene transaction and compute queue. Retire host
+  task-completion machinery that has no publication or lifetime consumer.
+
+**Gate:** A fully device-admitted frame constructs no host solver tasks,
+body permutations or constraint rows for device consumption.
+
+### 5. Publication and transaction boundary
+
+- Publish required API results, lifecycle events and callbacks from committed
+  device state. Consolidate transfers around actual consumers; do not
+  observe intermediate numerical state merely to relay it to another kernel.
+- Preserve failed-frame atomicity, pending authored inputs, event ordering,
+  resource retirement and executor switching without redundant host numerical
+  snapshots. Explicit host callbacks retain their required synchronization.
+
+**Gate:** Every readback and host wait has a named application, transaction,
+lifetime or explicitly selected hybrid consumer.
+
+### 6. Retirement and qualification
+
+- Delete superseded representations, retention proofs, alternate task
+  construction and validation of redundant views. Preserve authoritative
+  boundary validation and independent numerical conformance.
+- Qualify stable awake scenes, dormant population scaling, isolated activity
+  changes, sparse material/actor edits, contact churn, joint-induced wake,
+  mixed contact producers, rejected frames and executor switching.
+- Measure host preparation visits, upload and readback bytes, waits,
+  submissions, CPU critical path, GPU execution and physical quality at
+  1K, 10K and 100K bodies where capacity permits. Use structural ownership
+  assertions as well as timing; software adapters establish functionality,
+  not physical throughput.
+
+**Gate:** No population-wide CPU preparation or intermediate host relay
+remains in the fully device-admitted path. Required API publication and
+explicit hybrid work are accounted for separately. Requalify both backends
+before moving to numerical throughput optimization.
+
 ## Performance delivery order
 
-Connected-contact throughput is the immediate performance gate. Independent
+After GPU-resident frame completion, connected-contact throughput is the immediate performance gate. Independent
 contacts measure throughput with abundant parallelism; neither they nor a
 first-step star result establish general solver scalability.
 
@@ -78,23 +176,14 @@ first-step star result establish general solver scalability.
 
 ## Execution and lifetime work
 
-### Critical path and residency
+### Storage and scheduling
 
-- Reduce Sc collision preparation, host observation and synchronization
-  costs using whole-frame traces. Reuse unchanged accurate connectivity,
-  component ordering and admission data; handle edge removal, splits,
-  wake, retirement and authored changes exactly.
-- Revisit broadphase-to-PCM overlap and independent resident numerical
-  work. Preserve Sc identity/filtering and real contact touch. Compare
-  sparse CPU work with resident GPU work only in equivalent production
-  configurations.
-- Continue separating physical allocation, shader binding and declared
-  access extents. Exclude padding and unused scratch from hazards; do not
-  create transfers or descriptors solely to communicate dependencies.
-- Measure transient arena peaks, initialization and locality. Keep
-  persistent histories separate from transient storage; materialize
-  numerical rows only for actual consumers. Conservative pre-witness
-  capacity is valid where resolving it would introduce a host join.
+- Separate physical allocation, shader binding and declared access extents.
+  Exclude unused scratch and padding from hazards; do not create transfers
+  or descriptors solely to communicate dependencies.
+- Measure transient arena peaks, initialization and locality. Materialize
+  numerical rows only for actual consumers. Conservative capacity is valid
+  where resolving it would introduce a host join.
 
 ### Numerical execution
 
