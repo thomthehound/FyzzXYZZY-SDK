@@ -3225,7 +3225,7 @@ private:
             gpu_dy_contact_prep_pairs_.size()==pcm_count;
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
                 gpu_dy_contact_frame_,retained,
-                 {gpu_dy_contact_prep_edges_.size(),this,[](const void* owner,std::size_t slot) {
+                 {gpu_dy_contact_prep_pairs_.size(),this,[](const void* owner,std::size_t slot) {
                      return static_cast<const Scene*>(owner)->gpu_dy_contact_prep_source(slot);
                  }},
                 retained && gpu_dy_pcm_sparse_reservation_ &&
@@ -3275,7 +3275,8 @@ private:
     std::vector<std::uint32_t> gpu_dy_contact_order_;
     std::vector<std::size_t> gpu_dy_public_patch_permutation_;
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
-    std::vector<EdgeIndex> gpu_dy_contact_prep_edges_;
+    // Full rebuilds select the next order before consuming prior preparations.
+    std::vector<EdgeIndex> gpu_dy_pcm_rebuild_edges_;
     std::uint32_t gpu_dy_contact_prep_source(std::size_t slot) const;
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
     // Persistent EdgeIndex slots resolve authored numerical sources.
