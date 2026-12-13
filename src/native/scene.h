@@ -2210,7 +2210,8 @@ private:
                                                bool retained_pcm_routing=false,
                                                bool retained_numerical_membership=false,
                                                bool retained_only_epoch=false,
-                                               bool retain_actor_roster=false);
+                                               bool retain_actor_roster=false,
+                                               bool edit_complete_reservations=false);
     void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
@@ -3176,6 +3177,7 @@ private:
     std::unordered_map<GpuDyNumericalMaterial,std::uint32_t,GpuDyNumericalMaterialHash>
         gpu_dy_pcm_material_slots_;
     GpuDyPcmEndpointBounds gpu_dy_pcm_endpoint_bounds_{},gpu_dy_pcm_prefix_bounds_{};
+    std::map<BodyId,std::size_t> gpu_dy_pcm_immovable_refs_;
     std::uint64_t gpu_dy_pcm_material_revision_=0u,gpu_dy_pcm_prep_revision_=0u;
     std::uint64_t gpu_dy_pcm_material_base_revision_=0u,gpu_dy_pcm_prep_base_revision_=0u;
     std::vector<std::uint32_t> gpu_dy_pcm_dirty_materials_,gpu_dy_pcm_dirty_preps_;

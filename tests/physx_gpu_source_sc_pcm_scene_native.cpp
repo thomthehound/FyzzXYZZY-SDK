@@ -657,11 +657,31 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static void verify_pcm_capacity_edits(const Scene& scene,std::size_t visits) {
         GpuDyPcmNumericalCapacity expected{};
+        std::map<BodyId,std::size_t> immovable;
+        std::size_t dynamic_pairs=0u,immovable_refs=0u,history_sources=0u;
         for(std::size_t i=0u;i<scene.gpu_dy_pcm_reservation_count_;++i) {
             const auto edge=scene.gpu_dy_contact_prep_pairs_[i].manager_edge;
             expected.accumulate(scene.gpu_dy_pcm_patch_seeds_[edge],
                 scene.gpu_dy_contact_isolated(scene.island_edges_[edge].pair));
+            history_sources+=(scene.gpu_dy_pcm_patch_seeds_[edge].flags&
+                gpu_dy_pcm_resident_history)!=0u;
+            const auto& record=scene.gpu_dy_pcm_preps_[edge];
+            dynamic_pairs+=record.body0_source==gpu_dy_pending_contact_body &&
+                           record.body1_source==gpu_dy_pending_contact_body;
+            for(const auto ref:{record.body0_source,record.body1_source}) {
+                if(ref==0xffffffffu || ref==gpu_dy_pending_contact_body)continue;
+                ++immovable[(ref&~3u)/gpu_dy_actor_local_stride];
+                ++immovable_refs;
+            }
         }
+        const auto& bounds=scene.gpu_dy_pcm_prefix_bounds_;
+        if(scene.gpu_dy_pcm_immovable_refs_!=immovable ||
+           bounds.immovable_refs!=immovable_refs || bounds.dynamic_pairs!=dynamic_pairs ||
+           bounds.first_immovable!=(immovable.empty()?std::numeric_limits<std::size_t>::max():
+               immovable.begin()->first) ||
+           bounds.immovable_end!=(immovable.empty()?0u:std::size_t(immovable.rbegin()->first)+1u) ||
+           scene.gpu_dy_pcm_history_sources_!=history_sources)
+            throw std::runtime_error("PCM reservation endpoint/history aggregates differ from owners");
         if(scene.gpu_dy_pcm_capacity_!=expected ||
            scene.gpu_dy_pcm_capacity_visits_!=visits)
             throw std::runtime_error("PCM numerical capacity did not follow reservation lifecycle");
@@ -8779,7 +8799,8 @@ void verify_sparse_large_device_response_graph(
          sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
          sparse.contact_result_download_spans<=6u &&
          sparse.pcm_result_source_visits==2u &&
-         native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==inactive+1u))
+         native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==inactive+1u &&
+         native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive-1u))
         throw std::runtime_error(
             "Sparse EdgeIndex patch storage disabled compact numerical DMA: pairs="+
             std::to_string(gpu.pairs().size())+
@@ -8792,7 +8813,9 @@ void verify_sparse_large_device_response_graph(
             " download_spans="+std::to_string(sparse.contact_result_download_spans)+
             " pcm_result_visits="+std::to_string(sparse.pcm_result_source_visits)+
             " reused_preps="+std::to_string(
-                native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)));
+                native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt))+
+            " skipped_preps="+std::to_string(
+                native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)));
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
