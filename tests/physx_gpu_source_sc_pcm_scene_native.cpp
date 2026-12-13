@@ -7326,6 +7326,12 @@ void verify_sleeping_new_touch_device_admission(
     dynamics.gravity_enabled=false;
     cpu.set_dynamics(moving_cpu,dynamics);
     gpu.set_dynamics(moving_gpu,dynamics);
+    const auto isolated_cpu=cpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{100.f,2.5f,0.f},1.f);
+    const auto isolated_gpu=gpu.add_dynamic_box(
+        {0.5f,0.5f,0.5f},{100.f,2.5f,0.f},1.f);
+    cpu.set_dynamics(isolated_cpu,dynamics);
+    gpu.set_dynamics(isolated_gpu,dynamics);
     constexpr float seconds=1.f/30.f;
     for(unsigned frame=0u;frame<40u &&
         (!cpu.body_is_sleeping(moving_cpu) ||
@@ -7335,8 +7341,10 @@ void verify_sleeping_new_touch_device_admission(
     }
     require(cpu.body_is_sleeping(moving_cpu) &&
             gpu.body_is_sleeping(moving_gpu) &&
+            cpu.body_is_sleeping(isolated_cpu) &&
+            gpu.body_is_sleeping(isolated_gpu) &&
             cpu.contacts().empty() && gpu.contacts().empty(),
-        "Free rigid body did not enter sleep before its first contact");
+        "Free rigid bodies did not enter sleep before first contact");
 
     // A refreshed speculative candidate without touch must leave the
     // dormant source inactive, including its sleep counter.
@@ -7420,6 +7428,33 @@ void verify_sleeping_new_touch_device_admission(
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
         "Retired contact changed free-flight motion");
+
+    // An awake non-touching PCM candidate retains complete routing
+    // even while an independent actor has no active numerical source.
+    cpu.set_pose(moving_cpu,{0.f,2.5f,0.f},{});
+    gpu.set_pose(moving_gpu,{0.f,2.5f,0.f},{});
+    cpu.set_velocity(moving_cpu,{});
+    gpu.set_velocity(moving_gpu,{});
+    cpu.set_pose(fixed_cpu,miss_pose,tilt);
+    gpu.set_pose(fixed_gpu,miss_pose,tilt);
+    for(unsigned frame=0u;frame<4u;++frame) {
+        cpu.step(seconds);
+        gpu.step(seconds);
+        require(cpu.pairs().size()==1u && gpu.pairs().size()==1u &&
+                cpu.contacts().empty() && gpu.contacts().empty() &&
+                !cpu.body_is_sleeping(moving_cpu) &&
+                !gpu.body_is_sleeping(moving_gpu) &&
+                cpu.body_is_sleeping(isolated_cpu) &&
+                gpu.body_is_sleeping(isolated_gpu) &&
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                producer->dy_gpu_integrated_body_count()==1u,
+            "Independent sleep changed complete PCM candidate admission");
+        test::compound_compare_state(
+            gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.003f,
+            "Retained mixed-population PCM routing changed free flight");
+    }
+    require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u,
+        "Independent sleeping actor forced complete PCM route reconstruction");
 
     native::Scene speculative_cpu,speculative_gpu;
     auto speculative_owner=std::make_unique<

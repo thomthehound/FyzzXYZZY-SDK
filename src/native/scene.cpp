@@ -5334,10 +5334,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             return std::binary_search(lost_.begin(),lost_.end(),pair);
         });
     }
-    // A complete awake finite schedule needs no new membership selection.
-    // Its last witness publication identifies the only mutable numerical sources.
+    // A complete awake candidate roster needs no new membership selection.
+    // Independent sleeping actors do not own PCM refresh sources.
+    const bool all_candidate_dynamics_available=all_dynamic_available ||
+        (gpu_dy_early_graph_valid_ &&
+         gpu_dy_staged_node_count_==gpu_dy_early_actor_ids_.size());
     const bool reuse_complete_schedule=source_gpu_pcm && device_wake_sources &&
-        all_dynamic_available &&
+        all_candidate_dynamics_available &&
         gpu_dy_pcm_complete_schedule_valid_ && gpu_dy_pcm_refresh_membership_valid_ &&
         gpu_dy_early_graph_valid_ && !authored_activation_pending_ &&
         reuse_submitted_sources && gpu_dy_materials_valid_ &&
@@ -6100,7 +6103,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         complete_mixed_membership && early_contacts_eligible &&
         (gpu_dy_early_islands_ || early_device_graph_awaits_gu);
     const bool publish_complete_schedule=(direct_pcm_publication || split_mixed_publication) &&
-        device_wake_sources && all_dynamic_available && retained_pcm_schedule &&
+        device_wake_sources && all_candidate_dynamics_available && retained_pcm_schedule &&
         early_contacts_eligible &&
         gpu_pcm_pairs_.size()+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
     if(publish_complete_schedule)gpu_dy_pcm_recheck_.clear();
