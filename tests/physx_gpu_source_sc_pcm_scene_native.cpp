@@ -31,6 +31,15 @@
 
 namespace fyzz::physx_gpu {
 struct SourceScDeviceIslandFixture {
+    static void verify_pcm_readback_prefix(const SourceScOwnedGpuBroadphaseNative& owner,
+            const void* destination,bool deferred,std::size_t prefix) {
+        const auto& pcm=*owner.pcm_;
+        const auto& downloads=deferred?pcm.deferred_point_downloads_:pcm.gpu_downloads_;
+        const auto it=std::find_if(downloads.begin(),downloads.end(),
+            [&](const auto& span) {return span.data==destination;});
+        if(it==downloads.end() || it->source_merge_prefix!=prefix)
+            throw std::runtime_error("PCM witness readback prefix exceeds its source reservation");
+    }
     static std::size_t independent_record_slot(const SourceScOwnedGpuBroadphaseNative& owner,
             std::size_t slot,BodyId id) {
         const auto& dy=*owner.dy_distance_;
@@ -5239,8 +5248,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
         {0.5f,0.5f,0.5f},{0.8f,1.f,0.f});
     scene.advance_collision(true);
     const auto edge=scene.contact_edge_index({moving,fixed});
-    require(edge!=std::numeric_limits<std::uint32_t>::max(),
-        "Queued PCM/Dy test could not find source Sc contact manager");
+    require(edge==0u,
+        "Queued PCM/Dy test did not reserve the first Sc contact manager");
 
     constexpr float seconds=1.f/120.f;
     const std::array<native::GpuPcmBoxPair,1> request{{
@@ -5593,6 +5602,8 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
             producer->pcm_header_join_bytes()==2u*sizeof(std::uint32_t) &&
             producer->pcm_contact_readback_bytes()==2u*sizeof(std::uint32_t),
         "Deferred PCM witness join fetched full numerical geometry");
+    physx_gpu::SourceScDeviceIslandFixture::verify_pcm_readback_prefix(
+        *producer,&deferred[0].normal,true,offsetof(native::GpuPcmBoxResult,normal));
     producer->finish_deferred_gpu_pcm_points();
     require(producer->pcm_deferred_point_bytes()==
                 sizeof(deferred[0].normal)+
@@ -5660,7 +5671,11 @@ void verify_queued_pcm_dy(fyzz::compute::Backend backend,const char* sap,
     selective_requests[0].early_host_normal=true;
     std::array<native::GpuPcmBoxResult,2> selective{};
     producer->enqueue_gpu_pcm_box_contacts(selective_requests,selective,0u,true);
+    physx_gpu::SourceScDeviceIslandFixture::verify_pcm_readback_prefix(
+        *producer,&selective[0].normal,false,offsetof(native::GpuPcmBoxResult,normal));
     producer->finish_gpu_pcm_box_contacts();
+    physx_gpu::SourceScDeviceIslandFixture::verify_pcm_readback_prefix(
+        *producer,&selective[0].points[0],true,offsetof(native::GpuPcmBoxResult,points));
     constexpr auto header_bytes=2u*sizeof(std::uint32_t);
     require(selective[0].edge==edge && selective[1].edge==near_edge &&
             selective[0].status()==0u && selective[1].status()==0u &&

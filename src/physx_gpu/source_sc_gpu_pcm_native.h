@@ -711,12 +711,14 @@ public:
                 const auto first=i;
                 if(defer_points) {
                     do {
-                        if(requests[i].early_host_normal)
+                        if(requests[i].early_host_normal) {
+                            const auto offset=std::size_t(requests[i].edge)*stride+
+                                offsetof(native::GpuPcmBoxResult,normal);
                             gpu_downloads_.push_back({
-                                mapped.buffer,mapped.offset+std::size_t(requests[i].edge)*stride+
-                                    offsetof(native::GpuPcmBoxResult,normal),
+                                mapped.buffer,mapped.offset+offset,
                                 &output[i].normal,sizeof(output[i].normal),false,
-                                stride});
+                                std::min(stride,offset)});
+                        }
                         ++i;
                     }while(i<pair_count && !requests[i].host_generated);
                     gpu_downloads_.push_back({
@@ -1241,7 +1243,7 @@ public:
                 mapped.buffer,mapped.offset+offset,
                 reinterpret_cast<std::uint8_t*>(output.data()+run_begin)+
                     touch_bytes,bytes,false,
-                stride});
+                std::min(stride,offset)});
             run_begin=journal_pair_count_;
         };
         for(std::uint32_t i=0u;i<journal_pair_count_;++i) {
