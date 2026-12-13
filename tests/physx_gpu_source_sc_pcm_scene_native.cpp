@@ -6844,6 +6844,8 @@ void verify_single_pcm_joint_island_admission(
             gpu.lost_pairs().empty() && gpu.contacts().size()==1u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
         "Shared endpoint contact insertion lost device admission");
+    require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,1.f/120.f)==2u,
+        "PCM insertion rebuilt surviving numerical preparation");
     native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,2u);
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
@@ -6862,6 +6864,8 @@ void verify_single_pcm_joint_island_admission(
                 gpu.contacts().size()==1u &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
             "Isolation threshold transition changed contact ownership");
+        require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,1.f/120.f)==2u,
+            "PCM ordinal shift rebuilt surviving numerical preparation");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,2u);
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
@@ -8774,7 +8778,8 @@ void verify_sparse_large_device_response_graph(
              gpu.pairs().size()*sizeof(native::GpuDyPcmPatchSeed) &&
          sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
          sparse.contact_result_download_spans<=6u &&
-         sparse.pcm_result_source_visits==2u))
+         sparse.pcm_result_source_visits==2u &&
+         native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)==inactive+1u))
         throw std::runtime_error(
             "Sparse EdgeIndex patch storage disabled compact numerical DMA: pairs="+
             std::to_string(gpu.pairs().size())+
@@ -8785,7 +8790,9 @@ void verify_sparse_large_device_response_graph(
             " patch_seed_bytes="+std::to_string(sparse.device_patch_seed_bytes)+
             " omitted_result_bytes="+std::to_string(sparse.omitted_contact_result_bytes)+
             " download_spans="+std::to_string(sparse.contact_result_download_spans)+
-            " pcm_result_visits="+std::to_string(sparse.pcm_result_source_visits));
+            " pcm_result_visits="+std::to_string(sparse.pcm_result_source_visits)+
+            " reused_preps="+std::to_string(
+                native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,dt)));
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,

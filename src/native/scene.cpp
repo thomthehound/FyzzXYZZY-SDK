@@ -4945,7 +4945,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     const auto pcm_count=gpu_dy_contact_prep_sources_.size();
     if(pcm_count>unadmitted_dy_prep)
         throw std::overflow_error("PCM numerical preparation exceeds sparse slot range");
-    gpu_dy_contact_prep_pairs_.resize(pcm_count);
+    const bool relocate_reservations=retain_capacity && !sparse;
+    auto& preps=gpu_dy_contact_prep_pairs_;
+    preps.resize(relocate_reservations?prior_patch_count:pcm_count);
     if(collect_immovable)begin_gpu_dy_actor_staging();
     gpu_dy_contact_prep_indices_.resize(previous_pairs_.size());
     const bool author_pcm=reserve_pcm_rows && collect_immovable && pcm_count!=0u;
@@ -4954,6 +4956,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     for(const auto edge:retired_edge_handles_)retire_gpu_dy_pcm_prep(edge);
     gpu_dy_pcm_endpoint_bounds_=sparse?gpu_dy_pcm_prefix_bounds_:GpuDyPcmEndpointBounds{};
     std::size_t added_reservation=0u;
+    std::size_t prior_prep=0u,prior_prep_end=prior_patch_count;
     std::size_t history_sources=sparse?gpu_dy_pcm_history_sources_:0u;
     bool retained_layout=sparse;
     if(reserve_pcm_rows) {
@@ -5045,23 +5048,54 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             next_source=std::size_t(source)+1u;
         }
         const auto dense=static_cast<std::uint32_t>(pcm);
-        auto& prep=gpu_dy_contact_prep_pairs_[dense];
+        const bool added=added_reservation<added_reservations.size() &&
+            added_reservations[added_reservation]==source;
+        if(relocate_reservations) {
+            // Preserve surviving records by EdgeIndex as their working
+            // ordinals change. Open a gap only if insertion catches the
+            // unread prefix; the remaining insertions bound that gap.
+            if(added) {
+                if(pcm==prior_prep && prior_prep<prior_prep_end) {
+                    const auto gap=added_reservations.size()-added_reservation;
+                    preps.resize(prior_prep_end+gap);
+                    std::move_backward(preps.begin()+prior_prep,
+                        preps.begin()+prior_prep_end,preps.end());
+                    prior_prep+=gap;
+                    prior_prep_end+=gap;
+                }
+                if(pcm==preps.size())preps.emplace_back();
+                else preps[pcm]={};
+            }else {
+                while(prior_prep<prior_prep_end && preps[prior_prep].manager_edge!=edge)
+                    ++prior_prep;
+                if(prior_prep==prior_prep_end)
+                    throw std::logic_error("Retained PCM reservation lost its preparation");
+                if(pcm!=prior_prep)preps[pcm]=preps[prior_prep];
+                ++prior_prep;
+            }
+        }
+        added_reservation+=added;
+        auto& prep=preps[dense];
         auto& candidate=gpu_dy_candidate_sources_[edge];
         // A completed early solve leaves authored numerical sources intact.
         const bool material_retained=candidate.material.prepared &&
             candidate.material_shapes==(owner.gu_order_reversed?Pair{pair.b,pair.a}:pair);
-        const bool retained=pcm<reusable_count &&
+        const bool retained=
             (sparse || (refreshed && gpu_pcm_pairs_[refresh].routing_retained)) &&
-            prep.pcm_pair_index==dense && prep.manager_edge==edge &&
-            material_retained &&
-            (sparse || gpu_dy_contact_prep_indices_[source]==(dense|unadmitted_dy_prep));
+            prep.manager_edge==edge && material_retained &&
+            (relocate_reservations?!added:
+                pcm<reusable_count && prep.pcm_pair_index==dense &&
+                (sparse || gpu_dy_contact_prep_indices_[source]==(dense|unadmitted_dy_prep)));
         const bool retained_probe=!refreshed && material_retained &&
             candidate.probe_history &&
             !(edge<friction_by_edge_.size() &&
               friction_by_edge_[edge].epoch==friction_cache_epoch_ &&
               friction_by_edge_[edge].count!=0u && !friction_by_edge_[edge].resident_history);
         if(retained) {
-            if(gpu_dy_contact_prep_indices_[source]!=(dense|unadmitted_dy_prep))
+            if(relocate_reservations) {
+                prep.pcm_pair_index=dense;
+                gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
+            }else if(gpu_dy_contact_prep_indices_[source]!=(dense|unadmitted_dy_prep))
                 throw std::logic_error("Retained PCM numerical source lost its mapping");
             ++gpu_dy_reused_contact_preps_;
         }else {
@@ -5096,7 +5130,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             (!refreshed || (reuse_submitted_sources && retained));
         if(reserve_pcm_rows) {
             const bool stable_source=retained &&
-                pcm<prior_patch_count && source<prior_manager_count;
+                (relocate_reservations || (pcm<prior_patch_count && source<prior_manager_count));
             auto& seed=gpu_dy_pcm_patch_seeds_[edge];
             const auto prior_seed=seed;
             if(sparse && (seed.flags&gpu_dy_pcm_resident_history)) {
@@ -5136,9 +5170,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                         select?candidate.retained_first:0u});
                 }
             }
-            const bool added=added_reservation<added_reservations.size() &&
-                added_reservations[added_reservation]==source;
-            added_reservation+=added;
             if(!retain_capacity || added || prior_seed.counts!=seed.counts ||
                ((prior_seed.flags^seed.flags)&layout_flags)!=0u) {
                 const bool isolated=gpu_dy_contact_isolated(owner.pair);
@@ -5159,6 +5190,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             if(prep.solver_ordinal1==invalid_solver_row)stage(prep.source_body1);
         }
     }
+    if(relocate_reservations)preps.resize(pcm_count);
     if(sparse && collect_immovable) {
         // Resolve changed immovable endpoints against current numerical
         // membership, after pair retirement and insertion.
