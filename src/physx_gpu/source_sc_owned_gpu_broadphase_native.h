@@ -517,8 +517,8 @@ public:
             dy_distance_->last_schedule().omitted_contact_result_bytes);
         FYZZ_PROFILE_COUNTER("dy.contact_result_download_spans",
             dy_distance_->last_schedule().contact_result_download_spans);
-        FYZZ_PROFILE_COUNTER("dy.mapped_motion_admission_visits",
-            dy_distance_->last_schedule().mapped_motion_admission_visits);
+        FYZZ_PROFILE_COUNTER("dy.motion_report_readback_bytes",
+            dy_distance_->last_schedule().motion_report_readback_bytes);
         if(pcm_)pcm_->finish_deferred_points(true);
         return dy_distance_->last_integrated_body_count();
     }
