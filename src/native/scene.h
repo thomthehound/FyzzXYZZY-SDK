@@ -386,7 +386,7 @@ struct GpuDyScheduledIntegrationPrefix {
     std::uint64_t graph_revision=0u;
     std::size_t count=0u;
     std::size_t first_actor=std::numeric_limits<std::size_t>::max(),actor_end=0u;
-    bool complete=false,shape_targets=false,positive_mass=true;
+    bool complete=false,shape_targets=false,positive_mass=true,retains_order=false;
 };
 class GpuDyIntegrationView {
 public:

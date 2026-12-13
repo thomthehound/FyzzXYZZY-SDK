@@ -502,11 +502,6 @@ struct GpuPcmFrictionAnchorFixture {
     static bool actor_has_selected_source(const Scene& scene,BodyId id) {
         return scene.gpu_dy_actor_source_selected(id);
     }
-    static bool actor_visited_for_staging(const Scene& scene,BodyId id) {
-        return scene.gpu_dy_actor_selection_epoch_!=0u &&
-            id<scene.gpu_dy_actor_selection_epochs_.size() &&
-            scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
-    }
     static std::size_t prewitness_actor_bypasses(const Scene& scene) {
         return scene.gpu_dy_actor_staging_bypasses_;
     }
@@ -1075,21 +1070,19 @@ struct GpuPcmFrictionAnchorFixture {
         std::size_t selected=0u;
         for(BodyId id=0u;id<scene.actors_.size();++id) {
             const auto& actor=scene.actors_[id];
-            const bool stamped=actor_visited_for_staging(scene,id);
-            if(scene.gpu_dy_activity_reused_ && actor.alive &&
+            if(actor_has_selected_source(scene,id))++selected;
+            if(scene.gpu_dy_prewitness_solve_ && actor.alive &&
                actor.motion==Scene::Motion::Dynamic) {
-                if(scene.gpu_dy_prewitness_solve_) {
-                    if(id>=scene.gpu_dy_source_ordinals_.size())
-                        throw std::runtime_error("Retained actor has no numerical ordinal");
-                    const auto ordinal=scene.gpu_dy_source_ordinals_[id];
-                    if(ordinal>=scene.gpu_dy_integration_sources_.size())
-                        throw std::runtime_error("Retained actor ordinal exceeds numerical extent");
-                    const auto source=scene.gpu_dy_integration_source(ordinal);
-                    if(source.source_actor!=id || !(source.active&1u))
-                        throw std::runtime_error("Retained actor lost its numerical identity");
-                }
-                ++selected;
-            }else if(stamped)++selected;
+                const bool required=!actor.sleeping ||
+                    scene.gpu_dy_find_source_body_index(id)!=Scene::invalid_solver_row;
+                const auto ordinal=id<scene.gpu_dy_source_ordinals_.size()
+                    ?scene.gpu_dy_source_ordinals_[id]:Scene::invalid_solver_row;
+                const bool owned=ordinal<scene.gpu_dy_integration_sources_.size() &&
+                    scene.gpu_dy_integration_source(ordinal).source_actor==id &&
+                    (scene.gpu_dy_integration_source(ordinal).active&1u);
+                if(required!=owned)
+                    throw std::runtime_error("Scheduled actor has incorrect numerical ownership");
+            }
         }
         const auto joints=scene.gpu_dy_early_joint_count_;
         const bool source_body_order=scene.gpu_dy_source_body_order_;
@@ -7367,7 +7360,7 @@ void verify_sleeping_new_touch_device_admission(
                 sizeof(native::GpuDyCandidateEdge),
         "New touch on a retained dormant candidate rebuilt its source graph");
     require(!native::GpuPcmFrictionAnchorFixture::
-                actor_visited_for_staging(gpu,moving_gpu),
+                actor_has_selected_source(gpu,moving_gpu),
         "Retained dormant actor repeated pre-witness staging on physical wake");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -7383,8 +7376,7 @@ void verify_sleeping_new_touch_device_admission(
             native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==0u &&
             !native::GpuPcmFrictionAnchorFixture::
                 actor_has_selected_source(gpu,fixed_gpu) &&
-            native::GpuPcmFrictionAnchorFixture::
-                actor_has_selected_source(gpu,moving_gpu),
+            producer->dy_gpu_integrated_body_count()==1u,
         "Retired Gu endpoint consumed an actor-local staging slot");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -7540,7 +7532,7 @@ void verify_sleeping_new_touch_device_admission(
             for(const auto id:native::GpuPcmFrictionAnchorFixture::
                     early_actor_roster(speculative_gpu))
                 require(!native::GpuPcmFrictionAnchorFixture::
-                            actor_visited_for_staging(speculative_gpu,id),
+                            actor_has_selected_source(speculative_gpu,id),
                     "Retained dormant graph repeated pre-witness actor staging");
         }
         native::GpuPcmFrictionAnchorFixture::
@@ -7952,6 +7944,52 @@ void verify_sleeping_new_touch_device_admission(
         "Sparse mixed-activity edits reconsidered unrelated actors");
     test::compound_compare_state(ready_gpu.body_state(free_g),ready_cpu.body_state(free_c),
         0.003f,"Sparse mixed-activity edit changed free flight");
+    // An independently sleeping actor has no numerical source until an authored wake.
+    const auto add_isolated=[&](native::Scene& scene) {
+        const auto id=scene.add_dynamic_box({0.5f,0.5f,0.5f},{0.f,80.f,0.f},1.f);
+        scene.set_dynamics(id,dynamics);
+        return id;
+    };
+    const auto isolated_c=add_isolated(ready_cpu);
+    const auto isolated_g=add_isolated(ready_gpu);
+    for(unsigned frame=0u;frame<40u &&
+        (!ready_cpu.body_is_sleeping(isolated_c) ||
+         !ready_gpu.body_is_sleeping(isolated_g));++frame) {
+        ready_cpu.step(seconds);
+        ready_gpu.step(seconds);
+    }
+    require(ready_cpu.body_is_sleeping(isolated_c) &&
+            ready_gpu.body_is_sleeping(isolated_g),
+        "Independent actor did not sleep beside the retained graph");
+    for(unsigned frame=0u;frame<3u;++frame) {
+        ready_cpu.step(seconds);
+        ready_gpu.step(seconds);
+    }
+    const auto partial=ready_producer->dy_launch_stats();
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{}) &&
+            native::GpuPcmFrictionAnchorFixture::prewitness_actor_bypasses(ready_gpu)==0u &&
+            partial.retained_integration_prefix_records==4u &&
+            partial.integration_admission_visits==0u &&
+            ready_producer->dy_gpu_integrated_body_count()==1u,
+        "Unrelated sleeping actor invalidated retained numerical ownership");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(ready_gpu);
+    ready_cpu.set_velocity(isolated_c,{1.f,0.f,0.f});
+    ready_gpu.set_velocity(isolated_g,{1.f,0.f,0.f});
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    const auto appended=ready_producer->dy_launch_stats();
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{isolated_g}) &&
+            appended.retained_integration_prefix_records==4u &&
+            appended.integration_admission_visits==1u &&
+            ready_producer->dy_gpu_integrated_body_count()==2u,
+        "Independent wake rebuilt the retained numerical prefix");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(ready_gpu);
+    test::compound_compare_state(ready_gpu.body_state(isolated_g),ready_cpu.body_state(isolated_c),
+        0.003f,"Sparse independent wake changed motion");
     // Multiple edits of a dormant actor share one pending identity.
     auto edited_dynamics=dynamics;
     edited_dynamics.position_iterations=dynamics.position_iterations==1u?2u:1u;

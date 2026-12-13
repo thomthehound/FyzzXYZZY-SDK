@@ -1089,11 +1089,16 @@ public:
         // Retained records are invalidated by authored and activity changes.
         const std::array<std::uint64_t,2> integration_prefix_identity{
             scheduled_prefix.graph_revision,scheduled_prefix.count};
+        const auto prior_prefix_count=static_cast<std::size_t>(prior_integration_prefix[1]);
         const bool retain_integration_prefix=mapped_motion && scheduled_prefix.complete &&
             scheduled_prefix.count!=0u && source_indexed_integration &&
             integration.ownership().empty() && scheduled_prefix.graph_revision!=0u && prior_actor_numerical &&
-            prior_integration_count>=scheduled_prefix.count &&
-            prior_integration_prefix==integration_prefix_identity;
+            prior_integration_count>=prior_prefix_count &&
+            prior_integration_prefix[0]==scheduled_prefix.graph_revision &&
+            (prior_prefix_count==scheduled_prefix.count ||
+             (scheduled_prefix.retains_order && prior_prefix_count>=bodies.size() &&
+              prior_prefix_count<scheduled_prefix.count));
+        const auto retained_prefix_count=retain_integration_prefix?prior_prefix_count:0u;
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
@@ -1570,12 +1575,19 @@ public:
             std::sort(integration_recheck_.begin(),integration_recheck_.end());
             integration_recheck_.erase(std::unique(integration_recheck_.begin(),integration_recheck_.end()),
                 integration_recheck_.end());
+            if(!integration_recheck_.empty() &&
+               integration_recheck_.back()>=scheduled_prefix.count)
+                throw std::logic_error("Retained Dy integration edit exceeds source extent");
+            // Newly appended independent sources are admitted below.
+            if(retained_prefix_count!=scheduled_prefix.count)
+                integration_recheck_.erase(std::lower_bound(integration_recheck_.begin(),
+                    integration_recheck_.end(),retained_prefix_count),integration_recheck_.end());
         }
         integration_transient_ordinals_.clear();
         constexpr auto conditional_flags=source_dy_conditional_integration_flag|
             source_dy_wake_integration_flag;
         const auto visit_source=[&](std::size_t ordinal) {
-            const auto prior=retain_integration_prefix && ordinal<scheduled_prefix.count
+            const auto prior=ordinal<retained_prefix_count
                 ?packed_integration_[ordinal].active&conditional_flags:0u;
             if(native::gpu_dy_source_owned(ownership,ordinal)) {
                 const auto source=admit_source(ordinal);
@@ -1624,11 +1636,9 @@ public:
         }else {
             std::size_t first=0u;
             if(retain_integration_prefix) {
-                if(integration_recheck_.size()>scheduled_prefix.count ||
-                   (!integration_recheck_.empty() && integration_recheck_.back()>=scheduled_prefix.count) ||
-                   scheduled_prefix.first_actor>=scheduled_prefix.actor_end)
+                if(scheduled_prefix.first_actor>=scheduled_prefix.actor_end)
                     throw std::logic_error("Retained Dy integration prefix has invalid extent");
-                const auto retained=scheduled_prefix.count-integration_recheck_.size();
+                const auto retained=retained_prefix_count-integration_recheck_.size();
                 active_bodies=compact_result_rows=retained;
                 active_prefix_end=bodies.size();
                 const auto rechecked_bodies=std::lower_bound(integration_recheck_.begin(),
@@ -1647,7 +1657,7 @@ public:
                 last_schedule_.resident_velocity_reuses=retained;
                 last_schedule_.device_world_inertia_bodies=active_prefix_count;
                 for(const auto ordinal:integration_recheck_)visit_source(ordinal);
-                first=scheduled_prefix.count;
+                first=retained_prefix_count;
             }
             for(std::size_t ordinal=first;ordinal<integration.size();++ordinal)
                 visit_source(ordinal);
