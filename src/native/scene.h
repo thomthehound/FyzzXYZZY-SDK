@@ -2187,6 +2187,7 @@ private:
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
+    std::size_t gpu_pcm_refresh_index(std::uint32_t source) const noexcept;
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false,
