@@ -6037,12 +6037,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(contains_source(id))return;
                 if(ids.size()>=gpu_dy_independent_bit)
                     throw std::overflow_error("Sc source body ordinal overflow");
-                if(retained_activity_transfer) {
-                    if(gpu_dy_independent_slot(id)!=invalid_solver_row) {
-                        erase_gpu_dy_independent_source(id);
-                        ++gpu_dy_staged_node_count_;
-                    }else if(!actors_[id].sleeping)retained_activity_transfer=false;
-                }
+                if(gpu_dy_independent_slot(id)!=invalid_solver_row) {
+                    erase_gpu_dy_independent_source(id);
+                    if(retained_activity_transfer)++gpu_dy_staged_node_count_;
+                }else if(retained_activity_transfer && !actors_[id].sleeping)
+                    retained_activity_transfer=false;
                 const auto ordinal=static_cast<std::uint32_t>(ids.size());
                 gpu_dy_source_ordinals_[id]=ordinal;
                 ids.push_back(id);
@@ -6954,7 +6953,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     "Early device contact endpoints lost Sc interaction order");
         }
     }
-    // Independent awake bodies use the existing free-integration suffix.
+    // Independent awake bodies retain their own integration membership.
     // Retired edges have no numerical source; Sc has already removed
     // their counted interactions and queued their touch losses.
     const auto awake_source=[&](BodyId id) {
@@ -6978,7 +6977,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool staged_free_sources=prewitness_ready && gpu_dy_cached_node_preparation_ &&
         gpu_dy_early_graph_valid_ && gpu_dy_staged_integration_prefix_.actor_order_epoch!=0u &&
         gpu_dy_staged_integration_prefix_.actor_order_epoch==gpu_dy_actor_order_epoch_;
-    if(!staged_free_sources)gpu_dy_independent_sources_.clear();
     if(prewitness_ready &&
        gpu_dy_early_actor_ids_.size()!=live_dynamic_count_) {
         if(gpu_dy_source_ordinals_.size()<actors_.size())
@@ -15697,13 +15695,13 @@ void Scene::advance_collision_internal(
         gpu_dy_selected_actor_count_=0u;
         gpu_dy_actor_staging_bypasses_=0u;
         gpu_dy_integration_dirty_ordinals_.clear();
-        if(gpu_dy_activity_reused_) {
+        // Restaging numerical inputs does not retire independent owners.
+        if(gpu_dy_activity_reused_ ||
+           (reuse_submitted_sources && gpu_dy_early_graph_valid_)) {
             for(const auto id:step_checkpoint_.accurate_islands.nodes_to_deactivate)
                 erase_gpu_dy_independent_source(id);
-        }else {
-            gpu_dy_staged_integration_prefix_={};
-            gpu_dy_independent_sources_.clear();
-        }
+        }else gpu_dy_independent_sources_.clear();
+        if(!gpu_dy_activity_reused_)gpu_dy_staged_integration_prefix_={};
         gpu_dy_staged_node_count_=gpu_dy_activity_reused_
             ?accurate_islands_.active_nodes.size()-gpu_dy_independent_sources_.size():0u;
         gpu_dy_free_ids_.clear();
