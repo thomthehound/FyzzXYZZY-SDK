@@ -858,7 +858,7 @@ public:
         history_epoch_+=advance;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
         const auto prior_integration_prefix=std::exchange(resident_integration_prefix_,
-            std::array<std::uint64_t,2>{});
+            ResidentIntegrationPrefix{});
         const auto prior_actor_numerical_count=actor_numerical_.size();
         const bool prior_actor_numerical=std::exchange(actor_numerical_committed_,false);
         if(!prior_actor_numerical)
@@ -1087,18 +1087,19 @@ public:
             scheduled_prefix.count>integration.size() || !source_indexed_integration))
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
         // Retained records are invalidated by authored and activity changes.
-        const std::array<std::uint64_t,2> integration_prefix_identity{
-            scheduled_prefix.actor_order_revision,scheduled_prefix.count};
-        const auto prior_prefix_count=static_cast<std::size_t>(prior_integration_prefix[1]);
+        const ResidentIntegrationPrefix integration_prefix_identity{
+            scheduled_prefix.actor_order_epoch,scheduled_prefix.count,bodies.size()};
         const bool retain_integration_prefix=mapped_motion && scheduled_prefix.complete &&
             scheduled_prefix.count!=0u && source_indexed_integration &&
-            integration.ownership().empty() && scheduled_prefix.actor_order_revision!=0u && prior_actor_numerical &&
-            prior_integration_count>=prior_prefix_count &&
-            prior_integration_prefix[0]==scheduled_prefix.actor_order_revision &&
-            prior_prefix_count>=bodies.size();
+            integration.ownership().empty() && scheduled_prefix.actor_order_epoch!=0u && prior_actor_numerical &&
+            prior_integration_count>=prior_integration_prefix.count &&
+            prior_integration_prefix.actor_order_epoch==scheduled_prefix.actor_order_epoch;
+        // Sparse graph edits replace only nominated actor ordinals. A changed
+        // graph extent displaces the free-flight suffix, not the shared prefix.
         const auto retained_prefix_count=retain_integration_prefix
-            ?(scheduled_prefix.retains_records
-                ?std::min(prior_prefix_count,scheduled_prefix.count):bodies.size()):0u;
+            ?(scheduled_prefix.retains_records && prior_integration_prefix.graph_count==bodies.size()
+                ?std::min(prior_integration_prefix.count,scheduled_prefix.count)
+                :std::min(prior_integration_prefix.graph_count,bodies.size())):0u;
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
@@ -1651,7 +1652,7 @@ public:
                     throw std::logic_error("Retained Dy integration prefix has invalid extent");
                 const auto retained=retained_prefix_count-integration_recheck_.size();
                 active_bodies=compact_result_rows=retained;
-                active_prefix_end=bodies.size();
+                active_prefix_end=std::min(retained_prefix_count,bodies.size());
                 const auto rechecked_bodies=std::lower_bound(integration_recheck_.begin(),
                     integration_recheck_.end(),active_prefix_end)-integration_recheck_.begin();
                 active_prefix_count=active_prefix_end-static_cast<std::size_t>(rechecked_bodies);
@@ -6551,7 +6552,10 @@ private:
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
     std::vector<std::uint64_t> integration_ownership_;
-    std::array<std::uint64_t,2> resident_integration_prefix_{};
+    struct ResidentIntegrationPrefix {
+        std::uint64_t actor_order_epoch=0u;
+        std::size_t count=0u,graph_count=0u;
+    } resident_integration_prefix_{};
     std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_,
         deactivated_motion_sources_;
     std::size_t conditional_motion_count_=0u,awake_sleep_candidate_count_=0u;

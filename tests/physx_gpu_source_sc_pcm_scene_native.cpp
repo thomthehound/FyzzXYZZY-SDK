@@ -82,7 +82,7 @@ struct SourceScDeviceIslandFixture {
     }
     static std::size_t committed_integration_prefix(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
-        return static_cast<std::size_t>(dy.resident_integration_prefix_[1]);
+        return dy.resident_integration_prefix_.count;
     }
     static void verify_motion_readback_released(const SourceScOwnedGpuBroadphaseNative& owner) {
         const auto& dy=*owner.dy_distance_;
@@ -1015,9 +1015,9 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.gpu_dy_cached_node_preparation_;
     }
     static bool staged_integration_order_current(const Scene& scene) noexcept {
-        return scene.gpu_dy_staged_integration_prefix_.actor_order_revision!=0u &&
-            scene.gpu_dy_staged_integration_prefix_.actor_order_revision==
-                scene.gpu_dy_actor_order_revision_;
+        return scene.gpu_dy_staged_integration_prefix_.actor_order_epoch!=0u &&
+            scene.gpu_dy_staged_integration_prefix_.actor_order_epoch==
+                scene.gpu_dy_actor_order_epoch_;
     }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
@@ -7091,7 +7091,7 @@ void verify_retained_dormant_contact_admission(
                 "Resident PCM refresh revisited unchanged candidate membership");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
         if(frame==2u) {
-            const Pair edited{tail_fixed_gpu,tail_gpu};
+            const native::Pair edited{tail_fixed_gpu,tail_gpu};
             native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(gpu,edited);
             const auto seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(gpu,edited);
             require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==2u &&
@@ -11103,8 +11103,9 @@ void verify_joint_only_device_admission(
                 stats.device_admitted_bodies==(frame==0u?4u:3u) &&
                 native::GpuPcmFrictionAnchorFixture::prepared_joint_admission(gpu)==0u &&
                 stats.joint_admission_validation_visits==0u &&
-                stats.joint_admission_upload_bytes==0u,
-            "Unrelated contact membership rebuilt resident joint admission");
+                stats.joint_admission_upload_bytes==0u &&
+                stats.retained_integration_prefix_records>=3u,
+            "Unrelated contact membership rebuilt resident joint or actor admission");
         native::GpuPcmFrictionAnchorFixture::verify_kinematic_joint_source(gpu,kgpu);
         for(std::size_t i=0u;i<2u;++i)
             test::compound_compare_state(

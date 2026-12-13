@@ -5830,8 +5830,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(contains_source(id))return;
                 if(ids.size()>=invalid_solver_row)
                     throw std::overflow_error("Sc source body ordinal overflow");
-                gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ids.size());
+                const auto ordinal=static_cast<std::uint32_t>(ids.size());
+                gpu_dy_source_ordinals_[id]=ordinal;
                 ids.push_back(id);
+                if(retain_actor_roster)gpu_dy_integration_dirty_ordinals_.push_back(ordinal);
                 roster_changed=true;
             };
             if(retain_actor_roster) {
@@ -5850,6 +5852,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         ids[ordinal]=ids.back();
                         gpu_dy_source_ordinals_[ids.back()]=ordinal;
                         ids.pop_back();
+                        if(ordinal<ids.size())
+                            gpu_dy_integration_dirty_ordinals_.push_back(ordinal);
                         roster_changed=true;
                     }
                 }
@@ -6035,7 +6039,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // not the contact graph's revision.
                 auto& prefix=gpu_dy_staged_integration_prefix_;
                 const auto& graph=gpu_dy_graph_integration_prefix_;
-                prefix.actor_order_revision=gpu_dy_actor_order_revision_;
+                prefix.actor_order_epoch=gpu_dy_actor_order_epoch_;
                 prefix.first_actor=std::min(prefix.first_actor,graph.first_actor);
                 prefix.actor_end=std::max(prefix.actor_end,graph.actor_end);
                 prefix.positive_mass&=graph.positive_mass;
@@ -6045,9 +6049,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             // Retained dormant actors acquire any changed numerical inputs
             // through Dy admission, without a second pre-witness staging pass.
             if(roster_changed) {
-                if(gpu_dy_actor_order_revision_==std::numeric_limits<std::uint64_t>::max())
-                    throw std::overflow_error("Sc actor order revision exhausted");
-                ++gpu_dy_actor_order_revision_;
+                if(!retain_actor_roster) {
+                    if(gpu_dy_actor_order_epoch_==std::numeric_limits<std::uint64_t>::max())
+                        throw std::overflow_error("Sc actor order epoch exhausted");
+                    ++gpu_dy_actor_order_epoch_;
+                }
                 gpu_dy_graph_integration_prefix_={};
                 gpu_dy_graph_shape_sources_=0u;
                 gpu_dy_early_actor_inputs_valid_=true;
@@ -6735,8 +6741,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold
         ?gpu_broadphase_->gpu_dy_candidate_wide_bounds():GpuDyWideScheduleBounds{};
     const bool staged_free_sources=prewitness_ready && gpu_dy_cached_node_preparation_ &&
-        gpu_dy_early_graph_valid_ && gpu_dy_staged_integration_prefix_.actor_order_revision!=0u &&
-        gpu_dy_staged_integration_prefix_.actor_order_revision==gpu_dy_actor_order_revision_;
+        gpu_dy_early_graph_valid_ && gpu_dy_staged_integration_prefix_.actor_order_epoch!=0u &&
+        gpu_dy_staged_integration_prefix_.actor_order_epoch==gpu_dy_actor_order_epoch_;
     const bool retained_free_sources=staged_free_sources && gpu_dy_activity_reused_;
     if(!staged_free_sources)gpu_dy_free_ids_.clear();
     if(prewitness_ready &&
@@ -12047,7 +12053,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
             std::erase_if(gpu_dy_integration_dirty_ordinals_,
                 [&](std::uint32_t ordinal) {return ordinal>=prefix.count;});
         }
-        prefix.actor_order_revision=gpu_dy_actor_order_revision_;
+        prefix.actor_order_epoch=gpu_dy_actor_order_epoch_;
         prefix.complete=gpu_dy_early_graph_valid_;
         prefix.dirty_ordinals=gpu_dy_integration_dirty_ordinals_;
     }
@@ -12070,8 +12076,8 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
             const auto free=ordinal-nodes;
             const bool retained=scene.gpu_dy_activity_reused_ &&
                 scene.gpu_dy_cached_node_preparation_ && scene.gpu_dy_early_graph_valid_ &&
-                scene.gpu_dy_staged_integration_prefix_.actor_order_revision==
-                    scene.gpu_dy_actor_order_revision_;
+                scene.gpu_dy_staged_integration_prefix_.actor_order_epoch==
+                    scene.gpu_dy_actor_order_epoch_;
             if(!retained && free>=scene.gpu_dy_free_ids_.size())
                 throw std::logic_error("Scheduled Dy source exceeds actor order");
             const auto id=retained?scene.gpu_dy_integration_sources_[ordinal].source_actor:
@@ -15199,7 +15205,7 @@ void Scene::step(float seconds) {
     gpu_dy_activity_retainable_=gpu_dy_prewitness_solve_ && gpu_dy_pose_ready_ &&
         gpu_dy_early_graph_valid_ && gpu_dy_cached_node_preparation_ &&
         (gpu_dy_activity_reused_ || gpu_dy_actor_staging_bypasses_>=integrated) &&
-        gpu_dy_staged_integration_prefix_.actor_order_revision==gpu_dy_actor_order_revision_;
+        gpu_dy_staged_integration_prefix_.actor_order_epoch==gpu_dy_actor_order_epoch_;
     if(parallel_solver_split) {
         // Dy preIntegration already journaled every awake body in these
         // exact accurate-island task ranges before touching its velocity.
@@ -15488,7 +15494,7 @@ void Scene::advance_collision_internal(
             begin_gpu_dy_actor_staging();
             const bool collect_cached_nodes=gpu_dy_early_graph_valid_;
             if(collect_cached_nodes) {
-                gpu_dy_staged_integration_prefix_.actor_order_revision=gpu_dy_actor_order_revision_;
+                gpu_dy_staged_integration_prefix_.actor_order_epoch=gpu_dy_actor_order_epoch_;
                 if(gpu_dy_source_ordinals_.size()<actors_.size())
                     gpu_dy_source_ordinals_.resize(actors_.size());
             }

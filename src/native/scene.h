@@ -383,7 +383,7 @@ static_assert(sizeof(GpuDyIntegratedVelocity)==24u);
 // supply their own payload. Both feed the same numerical packer.
 struct GpuDyScheduledIntegrationPrefix {
     std::span<const std::uint32_t> dirty_ordinals{};
-    std::uint64_t actor_order_revision=0u;
+    std::uint64_t actor_order_epoch=0u;
     std::size_t count=0u;
     std::size_t first_actor=std::numeric_limits<std::size_t>::max(),actor_end=0u;
     bool complete=false,shape_targets=false,positive_mass=true,retains_records=false;
@@ -3098,7 +3098,7 @@ private:
     std::vector<GpuDyIslandEdge> gpu_dy_late_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
-    std::uint64_t gpu_dy_actor_order_revision_=0u;
+    std::uint64_t gpu_dy_actor_order_epoch_=0u;
     std::uint64_t gpu_dy_early_wake_revision_=0u;
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
     std::size_t gpu_dy_early_graph_non_singleton_count_=0u;
