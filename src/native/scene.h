@@ -2211,7 +2211,7 @@ private:
                                                bool retained_numerical_membership=false,
                                                bool retained_only_epoch=false,
                                                bool retain_actor_roster=false,
-                                               bool edit_complete_reservations=false);
+                                               std::optional<std::span<const GpuPairEdit>> reservation_edits={});
     void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();

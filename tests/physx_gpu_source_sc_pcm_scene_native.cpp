@@ -655,7 +655,8 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Dormant manager lost its patch seed");
         return std::bit_cast<std::array<std::uint32_t,5>>(seed);
     }
-    static void verify_pcm_capacity_edits(const Scene& scene,std::size_t visits) {
+    static void verify_pcm_reservation_aggregates(const Scene& scene,
+            std::optional<std::size_t> visits={}) {
         GpuDyPcmNumericalCapacity expected{};
         std::map<BodyId,std::size_t> immovable;
         std::size_t dynamic_pairs=0u,immovable_refs=0u,history_sources=0u;
@@ -683,7 +684,7 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_pcm_history_sources_!=history_sources)
             throw std::runtime_error("PCM reservation endpoint/history aggregates differ from owners");
         if(scene.gpu_dy_pcm_capacity_!=expected ||
-           scene.gpu_dy_pcm_capacity_visits_!=visits)
+           (visits && scene.gpu_dy_pcm_capacity_visits_!=*visits))
             throw std::runtime_error("PCM numerical capacity did not follow reservation lifecycle");
         for(const auto index:scene.indexed_managers_) {
             const auto& manager=scene.manifolds_[index];
@@ -6866,7 +6867,7 @@ void verify_single_pcm_joint_island_admission(
         "Shared endpoint contact insertion lost device admission");
     require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,1.f/120.f)==2u,
         "PCM insertion rebuilt surviving numerical preparation");
-    native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,2u);
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,2u);
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
     // Retire and readmit the earlier manager, shifting the retained
@@ -6886,7 +6887,7 @@ void verify_single_pcm_joint_island_admission(
             "Isolation threshold transition changed contact ownership");
         require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,1.f/120.f)==2u,
             "PCM ordinal shift rebuilt surviving numerical preparation");
-        native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,2u);
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,2u);
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
         test::compound_compare_state(gpu.body_state(empty_gpu),
@@ -6950,7 +6951,7 @@ void verify_single_pcm_joint_island_admission(
                 std::equal(roster.begin(),roster.end(),expected.begin()),
             "Contact lifecycle displaced retained numerical actor identities");
         native::GpuPcmFrictionAnchorFixture::verify_graph_roster_metadata(gpu,1u);
-        native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,1u);
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,1u);
         require(gpu.pairs().size()==3u-frame &&
                 gpu.contacts().size()==cpu.contacts().size() &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
@@ -7160,6 +7161,11 @@ void verify_retained_dormant_contact_admission(
                         (frame==2u?0u:frame==5u?3u:frame-1u),
                 "Resident PCM refresh revisited unchanged candidate membership");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
+        if(frame==3u || frame==4u) {
+            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=1u,
+                "Sparse reservation edit rebuilt unrelated numerical contacts");
+            native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu);
+        }
         if(frame==2u) {
             const native::Pair edited{tail_fixed_gpu,tail_gpu};
             native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(gpu,edited);
