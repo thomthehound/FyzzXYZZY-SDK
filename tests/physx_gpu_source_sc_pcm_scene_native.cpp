@@ -1015,9 +1015,9 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.gpu_dy_cached_node_preparation_;
     }
     static bool staged_integration_order_current(const Scene& scene) noexcept {
-        return scene.gpu_dy_staged_integration_prefix_.graph_revision!=0u &&
-            scene.gpu_dy_staged_integration_prefix_.graph_revision==
-                scene.gpu_dy_early_graph_revision_;
+        return scene.gpu_dy_staged_integration_prefix_.actor_order_revision!=0u &&
+            scene.gpu_dy_staged_integration_prefix_.actor_order_revision==
+                scene.gpu_dy_actor_order_revision_;
     }
     static bool has_prewitness_solve(const Scene& scene) noexcept {
         return scene.gpu_dy_prewitness_solve_;
@@ -7220,6 +7220,8 @@ void verify_retained_dormant_contact_admission(
     require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(joint_gpu)==1u,
         "Joint wake rebuilt the independent dormant numerical reservation");
     const auto refreshed_stats=joint_producer->dy_launch_stats();
+    require(refreshed_stats.retained_integration_prefix_records>=1u,
+        "Joint wake refresh rebuilt independent dormant actor integration");
     require(joint_stats.sc_pcm_capacity && refreshed_stats.sc_pcm_capacity &&
             joint_stats.local_normal_rows==4u && joint_stats.local_friction_rows==4u &&
             refreshed_stats.local_normal_rows==joint_stats.local_normal_rows &&

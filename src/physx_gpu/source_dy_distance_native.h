@@ -1088,13 +1088,13 @@ public:
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
         // Retained records are invalidated by authored and activity changes.
         const std::array<std::uint64_t,2> integration_prefix_identity{
-            scheduled_prefix.graph_revision,scheduled_prefix.count};
+            scheduled_prefix.actor_order_revision,scheduled_prefix.count};
         const auto prior_prefix_count=static_cast<std::size_t>(prior_integration_prefix[1]);
         const bool retain_integration_prefix=mapped_motion && scheduled_prefix.complete &&
             scheduled_prefix.count!=0u && source_indexed_integration &&
-            integration.ownership().empty() && scheduled_prefix.graph_revision!=0u && prior_actor_numerical &&
+            integration.ownership().empty() && scheduled_prefix.actor_order_revision!=0u && prior_actor_numerical &&
             prior_integration_count>=prior_prefix_count &&
-            prior_integration_prefix[0]==scheduled_prefix.graph_revision &&
+            prior_integration_prefix[0]==scheduled_prefix.actor_order_revision &&
             prior_prefix_count>=bodies.size();
         const auto retained_prefix_count=retain_integration_prefix
             ?(scheduled_prefix.retains_records
