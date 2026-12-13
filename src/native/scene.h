@@ -2193,7 +2193,7 @@ private:
                                                bool reuse_submitted_sources=false,
                                                bool reserve_pcm_rows=false,
                                                bool retained_pcm_routing=false,
-                                               bool retained_partial_membership=false,
+                                               bool retained_numerical_membership=false,
                                                bool retained_only_epoch=false);
     void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);

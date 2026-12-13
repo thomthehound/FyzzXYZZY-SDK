@@ -4782,7 +4782,7 @@ void Scene::finalize_gpu_dy_contact_stream() {
 void Scene::prepare_gpu_dy_candidate_contact_preps(
     float seconds,bool collect_immovable,bool reuse_submitted_sources,
     bool reserve_pcm_rows,bool retained_pcm_routing,
-    bool retained_partial_membership,bool retained_only_epoch) {
+    bool retained_numerical_membership,bool retained_only_epoch) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_contact_stream_ready_=false;
     gpu_dy_pcm_material_base_revision_=gpu_dy_pcm_material_revision_;
@@ -4819,13 +4819,14 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     const auto refresh_count=gpu_pcm_pairs_.size();
     const bool complete_membership=
         refresh_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
-    const bool sparse=reserve_pcm_rows && retained_pcm_routing &&
+    const bool sparse=reserve_pcm_rows &&
         prior_sparse_reservation && reusable_count>=prior_patch_count &&
         prior_manager_count==previous_pairs_.size() &&
-        (complete_membership?prior_patch_count==refresh_count:
-         retained_partial_membership && prior_patch_count>=refresh_count) &&
+        ((retained_numerical_membership && (refresh_count || retained_only_epoch)) ||
+         (retained_pcm_routing && complete_membership && prior_patch_count==refresh_count)) &&
+        prior_patch_count>=refresh_count &&
         (!collect_immovable || gpu_dy_pcm_preps_.size()>=prior_patch_count) &&
-        !(retained_partial_membership &&
+        !(!complete_membership &&
           std::any_of(gpu_dy_pcm_special_sources_.begin(),
               gpu_dy_pcm_special_sources_.end(),[&](auto source) {
                   return gpu_pcm_refresh_index(source)==refresh_count;
@@ -5311,6 +5312,19 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         edge.kind=kind;
     };
     const auto prior_pcm_count=gpu_pcm_pairs_.size();
+    // With unchanged candidates, omitted managers retain their committed
+    // touch. Routing changes numerical membership only when a visited
+    // manager enters or leaves the union of refreshes and retained touches.
+    bool retained_numerical_membership=source_gpu_pcm && device_wake_sources &&
+        gpu_dy_pcm_refresh_membership_valid_ && gpu_dy_pcm_sparse_reservation_ &&
+        retain_actor_roster && gpu_dy_early_graph_valid_ &&
+        gpu_dy_gu_candidate_ordinals_.empty() &&
+        gpu_dy_contact_prep_indices_.size()==previous_pairs_.size();
+    const auto check_numerical_membership=[&](std::size_t source,bool reserved) {
+        if(retained_numerical_membership)
+            retained_numerical_membership=
+                (gpu_dy_contact_prep_slot(source)<gpu_dy_pcm_patch_reports_.size())==reserved;
+    };
     std::size_t pcm_count=0u,prior_special=0u;
     std::size_t retained_descriptors=0u;
     std::vector<std::uint32_t> reset_ordinals;
@@ -5514,6 +5528,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const EdgeIndex edge=active_edge_handles_[i];
             if((plane && !pcm_plane_box_enabled_) ||
                (!plane && !pcm_box_box_enabled_)) {
+                retained_numerical_membership=false;
                 legacy_gu_present=true;
                 gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(i));
                 wake_inputs_pending|=may_have_dormant && !island_edges_[edge].connected;
@@ -5526,10 +5541,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const bool retained=island_edges_[edge].pcm_cache.device_history;
                 if(may_have_dormant && !retained)early_contacts_eligible=false;
                 legacy_gu_present|=!retained;
-                retained_touch_seen|=may_have_dormant && retained && island_edges_[edge].connected;
+                const bool touching=island_edges_[edge].connected;
+                retained_touch_seen|=may_have_dormant && retained && touching;
+                check_numerical_membership(i,retained && touching);
+                if(retained_numerical_membership && touching &&
+                   (gpu_dy_island_edges_[gpu_dy_island_edges_.size()-previous_pairs_.size()+i].kind&
+                    gpu_dy_island_retained_contact_bit)==0u)
+                    gpu_dy_pcm_recheck_.push_back(static_cast<std::uint32_t>(i));
                 update_retained_kind(i,retained);
                 continue;
             }
+            check_numerical_membership(i,true);
             update_retained_kind(i,false);
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
@@ -5592,6 +5614,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     request={first,second,edge,reset_cache,
                         capacity,false,0.f,0.f,previously_touching,complete};
                 }
+                if(retained_numerical_membership)
+                    gpu_dy_pcm_recheck_.push_back(ordinal);
                 request.candidate_ordinal=ordinal;
                 request.routing_retained=!plane && !reset_cache;
                 if(pcm_count<gpu_pcm_pairs_.size())
@@ -5686,7 +5710,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         prepare_gpu_dy_candidate_contact_preps(step_seconds,defer_device_points,
                                                reuse_submitted_sources,early_device_graph,
                                                retained_descriptors==gpu_pcm_pairs_.size(),
-                                               reuse_refresh_membership && retained_pcm_schedule,
+                                               retained_numerical_membership,
                                                retained_only_epoch);
         if((gpu_results_pending || retained_only_epoch) && !gpu_dy_history_candidates_.empty())
             gpu_broadphase_->enqueue_gpu_dy_retained_friction_sources(
@@ -5790,7 +5814,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             graph.reserve(previous_pairs_.size()+joint_count);
             std::size_t response_capacity=retain_actor_roster?
                 gpu_dy_early_graph_response_capacity_:0u;
-            const auto register_graph_edge=[&](const GpuDyCandidateEdge& edge) {
+            const auto register_graph_edge=[&](GpuDyCandidateEdge edge) {
                 const bool a=edge.responding_a()!=invalid,b=edge.responding_b()!=invalid;
                 response_capacity+=(edge.kind&2u)==0u;
                 gpu_dy_early_graph_dynamic_link_count_+=a && b;
@@ -5866,8 +5890,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const auto kinematic_kind=
                     (actors_[id0].motion==Motion::Kinematic?gpu_dy_island_kinematic_a_bit:0u)|
                     (actors_[id1].motion==Motion::Kinematic?gpu_dy_island_kinematic_b_bit:0u);
-                GpuDyCandidateEdge candidate{edge,node(id0),node(id1),kinematic_kind};
+                const auto node0=node(id0),node1=node(id1);
                 if(!admitted)return;
+                auto& candidate=retain_actor_roster?graph[joint_count+i]:graph.emplace_back();
+                candidate={edge,node0,node1,kinematic_kind};
                 const bool responding=
                     std::min(actors_[id0].dynamics.max_contact_impulse,
                              actors_[id1].dynamics.max_contact_impulse)!=0.f;
@@ -5877,8 +5903,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 candidate.kind|=(responding?0u:2u)|(manager.gu_order_reversed?4u:0u)|
                     (isolated?gpu_dy_island_isolated_contact_bit:0u);
                 register_graph_edge(candidate);
-                if(retain_actor_roster)graph[joint_count+i]=candidate;
-                else graph.push_back(candidate);
                 ++prepared_contacts;
             };
             if(admitted && retain_actor_roster) {

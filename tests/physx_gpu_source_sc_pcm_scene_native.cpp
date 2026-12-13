@@ -7213,6 +7213,9 @@ void verify_retained_dormant_contact_admission(
             native::GpuPcmFrictionAnchorFixture::pcm_route_visits(joint_gpu)==1u &&
             joint_gpu.body_is_sleeping(jg[2]) && joint_cpu.body_is_sleeping(jc[2]),
         "Published joint wake revisited an independent dormant manager");
+    require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(joint_gpu)==1u,
+        "Joint wake rebuilt the independent dormant numerical reservation");
+    native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(joint_gpu);
     for(std::size_t i=0u;i<jc.size();++i)
         test::compound_compare_state(joint_gpu.body_state(jg[i]),joint_cpu.body_state(jc[i]),
             0.003f,"Published joint wake refresh diverged from CPU PGS");
