@@ -17,6 +17,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <exception>
@@ -3103,10 +3104,26 @@ private:
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
     std::size_t gpu_dy_early_graph_non_singleton_count_=0u;
     std::size_t gpu_dy_early_graph_dynamic_link_count_=0u;
-    GpuDyScheduledIntegrationPrefix gpu_dy_graph_integration_prefix_{};
+    // Occupied actor-ID blocks bound the dense graph roster without
+    // reconstructing its extent on removal of an extremal actor.
+    std::map<BodyId,std::uint64_t> gpu_dy_graph_actor_blocks_;
     std::size_t gpu_dy_graph_shape_sources_=0u;
+    std::size_t gpu_dy_graph_nonpositive_mass_sources_=0u;
+    std::size_t gpu_dy_graph_missing_inertia_sources_=0u;
+    std::size_t gpu_dy_graph_metadata_visits_=0u;
+    GpuDyScheduledIntegrationPrefix gpu_dy_graph_integration_prefix() const noexcept {
+        GpuDyScheduledIntegrationPrefix prefix{};
+        if(!gpu_dy_graph_actor_blocks_.empty()) {
+            const auto& first=*gpu_dy_graph_actor_blocks_.begin();
+            const auto& last=*gpu_dy_graph_actor_blocks_.rbegin();
+            prefix.first_actor=std::size_t(first.first)*64u+std::countr_zero(first.second);
+            prefix.actor_end=std::size_t(last.first)*64u+std::bit_width(last.second);
+        }
+        prefix.positive_mass=gpu_dy_graph_nonpositive_mass_sources_==0u;
+        prefix.shape_targets=gpu_dy_graph_shape_sources_!=0u;
+        return prefix;
+    }
     bool gpu_dy_early_graph_valid_=false;
-    bool gpu_dy_early_actor_inputs_valid_=false;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     std::vector<Pair> gpu_dy_pcm_refresh_edits_;
     std::vector<BodyId> gpu_dy_pcm_woken_nodes_;

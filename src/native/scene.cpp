@@ -5278,6 +5278,7 @@ void Scene::prepare_pcm_friction_source(EdgeIndex edge,bool retained_material) {
 void Scene::update_contacts(bool defer_device_points,float step_seconds,
                             bool reuse_submitted_sources,bool retain_actor_roster) {
     FYZZ_PROFILE_SCOPE("gu.contacts_pcm");
+    gpu_dy_graph_metadata_visits_=0u;
     const float inverse_step=step_seconds>0.0f
         ?1.0f/step_seconds:0.0f;
     gpu_pcm_points_deferred_=false;
@@ -5796,6 +5797,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         };
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
         bool roster_changed=!retain_actor_roster;
+        [[maybe_unused]] std::size_t new_nodes=0u;
         bool admitted=early_contacts_eligible;
         bool bridge_members_added=false,has_preloss_bridge=false;
         const auto advance_graph_revision=[&] {
@@ -5812,6 +5814,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const auto joint_count=gpu_dy_early_joint_count_;
             if(!retain_actor_roster) {
                 gpu_dy_early_actor_ids_.clear();
+                gpu_dy_graph_actor_blocks_.clear();
+                gpu_dy_graph_shape_sources_=0u;
+                gpu_dy_graph_nonpositive_mass_sources_=0u;
+                gpu_dy_graph_missing_inertia_sources_=0u;
                 gpu_dy_island_edges_.clear();
                 gpu_dy_early_graph_dynamic_link_count_=0u;
                 gpu_dy_early_graph_non_singleton_count_=0u;
@@ -5833,6 +5839,15 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const auto ordinal=static_cast<std::uint32_t>(ids.size());
                 gpu_dy_source_ordinals_[id]=ordinal;
                 ids.push_back(id);
+                const auto& actor=actors_[id];
+                if(!actor.alive || actor.motion!=Motion::Dynamic)
+                    throw std::logic_error("Sc candidate node has invalid actor ownership");
+                gpu_dy_graph_actor_blocks_[id/64u]|=std::uint64_t{1}<<(id%64u);
+                gpu_dy_graph_shape_sources_+=actor.simulation_shape_count!=0u;
+                gpu_dy_graph_nonpositive_mass_sources_+=actor.inverse_mass<=0.0f;
+                gpu_dy_graph_missing_inertia_sources_+=!actor.angular_inertia_available;
+                ++gpu_dy_graph_metadata_visits_;
+                ++new_nodes;
                 if(retain_actor_roster)gpu_dy_integration_dirty_ordinals_.push_back(ordinal);
                 roster_changed=true;
             };
@@ -5849,6 +5864,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                            !contains_source(id))
                             continue;
                         const auto ordinal=gpu_dy_source_ordinals_[id];
+                        auto block=gpu_dy_graph_actor_blocks_.find(id/64u);
+                        block->second&=~(std::uint64_t{1}<<(id%64u));
+                        if(!block->second)gpu_dy_graph_actor_blocks_.erase(block);
+                        gpu_dy_graph_shape_sources_-=actor.simulation_shape_count!=0u;
+                        gpu_dy_graph_nonpositive_mass_sources_-=actor.inverse_mass<=0.0f;
+                        gpu_dy_graph_missing_inertia_sources_-=!actor.angular_inertia_available;
+                        ++gpu_dy_graph_metadata_visits_;
                         ids[ordinal]=ids.back();
                         gpu_dy_source_ordinals_[ids.back()]=ordinal;
                         ids.pop_back();
@@ -6038,12 +6060,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 // The staged integration order follows the actor roster,
                 // not the contact graph's revision.
                 auto& prefix=gpu_dy_staged_integration_prefix_;
-                const auto& graph=gpu_dy_graph_integration_prefix_;
+                const auto graph=gpu_dy_graph_integration_prefix();
                 prefix.actor_order_epoch=gpu_dy_actor_order_epoch_;
                 prefix.first_actor=std::min(prefix.first_actor,graph.first_actor);
                 prefix.actor_end=std::max(prefix.actor_end,graph.actor_end);
                 prefix.positive_mass&=graph.positive_mass;
-                prefix.shape_targets|=gpu_dy_graph_shape_sources_!=0u;
+                prefix.shape_targets|=graph.shape_targets;
             }
             // Roster admission owns the actor extent and inertia eligibility.
             // Retained dormant actors acquire any changed numerical inputs
@@ -6054,34 +6076,30 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         throw std::overflow_error("Sc actor order epoch exhausted");
                     ++gpu_dy_actor_order_epoch_;
                 }
-                gpu_dy_graph_integration_prefix_={};
-                gpu_dy_graph_shape_sources_=0u;
-                gpu_dy_early_actor_inputs_valid_=true;
-                if(!all_dynamic_available)begin_gpu_dy_actor_staging();
-                for(const auto id:gpu_dy_early_actor_ids_) {
-                    const auto& actor=actors_[id];
-                    if(!actor.alive || actor.motion!=Motion::Dynamic ||
-                       !actor.dynamics.position_iterations)
-                        throw std::logic_error("Sc candidate node has invalid actor ownership");
-                    auto& prefix=gpu_dy_graph_integration_prefix_;
-                    prefix.first_actor=std::min(prefix.first_actor,std::size_t(id));
-                    prefix.actor_end=std::max(prefix.actor_end,std::size_t(id)+1u);
-                    prefix.positive_mass&=actor.inverse_mass>0.0f;
-                    gpu_dy_graph_shape_sources_+=actor.simulation_shape_count!=0u;
-                    gpu_dy_early_actor_inputs_valid_&=actor.angular_inertia_available;
-                    early_speculative_wake|=wake_graph && actor.sleeping;
-                    if(!all_dynamic_available)
-                        append_gpu_dy_actor_source(id,false,true);
+                if(!all_dynamic_available) {
+                    begin_gpu_dy_actor_staging();
+                    if(retain_actor_roster) {
+                        // Membership edits and authored mutations nominate
+                        // current numerical ordinals; other graph actors
+                        // already own their resident inputs.
+                        for(const auto ordinal:gpu_dy_integration_dirty_ordinals_)
+                            if(ordinal<count)
+                                append_gpu_dy_actor_source(gpu_dy_early_actor_ids_[ordinal],false,true);
+                    }else {
+                        for(const auto id:gpu_dy_early_actor_ids_)
+                            append_gpu_dy_actor_source(id,false,true);
+                    }
+                    submit_gpu_dy_actor_staging();
                 }
-                if(!all_dynamic_available)submit_gpu_dy_actor_staging();
-            }else if(wake_graph && gpu_dy_staged_node_count_!=count) {
+            }
+            if(wake_graph && (roster_changed || gpu_dy_staged_node_count_!=count)) {
                 // Only actual wake events require dormant reachability.
                 early_speculative_wake=std::any_of(
                     gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
                     [&](BodyId id) {return actors_[id].sleeping;});
             }
-            FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
-                roster_changed?0u:count);
+            FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",count-new_nodes);
+            FYZZ_PROFILE_COUNTER("sc.early_graph_metadata_visits",gpu_dy_graph_metadata_visits_);
             if(early_speculative_wake && preloss_bridges) {
                 // Retired dynamic edges preserve pre-loss connectivity
                 // independently of whether their component wakes.
@@ -6130,7 +6148,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                      gpu_dy_early_graph_revision_,gpu_dy_early_wake_revision_,
                      gpu_dy_pcm_capacity_,speculative_bridge_count,
                      gpu_dy_early_actor_ids_,speculative_seed_count,
-                     static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix_.actor_end),
+                     static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix().actor_end),
                      gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u});
                 gpu_dy_early_islands_=true;
             }
@@ -6684,7 +6702,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              gpu_dy_early_graph_revision_,gpu_dy_early_wake_revision_,
              gpu_dy_pcm_capacity_,speculative_bridge_count,
              gpu_dy_early_actor_ids_,speculative_seed_count,
-             static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix_.actor_end),
+             static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix().actor_end),
              gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u});
         gpu_dy_early_islands_=true;
     }
@@ -6736,7 +6754,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gu_only_membership || joint_only_device_admission) &&
        (gpu_dy_prewitness_contact_rows_ || gpu_dy_early_joint_count_ ||
         gu_numerical_prepared) &&
-       !early_host_pcm && gpu_dy_early_actor_inputs_valid_;
+       !early_host_pcm && gpu_dy_graph_missing_inertia_sources_==0u;
     const GpuDyWideScheduleBounds wide_bounds=prewitness_ready &&
         gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold
         ?gpu_broadphase_->gpu_dy_candidate_wide_bounds():GpuDyWideScheduleBounds{};
@@ -12047,9 +12065,8 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
             prefix.count=sources.size();
             prefix.retains_records=gpu_dy_activity_reused_;
         }else {
-            prefix=gpu_dy_graph_integration_prefix_;
+            prefix=gpu_dy_graph_integration_prefix();
             prefix.count=gpu_dy_early_actor_ids_.size();
-            prefix.shape_targets=gpu_dy_graph_shape_sources_!=0u;
             std::erase_if(gpu_dy_integration_dirty_ordinals_,
                 [&](std::uint32_t ordinal) {return ordinal>=prefix.count;});
         }

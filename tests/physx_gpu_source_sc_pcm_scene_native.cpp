@@ -1005,6 +1005,25 @@ struct GpuPcmFrictionAnchorFixture {
     static std::span<const BodyId> early_actor_roster(const Scene& scene) {
         return scene.gpu_dy_early_actor_ids_;
     }
+    static void verify_graph_roster_metadata(const Scene& scene,std::size_t edits) {
+        const auto roster=early_actor_roster(scene);
+        const auto prefix=scene.gpu_dy_graph_integration_prefix();
+        const auto [first,last]=std::minmax_element(roster.begin(),roster.end());
+        if(roster.empty() || prefix.first_actor!=*first ||
+           prefix.actor_end!=std::size_t(*last)+1u ||
+           scene.gpu_dy_graph_metadata_visits_!=edits ||
+           prefix.shape_targets!=std::any_of(roster.begin(),roster.end(),[&](BodyId id) {
+               return scene.actors_[id].simulation_shape_count!=0u;
+           }) ||
+           prefix.positive_mass!=std::all_of(roster.begin(),roster.end(),[&](BodyId id) {
+               return scene.actors_[id].inverse_mass>0.f;
+           }) ||
+           scene.gpu_dy_graph_missing_inertia_sources_!=static_cast<std::size_t>(
+               std::count_if(roster.begin(),roster.end(),[&](BodyId id) {
+                   return !scene.actors_[id].angular_inertia_available;
+               })))
+            throw std::runtime_error("Contact lifecycle rebuilt or lost graph actor metadata");
+    }
     static bool early_graph_valid(const Scene& scene) noexcept {
         return scene.gpu_dy_early_graph_valid_;
     }
@@ -6881,6 +6900,7 @@ void verify_single_pcm_joint_island_admission(
         require(roster.size()==expected.size() &&
                 std::equal(roster.begin(),roster.end(),expected.begin()),
             "Contact lifecycle displaced retained numerical actor identities");
+        native::GpuPcmFrictionAnchorFixture::verify_graph_roster_metadata(gpu,1u);
         require(gpu.pairs().size()==3u-frame &&
                 gpu.contacts().size()==cpu.contacts().size() &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
