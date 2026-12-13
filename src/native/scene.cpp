@@ -3675,6 +3675,13 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     if(!found_.empty() || !lost_.empty())gpu_dy_early_graph_valid_=false;
     ++pair_epoch_;
 }
+std::size_t Scene::remap_retained_candidate(Pair pair,std::size_t ordinal) const noexcept {
+    // Both SAP edit streams follow pair order. Retained owners keep
+    // their prior rank except for insertions and retirements before them.
+    return ordinal+
+        (std::lower_bound(found_.begin(),found_.end(),pair)-found_.begin())-
+        (std::lower_bound(lost_.begin(),lost_.end(),pair)-lost_.begin());
+}
 void Scene::reduce_pcm_box_batch(
     PcmManifoldCache& cache,
     std::span<const PcmContactCandidate> contacts,
@@ -4849,11 +4856,8 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                   previous_pairs_[gpu_pcm_pairs_[refresh].candidate_ordinal]<pair)
                 ++refresh;
             if(refresh<refresh_count && gpu_pcm_pairs_[refresh].edge==edge)continue;
-            const auto found=std::lower_bound(previous_pairs_.begin(),previous_pairs_.end(),pair);
-            if(found==previous_pairs_.end() || !(*found==pair))
-                throw std::logic_error("Retained PCM reservation lost its candidate");
-            const auto source=static_cast<std::size_t>(found-previous_pairs_.begin());
-            if(active_edge_handles_[source]!=edge)
+            const auto source=remap_retained_candidate(pair,manifold.candidate_ordinal);
+            if(source>=previous_pairs_.size() || active_edge_handles_[source]!=edge)
                 throw std::logic_error("Retained PCM reservation lost its edge");
             gpu_dy_contact_prep_sources_.push_back(static_cast<std::uint32_t>(source));
         }
@@ -5466,9 +5470,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const auto pair=island_edges_[request.edge].shapes;
             if(edited<refresh_edits.size() && refresh_edits[edited]==pair)
                 ++edited;
-            return std::size_t(request.candidate_ordinal)+
-                (std::lower_bound(found_.begin(),found_.end(),pair)-found_.begin())-
-                (std::lower_bound(lost_.begin(),lost_.end(),pair)-lost_.begin());
+            return remap_retained_candidate(pair,request.candidate_ordinal);
         };
         const auto route_limit=gpu_dy_pcm_route_visits_;
         if(reuse_edited_refresh_membership)gpu_dy_pcm_route_visits_=0u;
@@ -6844,11 +6846,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::logic_error("Retained PCM manifold lost its edge");
                 const auto& manager=island_edges_[edge];
                 if(manager.retiring || !manager.live)return;
-                const auto it=std::lower_bound(previous_pairs_.begin(),
-                    previous_pairs_.end(),prior.pair);
-                if(it==previous_pairs_.end() || !(*it==prior.pair))
+                const auto source=remap_retained_candidate(prior.pair,prior.candidate_ordinal);
+                if(source>=previous_pairs_.size())
                     throw std::logic_error("Retained PCM manifold lost its candidate");
-                const auto source=static_cast<std::size_t>(it-previous_pairs_.begin());
                 const auto& graph=gpu_dy_island_edges_[gpu_dy_early_joint_count_+source];
                 if(active_edge_handles_[source]!=edge || graph.edge_index!=edge ||
                    (graph.kind&gpu_dy_island_retained_contact_bit)==0u ||

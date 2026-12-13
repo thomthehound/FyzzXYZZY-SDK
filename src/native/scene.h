@@ -2177,6 +2177,7 @@ private:
     std::span<const GpuPairEdit> update_gpu_pairs(
         bool force_update,const std::function<void()>& independent_sc_work);
     void publish_pairs(std::span<const GpuPairEdit> edits);
+    std::size_t remap_retained_candidate(Pair pair,std::size_t ordinal) const noexcept;
     void reset_pcm_cache(std::uint32_t edge);
     void invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope);
     GpuDyPairMaterial prepare_contact_material(ShapeId first,

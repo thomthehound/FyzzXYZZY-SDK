@@ -7070,8 +7070,10 @@ void verify_retained_dormant_contact_admission(
             require(actual[i].pair==reference[i].pair &&
                     actual[i].count==reference[i].count &&
                     actual[i].contact_offset==offset &&
-                    actual[i].points.size()==actual[i].count,
-                "Sparse PCM publication lost canonical contact windows");
+                    actual[i].points.size()==actual[i].count &&
+                    actual[i].candidate_ordinal<gpu.pairs().size() &&
+                    gpu.pairs()[actual[i].candidate_ordinal]==actual[i].pair,
+                "Sparse PCM publication lost canonical contact windows or candidate ownership");
             offset+=actual[i].count;
         }
     }
