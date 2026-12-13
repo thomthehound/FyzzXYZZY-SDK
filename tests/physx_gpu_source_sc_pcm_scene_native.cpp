@@ -12980,7 +12980,13 @@ void verify_gpu_wide_island_solver(
         constexpr float dt=1.0f/120.0f;
         cpu.step(dt);
         if(pcm_cpu_dy)pcm_cpu_dy->step(dt);
-        gpu.step(dt);
+        try {
+            gpu.step(dt);
+        } catch(const std::exception&) {
+            std::cerr<<"Wide Dy island rejected frame "<<frame
+                     <<" with "<<connected_bodies<<" connected bodies\n";
+            throw;
+        }
         const auto schedule=producer->dy_launch_stats();
         require(schedule.device_colored_tasks>=1u &&
                 schedule.device_colored_descriptors>=connected_bodies &&

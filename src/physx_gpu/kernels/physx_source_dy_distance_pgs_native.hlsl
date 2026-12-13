@@ -2474,7 +2474,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     normal=(SourceDyPreparedNormal)0;
     friction=(SourceDyPreparedFriction)0;
     if(desc.x>=p.manifoldCount) {
-        sourceDyTaskErrorOr(endError,4096u);
+        sourceDyTaskErrorOr(endError,0x00200000u);
         return;
     }
     uint mo=p.manifoldBias+desc.x*24u;
@@ -2495,7 +2495,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
        manager.w>logicalCount-manager.z ||
        !sourceDyNormalStorageValid(normalBegin,manager.w) ||
        (normalBegin==sourceDyLocalNormalRow && !retainSingle)) {
-        sourceDyTaskErrorOr(endError,4096u);
+        sourceDyTaskErrorOr(endError,0x00400000u);
         return;
     }
     const uint pair=sourceDyPrepAddress(pairIndex);
@@ -2519,7 +2519,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
         const uint order=arena.Load(po+24u);
         if(covered>manager.w || count>manager.w-covered ||
            !sourceDyContactOrderValid(order,count)) {
-            sourceDyTaskErrorOr(endError,4096u);
+            sourceDyTaskErrorOr(endError,0x00800000u);
             return;
         }
         uint4 patch=0u;
@@ -2561,7 +2561,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
         covered+=count;
     }
     if(covered!=manager.w)
-        sourceDyTaskErrorOr(endError,4096u);
+        sourceDyTaskErrorOr(endError,0x04000000u);
 }
 
 void prepareConstraint(uint4 desc,uint lane,uint lanes,uint endError,

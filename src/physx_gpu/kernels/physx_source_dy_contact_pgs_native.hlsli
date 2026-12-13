@@ -768,7 +768,7 @@ bool sourceDyContactGeometry(uint index,uint contactBegin,uint contactCount,
                              out float3 n,out float3 pos,out float separation) {
     n=0.0f;pos=0.0f;separation=0.0f;
     if(index>=sourceDyContactLogicalCount()) {
-        sourceDyTaskErrorOr(errorAddress,4096u);
+        sourceDyTaskErrorOr(errorAddress,0x08000000u);
         return false;
     }
     const uint local=index-contactBegin;
