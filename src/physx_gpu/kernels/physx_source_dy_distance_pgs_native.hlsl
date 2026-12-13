@@ -93,7 +93,10 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 static const uint invalidBody = 0xffffffffu;
 static const uint sourceDyWakeIntegrationFlag=0x10000000u;
 uint sourceDyIntegrationRecord(uint ordinal) {
-    return arena.Load(p.integrationBias+44u)+ordinal*24u;
+    const uint graphCapacity=arena.Load(p.integrationBias+100u);
+    const uint slot=graphCapacity!=0u && ordinal>=p.bodyCount
+        ?graphCapacity+(ordinal-p.bodyCount):ordinal;
+    return arena.Load(p.integrationBias+44u)+slot*24u;
 }
 uint sourceDyIntegrationFlags(uint ordinal) {
     return integrationRecords.Load(sourceDyIntegrationRecord(ordinal)+4u);
@@ -2715,7 +2718,8 @@ SourceDyBodyDeltas sourceDyLoadBodyDeltas(uint ordinal) {
 
 static const uint sourceDyCompactResultFlag=0x20000000u;
 uint sourceDyResultOrdinal(uint input,uint flags,uint ordinal) {
-    return (flags&sourceDyCompactResultFlag)!=0u?integrationRecords.Load(input+8u):ordinal;
+    return (flags&sourceDyCompactResultFlag)!=0u &&
+        arena.Load(p.integrationBias+100u)==0u?integrationRecords.Load(input+8u):ordinal;
 }
 
 void sourceDyRejectMotion(uint ordinal) {

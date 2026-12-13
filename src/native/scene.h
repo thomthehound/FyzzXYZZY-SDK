@@ -416,14 +416,18 @@ public:
                          VelocityMask velocity_mask=nullptr,
                          AdmissionLoader admission_loader=nullptr,
                          bool source_indexed=false,
-                         GpuDyScheduledIntegrationPrefix scheduled_prefix={})
-        : sources_(sources),free_velocities_(free_velocities),ownership_(ownership),
+                         GpuDyScheduledIntegrationPrefix scheduled_prefix={},
+                         std::span<GpuDySourceIdentity> independent_sources={})
+        : sources_(sources),independent_sources_(independent_sources),
+          free_velocities_(free_velocities),ownership_(ownership),
           owner_(owner),seconds_(seconds),staging_(staging),loader_(loader),
           mass_loader_(mass_loader),numerical_loader_(numerical_loader),
           velocity_mask_(velocity_mask),admission_loader_(admission_loader),
           source_indexed_(source_indexed),scheduled_prefix_(scheduled_prefix) {
         if(!loader_ || !mass_loader_ || !numerical_loader_ || !owner_ ||
            free_velocities_.size()>sources_.size() ||
+           (!independent_sources_.empty() &&
+            (staging_ || !source_indexed_ || !ownership_.empty() || !free_velocities_.empty())) ||
            (staging_ && (!free_velocities_.empty() || !ownership_.empty() || admission_loader_)) ||
            (!staging_ && !admission_loader_) ||
            (!ownership_.empty() && ownership_.size()!=(sources_.size()+63u)/64u))
@@ -433,7 +437,7 @@ public:
             throw std::logic_error("Dy numerical ownership exceeds source extent");
     }
     std::size_t size() const noexcept {
-        return loader_?sources_.size():explicit_.size();
+        return loader_?sources_.size()+independent_sources_.size():explicit_.size();
     }
     bool empty() const noexcept {return size()==0u;}
     float frame_seconds() const noexcept {return loader_?seconds_:0.0f;}
@@ -458,7 +462,7 @@ public:
     GpuDyIntegrationSource source(std::size_t i) const noexcept {
         if(loader_) {
             if(!gpu_dy_source_owned(ownership_,i))return {};
-            const auto& identity=sources_[i];
+            const auto& identity=source_identity(i);
             return {identity.active,identity.source_actor};
         }
         const auto& a=explicit_[i];
@@ -479,8 +483,8 @@ public:
     void publish_admission(std::size_t i,const GpuDyIntegrationSource& a,
                            bool shape_resolved) const noexcept {
         if(admission_loader_) {
-            sources_[i]={a.active|(a.source_shape_count?gpu_dy_shape_target:0u),
-                         a.source_actor};
+            source_identity(i)={a.active|(a.source_shape_count?gpu_dy_shape_target:0u),
+                                a.source_actor};
         }else if(shape_resolved && !loader_) {
             auto& out=explicit_[i];
             out.active=a.active;
@@ -521,6 +525,9 @@ public:
         return result;
     }
 private:
+    GpuDySourceIdentity& source_identity(std::size_t i) const noexcept {
+        return i<sources_.size()?sources_[i]:independent_sources_[i-sources_.size()];
+    }
     GpuDyIntegratedVelocity& free_velocity(std::size_t i) const {
         const auto begin=sources_.size()-free_velocities_.size();
         if(i<begin || i>=sources_.size())
@@ -528,7 +535,7 @@ private:
         return free_velocities_[i-begin];
     }
     std::span<GpuDyBodyIntegrationInput> explicit_{};
-    std::span<GpuDySourceIdentity> sources_{};
+    std::span<GpuDySourceIdentity> sources_{},independent_sources_{};
     std::span<GpuDyIntegratedVelocity> free_velocities_{};
     std::span<const std::uint64_t> ownership_{};
     const void* owner_=nullptr;
@@ -2357,11 +2364,21 @@ private:
     void own_gpu_dy_solver_source(BodyId id,std::size_t ordinal);
     void own_gpu_dy_dense_suffix(std::size_t first,std::size_t end);
     std::size_t gpu_dy_free_result_ordinal(std::size_t index) const;
+    std::uint32_t gpu_dy_independent_slot(BodyId id) const noexcept;
+    void append_gpu_dy_independent_source(BodyId id);
+    void erase_gpu_dy_independent_source(BodyId id);
+    std::size_t gpu_dy_scheduled_result_ordinal(BodyId id) const;
+    std::size_t gpu_dy_integration_count() const noexcept {
+        return gpu_dy_integration_sources_.size()+
+            (gpu_dy_prewitness_solve_?gpu_dy_independent_sources_.size():0u);
+    }
     GpuDyBodyOrdinalView gpu_dy_host_body_ordinals() const;
     enum class GpuDySourceMode { Claimed,Scheduled,Staging };
     GpuDyIntegrationView gpu_dy_integration_view(
         float seconds,GpuDySourceMode mode=GpuDySourceMode::Claimed);
     GpuDySourceIdentity gpu_dy_integration_source(std::size_t ordinal) const noexcept {
+        if(gpu_dy_prewitness_solve_ && ordinal>=gpu_dy_integration_sources_.size())
+            return gpu_dy_independent_sources_[ordinal-gpu_dy_integration_sources_.size()];
         return gpu_dy_source_owned(gpu_dy_integration_ownership_,ordinal)
             ?gpu_dy_integration_sources_[ordinal]:GpuDySourceIdentity{};
     }
@@ -3093,6 +3110,9 @@ private:
     std::size_t gpu_dy_body_count_=0u;
     // Staging and dense solver ownership borrow the identity stream before publication.
     std::vector<GpuDySourceIdentity> gpu_dy_integration_sources_,gpu_dy_actor_staging_sources_;
+    // Independent motion owns relative slots, not graph or result ordinals.
+    static constexpr std::uint32_t gpu_dy_independent_bit=0x80000000u;
+    std::vector<GpuDySourceIdentity> gpu_dy_independent_sources_;
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;
     std::vector<BodyId> gpu_dy_joined_free_ids_;
     std::vector<BodyId> gpu_dy_free_ids_;

@@ -544,6 +544,7 @@ public:
             std::vector<std::uint64_t>{}.swap(integration_ownership_);
             integration_records_.deallocateDeferred();
             committed_integration_count_=0u;
+            integration_graph_capacity_=0u;
             integration_working_set_.reset();
             integration_device_working_set_.reset();
         }
@@ -860,6 +861,7 @@ public:
             throw std::overflow_error("Dy friction history epoch exhausted");
         history_epoch_+=advance;
         const auto prior_integration_count=std::exchange(committed_integration_count_,0u);
+        const auto prior_graph_capacity=integration_graph_capacity_;
         const auto prior_integration_prefix=std::exchange(resident_integration_prefix_,
             ResidentIntegrationPrefix{});
         const auto prior_actor_numerical_count=actor_numerical_.size();
@@ -1093,20 +1095,40 @@ public:
            (scheduled_prefix.count<bodies.size() ||
             scheduled_prefix.count>integration.size() || !source_indexed_integration))
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
-        // Retained records are invalidated by authored and activity changes.
+        // The independent range starts at a reserved graph capacity, not
+        // at the current graph count. Capacity growth relocates bytes only.
+        integration_graph_count_=bodies.size();
+        integration_graph_capacity_=scheduled_prefix.count
+            ?std::max(prior_graph_capacity,
+                std::bit_ceil(std::max<std::size_t>(bodies.size(),1u))):0u;
+        const bool same_integration_layout=
+            (prior_graph_capacity!=0u)==(integration_graph_capacity_!=0u);
+        const auto prior_graph_count=prior_integration_prefix.graph_count;
+        const auto prior_free_count=prior_graph_capacity && prior_integration_count
+            ?prior_integration_count-prior_graph_count:0u;
+        const auto prior_record_exists=[&](std::size_t ordinal) {
+            if(!same_integration_layout || !prior_integration_count)return false;
+            if(!integration_graph_capacity_)return ordinal<prior_integration_count;
+            return ordinal<bodies.size()?ordinal<prior_graph_count:
+                ordinal-bodies.size()<prior_free_count;
+        };
         const ResidentIntegrationPrefix integration_prefix_identity{
             scheduled_prefix.actor_order_epoch,scheduled_prefix.count,bodies.size()};
         const bool retain_integration_prefix=mapped_motion && scheduled_prefix.complete &&
             scheduled_prefix.count!=0u && source_indexed_integration &&
-            integration.ownership().empty() && scheduled_prefix.actor_order_epoch!=0u && prior_actor_numerical &&
+            integration.ownership().empty() && scheduled_prefix.actor_order_epoch!=0u &&
+            prior_actor_numerical && same_integration_layout &&
             prior_integration_count>=prior_integration_prefix.count &&
             prior_integration_prefix.actor_order_epoch==scheduled_prefix.actor_order_epoch;
-        // Sparse graph edits replace only nominated actor ordinals. A changed
-        // graph extent displaces the free-flight suffix, not the shared prefix.
-        const auto retained_prefix_count=retain_integration_prefix
-            ?(scheduled_prefix.retains_records && prior_integration_prefix.graph_count==bodies.size()
-                ?std::min(prior_integration_prefix.count,scheduled_prefix.count)
-                :std::min(prior_integration_prefix.graph_count,bodies.size())):0u;
+        const auto retained_graph_count=retain_integration_prefix
+            ?std::min(prior_graph_count,bodies.size()):0u;
+        const auto retained_free_count=retain_integration_prefix && scheduled_prefix.retains_records
+            ?std::min(prior_integration_prefix.count-prior_graph_count,
+                      scheduled_prefix.count-bodies.size()):0u;
+        const auto retained_source=[&](std::size_t ordinal) {
+            return ordinal<bodies.size()?ordinal<retained_graph_count:
+                ordinal-bodies.size()<retained_free_count;
+        };
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
@@ -1122,40 +1144,61 @@ public:
         actor_numerical_dirty_.clear();
         actor_numerical_uploads_.clear();
         constexpr auto integration_stride=sizeof(SourceDyPackedIntegrationNative);
-        if(integration.size()>(std::numeric_limits<std::uint32_t>::max()-127u)/
-                                   integration_stride ||
-           integration.size()>max_view_/integration_stride)
+        const auto integration_storage_count=integration_graph_capacity_ && free_bodies
+            ?integration_graph_capacity_+free_bodies:integration.size();
+        if(integration_storage_count>(std::numeric_limits<std::uint32_t>::max()-127u)/
+                                         integration_stride ||
+           integration_storage_count>max_view_/integration_stride)
             throw std::overflow_error("Source Dy packed body inputs exceed address space");
-        const auto integration_record_bytes=integration.size()*integration_stride;
-        const auto host_retained_integration_count=
-            std::min(prior_integration_count,integration.size());
-        if(prior_integration_count>packed_integration_.size())
-            throw std::logic_error("Dy retained numerical records exceed host mirror");
+        const auto integration_record_bytes=integration_storage_count*integration_stride;
+        const auto host_retained_integration_count=same_integration_layout && prior_integration_count
+            ?std::min(packed_integration_.size(),integration_storage_count):0u;
         constexpr auto conditional_flags=source_dy_conditional_integration_flag|
             source_dy_wake_integration_flag;
         if(retain_integration_prefix) {
-            for(std::size_t ordinal=host_retained_integration_count;
-                ordinal<prior_integration_count;++ordinal) {
-                const auto flags=packed_integration_[ordinal].active&conditional_flags;
+            const auto remove_record=[&](std::size_t slot) {
+                const auto flags=packed_integration_[slot].active&conditional_flags;
                 conditional_motion_count_-=flags!=0u;
                 awake_sleep_candidate_count_-=flags==source_dy_conditional_integration_flag;
-            }
+            };
+            for(std::size_t i=bodies.size();i<prior_graph_count;++i)
+                remove_record(i);
+            for(std::size_t i=free_bodies;i<prior_free_count;++i)
+                remove_record(prior_graph_capacity+i);
         }
-        packed_integration_.resize(integration.size());
+        const auto relocated_free_count=same_integration_layout &&
+            integration_graph_capacity_!=prior_graph_capacity
+            ?std::min(prior_free_count,free_bodies):0u;
+        packed_integration_.resize(integration_storage_count);
+        if(relocated_free_count)
+            std::move_backward(packed_integration_.begin()+prior_graph_capacity,
+                packed_integration_.begin()+prior_graph_capacity+relocated_free_count,
+                packed_integration_.begin()+integration_graph_capacity_+relocated_free_count);
         integration_record_uploads_.clear();
         last_schedule_.integration_record_upload_bytes=0u;
+        if(relocated_free_count) {
+            const auto bytes=relocated_free_count*integration_stride;
+            integration_record_uploads_.push_back({integration_graph_capacity_*integration_stride,
+                packed_integration_.data()+integration_graph_capacity_,bytes});
+            last_schedule_.integration_record_upload_bytes=bytes;
+        }
         last_schedule_.integration_record_upload_spans=0u;
         last_schedule_.integration_payload_reads=0u;
         last_schedule_.resident_integration_records=0u;
         last_schedule_.unchanged_integration_records=0u;
         // Coalesce changed records and short gaps in the resident source stream.
         const auto queue_integration_record=[&](std::size_t ordinal) {
-            const auto& prior=packed_integration_[ordinal];
-            const auto address=ordinal*integration_stride;
+            const auto slot=integration_record_slot(ordinal);
+            if(ordinal>=bodies.size() && ordinal-bodies.size()<relocated_free_count)return;
+            const auto& prior=packed_integration_[slot];
+            const auto address=slot*integration_stride;
             if(!integration_record_uploads_.empty()) {
                 auto& span=integration_record_uploads_.back();
                 const auto end=span.destination+span.bytes;
-                if(address>=end && address-end<=2u*integration_stride) {
+                const bool same_range=!integration_graph_capacity_ ||
+                    (slot<integration_graph_capacity_)==
+                    (span.destination<integration_graph_capacity_*integration_stride);
+                if(same_range && address>=end && address-end<=2u*integration_stride) {
                     const auto extension=std::size_t(address-end)+integration_stride;
                     span.bytes+=extension;
                     last_schedule_.integration_record_upload_bytes+=extension;
@@ -1167,8 +1210,8 @@ public:
         };
         const auto publish_integration_record=[&](std::size_t ordinal,
                                             const SourceDyPackedIntegrationNative& record) {
-            auto& prior=packed_integration_[ordinal];
-            if(ordinal<host_retained_integration_count &&
+            auto& prior=integration_record(ordinal);
+            if(prior_record_exists(ordinal) &&
                std::memcmp(&prior,&record,integration_stride)==0)return;
             prior=record;
             queue_integration_record(ordinal);
@@ -1320,8 +1363,8 @@ public:
                     throw std::logic_error("Free Dy source is not active");
                 // World-motion holes own neither a standalone delta nor an actor.
                 record.active=inactive_flags;
-                if(ordinal>=host_retained_integration_count ||
-                   packed_integration_[ordinal].active!=record.active)
+                if(!prior_record_exists(ordinal) ||
+                   integration_record(ordinal).active!=record.active)
                     publish_integration_record(ordinal,record);
                 return;
             }
@@ -1351,7 +1394,7 @@ public:
             const auto actor_slot=(source.active&1u)?id:invalid;
             std::uint32_t result_pose=invalid;
             if(source_indexed_integration && (source.active&1u)) {
-                result_pose=narrow(scheduled_prefix.count?ordinal:compact_result_rows);
+                result_pose=integration_graph_capacity_?0u:narrow(compact_result_rows);
                 ++compact_result_rows;
             }
 
@@ -1374,8 +1417,8 @@ public:
                 state&=~actor_velocity_valid;
                 active|=32u|(source_indexed_integration
                     ?source_dy_compact_result_flag:0u);
-                auto& prior=packed_integration_[ordinal];
-                if(ordinal<host_retained_integration_count &&
+                auto& prior=integration_record(ordinal);
+                if(prior_record_exists(ordinal) &&
                    prior.active==active && prior.actor_slot==actor_slot &&
                    prior.pose_index==result_pose &&
                    std::bit_cast<std::uint32_t>(prior.seconds)==
@@ -1587,40 +1630,39 @@ public:
             native::gpu_dy_actor_motion_mask|native::gpu_dy_force_mask_present|1u;
         integration_recheck_.clear();
         if(retain_integration_prefix) {
-            integration_recheck_.swap(integration_transient_ordinals_);
-            std::erase_if(integration_recheck_,[&](auto ordinal) {
-                return ordinal>=retained_prefix_count;
-            });
-            integration_recheck_.insert(integration_recheck_.end(),
-                scheduled_prefix.dirty_ordinals.begin(),scheduled_prefix.dirty_ordinals.end());
+            for(const auto prior:integration_transient_ordinals_) {
+                const auto ordinal=prior<prior_graph_count?std::size_t(prior):
+                    bodies.size()+(prior-prior_graph_count);
+                if((prior<prior_graph_count)==(ordinal<bodies.size()) &&
+                   retained_source(ordinal))
+                    integration_recheck_.push_back(narrow(ordinal));
+            }
+            for(const auto ordinal:scheduled_prefix.dirty_ordinals) {
+                if(ordinal>=scheduled_prefix.count)
+                    throw std::logic_error("Retained Dy integration edit exceeds source extent");
+                if(retained_source(ordinal))integration_recheck_.push_back(ordinal);
+            }
             std::sort(integration_recheck_.begin(),integration_recheck_.end());
             integration_recheck_.erase(std::unique(integration_recheck_.begin(),integration_recheck_.end()),
                 integration_recheck_.end());
-            if(!integration_recheck_.empty() &&
-               integration_recheck_.back()>=scheduled_prefix.count)
-                throw std::logic_error("Retained Dy integration edit exceeds source extent");
-            // Newly appended independent sources are admitted below.
-            if(retained_prefix_count!=scheduled_prefix.count)
-                integration_recheck_.erase(std::lower_bound(integration_recheck_.begin(),
-                    integration_recheck_.end(),retained_prefix_count),integration_recheck_.end());
         }
         integration_transient_ordinals_.clear();
         const auto visit_source=[&](std::size_t ordinal) {
-            const auto prior=retain_integration_prefix && ordinal<host_retained_integration_count
-                ?packed_integration_[ordinal].active&conditional_flags:0u;
+            const auto prior=retain_integration_prefix && prior_record_exists(ordinal)
+                ?integration_record(ordinal).active&conditional_flags:0u;
             if(native::gpu_dy_source_owned(ownership,ordinal)) {
                 const auto source=admit_source(ordinal);
                 pack_source(ordinal,source);
                 if(ordinal<scheduled_prefix.count &&
                    (!(source.active&native::gpu_dy_wake_integration) ||
-                    packed_integration_[ordinal].force_offset!=invalid) &&
+                    integration_record(ordinal).force_offset!=invalid) &&
                    ((source.active&reusable_source)!=reusable_source ||
                     (source.active&native::gpu_dy_staged_actor_local)!=0u ||
                     (source.active&(native::gpu_dy_force_component_mask<<native::gpu_dy_force_mask_shift))!=0u))
                     integration_transient_ordinals_.push_back(narrow(ordinal));
             }else pack_source(ordinal,{});
             if(mapped_motion) {
-                const auto current=packed_integration_[ordinal].active&conditional_flags;
+                const auto current=integration_record(ordinal).active&conditional_flags;
                 if(prior!=current) {
                     if(prior==source_dy_conditional_integration_flag)
                         --awake_sleep_candidate_count_;
@@ -1657,9 +1699,9 @@ public:
             if(retain_integration_prefix) {
                 if(scheduled_prefix.first_actor>=scheduled_prefix.actor_end)
                     throw std::logic_error("Retained Dy integration prefix has invalid extent");
-                const auto retained=retained_prefix_count-integration_recheck_.size();
+                const auto retained=retained_graph_count+retained_free_count-integration_recheck_.size();
                 active_bodies=compact_result_rows=retained;
-                active_prefix_end=std::min(retained_prefix_count,bodies.size());
+                active_prefix_end=retained_graph_count;
                 const auto rechecked_bodies=std::lower_bound(integration_recheck_.begin(),
                     integration_recheck_.end(),active_prefix_end)-integration_recheck_.begin();
                 active_prefix_count=active_prefix_end-static_cast<std::size_t>(rechecked_bodies);
@@ -1676,9 +1718,12 @@ public:
                 last_schedule_.resident_velocity_reuses=retained;
                 last_schedule_.device_world_inertia_bodies=active_prefix_count;
                 for(const auto ordinal:integration_recheck_)visit_source(ordinal);
-                first=retained_prefix_count;
+                first=retained_graph_count;
             }
-            for(std::size_t ordinal=first;ordinal<integration.size();++ordinal)
+            for(std::size_t ordinal=first;ordinal<bodies.size();++ordinal)
+                visit_source(ordinal);
+            for(std::size_t ordinal=bodies.size()+retained_free_count;
+                ordinal<integration.size();++ordinal)
                 visit_source(ordinal);
             integration_ownership_.clear();
         }
@@ -2616,7 +2661,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=100u;
+        constexpr std::size_t integration_header_bytes=104u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -3800,7 +3845,7 @@ public:
             pcm_source_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,25> integration_header{
+        std::array<std::uint32_t,26> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3816,7 +3861,7 @@ public:
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
             narrow(patch_report_stride),0u,0u,narrow(friction_bytes),
             joint_admission_revision?narrow(logical_joint_rows):0u,0u,
-            narrow(motion_report_offset)};
+            narrow(motion_report_offset),narrow(integration_graph_capacity_)};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -5437,9 +5482,10 @@ public:
         };
         // One result ordinal governs motion publication and device authorization.
         const auto publish_body=[&](std::size_t index,bool free_body) {
-            const auto& record=packed_integration_[index];
+            const auto& record=integration_record(index);
             if(device_world_motion && !(record.active&1u))return;
-            const auto row=pending.source_indexed_integration?record.pose_index:index;
+            const auto row=pending.source_indexed_integration && !integration_graph_capacity_
+                ?record.pose_index:index;
             const bool has_pose=(free_body || (record.active&1u)) &&
                 fetch_pose(index,row,record.active);
             if(!free_body &&
@@ -5515,7 +5561,7 @@ public:
             static_cast<std::int64_t>(
                 prep_bytes+inline_body_bytes+
                 last_schedule_.retained_friction_source_bytes);
-        committed_integration_count_=packed_integration_.size();
+        committed_integration_count_=integration.size();
         actor_numerical_committed_=true;
         contact_tables_committed_=last_schedule_.sc_pcm_preps;
         resident_schedule_committed_=last_schedule_.resident_wide_schedule;
@@ -5534,12 +5580,13 @@ public:
         }else result_download_ranges_.clear();
     }
     native::GpuDyMotionResult motion_result(std::size_t index) const {
-        if(!motion_result_lease_ || index>=packed_integration_.size())
+        if(!motion_result_lease_ || index>=committed_integration_count_)
             throw std::logic_error("Source Dy mapped motion result has no owner");
         native::GpuDyMotionResult out{};
-        const auto& record=packed_integration_[index];
+        const auto& record=integration_record(index);
         if(!(record.active&1u))return out;
-        const auto row=motion_result_source_indexed_?record.pose_index:index;
+        const auto row=motion_result_source_indexed_ && !integration_graph_capacity_
+            ?record.pose_index:index;
         if(row>=motion_result_rows_)
             throw std::logic_error("Source Dy mapped motion row exceeds readback");
         std::memcpy(&out.pose,motion_result_pose_data_+row*sizeof(out.pose),sizeof(out.pose));
@@ -5552,7 +5599,7 @@ public:
     }
     native::GpuDyMotionResult consume_motion_result(std::size_t index) {
         const auto result=motion_result(index);
-        const auto& record=packed_integration_[index];
+        const auto& record=integration_record(index);
         if(!(record.active&1u))return result;
         if(result.pose.valid==native::gpu_dy_integration_inactive &&
            (record.active&source_dy_conditional_integration_flag))return result;
@@ -5704,6 +5751,16 @@ public:
     }
 private:
     friend struct SourceScDeviceIslandFixture;
+    std::size_t integration_record_slot(std::size_t ordinal) const noexcept {
+        return integration_graph_capacity_ && ordinal>=integration_graph_count_
+            ?integration_graph_capacity_+(ordinal-integration_graph_count_):ordinal;
+    }
+    SourceDyPackedIntegrationNative& integration_record(std::size_t ordinal) noexcept {
+        return packed_integration_[integration_record_slot(ordinal)];
+    }
+    const SourceDyPackedIntegrationNative& integration_record(std::size_t ordinal) const noexcept {
+        return packed_integration_[integration_record_slot(ordinal)];
+    }
     template<class Visitor>
     void visit_active_integration_prefix(std::span<const std::uint64_t> ownership,
             std::size_t end,std::size_t count,Visitor&& visit) const {
@@ -5713,13 +5770,13 @@ private:
         }
         if(ownership.empty()) {
             for(std::size_t ordinal=0u;ordinal<end;++ordinal)
-                if(packed_integration_[ordinal].active&1u)visit(ordinal);
+                if(integration_record(ordinal).active&1u)visit(ordinal);
             return;
         }
         for(std::size_t word=0u;word<(end+63u)/64u;++word) {
             for(auto bits=ownership[word];bits;bits&=bits-1u) {
                 const auto ordinal=word*64u+std::countr_zero(bits);
-                if(ordinal<end && (packed_integration_[ordinal].active&1u))
+                if(ordinal<end && (integration_record(ordinal).active&1u))
                     visit(ordinal);
             }
         }
@@ -6577,6 +6634,7 @@ private:
     std::size_t prewitness_retained_source_count_=0u;
     CudaDeviceAddressMap::Address retained_source_address_=0u;
     std::vector<SourceDyPackedIntegrationNative> packed_integration_;
+    std::size_t integration_graph_capacity_=0u,integration_graph_count_=0u;
     std::vector<std::uint64_t> integration_ownership_;
     struct ResidentIntegrationPrefix {
         std::uint64_t actor_order_epoch=0u;

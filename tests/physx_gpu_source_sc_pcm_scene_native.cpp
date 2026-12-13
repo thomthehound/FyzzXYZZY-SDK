@@ -31,6 +31,15 @@
 
 namespace fyzz::physx_gpu {
 struct SourceScDeviceIslandFixture {
+    static std::size_t independent_record_slot(const SourceScOwnedGpuBroadphaseNative& owner,
+            std::size_t slot,BodyId id) {
+        const auto& dy=*owner.dy_distance_;
+        const auto ordinal=dy.integration_graph_count_+slot;
+        if(!dy.integration_graph_capacity_ || ordinal>=dy.committed_integration_count_ ||
+           dy.integration_record(ordinal).actor_slot!=id)
+            throw std::runtime_error("Independent integration record has no numerical owner");
+        return dy.integration_record_slot(ordinal);
+    }
     static bool finite_membership_contains(const SourceScOwnedGpuBroadphaseNative& owner,
                                            native::Pair shapes) {
         const auto membership=owner.finite_pairs_->membership();
@@ -447,8 +456,8 @@ namespace fyzz::native {
 struct GpuPcmFrictionAnchorFixture {
     static std::vector<GpuDySourceIdentity> integration_sources(const Scene& scene) {
         std::vector<GpuDySourceIdentity> result;
-        result.reserve(scene.gpu_dy_integration_sources_.size());
-        for(std::size_t i=0u;i<scene.gpu_dy_integration_sources_.size();++i)
+        result.reserve(scene.gpu_dy_integration_count());
+        for(std::size_t i=0u;i<scene.gpu_dy_integration_count();++i)
             result.push_back(scene.gpu_dy_integration_source(i));
         return result;
     }
@@ -456,7 +465,7 @@ struct GpuPcmFrictionAnchorFixture {
         return !scene.gpu_dy_tasks_.empty();
     }
     static std::size_t compact_host_schedule_result_bytes(const Scene& scene) {
-        const auto integrated=scene.gpu_dy_integration_sources_.size();
+        const auto integrated=scene.gpu_dy_integration_count();
         return integrated*(52u+32u)+
             scene.gpu_dy_tasks_.size()*sizeof(std::uint32_t)+
             scene.gpu_dy_contact_force_count_*sizeof(float)+
@@ -1136,6 +1145,13 @@ struct GpuPcmFrictionAnchorFixture {
         }
         return true;
     }
+    static std::uint32_t independent_slot(const Scene& scene,BodyId id) {
+        const auto slot=scene.gpu_dy_independent_slot(id);
+        if(slot==Scene::invalid_solver_row ||
+           scene.gpu_dy_scheduled_result_ordinal(id)!=scene.gpu_dy_early_actor_ids_.size()+slot)
+            throw std::runtime_error("Independent motion has no relative source slot");
+        return slot;
+    }
     static bool reused_activity(const Scene& scene) noexcept {
         return scene.gpu_dy_activity_reused_;
     }
@@ -1145,7 +1161,7 @@ struct GpuPcmFrictionAnchorFixture {
         return dirty.size()==ids.size() &&
             std::all_of(ids.begin(),ids.end(),[&](BodyId id) {
                 return std::find(dirty.begin(),dirty.end(),
-                    scene.gpu_dy_source_ordinals_[id])!=dirty.end();
+                    scene.gpu_dy_scheduled_result_ordinal(id))!=dirty.end();
             });
     }
     static void verify_singleton_wake_admission(const Scene& scene) {
@@ -1217,9 +1233,12 @@ struct GpuPcmFrictionAnchorFixture {
                     scene.gpu_dy_find_source_body_index(id)!=Scene::invalid_solver_row ||
                     std::ranges::find(scene.accurate_islands_.nodes_to_deactivate,id)!=
                         scene.accurate_islands_.nodes_to_deactivate.end();
-                const auto ordinal=id<scene.gpu_dy_source_ordinals_.size()
-                    ?scene.gpu_dy_source_ordinals_[id]:Scene::invalid_solver_row;
-                const bool owned=ordinal<scene.gpu_dy_integration_sources_.size() &&
+                const auto graph=scene.gpu_dy_find_source_body_index(id);
+                const auto independent=scene.gpu_dy_independent_slot(id);
+                const auto ordinal=graph!=Scene::invalid_solver_row?graph:
+                    independent!=Scene::invalid_solver_row
+                        ?scene.gpu_dy_integration_sources_.size()+independent:Scene::invalid_solver_row;
+                const bool owned=ordinal<scene.gpu_dy_integration_count() &&
                     scene.gpu_dy_integration_source(ordinal).source_actor==id &&
                     (scene.gpu_dy_integration_source(ordinal).active&1u);
                 if(required!=owned)
@@ -1541,12 +1560,14 @@ struct GpuPcmFrictionAnchorFixture {
             *scene.gpu_broadphase_);
         const auto prefix=physx_gpu::SourceScDeviceIslandFixture::
             committed_integration_prefix(owner);
-        if(prefix>scene.gpu_dy_integration_sources_.size())
+        if(prefix>scene.gpu_dy_integration_count())
             throw std::runtime_error("Dy retained prefix exceeds Sc integration identity");
-        // The committed prefix owns persistent identity; only the suffix is scratch.
-        for(auto& input:std::span{scene.gpu_dy_integration_sources_}.subspan(prefix)) {
-            input.active=0xffffffffu;
-            input.source_actor=0xffffffffu;
+        for(std::size_t i=prefix;i<scene.gpu_dy_integration_count();++i) {
+            // Independent membership owns its actor identity even before packing.
+            if(scene.gpu_dy_prewitness_solve_ &&
+               i>=scene.gpu_dy_integration_sources_.size())
+                scene.gpu_dy_independent_sources_[i-scene.gpu_dy_integration_sources_.size()].active=0xffffffffu;
+            else scene.gpu_dy_integration_sources_[i]={0xffffffffu,0xffffffffu};
         }
     }
     static void verify_integration_scratch_reused(const Scene& scene) {
@@ -6949,6 +6970,9 @@ void verify_single_pcm_joint_island_admission(
     test::compound_compare_state(
         gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.003f,
         "Contact replacement lost independent free-flight integration");
+    const auto free_slot=native::GpuPcmFrictionAnchorFixture::independent_slot(gpu,free_gpu);
+    const auto free_record_slot=physx_gpu::SourceScDeviceIslandFixture::independent_record_slot(
+        *producer,free_slot,free_gpu);
     const Vec3 added_position{-0.98f,-0.5f,0.f};
     const auto added_cpu=cpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
     const auto added_gpu=gpu.add_dynamic_box({0.5f,0.5f,0.5f},added_position,1.f);
@@ -6974,6 +6998,14 @@ void verify_single_pcm_joint_island_admission(
         require(roster.size()==expected.size() &&
                 std::equal(roster.begin(),roster.end(),expected.begin()),
             "Contact lifecycle displaced retained numerical actor identities");
+        require(native::GpuPcmFrictionAnchorFixture::independent_slot(gpu,free_gpu)==free_slot,
+            "Graph roster mutation displaced independent motion ownership");
+        require(physx_gpu::SourceScDeviceIslandFixture::independent_record_slot(
+            *producer,free_slot,free_gpu)==free_record_slot,
+            "Graph roster mutation displaced independent numerical record");
+        test::compound_compare_state(
+            gpu.body_state(free_gpu),cpu.body_state(free_cpu),0.003f,
+            "Graph roster mutation changed independent motion");
         native::GpuPcmFrictionAnchorFixture::verify_graph_roster_metadata(gpu,1u);
         native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,1u);
         require(gpu.pairs().size()==3u-frame &&
