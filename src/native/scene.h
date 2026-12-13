@@ -3089,7 +3089,7 @@ private:
     // Packing storage for authored edits or host-ordered numerical sources.
     std::vector<GpuDyJointInput> gpu_dy_joint_input_scratch_;
     std::vector<std::uint32_t> gpu_dy_joint_dirty_slots_;
-    std::vector<BodyId> gpu_dy_joint_kinematic_edits_;
+    std::vector<BodyId> gpu_dy_immovable_pose_edits_;
     bool gpu_dy_joint_geometry_valid_=false,gpu_dy_joint_geometry_staged_=false;
     std::size_t gpu_dy_joint_prepared_count_=0u,gpu_dy_joint_geometry_visits_=0u;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
@@ -3361,7 +3361,6 @@ private:
     std::vector<std::uint32_t> gpu_dy_pcm_special_sources_,gpu_dy_pcm_recheck_;
     std::vector<std::uint32_t> gpu_dy_gu_candidate_ordinals_;
     std::vector<ContactManifold> gpu_dy_gu_publication_;
-    std::vector<BodyId> gpu_dy_pcm_immovable_sources_;
     bool gpu_dy_pcm_sparse_reservation_=false;
     GpuDyPcmNumericalCapacity gpu_dy_pcm_capacity_{};
     std::size_t gpu_dy_pcm_history_sources_=0u;

@@ -506,15 +506,17 @@ struct GpuPcmFrictionAnchorFixture {
         return scene.gpu_dy_actor_staging_bypasses_;
     }
     static void verify_pre_witness_immovable_sources(const Scene& scene) {
+        const auto metadata=scene.gpu_broadphase_->gpu_dy_actor_metadata();
         for(const auto manager_index:scene.indexed_managers_) {
             const auto& manager=scene.manifolds_[manager_index];
             if(!manager.friction_patch_count)continue;
             for(const ShapeId shape:{manager.pair.a,manager.pair.b}) {
                 const BodyId body=scene.shapes_[shape].body;
                 if(scene.actors_[body].motion!=Scene::Motion::Dynamic &&
-                   !actor_has_selected_source(scene,body))
+                   (!metadata.contains(body) ||
+                    !(metadata.reusable_motion(body,0u)&gpu_dy_reuse_actor_pose)))
                     throw std::runtime_error(
-                        "Responding contact omitted pre-witness immovable source");
+                        "Responding contact omitted resident immovable source");
             }
         }
     }
@@ -7082,8 +7084,10 @@ void verify_retained_dormant_contact_admission(
                 "Resident PCM refresh revisited unchanged candidate membership");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
         if(frame==2u)
-            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u,
-                "Unchanged sparse PCM reservation rebuilt numerical seeds");
+            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u &&
+                    !native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(gpu,dormant_fixed_gpu) &&
+                    !native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(gpu,awake_fixed_gpu),
+                "Unchanged sparse PCM reservation rebuilt seeds or immovable sources");
         require(gpu.body_is_sleeping(empty_gpu) &&
                 gpu.body_is_sleeping(tail_gpu) &&
                 gpu.lost_contacts().size()==(frame==6u?1u:0u),

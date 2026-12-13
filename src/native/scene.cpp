@@ -728,8 +728,10 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         if(invalidated)dirty_=true;
     }
     if(!changing_pose)return;
-    if(actor.motion==Motion::Kinematic && actor.joint_count && gpu_dy_joint_geometry_valid_)
-        gpu_dy_joint_kinematic_edits_.push_back(id);
+    if(actor.motion!=Motion::Dynamic &&
+       (gpu_dy_pcm_sparse_reservation_ ||
+        (actor.motion==Motion::Kinematic && actor.joint_count && gpu_dy_joint_geometry_valid_)))
+        gpu_dy_immovable_pose_edits_.push_back(id);
     if(!rigid_node(actor.motion))invalidate_gpu_dy_joint_static_pose(id);
     // Authored transforms are discontinuities: retained strong-friction
     // anchors must not bridge either a translation or an orientation edit.
@@ -1049,7 +1051,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         throw std::logic_error("Kinematic flag requires a rigid box");
     if((actor.motion==Motion::Kinematic)==enabled)return;
     if(enabled && actor.joint_count && gpu_dy_joint_geometry_valid_)
-        gpu_dy_joint_kinematic_edits_.push_back(id);
+        gpu_dy_immovable_pose_edits_.push_back(id);
     gpu_dy_early_graph_valid_=false;
 
     // Source ScBodySim::setKinematic removes the node from its rigid
@@ -4901,10 +4903,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     [[maybe_unused]] std::size_t capacity_visits=0u;
     std::size_t history_sources=sparse?gpu_dy_pcm_history_sources_:0u;
     bool retained_layout=sparse;
-    if(!sparse)gpu_dy_pcm_immovable_sources_.clear();
-    else if(collect_immovable)
-        for(const auto id:gpu_dy_pcm_immovable_sources_)
-            append_gpu_dy_actor_source(id,true);
     if(reserve_pcm_rows) {
         // Report slots follow the numerical PCM prefix.
         gpu_dy_patches_.clear();
@@ -5098,15 +5096,42 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
            ((refreshed && material.max_contact_impulse==0.f) ||
             candidate.retained_count!=0u))
             gpu_dy_pcm_special_sources_.push_back(source);
-        if(collect_immovable && !sparse && material.max_contact_impulse!=0.f) {
+        if(collect_immovable && material.max_contact_impulse!=0.f) {
             const auto stage=[&](BodyId id) {
-                if(gpu_dy_actor_source_selected(id))return;
-                append_gpu_dy_actor_source(id,true);
-                if(reserve_pcm_rows)gpu_dy_pcm_immovable_sources_.push_back(id);
+                if(!sparse || !gpu_dy_actor_metadata_view_.contains(id))
+                    append_gpu_dy_actor_source(id,true);
             };
             if(prep.solver_ordinal0==invalid_solver_row)stage(prep.source_body0);
             if(prep.solver_ordinal1==invalid_solver_row)stage(prep.source_body1);
         }
+    }
+    if(sparse && collect_immovable) {
+        // Resolve changed immovable endpoints against current numerical
+        // membership, after pair retirement and insertion.
+        const auto stage_edited=[&](BodyId id) {
+            const auto& actor=actors_[id];
+            if(!actor.alive || actor.motion==Motion::Dynamic ||
+               gpu_dy_actor_source_selected(id) || id>=speculative_node_first_.size())
+                return;
+            for(auto instance=speculative_node_first_[id];instance!=invalid_instance;) {
+                const auto edge=static_cast<EdgeIndex>(instance/2u);
+                const auto& manager=island_edges_[edge];
+                instance=manager.speculative[instance&1u].next;
+                if(manager.type!=IslandEdgeType::ContactManager || manager.retiring ||
+                   gpu_dy_pcm_patch_seeds_[edge].counts==0u)
+                    continue;
+                const auto source=static_cast<std::size_t>(std::lower_bound(
+                    previous_pairs_.begin(),previous_pairs_.end(),manager.shapes)-
+                    previous_pairs_.begin());
+                if(source<previous_pairs_.size() && active_edge_handles_[source]==edge &&
+                   gpu_dy_contact_prep_slot(source)<pcm_count) {
+                    append_gpu_dy_actor_source(id,true);
+                    return;
+                }
+            }
+        };
+        for(const auto id:gpu_dy_immovable_pose_edits_)stage_edited(id);
+        for(const auto id:active_kinematic_targets_)stage_edited(id);
     }
     if(!sparse && next_source<gpu_dy_contact_prep_indices_.size()) {
         std::fill(gpu_dy_contact_prep_indices_.begin()+next_source,
@@ -10446,7 +10471,7 @@ void Scene::stage_gpu_dy_joint_sources() {
     // Existing immovable endpoints change only through authored motion or mode edits.
     for(const auto id:active_kinematic_targets_)
         if(actors_[id].joint_count)append_gpu_dy_actor_source(id,true);
-    for(const auto id:gpu_dy_joint_kinematic_edits_)
+    for(const auto id:gpu_dy_immovable_pose_edits_)
         if(actors_[id].joint_count && actors_[id].motion==Motion::Kinematic)
             append_gpu_dy_actor_source(id,true);
     gpu_dy_joint_prepared_count_=inputs.size();
@@ -15494,7 +15519,6 @@ void Scene::advance_collision_internal(
                 :gpu_dy_selected_actor_count_==live_dynamic_count_;
             if(!active_constraint_handles_.empty())stage_gpu_dy_joint_sources();
             submit_gpu_dy_actor_staging();
-            gpu_dy_joint_kinematic_edits_.clear();
         }
         for(const auto id:gpu_dy_actor_edits_)
             actors_[id].gpu_dy_actor_edit_pending=false;
@@ -15558,6 +15582,8 @@ void Scene::advance_collision_internal(
        (authored_activation_pending_ || !found_.empty() || !found_contacts_.empty()))
         gpu_dy_pcm_woken_nodes_.reserve(gpu_dy_pcm_woken_nodes_.size()+actors_.size());
     if(gpu_broadphase_)gpu_broadphase_->post_reports_cleanup();
+    if(defer_device_points && step_seconds>0.f && gpu_dy_active())
+        gpu_dy_immovable_pose_edits_.clear();
     dirty_ = false;
     ++frame_index_;
 }
