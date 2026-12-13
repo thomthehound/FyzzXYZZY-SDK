@@ -9388,6 +9388,8 @@ void Scene::retire_active_node(BodyId id,bool accurate) noexcept {
         const auto previous=graph.active_nodes[prefix_tail];
         graph.active_nodes[at]=previous;
         graph.active_node_index[previous]=at;
+        graph.active_nodes[prefix_tail]=id;
+        graph.active_node_index[id]=prefix_tail;
         at=prefix_tail;
         --graph.initial_active_node_count;
     }
