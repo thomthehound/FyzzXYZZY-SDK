@@ -7819,6 +7819,7 @@ void verify_sleeping_new_touch_device_admission(
             ready_producer->dy_gpu_integrated_body_count()==4u,
         "Mixed-readiness component waited for Sc integration authorization");
     require(native::GpuPcmFrictionAnchorFixture::early_wake_revision(ready_gpu)==wake_revision &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
             ready_producer->dy_launch_stats().retained_integration_prefix_records==1u &&
             ready_producer->dy_launch_stats().integration_admission_visits==3u,
         "Readiness changes invalidated unrelated resident integration records");
@@ -7840,6 +7841,8 @@ void verify_sleeping_new_touch_device_admission(
     const auto stable_ready=ready_producer->dy_launch_stats();
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
             ready_producer->dy_gpu_integrated_body_count()==4u &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{ready_g[0]}) &&
             stable_ready.retained_integration_prefix_records==3u &&
             stable_ready.integration_admission_visits==1u &&
             stable_ready.motion_report_readback_bytes==24u,
@@ -7895,7 +7898,7 @@ void verify_sleeping_new_touch_device_admission(
         }
     }
     require(slept,"Fully ready joint component did not deactivate");
-    // Independent free flight does not own the dormant graph's records.
+    // The unchanged numerical roster retains the dormant graph and free flight.
     for(unsigned frame=0u;frame<2u;++frame) {
         const Vec3 remote{22.f+0.01f*frame,20.f,0.f};
         ready_cpu.set_pose(ready_c[3],remote,{});
@@ -7910,10 +7913,12 @@ void verify_sleeping_new_touch_device_admission(
                 ready_producer->gpu_dy_deactivated_motion_sources().empty(),
             "Dormant joint component executed or republished sleep beside independent free flight");
         if(frame==1u)
-            require(stats.retained_integration_prefix_records==3u &&
-                    stats.integration_admission_visits==1u &&
-                    stats.integration_packing_visits==1u,
-                "Free flight invalidated the dormant numerical graph");
+            require(native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+                    native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{}) &&
+                    stats.retained_integration_prefix_records==4u &&
+                    stats.integration_admission_visits==0u &&
+                    stats.integration_packing_visits==0u,
+                "Mixed awake and dormant activity repeated numerical preparation");
         for(unsigned i=0u;i<3u;++i) {
             require(ready_gpu.body_is_sleeping(ready_g[i]) &&
                     ready_cpu.body_is_sleeping(ready_c[i]),
@@ -7925,6 +7930,27 @@ void verify_sleeping_new_touch_device_admission(
         test::compound_compare_state(ready_gpu.body_state(free_g),ready_cpu.body_state(free_c),
             0.003f,"Independent free-flight motion diverged beside dormant graph");
     }
+    // A dormant property edit and independent velocity edit retain unrelated records.
+    auto dormant_edit=dynamics;
+    dormant_edit.linear_damping=0.125f;
+    ready_cpu.set_dynamics(ready_c[0],dormant_edit);
+    ready_gpu.set_dynamics(ready_g[0],dormant_edit);
+    ready_cpu.set_velocity(free_c,{3.f,0.f,0.f});
+    ready_gpu.set_velocity(free_g,{3.f,0.f,0.f});
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    const auto mixed_edit=ready_producer->dy_launch_stats();
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::only_actor_edits(
+                ready_gpu,{ready_g[0],free_g}) &&
+            mixed_edit.retained_integration_prefix_records==2u &&
+            mixed_edit.integration_admission_visits==2u &&
+            ready_producer->dy_gpu_integrated_body_count()==1u &&
+            ready_producer->gpu_dy_deactivated_motion_sources().empty(),
+        "Sparse mixed-activity edits reconsidered unrelated actors");
+    test::compound_compare_state(ready_gpu.body_state(free_g),ready_cpu.body_state(free_c),
+        0.003f,"Sparse mixed-activity edit changed free flight");
     // Multiple edits of a dormant actor share one pending identity.
     auto edited_dynamics=dynamics;
     edited_dynamics.position_iterations=dynamics.position_iterations==1u?2u:1u;
