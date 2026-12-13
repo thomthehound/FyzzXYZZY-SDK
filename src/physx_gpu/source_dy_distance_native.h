@@ -1080,11 +1080,11 @@ public:
         if(scheduled_prefix.count &&
            (scheduled_prefix.count!=integration.size() || !source_indexed_integration))
             throw std::logic_error("Scheduled Dy integration has invalid source extent");
-        // Readiness changes are carried by dirty ordinals and prior conditional records.
+        // Retained records are invalidated by authored and activity changes.
         const std::array<std::uint64_t,2> integration_prefix_identity{
             scheduled_prefix.graph_revision,scheduled_prefix.count};
-        const bool retain_integration_prefix=scheduled_prefix.complete && scheduled_prefix.count!=0u &&
-            source_indexed_integration && device_world_motion && device_unconstrained_preparation &&
+        const bool retain_integration_prefix=mapped_motion && scheduled_prefix.complete &&
+            scheduled_prefix.count!=0u && source_indexed_integration &&
             integration.ownership().empty() && scheduled_prefix.graph_revision!=0u && prior_actor_numerical &&
             prior_integration_count>=scheduled_prefix.count &&
             prior_integration_prefix==integration_prefix_identity;
@@ -1158,8 +1158,11 @@ public:
         pending_actor_locals_.clear();
         prepared_velocity_components_.clear();
         force_mod_components_.clear();
-        conditional_motion_sources_.clear();
-        awake_sleep_candidates_=false;
+        if(!retain_integration_prefix) {
+            conditional_motion_sources_.clear();
+            awake_sleep_candidate_count_=0u;
+        }
+        deactivated_motion_sources_.clear();
         std::size_t compact_result_rows=0u;
         native::GpuDyBodyIntegrationInput authored{};
         last_schedule_.integration_packing_visits=0u;
@@ -1320,10 +1323,6 @@ public:
             if(source_indexed_integration && (source.active&1u)) {
                 result_pose=narrow(scheduled_prefix.count?ordinal:compact_result_rows);
                 ++compact_result_rows;
-                if(mapped_motion && (active&source_dy_conditional_integration_flag)) {
-                    conditional_motion_sources_.push_back(narrow(ordinal));
-                    awake_sleep_candidates_|=(active&source_dy_wake_integration_flag)==0u;
-                }
             }
 
             // Sc authorizes the complete resident actor state. Only the
@@ -1565,17 +1564,31 @@ public:
                 integration_recheck_.end());
         }
         integration_transient_ordinals_.clear();
+        constexpr auto conditional_flags=source_dy_conditional_integration_flag|
+            source_dy_wake_integration_flag;
         const auto visit_source=[&](std::size_t ordinal) {
+            const auto prior=retain_integration_prefix
+                ?packed_integration_[ordinal].active&conditional_flags:0u;
             if(native::gpu_dy_source_owned(ownership,ordinal)) {
                 const auto source=admit_source(ordinal);
                 pack_source(ordinal,source);
                 if(ordinal<scheduled_prefix.count &&
                    ((source.active&reusable_source)!=reusable_source ||
                     (source.active&native::gpu_dy_staged_actor_local)!=0u ||
-                    (source.active&(native::gpu_dy_force_component_mask<<native::gpu_dy_force_mask_shift))!=0u ||
-                    (packed_integration_[ordinal].active&source_dy_conditional_integration_flag)!=0u))
+                    (source.active&(native::gpu_dy_force_component_mask<<native::gpu_dy_force_mask_shift))!=0u))
                     integration_transient_ordinals_.push_back(narrow(ordinal));
             }else pack_source(ordinal,{});
+            if(mapped_motion) {
+                const auto current=packed_integration_[ordinal].active&conditional_flags;
+                if(prior!=current) {
+                    if(prior==source_dy_conditional_integration_flag)
+                        --awake_sleep_candidate_count_;
+                    if(current==source_dy_conditional_integration_flag)
+                        ++awake_sleep_candidate_count_;
+                    if(!prior && current)
+                        conditional_motion_sources_.push_back(narrow(ordinal));
+                }
+            }
         };
         if(device_world_motion && !ownership.empty()) {
             // A retained hole has no numerical source. Visit owned rows,
@@ -1630,7 +1643,8 @@ public:
                 visit_source(ordinal);
             integration_ownership_.clear();
         }
-        if(scheduled_prefix.count)resident_integration_prefix_=integration_prefix_identity;
+        if(mapped_motion && scheduled_prefix.count)
+            resident_integration_prefix_=integration_prefix_identity;
         integration_inactive_flags_=device_world_motion?inactive_flags:0u;
         exclusively_responding_rows&=active_prefix_count==bodies.size();
         if(source_indexed_integration && active_bodies-active_prefix_count!=free_bodies)
@@ -5360,9 +5374,16 @@ public:
                 // Only conditional candidates can reduce the declared extent.
                 last_integrated_body_count_=pending.active_body_count;
                 last_schedule_.mapped_motion_admission_visits=conditional_motion_sources_.size();
-                std::size_t deactivated=0u;
-                for(const auto ordinal:conditional_motion_sources_) {
+                // Retire changed classifications without rewriting retained entries.
+                for(std::size_t i=0u;i<conditional_motion_sources_.size();) {
+                    const auto ordinal=conditional_motion_sources_[i];
                     const auto& source=packed_integration_[ordinal];
+                    if(!(source.active&source_dy_conditional_integration_flag)) {
+                        conditional_motion_sources_[i]=conditional_motion_sources_.back();
+                        conditional_motion_sources_.pop_back();
+                        continue;
+                    }
+                    ++i;
                     const auto row=source.pose_index;
                     std::uint32_t valid=0u;
                     std::memcpy(&valid,pose_data+row*sizeof(native::GpuDyIntegratedPose)+
@@ -5371,11 +5392,10 @@ public:
                         --last_integrated_body_count_;
                         // Already dormant candidates have no new sleep event.
                         if(!(source.active&source_dy_wake_integration_flag))
-                            conditional_motion_sources_[deactivated++]=ordinal;
+                            deactivated_motion_sources_.push_back(ordinal);
                     }else if(valid!=1u)
                         throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
                 }
-                conditional_motion_sources_.resize(deactivated);
             }else {
                 each_body_source([&](std::size_t index) {publish_body(index,false);});
                 for(std::size_t index=bodies.size();index<integration.size();++index)
@@ -5549,10 +5569,10 @@ public:
         return last_host_pose_upload_bytes_;
     }
     bool has_awake_sleep_candidates() const noexcept {
-        return awake_sleep_candidates_;
+        return awake_sleep_candidate_count_!=0u;
     }
     std::span<const std::uint32_t> deactivated_motion_sources() const noexcept {
-        return conditional_motion_sources_;
+        return deactivated_motion_sources_;
     }
     std::size_t last_integrated_body_count() const noexcept {
         return last_integrated_body_count_;
@@ -6476,8 +6496,8 @@ private:
     std::vector<std::uint64_t> integration_ownership_;
     std::array<std::uint64_t,2> resident_integration_prefix_{};
     std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_,
-        conditional_motion_sources_;
-    bool awake_sleep_candidates_=false;
+        conditional_motion_sources_,deactivated_motion_sources_;
+    std::size_t awake_sleep_candidate_count_=0u;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
     std::size_t committed_integration_count_=0u;

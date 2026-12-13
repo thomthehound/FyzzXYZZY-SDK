@@ -7812,6 +7812,36 @@ void verify_sleeping_new_touch_device_admission(
         test::compound_compare_state(
             ready_gpu.body_state(ready_g[i]),ready_cpu.body_state(ready_c[i]),
             0.003f,"Early mixed-readiness motion diverged");
+    ready_cpu.set_velocity(ready_c[0],{});
+    ready_gpu.set_velocity(ready_g[0],{});
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    const auto stable_ready=ready_producer->dy_launch_stats();
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+            ready_producer->dy_gpu_integrated_body_count()==4u &&
+            stable_ready.retained_integration_prefix_records==3u &&
+            stable_ready.integration_admission_visits==1u &&
+            stable_ready.mapped_motion_admission_visits==2u,
+        "Unchanged conditional integration records were reconsidered");
+    for(unsigned i=0u;i<3u;++i) {
+        require(ready_gpu.body_ready_for_sleep(ready_g[i])==
+                    ready_cpu.body_ready_for_sleep(ready_c[i]) &&
+                !ready_gpu.body_is_sleeping(ready_g[i]),
+            "Retained conditional record changed component readiness");
+        test::compound_compare_state(
+            ready_gpu.body_state(ready_g[i]),ready_cpu.body_state(ready_c[i]),
+            0.003f,"Retained conditional integration diverged");
+    }
+    // An authored wake removes one retained conditional classification.
+    ready_cpu.set_velocity(ready_c[1],{});
+    ready_gpu.set_velocity(ready_g[1],{});
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    require(!ready_gpu.body_ready_for_sleep(ready_g[1]) &&
+            ready_gpu.body_ready_for_sleep(ready_g[2]) &&
+            ready_producer->dy_gpu_integrated_body_count()==4u &&
+            ready_producer->dy_launch_stats().integration_admission_visits==2u,
+        "Authored wake lost retained conditional ownership");
     bool slept=false;
     for(unsigned frame=0u;frame<20u;++frame) {
         const Vec3 remote{21.f+0.01f*frame,20.f,0.f};

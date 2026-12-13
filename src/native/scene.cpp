@@ -11610,8 +11610,16 @@ void Scene::append_gpu_dy_actor_source(
             (ordinal>=gpu_dy_integration_sources_.size() ||
              gpu_dy_integration_sources_[ordinal].source_actor!=id ||
              !(gpu_dy_integration_sources_[ordinal].active&1u));
-        if(changed_owner || !resident || !gpu_dy_actor_metadata_view_.numerical_contains(id) ||
-           reusable!=gpu_dy_actor_motion_mask || actor.gpu_dy_force_mask || actor.ready_for_sleep) {
+        const auto conditional=(actor.sleeping || actor.ready_for_sleep)
+            ?gpu_dy_conditional_integration:0u;
+        const auto wake=actor.sleeping?gpu_dy_wake_integration:0u;
+        const bool changed_activity=graph_node &&
+            (ordinal>=gpu_dy_integration_sources_.size() ||
+             (gpu_dy_integration_sources_[ordinal].active&
+                (gpu_dy_conditional_integration|gpu_dy_wake_integration))!=(conditional|wake));
+        if(changed_owner || changed_activity || !resident ||
+           !gpu_dy_actor_metadata_view_.numerical_contains(id) ||
+           reusable!=gpu_dy_actor_motion_mask || actor.gpu_dy_force_mask) {
             if(ordinal>=invalid_solver_row)
                 throw std::overflow_error("Sc scheduled integration ordinal overflow");
             gpu_dy_integration_dirty_ordinals_.push_back(static_cast<std::uint32_t>(ordinal));
