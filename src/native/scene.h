@@ -906,15 +906,17 @@ struct GpuDyPcmNumericalCapacity {
 // pool. Source identities and inverse masses address the candidate material arena.
 // Device admission resolves this responding-body reference after upload.
 inline constexpr std::uint32_t gpu_dy_unresolved_solver_ordinal=0xfffffffeu;
+inline constexpr std::uint32_t gpu_dy_reserved_pcm_source=0xfffffffeu;
 struct GpuDyCompactContactPrep {
     std::uint32_t solver_ordinal0=0xffffffffu,solver_ordinal1=0xffffffffu;
     BodyId source_body0=0xffffffffu,source_body1=0xffffffffu;
     float inverse_mass0=0.0f,inverse_mass1=0.0f;
-    std::uint32_t pcm_pair_index=0xffffffffu,manager_edge=0xffffffffu;
+    // Resident PCM uses its manager identity; host tasks name a refresh slot.
+    std::uint32_t pcm_source=0xffffffffu,manager_edge=0xffffffffu;
     std::uint32_t cpu_gu_offset=0xffffffffu;
 };
 static_assert(sizeof(GpuDyCompactContactPrep)==36u &&
-              offsetof(GpuDyCompactContactPrep,pcm_pair_index)==24u &&
+              offsetof(GpuDyCompactContactPrep,pcm_source)==24u &&
               offsetof(GpuDyCompactContactPrep,cpu_gu_offset)==32u);
 
 struct GpuDyIslandSources {

@@ -4734,7 +4734,7 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
         ++gpu_dy_pcm_material_refs_[slot];
     }
     auto& bounds=gpu_dy_pcm_endpoint_bounds_;
-    if(count_endpoints && prep.pcm_pair_index!=invalid)
+    if(count_endpoints && prep.pcm_source!=invalid)
         bounds.history_end=std::max(bounds.history_end,std::size_t(edge)+1u);
     const auto endpoint=[&](BodyId id,std::uint32_t ordinal,float mass) -> std::uint32_t {
         if(id==invalid || !std::isfinite(mass) || mass<0.f)
@@ -4748,7 +4748,7 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
             throw std::logic_error("Sc PCM immovable endpoint is invalid");
         if(count_endpoints) {
             ++bounds.immovable_refs;
-            if(prep.pcm_pair_index!=invalid)++gpu_dy_pcm_immovable_refs_[id];
+            if(prep.pcm_source!=invalid)++gpu_dy_pcm_immovable_refs_[id];
             bounds.first_immovable=std::min(bounds.first_immovable,std::size_t(id));
             bounds.immovable_end=std::max(bounds.immovable_end,std::size_t(id)+1u);
         }
@@ -4760,7 +4760,7 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
     if(count_endpoints && a==gpu_dy_pending_contact_body && b==gpu_dy_pending_contact_body)
         ++bounds.dynamic_pairs;
     const GpuDyPackedContactPrep record{a,b,slot,
-        prep.pcm_pair_index==invalid?invalid:edge,prep.cpu_gu_offset};
+        prep.pcm_source==invalid?invalid:edge,prep.cpu_gu_offset};
     if(target!=record) {
         target=record;
         advance_gpu_dy_pcm_prep_revision();
@@ -4777,7 +4777,7 @@ void Scene::finalize_gpu_dy_contact_stream() {
     for(std::size_t i=prefix;i<count;++i) {
         const auto& prep=gpu_dy_contact_prep_pairs_[i];
         const auto source=gpu_dy_contact_prep_sources_[i];
-        if(prep.pcm_pair_index!=0xffffffffu || source>=gpu_dy_contact_prep_indices_.size() ||
+        if(prep.pcm_source!=0xffffffffu || source>=gpu_dy_contact_prep_indices_.size() ||
            (gpu_dy_contact_prep_indices_[source]&~unadmitted_dy_prep)!=i)
             throw std::logic_error("Sc Gu numerical source lost its contact identity");
         const auto edge=prep.manager_edge;
@@ -4879,9 +4879,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 if(!identity)
                     std::move(sources.begin()+read,sources.begin()+read+count,sources.begin()+write);
             }
-            if(write!=prior)
-                for(std::size_t i=write;i<write+count;++i)
-                    preps[i].pcm_pair_index=static_cast<std::uint32_t>(i);
             if(!identity && (candidate_churn || write!=prior))
                 for(std::size_t i=write;i<write+count;++i) {
                     auto& source=sources[i];
@@ -5210,8 +5207,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         const bool retained=
             (sparse || (refreshed && gpu_pcm_pairs_[refresh].routing_retained)) &&
             prep.manager_edge==edge && material_retained &&
+            prep.pcm_source==gpu_dy_reserved_pcm_source &&
             (relocate_reservations?!added:
-                (edited || pcm<reusable_count) && prep.pcm_pair_index==dense &&
+                (edited || pcm<reusable_count) &&
                 (sparse || gpu_dy_contact_prep_indices_[source]==(dense|unadmitted_dy_prep)));
         const bool retained_probe=!refreshed && material_retained &&
             candidate.probe_history &&
@@ -5219,14 +5217,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
               friction_by_edge_[edge].epoch==friction_cache_epoch_ &&
               friction_by_edge_[edge].count!=0u && !friction_by_edge_[edge].resident_history);
         if(retained) {
-            if(relocate_reservations) {
-                prep.pcm_pair_index=dense;
+            if(relocate_reservations)
                 gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
-            }else if(gpu_dy_contact_prep_indices_[source]!=(dense|unadmitted_dy_prep))
+            else if(gpu_dy_contact_prep_indices_[source]!=(dense|unadmitted_dy_prep))
                 throw std::logic_error("Retained PCM numerical source lost its mapping");
             ++gpu_dy_reused_contact_preps_;
         }else {
-            prep.pcm_pair_index=dense;
+            prep.pcm_source=gpu_dy_reserved_pcm_source;
             prep.cpu_gu_offset=0xffffffffu;
             recomputed+=prepare_gpu_dy_contact_source(pair,edge,prep,candidate);
             gpu_dy_contact_prep_indices_[source]=dense|unadmitted_dy_prep;
@@ -11010,7 +11007,7 @@ void Scene::prepare_contact_constraints(
         throw std::logic_error(
             "GPU Dy contact preparation lost its pre-witness source");
     const bool resident_pcm=gpu_normal_prep &&
-        gpu_dy_contact_prep_pairs_[prep_slot].pcm_pair_index!=0xffffffffu;
+        gpu_dy_contact_prep_pairs_[prep_slot].pcm_source!=0xffffffffu;
     if(gpu_normal_prep &&
        ((manifold.pcm_result_index!=0xffffffffu && !resident_pcm) ||
         (resident_pcm &&
@@ -11031,7 +11028,7 @@ void Scene::prepare_contact_constraints(
     if(pair_max_impulse==0.0f)return;
     if(source_body_order && resident_pcm) {
         if(prep_slot>=gpu_dy_pcm_reservation_count_ ||
-           gpu_dy_contact_prep_pairs_[prep_slot].pcm_pair_index!=prep_slot)
+           gpu_dy_contact_prep_pairs_[prep_slot].pcm_source!=gpu_dy_reserved_pcm_source)
             throw std::logic_error("PCM manager lacks pre-witness source");
         const auto& seed=gpu_dy_pcm_patch_seeds_[edge];
         if(!(seed.counts&255u) ||
@@ -11277,7 +11274,7 @@ void Scene::prepare_contact_constraints(
             throw std::logic_error(
                 "Source GPU contact prep lost its original Sc candidate");
         auto& prep=gpu_dy_contact_prep_pairs_[dense];
-        const auto pcm_index=prep.pcm_pair_index;
+        const bool pcm=prep.pcm_source!=0xffffffffu;
         if(prep.source_body0!=id0 || prep.source_body1!=id1 ||
            prep.manager_edge!=edge)
             throw std::logic_error(
@@ -11292,10 +11289,10 @@ void Scene::prepare_contact_constraints(
         }
         if(!source_body_order) {
             // Host tasks address the refresh stream, not resident patch slots.
-            if(pcm_index!=0xffffffffu) {
+            if(pcm) {
                 if(manifold.pcm_result_index==0xffffffffu)
                     throw std::logic_error("Host PCM preparation lacks its refreshed source");
-                prep.pcm_pair_index=manifold.pcm_result_index;
+                prep.pcm_source=manifold.pcm_result_index;
             }
             // Contact-only host tasks resolve endpoints from their descriptors.
             if(gpu_dy_early_islands_ && gpu_dy_early_joint_count_==0u) {
@@ -11315,7 +11312,7 @@ void Scene::prepare_contact_constraints(
                 prep.solver_ordinal1=pack_ordinal(actor1);
             }
         }
-        if(pcm_index==0xffffffffu) {
+        if(!pcm) {
             if(gpu_dy_gu_inputs_.size()>=
                std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error(
@@ -12477,8 +12474,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
        m.edge_handle>=gpu_dy_candidate_sources_.size())
         throw std::logic_error("GPU Dy source lacks its compact numerical preparation");
     const auto& prep=gpu_dy_contact_prep_pairs_[prep_index];
-    const auto pcm_index=prep.pcm_pair_index;
-    const bool resident_pcm=pcm_index!=0xffffffffu;
+    const bool resident_pcm=prep.pcm_source!=0xffffffffu;
     if(prep.manager_edge!=m.edge_handle)
         throw std::logic_error("GPU Dy contact source changed after preparation");
     const auto pcm_capacity=resident_pcm?pcm_normal_capacity(
@@ -12507,10 +12503,11 @@ void Scene::pack_gpu_dy_contact_descriptor(
     }
     if(early_device_admission && resident_pcm) {
         const auto manager=gpu_dy_contact_managers()[source];
-        if(manager.patch_count!=1u || manager.patch_offset!=pcm_index ||
+        if(manager.patch_count!=1u || manager.patch_offset!=prep_index ||
            manager.prep_index!=prep_index ||
            manager.source_order_offset!=0u || m.solver_offset!=0u ||
-           pcm_index>=gpu_dy_pcm_reservation_count_ ||
+           prep_index>=gpu_dy_pcm_reservation_count_ ||
+           prep.pcm_source!=gpu_dy_reserved_pcm_source ||
            (gpu_dy_pcm_patch_seeds_[m.edge_handle].counts&255u)!=numerical_count)
             throw std::logic_error("PCM publication changed numerical source descriptor");
         return;
@@ -12923,7 +12920,7 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
     const auto prep_index=gpu_dy_contact_prep_slot(m.candidate_ordinal);
     if(prep_index>=gpu_dy_contact_prep_pairs_.size())
         throw std::logic_error("GPU Dy returned a patch without preparation");
-    if(gpu_dy_contact_prep_pairs_[prep_index].pcm_pair_index==0xffffffffu)return;
+    if(gpu_dy_contact_prep_pairs_[prep_index].pcm_source==0xffffffffu)return;
     if(m.edge_handle>=gpu_dy_candidate_sources_.size() ||
        m.edge_handle>=friction_by_edge_.size())
         throw std::logic_error("GPU Dy returned an unowned friction source");

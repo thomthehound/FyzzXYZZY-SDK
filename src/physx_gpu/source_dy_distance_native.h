@@ -959,7 +959,7 @@ public:
                     "Dy contact sources disagree on frame timestep coefficients");
         };
         const auto append_source=[&](const auto& source,const auto& coefficients,
-                                     std::uint32_t manager_edge) {
+                                     std::uint32_t manager_edge,std::uint32_t pcm_index) {
             const SourceDyContactMaterialNative material{
                 std::bit_cast<std::uint32_t>(coefficients.rest_distance),
                 std::bit_cast<std::uint32_t>(coefficients.pair_slop),
@@ -990,10 +990,10 @@ public:
                 last_material=slot->second;
             }
             packed_[prep_index++]={0xffffffffu,0xffffffffu,last_material,
-                source.pcm_pair_index==0xffffffffu?0xffffffffu:manager_edge,
+                pcm_index==0xffffffffu?0xffffffffu:manager_edge,
                 source.cpu_gu_offset};
-            if(source.pcm_pair_index==0xffffffffu)return;
-            if(!pcm_contacts || source.pcm_pair_index>=pcm_source_count ||
+            if(pcm_index==0xffffffffu)return;
+            if(!pcm_contacts || pcm_index>=pcm_source_count ||
                manager_edge>=pcm_edge_capacity)
                 throw std::logic_error(
                     "Source Dy PCM contact provenance is invalid");
@@ -1008,13 +1008,17 @@ public:
             const auto& material=contact_sources.candidates[edge].material;
             if(!material.prepared)
                 throw std::logic_error("Dy compact contact source lacks its material");
-            append_source(prep,material,edge);
+            const bool reserved=prep.pcm_source==native::gpu_dy_reserved_pcm_source;
+            if(reserved!=(i<pcm_patches.size()))
+                throw std::logic_error("Dy PCM preparation disagrees with reservation membership");
+            append_source(prep,material,edge,
+                reserved?static_cast<std::uint32_t>(i):prep.pcm_source);
         };
         {
         FYZZ_PROFILE_SCOPE("dy.pack_contact_materials");
         for(const auto& source:contact_prep) {
             accept_frame(source);
-            append_source(source,source,source.pcm_edge);
+            append_source(source,source,source.pcm_edge,source.pcm_pair_index);
         }
         if(!compact_contact_prep.empty()) {
             const auto& frame=contact_sources.frame;
@@ -2089,7 +2093,8 @@ public:
             auto& target=packed_[manager.prep_index];
             if(retain_endpoint_tags) {
                 if(target.pcm_edge!=compact_contact_prep[manager.prep_index].manager_edge ||
-                   compact_contact_prep[manager.prep_index].pcm_pair_index!=manager.patch_offset ||
+                   compact_contact_prep[manager.prep_index].pcm_source!=native::gpu_dy_reserved_pcm_source ||
+                   manager.prep_index!=manager.patch_offset ||
                    contact_sources.source_ordinals[manager.prep_index]!=manager_index)
                     throw std::logic_error("Retained PCM contact prep lost its unique manager");
                 // Device expansion resolves both dynamic endpoints from Sc.
@@ -2296,7 +2301,7 @@ public:
                 if(manager_index>=manifolds.size() ||
                    resident_managers.source_indices[manager_index]==invalid ||
                    (resident_managers.source_indices[manager_index]&0x7fffffffu)!=i ||
-                   compact_contact_prep[i].pcm_pair_index!=i)
+                   compact_contact_prep[i].pcm_source!=native::gpu_dy_reserved_pcm_source)
                     throw std::logic_error("PCM preparation lost its source manager");
                 if(!reuse_retained_pcm)append_compact_source(i);
             }else ++last_schedule_.manager_source_visits;
@@ -2356,10 +2361,10 @@ public:
             }
             if(device_manager_sources) {
                 if(pcm) {
-                    const auto patch=authored_pcm?manager.prep_index:
+                    const auto patch=direct_pcm_patches?manager.prep_index:
                         (compact_contact_prep.empty()
                             ?contact_prep[manager.prep_index].pcm_pair_index
-                            :compact_contact_prep[manager.prep_index].pcm_pair_index);
+                            :compact_contact_prep[manager.prep_index].pcm_source);
                     if(manager.patch_offset!=patch ||
                        manager.patch_offset>=pcm_source_count)
                         throw std::logic_error("Resident PCM patch lost its producer slot");

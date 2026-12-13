@@ -649,6 +649,10 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("PCM candidate has no reservation");
         return slot;
     }
+    static std::array<std::uint32_t,9> retained_compact_prep(const Scene& scene,Pair pair) {
+        return std::bit_cast<std::array<std::uint32_t,9>>(
+            scene.gpu_dy_contact_prep_pairs_.at(pcm_numerical_slot(scene,pair)));
+    }
     static std::array<std::uint32_t,5> retained_patch_seed(const Scene& scene,Pair pair) {
         const auto& seed=scene.gpu_dy_pcm_patch_seeds_.at(scene.contact_edge_index(pair));
         if((seed.counts&255u)==0u)
@@ -819,9 +823,9 @@ struct GpuPcmFrictionAnchorFixture {
                scene.gpu_dy_contact_prep_sources_[slot]!=i ||
                seen[slot] ||
                (retained_pcm && slot>=scene.gpu_dy_pcm_reservation_count_) ||
-               scene.gpu_dy_contact_prep_pairs_[slot].pcm_pair_index!=
+               scene.gpu_dy_contact_prep_pairs_[slot].pcm_source!=
                    (retained_pcm || (scene.gpu_dy_source_body_order_ && expected_pcm!=0xffffffffu)
-                       ?slot:expected_pcm) ||
+                       ?gpu_dy_reserved_pcm_source:expected_pcm) ||
                scene.gpu_dy_contact_prep_pairs_[slot].source_body0!=
                    scene.shapes_[scene.island_edges_[edge].gu_order_reversed
                        ?pair.b:pair.a].body ||
@@ -874,7 +878,7 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error(
                     "Resident PCM material did not enter numerical contact prep");
             const auto& prep=scene.gpu_dy_contact_prep_pairs_[prep_index];
-            if(prep.pcm_pair_index!=(scene.gpu_dy_source_body_order_?prep_index:index) ||
+            if(prep.pcm_source!=(scene.gpu_dy_source_body_order_?gpu_dy_reserved_pcm_source:index) ||
                prep.manager_edge!=manifold.edge_handle)
                 throw std::runtime_error("Resident PCM numerical preparation lost its source");
             physx_gpu::SourceScDeviceIslandFixture::verify_contact_material(
@@ -1959,7 +1963,7 @@ struct GpuPcmFrictionAnchorFixture {
             const auto& manager=scene.gpu_dy_contact_managers()[source];
             const auto slot=scene.gpu_dy_contact_prep_slot(source);
             if(slot>=scene.gpu_dy_pcm_reservation_count_ ||
-               scene.gpu_dy_contact_prep_pairs_[slot].pcm_pair_index!=slot ||
+               scene.gpu_dy_contact_prep_pairs_[slot].pcm_source!=gpu_dy_reserved_pcm_source ||
                manager.prep_index!=slot || manager.patch_offset!=slot ||
                manager.patch_count!=1u)
                 throw std::runtime_error("PCM response lost its original preparation slot");
@@ -2158,7 +2162,7 @@ struct GpuPcmFrictionAnchorFixture {
                         "CPU Gu allocated material for a non-touching candidate");
                 if(scene.gpu_dy_source_body_order_ && pcm &&
                    (!prepared ||
-                    scene.gpu_dy_contact_prep_pairs_[index].pcm_pair_index!=index ||
+                    scene.gpu_dy_contact_prep_pairs_[index].pcm_source!=gpu_dy_reserved_pcm_source ||
                     scene.gpu_dy_contact_prep_sources_[index]!=source))
                     throw std::runtime_error(
                         "Early PCM preparation was compacted after witness publication");
@@ -6875,6 +6879,9 @@ void verify_single_pcm_joint_island_admission(
     for(const bool enabled:{false,true}) {
         require(native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu),
             "Isolation transition fixture lost its retained graph");
+        const native::Pair surviving{empty_gpu,extra_gpu};
+        const auto prior_slot=native::GpuPcmFrictionAnchorFixture::pcm_numerical_slot(gpu,surviving);
+        const auto prior_prep=native::GpuPcmFrictionAnchorFixture::retained_compact_prep(gpu,surviving);
         cpu.set_shape_simulation_enabled(fixed_cpu,enabled);
         gpu.set_shape_simulation_enabled(fixed_gpu,enabled);
         cpu.step(1.f/120.f);
@@ -6887,6 +6894,9 @@ void verify_single_pcm_joint_island_admission(
             "Isolation threshold transition changed contact ownership");
         require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,1.f/120.f)==2u,
             "PCM ordinal shift rebuilt surviving numerical preparation");
+        require(native::GpuPcmFrictionAnchorFixture::pcm_numerical_slot(gpu,surviving)!=prior_slot &&
+                native::GpuPcmFrictionAnchorFixture::retained_compact_prep(gpu,surviving)==prior_prep,
+            "PCM reservation relocation changed the surviving preparation");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,2u);
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
