@@ -6927,7 +6927,7 @@ void verify_retained_dormant_contact_admission(
     const auto awake_gpu=gpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{8.f,4.f,0.f},1.f);
     cpu.add_static_box({0.5f,0.5f,0.5f},{16.f,0.f,0.f});
-    gpu.add_static_box({0.5f,0.5f,0.5f},{16.f,0.f,0.f});
+    const auto tail_fixed_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},{16.f,0.f,0.f});
     const auto tail_cpu=cpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{16.997f,0.f,0.f},1.f);
     const auto tail_gpu=gpu.add_dynamic_box(
@@ -6987,6 +6987,13 @@ void verify_retained_dormant_contact_admission(
     gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
     std::array<std::uint32_t,2> stable_slots{};
     for(unsigned frame=0u;frame<8u;++frame) {
+        if(frame==2u) {
+            Material material{};
+            material.restitution=0.5f;
+            material.disable_friction=true;
+            cpu.set_material(tail_cpu,material);
+            gpu.set_material(tail_gpu,material);
+        }
         if(frame==4u) {
             // New speculative miss beside an unchanged sparse refresh schedule.
             cpu.set_position(added_fixed_cpu,{24.f,0.f,0.f});
@@ -7083,11 +7090,18 @@ void verify_retained_dormant_contact_admission(
                         (frame==2u?0u:frame==5u?3u:frame-1u),
                 "Resident PCM refresh revisited unchanged candidate membership");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
-        if(frame==2u)
-            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==3u &&
+        if(frame==2u) {
+            const Pair edited{tail_fixed_gpu,tail_gpu};
+            native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(gpu,edited);
+            const auto seed=native::GpuPcmFrictionAnchorFixture::retained_patch_seed(gpu,edited);
+            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==2u &&
+                    !native::GpuPcmFrictionAnchorFixture::refreshes_pcm_pair(gpu,edited) &&
+                    (seed[1]&0x80000000u)==0u &&
+                    stats.sc_pcm_capacity && stats.contact_prep_upload_bytes==sizeof(native::GpuDyPackedContactPrep) &&
                     !native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(gpu,dormant_fixed_gpu) &&
                     !native::GpuPcmFrictionAnchorFixture::actor_has_selected_source(gpu,awake_fixed_gpu),
-                "Unchanged sparse PCM reservation rebuilt seeds or immovable sources");
+                "Dormant material mutation rebuilt unrelated reservations or refreshed geometry");
+        }
         require(gpu.body_is_sleeping(empty_gpu) &&
                 gpu.body_is_sleeping(tail_gpu) &&
                 gpu.lost_contacts().size()==(frame==6u?1u:0u),

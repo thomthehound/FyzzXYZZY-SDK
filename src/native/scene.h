@@ -3360,6 +3360,7 @@ private:
     // Sorted exceptions to history-free PCM source ranges.
     // Sc candidate ordinals, independent of PCM refresh and preparation slots.
     std::vector<std::uint32_t> gpu_dy_pcm_special_sources_,gpu_dy_pcm_recheck_;
+    std::vector<EdgeIndex> gpu_dy_pcm_material_edits_;
     std::vector<std::uint32_t> gpu_dy_gu_candidate_ordinals_;
     std::vector<ContactManifold> gpu_dy_gu_publication_;
     bool gpu_dy_pcm_sparse_reservation_=false;

@@ -4470,12 +4470,8 @@ std::size_t Scene::gpu_pcm_refresh_index(std::uint32_t source) const noexcept {
 
 void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope) {
     if(!gpu_dy_materials_valid_)return;
-    const bool reusable=gpu_dy_pcm_schedule_reusable_ &&
-        !gpu_dy_contact_preps_compacted_;
     const BodyId body=body_scope?id:shapes_[id].body;
     if(body>=speculative_node_first_.size())return;
-    auto& changed=gpu_dy_pcm_recheck_;
-    const auto prior_count=changed.size();
     for(auto instance=speculative_node_first_[body];instance!=invalid_instance;) {
         const auto edge=static_cast<EdgeIndex>(instance/2u);
         const auto& manager=island_edges_[edge];
@@ -4486,21 +4482,8 @@ void Scene::invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope
         auto& source=gpu_dy_candidate_sources_[edge];
         if(!source.material.prepared)continue;
         source.material.prepared=false;
-        if(!reusable && !gpu_dy_pcm_sparse_reservation_)continue;
-        const auto i=static_cast<std::size_t>(std::lower_bound(
-            previous_pairs_.begin(),previous_pairs_.end(),manager.shapes)-previous_pairs_.begin());
-        if(i>=gpu_dy_contact_prep_indices_.size())continue;
-        const auto slot=gpu_dy_contact_prep_slot(i);
-        if(slot>=gpu_dy_pcm_patch_reports_.size())continue;
-        const bool refreshed=gpu_pcm_refresh_index(static_cast<std::uint32_t>(i))<gpu_pcm_pairs_.size();
-        if(reusable && refreshed)
-            changed.push_back(static_cast<std::uint32_t>(i));
-        else if(!refreshed)
-            gpu_dy_pcm_sparse_reservation_=false;
-    }
-    if(changed.size()!=prior_count) {
-        std::sort(changed.begin(),changed.end());
-        changed.erase(std::unique(changed.begin(),changed.end()),changed.end());
+        if(gpu_dy_pcm_sparse_reservation_)
+            gpu_dy_pcm_material_edits_.push_back(edge);
     }
 }
 
@@ -4816,6 +4799,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     gpu_dy_contact_frame_={};
     if(!gpu_dy_active() || seconds<=0.0f) {
         gpu_dy_pcm_special_sources_.clear();
+        gpu_dy_pcm_material_edits_.clear();
         resize_gpu_dy_pcm_preps(0u);
         gpu_dy_contact_prep_pairs_.clear();
         gpu_dy_contact_prep_sources_.clear();
@@ -4850,6 +4834,24 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                   return gpu_pcm_refresh_index(source)==refresh_count;
               }));
     gpu_dy_pcm_special_sources_.clear();
+    if(sparse && !gpu_dy_pcm_material_edits_.empty()) {
+        // Material mutations address contact owners, not PCM refresh slots.
+        // Resolve them only once the current reservation mapping is known.
+        auto& changed=gpu_dy_pcm_recheck_;
+        for(const auto edge:gpu_dy_pcm_material_edits_) {
+            const auto& owner=island_edges_[edge];
+            if(!owner.live || owner.retiring || owner.type!=IslandEdgeType::ContactManager)
+                continue;
+            const auto source=static_cast<std::size_t>(std::lower_bound(
+                previous_pairs_.begin(),previous_pairs_.end(),owner.shapes)-previous_pairs_.begin());
+            if(source<previous_pairs_.size() && active_edge_handles_[source]==edge &&
+               gpu_dy_contact_prep_slot(source)<prior_patch_count)
+                changed.push_back(static_cast<std::uint32_t>(source));
+        }
+        std::sort(changed.begin(),changed.end());
+        changed.erase(std::unique(changed.begin(),changed.end()),changed.end());
+    }
+    gpu_dy_pcm_material_edits_.clear();
     if(sparse)for(std::size_t i=prior_patch_count;i<gpu_dy_contact_prep_sources_.size();++i) {
         const auto source=gpu_dy_contact_prep_sources_[i];
         if(source>=prior_manager_count ||
@@ -14444,6 +14446,7 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_pcm_materials_.clear();
     scene.gpu_dy_pcm_dirty_materials_.clear();
     scene.gpu_dy_pcm_dirty_preps_.clear();
+    scene.gpu_dy_pcm_material_edits_.clear();
     scene.gpu_dy_pcm_material_refs_.clear();
     scene.gpu_dy_pcm_free_materials_.clear();
     scene.gpu_dy_pcm_retiring_materials_.clear();
