@@ -86,6 +86,11 @@ static_assert(sizeof(SourceDyPackedIntegrationNative)==24u &&
               offsetof(SourceDyPackedIntegrationNative,actor_slot)==12u &&
               offsetof(SourceDyPackedIntegrationNative,velocity_offset)==16u &&
               offsetof(SourceDyPackedIntegrationNative,force_offset)==20u);
+struct SourceDyMotionReportNative {
+    std::uint32_t integrated_count=0u,deactivation_count=0u;
+    std::uint32_t rejected_ordinal=0xffffffffu,deactivation_capacity=0u;
+};
+static_assert(sizeof(SourceDyMotionReportNative)==16u);
 inline constexpr std::uint32_t source_dy_device_inertia_flag=0x4000u;
 inline constexpr std::uint32_t source_dy_conditional_integration_flag=0x8000u;
 inline constexpr std::uint32_t source_dy_wake_integration_flag=0x10000000u;
@@ -169,7 +174,7 @@ struct SourceDyLaunchStats {
     std::size_t actor_numerical_bytes=0u,actor_numerical_upload_bytes=0u;
     std::size_t actor_numerical_upload_spans=0u;
     std::size_t actor_numerical_reuses=0u;
-    std::size_t actor_publication_mirror_bytes=0u,mapped_motion_admission_visits=0u;
+    std::size_t actor_publication_mirror_bytes=0u,motion_report_readback_bytes=0u;
     std::size_t integration_admission_visits=0u,integration_packing_visits=0u;
     std::size_t integration_admission_materializations=0u;
     std::size_t integration_source_bytes=0u,actor_numerical_property_reads=0u;
@@ -1160,7 +1165,7 @@ public:
         prepared_velocity_components_.clear();
         force_mod_components_.clear();
         if(!retain_integration_prefix) {
-            conditional_motion_sources_.clear();
+            conditional_motion_count_=0u;
             awake_sleep_candidate_count_=0u;
         }
         deactivated_motion_sources_.clear();
@@ -1590,8 +1595,8 @@ public:
                         --awake_sleep_candidate_count_;
                     if(current==source_dy_conditional_integration_flag)
                         ++awake_sleep_candidate_count_;
-                    if(!prior && current)
-                        conditional_motion_sources_.push_back(narrow(ordinal));
+                    conditional_motion_count_-=prior!=0u;
+                    conditional_motion_count_+=current!=0u;
                 }
             }
         };
@@ -2581,7 +2586,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=96u;
+        constexpr std::size_t integration_header_bytes=100u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -3045,6 +3050,22 @@ public:
                 throw std::overflow_error("Resident Dy schedule output exceeds view");
             output_bytes+=schedule_bytes;
         }
+        // Only awake sleep candidates can emit a new deactivation. The
+        // event reservation precedes its initialized report in the result tail.
+        const auto motion_event_offset=output_bytes;
+        std::size_t motion_report_offset=0u;
+        if(mapped_motion && conditional_motion_count_) {
+            constexpr auto header_bytes=sizeof(SourceDyMotionReportNative);
+            if(output_bytes>std::numeric_limits<std::uint32_t>::max()-header_bytes ||
+               awake_sleep_candidate_count_>
+                   (std::numeric_limits<std::uint32_t>::max()-output_bytes-header_bytes)/
+                       sizeof(std::uint32_t))
+                throw std::overflow_error("Dy motion report exceeds view");
+            motion_report_offset=output_bytes+
+                awake_sleep_candidate_count_*sizeof(std::uint32_t);
+            output_bytes=motion_report_offset+header_bytes;
+        }
+        last_schedule_.motion_report_readback_bytes=output_bytes-motion_event_offset;
         // Source-indexed integration publishes by numerical address;
         // only remapped or diagnostic consumers need the ordinal list.
         const bool readback_body_ordinals=device_admission &&
@@ -3132,9 +3153,9 @@ public:
         const auto align_table=[](std::size_t bytes) {
             return (bytes+table_alignment-1u)&~(table_alignment-1u);
         };
-        // Epoch errors share the result tail and the input upload prefix.
-        const std::size_t upload_begin=device_admission
-            ?device_error_offset:align_table(output_bytes);
+        // Motion counters and epoch errors share the input upload prefix.
+        const std::size_t upload_begin=motion_report_offset?motion_report_offset:
+            device_admission?device_error_offset:align_table(output_bytes);
         std::size_t total=align_table(readback_bytes+wide_task_header_bytes);
         std::size_t padding_bytes=total-readback_bytes-wide_task_header_bytes;
         std::size_t color_alias_offset=0u;
@@ -3441,6 +3462,11 @@ public:
                         resolve_contact_admission
                             ?narrow(device_admission->layout.response_order-
                                     device_admission->layout.tasks):0u};
+                    if(motion_report_offset) {
+                        const SourceDyMotionReportNative report{
+                            narrow(active_bodies),0u,invalid,narrow(awake_sleep_candidate_count_)};
+                        write_input(motion_report_offset,&report,sizeof(report));
+                    }
                     write_input(device_error_offset,
                                 epoch_errors.data(),sizeof(epoch_errors));
                     if(resident_wide) {
@@ -3741,7 +3767,7 @@ public:
             pcm_source_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,24> integration_header{
+        std::array<std::uint32_t,25> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3756,7 +3782,8 @@ public:
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
             narrow(patch_report_stride),0u,0u,narrow(friction_bytes),
-            joint_admission_revision?narrow(logical_joint_rows):0u,0u};
+            joint_admission_revision?narrow(logical_joint_rows):0u,0u,
+            narrow(motion_report_offset)};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -4254,6 +4281,13 @@ public:
                 };
                 result_region(0u,body_result_bytes);
                 result_region(5u,pose_result_bytes);
+                if(motion_report_offset) {
+                    if(free)
+                        arena_region(motion_event_offset,
+                            last_schedule_.motion_report_readback_bytes,A::ReadWrite);
+                    else
+                        arena_region(motion_report_offset+8u,sizeof(std::uint32_t),A::ReadWrite);
+                }
             }
             if(publishes && !device_admission)
                 arena_region(result_offsets[1],
@@ -4570,7 +4604,7 @@ public:
                 const auto stage_bytes=static_cast<std::size_t>(
                     resident_stage_words*sizeof(std::uint32_t));
                 build_region(0u,offsets[17]+bytes[17]-stage_bytes,stage_bytes,A::Read);
-                build_region(0u,output_bytes-8u,8u,A::Write);
+                build_region(0u,device_header_offset+16u,8u,A::Write);
                 build_region(0u,device_error_offset,8u,A::ReadWrite);
             }else
                 build_region(0u,offsets[5],bytes[5],A::ReadWrite);
@@ -4587,7 +4621,7 @@ public:
                 arguments[18]=wide_bounds.stages;
                 arguments[19]=narrow(task_capacity);
                 arguments[21]=narrow(descriptor_capacity);
-                arguments[24]=narrow(output_bytes-8u);
+                arguments[24]=narrow(device_header_offset+16u);
             }
             build.share_resources();
             for(std::size_t first=0u;first<reservations;first+=max_groups) {
@@ -4751,6 +4785,7 @@ public:
             .source_descriptors=source_descriptors,
             .device_header_offset=device_header_offset,
             .device_error_offset=device_error_offset,
+            .motion_report_offset=motion_report_offset,
             .friction_count=friction_count,
             .uploaded_bytes=transfer_bytes+last_schedule_.integration_record_upload_bytes+
                 last_schedule_.actor_numerical_upload_bytes+
@@ -4998,7 +5033,8 @@ public:
                 last_schedule_.device_admitted_descriptors=admitted[3];
                 if(last_schedule_.resident_wide_schedule) {
                     std::array<std::uint32_t,2> schedule{};
-                    std::memcpy(schedule.data(),pose_data+(output_bytes-result_offsets[5]-8u),8u);
+                    std::memcpy(schedule.data(),pose_data+
+                        (pending.device_header_offset+16u-result_offsets[5]),8u);
                     const auto wide=schedule[0]&0x7fffffffu;
                     last_schedule_.resident_schedule_reused=(schedule[0]&0x80000000u)!=0u;
                     if(wide>admitted[1] || schedule[1]>admitted[1]-wide)
@@ -5375,31 +5411,26 @@ public:
         {
             FYZZ_PROFILE_SCOPE("dy.motion_result_admission");
             if(mapped_motion) {
-                // Unconditional sources must publish a result through Sc.
-                // Only conditional candidates can reduce the declared extent.
                 last_integrated_body_count_=pending.active_body_count;
-                last_schedule_.mapped_motion_admission_visits=conditional_motion_sources_.size();
-                // Retire changed classifications without rewriting retained entries.
-                for(std::size_t i=0u;i<conditional_motion_sources_.size();) {
-                    const auto ordinal=conditional_motion_sources_[i];
-                    const auto& source=packed_integration_[ordinal];
-                    if(!(source.active&source_dy_conditional_integration_flag)) {
-                        conditional_motion_sources_[i]=conditional_motion_sources_.back();
-                        conditional_motion_sources_.pop_back();
-                        continue;
-                    }
-                    ++i;
-                    const auto row=source.pose_index;
-                    std::uint32_t valid=0u;
-                    std::memcpy(&valid,pose_data+row*sizeof(native::GpuDyIntegratedPose)+
-                        offsetof(native::GpuDyIntegratedPose,valid),sizeof(valid));
-                    if(valid==native::gpu_dy_integration_inactive) {
-                        --last_integrated_body_count_;
-                        // Already dormant candidates have no new sleep event.
-                        if(!(source.active&source_dy_wake_integration_flag))
-                            deactivated_motion_sources_.push_back(ordinal);
-                    }else if(valid!=1u)
-                        throw std::overflow_error("Source Dy GPU integrateCore rejected a body");
+                if(pending.motion_report_offset) {
+                    const auto* address=pose_data+
+                        (pending.motion_report_offset-result_offsets[5]);
+                    SourceDyMotionReportNative report;
+                    std::memcpy(&report,address,sizeof(report));
+                    if(report.rejected_ordinal!=std::numeric_limits<std::uint32_t>::max())
+                        throw std::overflow_error(
+                            "Source Dy GPU integrateCore rejected body "+
+                            std::to_string(report.rejected_ordinal));
+                    if(report.integrated_count>pending.active_body_count ||
+                       report.deactivation_count>awake_sleep_candidate_count_ ||
+                       report.deactivation_count>pending.active_body_count-report.integrated_count)
+                        throw std::logic_error("Source Dy motion report exceeds numerical extent");
+                    last_integrated_body_count_=report.integrated_count;
+                    deactivated_motion_sources_.resize(report.deactivation_count);
+                    if(report.deactivation_count)
+                        std::memcpy(deactivated_motion_sources_.data(),
+                            address-awake_sleep_candidate_count_*sizeof(std::uint32_t),
+                            deactivated_motion_sources_.size()*sizeof(std::uint32_t));
                 }
             }else {
                 each_body_source([&](std::size_t index) {publish_body(index,false);});
@@ -5798,7 +5829,7 @@ private:
         bool readback_device_task_records=true;
         bool readback_body_ordinals=true;
         bool source_descriptors=false;
-        std::size_t device_header_offset=0u,device_error_offset=0u;
+        std::size_t device_header_offset=0u,device_error_offset=0u,motion_report_offset=0u;
         std::size_t friction_count=0u;
         std::size_t uploaded_bytes=0u,download_bytes=0u,cpu_gu_bytes=0u,reused_pcm_rows=0u;
         std::size_t compact_anchor_bytes=0u,prep_bytes=0u;
@@ -6501,8 +6532,8 @@ private:
     std::vector<std::uint64_t> integration_ownership_;
     std::array<std::uint64_t,2> resident_integration_prefix_{};
     std::vector<std::uint32_t> integration_transient_ordinals_,integration_recheck_,
-        conditional_motion_sources_,deactivated_motion_sources_;
-    std::size_t awake_sleep_candidate_count_=0u;
+        deactivated_motion_sources_;
+    std::size_t conditional_motion_count_=0u,awake_sleep_candidate_count_=0u;
     std::uint32_t integration_inactive_flags_=0u;
     std::vector<SourceSapUpload> integration_record_uploads_;
     std::size_t committed_integration_count_=0u;

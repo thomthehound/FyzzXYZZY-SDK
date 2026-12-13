@@ -7532,8 +7532,10 @@ void verify_sleeping_new_touch_device_admission(
             require(stats.retained_integration_prefix_records==nodes &&
                     stats.integration_admission_visits==0u &&
                     stats.integration_packing_visits==0u &&
-                    stats.integration_record_upload_bytes==0u,
-                "Unchanged dormant graph repeated numerical preparation");
+                    stats.integration_record_upload_bytes==0u &&
+                    stats.motion_report_readback_bytes==16u &&
+                    speculative_producer->gpu_dy_deactivated_motion_sources().empty(),
+                "Unchanged dormant graph repeated numerical preparation or published sleep events");
             for(const auto id:native::GpuPcmFrictionAnchorFixture::
                     early_actor_roster(speculative_gpu))
                 require(!native::GpuPcmFrictionAnchorFixture::
@@ -7840,7 +7842,7 @@ void verify_sleeping_new_touch_device_admission(
             ready_producer->dy_gpu_integrated_body_count()==4u &&
             stable_ready.retained_integration_prefix_records==3u &&
             stable_ready.integration_admission_visits==1u &&
-            stable_ready.mapped_motion_admission_visits==2u,
+            stable_ready.motion_report_readback_bytes==24u,
         "Unchanged conditional integration records were reconsidered");
     for(unsigned i=0u;i<3u;++i) {
         require(ready_gpu.body_ready_for_sleep(ready_g[i])==
@@ -7885,6 +7887,7 @@ void verify_sleeping_new_touch_device_admission(
             const auto deactivated=ready_gpu.deactivating_accurate_nodes();
             const auto cpu_deactivated=ready_cpu.deactivating_accurate_nodes();
             require(sources.size()==3u && deactivated.size()==3u &&
+                    ready_producer->dy_launch_stats().motion_report_readback_bytes==28u &&
                     std::ranges::equal(deactivated,cpu_deactivated),
                 "Device sleep admission did not publish the complete component in source order");
             slept=true;
@@ -7902,8 +7905,10 @@ void verify_sleeping_new_touch_device_admission(
         const auto stats=ready_producer->dy_launch_stats();
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
                 ready_producer->dy_gpu_integrated_body_count()==1u &&
-                stats.device_admitted_tasks==0u,
-            "Dormant joint component executed beside independent free flight");
+                stats.device_admitted_tasks==0u &&
+                stats.motion_report_readback_bytes==16u &&
+                ready_producer->gpu_dy_deactivated_motion_sources().empty(),
+            "Dormant joint component executed or republished sleep beside independent free flight");
         if(frame==1u)
             require(stats.retained_integration_prefix_records==3u &&
                     stats.integration_admission_visits==1u &&
@@ -10777,8 +10782,8 @@ void verify_joint_only_device_admission(
             "Mixed PCM and kinematic joints lost early numerical admission");
         native::GpuPcmFrictionAnchorFixture::verify_compact_body_results(gpu,stats);
         if(frame>=2u) {
-            require(stats.mapped_motion_admission_visits==0u,
-                "Unconditional device motion retained a separate result admission pass");
+            require(stats.motion_report_readback_bytes==0u,
+                "Unconditional device motion reserved a conditional report");
             require(native::GpuPcmFrictionAnchorFixture::reused_activity(gpu) &&
                     stats.integration_admission_visits==(frame==2u?0u:1u) &&
                     stats.retained_integration_prefix_records==(frame==2u?10u:9u),
