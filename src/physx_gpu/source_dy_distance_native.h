@@ -165,6 +165,7 @@ struct SourceDyLaunchStats {
     std::size_t anchor_position_result_bytes=0u;
     bool device_anchor_publication=false;
     std::size_t omitted_contact_result_bytes=0u,contact_result_download_spans=0u;
+    std::size_t pcm_result_source_visits=0u;
     std::size_t tile_bytes=0u;
     std::size_t device_partition_tile_bytes=0u;
     std::size_t resident_wide_task_list_bytes=0u;
@@ -4851,6 +4852,7 @@ public:
         return !deferred_result_downloads_.empty();
     }
     void enqueue_deferred_result_dma(
+            std::span<const native::GpuPcmBoxPair> requests,
             std::span<const native::GpuPcmBoxResult> witnesses,
             std::span<const compute::DownloadSpan> extra_downloads) {
         if(!pending_solve_ || deferred_result_downloads_.empty())
@@ -4867,13 +4869,14 @@ public:
            frame_packed_.size()>=pending.patches.pcm.size() &&
            !pending.manifolds.resident.source_indices.empty()) {
             const auto& pcm=pending.patches.pcm;
-            if(witnesses.size()!=pending.pcm_refresh_count)
+            if(witnesses.size()!=pending.pcm_refresh_count ||
+               requests.size()!=witnesses.size())
                 throw std::logic_error("Dy result DMA lost its refresh witnesses");
             const auto admitted=admitted_contact_sources();
             const auto whole=deferred_result_downloads_.front();
             const auto& offsets=pending.result_offsets;
             // Bound copy fragmentation independently of candidate count.
-            // The three contact sections share one source traversal.
+            // The three contact sections share the admitted source traversal.
             constexpr std::size_t merge_gap=256u,max_section_spans=32u;
             std::array<std::array<ResultDownloadRange,max_section_spans>,3> sections;
             std::array<std::size_t,3> counts{};
@@ -4898,34 +4901,46 @@ public:
                 ranges[count++]={first,end};
             };
             const auto report_stride=pending.patch_report_stride;
-            std::size_t pcm_contact_end=0u,emitted_pcm_rows=0u,emitted_anchor_bound=0u;
+            const auto pcm_contact_end=pending.reused_pcm_rows;
+            std::size_t emitted_pcm_rows=0u,emitted_anchor_bound=0u;
             std::size_t refresh=0u;
-            for(std::size_t i=0u;i<pcm.size();++i) {
-                const auto source=pcm.source_ordinals[i];
-                const auto edge=pcm.preps[i].manager_edge;
-                const auto& seed=pcm.seeds[edge];
-                const auto capacity=seed.counts&255u;
-                const bool refreshed=refresh<witnesses.size() &&
-                    witnesses[refresh].edge==edge;
-                const auto count=refreshed?witnesses[refresh++].count():capacity;
-                if(!capacity)continue;
-                const auto prep=pending.edge_indexed_preps?edge:i;
-                if(prep>=frame_packed_.size() || count>capacity ||
-                   frame_packed_[prep].pcm_edge!=edge || source/32u>=admitted.size())
-                    throw std::logic_error("Dy numerical result exceeds PCM source");
-                pcm_contact_end+=capacity;
-                if((admitted[source/32u]&(1u<<(source%32u)))==0u)continue;
-                if(!count)
-                    throw std::logic_error("Dy admitted PCM source has no physical touch");
-                emitted_pcm_rows+=count;
-                if((seed.flags&0x80000000u)!=0u) {
-                    const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
-                    emitted_anchor_bound+=anchors;
+            // Admission identifies the managers that publish numerical
+            // results. The refresh stream supplies exact counts only for
+            // those managers whose geometry was regenerated this epoch.
+            for(std::size_t word=0u;word<admitted.size();++word) {
+                for(auto bits=admitted[word];bits;bits&=bits-1u) {
+                    const auto source=word*32u+std::countr_zero(bits);
+                    if(source>=pending.manifolds.size())
+                        throw std::logic_error("Dy result DMA lost its admitted manager");
+                    const auto manager=pending.manifolds[source];
+                    const auto i=manager.prep_index;
+                    if(i>=pcm.size())continue; // Explicit Gu uses the suffix.
+                    ++last_schedule_.pcm_result_source_visits;
+                    const auto edge=pcm.preps[i].manager_edge;
+                    const auto& seed=pcm.seeds[edge];
+                    const auto capacity=seed.counts&255u;
+                    while(refresh<requests.size() &&
+                          requests[refresh].candidate_ordinal<source)
+                        ++refresh;
+                    const bool refreshed=refresh<requests.size() &&
+                        requests[refresh].candidate_ordinal==source;
+                    if(refreshed && witnesses[refresh].edge!=edge)
+                        throw std::logic_error("Dy refresh witness lost its numerical owner");
+                    const auto count=refreshed?witnesses[refresh++].count():capacity;
+                    const auto prep=pending.edge_indexed_preps?edge:i;
+                    if(prep>=frame_packed_.size() || count>capacity ||
+                       frame_packed_[prep].pcm_edge!=edge || pcm.source_ordinals[i]!=source)
+                        throw std::logic_error("Dy numerical result exceeds PCM source");
+                    if(!count)
+                        throw std::logic_error("Dy admitted PCM source has no physical touch");
+                    emitted_pcm_rows+=count;
+                    if((seed.flags&0x80000000u)!=0u) {
+                        const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
+                        emitted_anchor_bound+=anchors;
+                    }
+                    add_range(2u,offsets[4]+i*report_stride,offsets[4]+(i+1u)*report_stride);
                 }
-                add_range(2u,offsets[4]+i*report_stride,offsets[4]+(i+1u)*report_stride);
             }
-            if(refresh!=witnesses.size())
-                throw std::logic_error("Dy refresh witnesses lost numerical ownership");
             // Exact device publication is a prefix of the admitted source bound.
             const auto normal_capacity=(offsets[3]-offsets[2])/sizeof(float);
             if(pcm_contact_end>normal_capacity || emitted_pcm_rows>pcm_contact_end)

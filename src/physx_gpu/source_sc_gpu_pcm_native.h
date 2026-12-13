@@ -1193,6 +1193,9 @@ public:
         deferred_points_in_numerical_=false;
         deferred_points_pending_=false;
     }
+    std::span<const native::GpuPcmBoxPair> pending_requests() const noexcept {
+        return pending_requests_;
+    }
     std::span<const native::GpuPcmBoxResult> finish() {
         if(!result_pending_)
             throw std::logic_error("Source PCM join has no queued epoch");

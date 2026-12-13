@@ -8529,6 +8529,7 @@ void verify_sparse_large_device_response_graph(
             schedule.anchor_position_result_bytes!=0u &&
             schedule.omitted_contact_result_bytes>=inactive*4u &&
             schedule.contact_result_download_spans<=6u &&
+            schedule.pcm_result_source_visits==2u &&
             schedule.device_manager_seed_bytes==0u &&
             schedule.device_manager_storage_bytes==gpu.pairs().size()*sizeof(native::GpuDyContactManifold) &&
             schedule.device_manager_authored_count==2u &&
@@ -8761,7 +8762,8 @@ void verify_sparse_large_device_response_graph(
          sparse.device_patch_seed_bytes>
              gpu.pairs().size()*sizeof(native::GpuDyPcmPatchSeed) &&
          sparse.omitted_contact_result_bytes>=(inactive-1u)*4u &&
-         sparse.contact_result_download_spans<=6u))
+         sparse.contact_result_download_spans<=6u &&
+         sparse.pcm_result_source_visits==2u))
         throw std::runtime_error(
             "Sparse EdgeIndex patch storage disabled compact numerical DMA: pairs="+
             std::to_string(gpu.pairs().size())+
@@ -8771,7 +8773,8 @@ void verify_sparse_large_device_response_graph(
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu))+
             " patch_seed_bytes="+std::to_string(sparse.device_patch_seed_bytes)+
             " omitted_result_bytes="+std::to_string(sparse.omitted_contact_result_bytes)+
-            " download_spans="+std::to_string(sparse.contact_result_download_spans));
+            " download_spans="+std::to_string(sparse.contact_result_download_spans)+
+            " pcm_result_visits="+std::to_string(sparse.pcm_result_source_visits));
     for(std::size_t i=0u;i<cpu_responders.size();++i)
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
