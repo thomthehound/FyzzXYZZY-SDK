@@ -692,8 +692,9 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Retained PCM recheck lost its refresh owner");
             const bool queued=std::binary_search(scene.gpu_dy_pcm_recheck_.begin(),
                 scene.gpu_dy_pcm_recheck_.end(),source);
-            const bool special=std::binary_search(scene.gpu_dy_pcm_special_sources_.begin(),
-                scene.gpu_dy_pcm_special_sources_.end(),source);
+            const auto& numerical=scene.gpu_dy_candidate_sources_.at(scene.gpu_pcm_pairs_[i].edge);
+            const bool special=numerical.retained_count!=0u ||
+                numerical.material.max_contact_impulse==0.f;
             if(transition==GpuPcmTouchTransition::Found ||
                transition==GpuPcmTouchTransition::Lost || special) {
                 if(!queued)
@@ -8086,6 +8087,9 @@ void verify_sleeping_new_touch_device_admission(
                 stats.motion_report_readback_bytes==16u &&
                 ready_producer->gpu_dy_deactivated_motion_sources().empty(),
             "Dormant joint component executed or republished sleep beside independent free flight");
+        require(native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(ready_gpu)==0u &&
+                native::GpuPcmFrictionAnchorFixture::reused_contact_preps(ready_gpu,seconds)==1u,
+            "Dormant zero-response PCM invalidated its retained numerical reservation");
         if(frame==1u)
             require(native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
                     native::GpuPcmFrictionAnchorFixture::only_actor_edits(ready_gpu,{}) &&

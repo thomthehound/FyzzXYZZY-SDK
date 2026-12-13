@@ -3374,9 +3374,10 @@ private:
     std::size_t gpu_dy_reused_contact_preps_=0u;
     std::size_t gpu_dy_reused_pcm_seed_pairs_=0u;
     std::size_t gpu_dy_skipped_pcm_preps_=0u;
-    // Sorted exceptions to history-free PCM source ranges.
-    // Sc candidate ordinals, independent of PCM refresh and preparation slots.
-    std::vector<std::uint32_t> gpu_dy_pcm_special_sources_,gpu_dy_pcm_recheck_;
+    // Imported history offsets are frame-local; nominate their edge owners.
+    std::vector<EdgeIndex> gpu_dy_pcm_imported_history_edges_;
+    // Sorted Sc candidate ordinals requiring numerical preparation.
+    std::vector<std::uint32_t> gpu_dy_pcm_recheck_;
     std::vector<EdgeIndex> gpu_dy_pcm_material_edits_;
     std::vector<std::uint32_t> gpu_dy_gu_candidate_ordinals_;
     std::vector<ContactManifold> gpu_dy_gu_publication_;

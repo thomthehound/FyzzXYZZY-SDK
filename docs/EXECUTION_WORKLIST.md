@@ -74,6 +74,13 @@ Retention is useful only for records that remain necessary.
 **Gate:** An isolated change does not invalidate or rebuild unrelated
 numerical records. Stable frames do not reconstruct numerical membership.
 
+Graph actor extent and eligibility follow roster insertion and retirement.
+PCM material edits and imported history nominate stable edge owners
+independently of geometry refresh. Remaining ownership work is sparse
+insertion and retirement of PCM numerical reservations, including their
+capacity aggregates, and independent addressing of free-flight integration
+records.
+
 ### 2. Resident collision topology
 
 - Feed broadphase candidates and PCM touch directly into numerical admission.
