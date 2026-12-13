@@ -2612,7 +2612,20 @@ private:
         std::size_t discovery;
     };
     std::vector<SpeculativeSleepCandidate> speculative_sleep_order_;
-    std::vector<IslandGraph::IslandId> accurate_publication_order_;
+    std::vector<IslandGraph::IslandId> accurate_device_sleep_order_;
+    // Only contact-bearing owners affected by active-list mutations
+    // participate in the retained manager publication permutation.
+    struct ManagerPublicationGroup {
+        IslandGraph::IslandId handle;
+        std::size_t old_index;
+    };
+    struct ManagerPublicationEdit {
+        std::size_t position,first;
+        IslandGraph::IslandId handle;
+        bool erase;
+    };
+    std::vector<ManagerPublicationGroup> changed_manager_groups_;
+    std::vector<ManagerPublicationEdit> manager_publication_edits_;
     // Saved at the wake/third-pass boundary, BEFORE the active-node
     // reconciliation can swap-last and retire speculative split handles.
     // This is generation-stamped scratch, not another island owner.

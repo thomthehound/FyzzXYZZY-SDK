@@ -1052,9 +1052,24 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error(
                 "Singleton physical touch retained speculative wake membership");
     }
+    static void verify_active_manager_order(const Scene& scene) {
+        std::size_t manager_position=0u;
+        for(const auto handle:scene.accurate_islands_.active_islands) {
+            const auto& island=scene.accurate_islands_.islands[handle];
+            for(auto edge=island.first_contact;edge!=Scene::invalid_edge;
+                edge=scene.island_edges_[edge].island_next) {
+                if(manager_position>=scene.indexed_managers_.size() ||
+                   scene.manifolds_[scene.indexed_managers_[manager_position++]].edge_handle!=edge)
+                    throw std::runtime_error("Submitted manager order differs from active island ownership");
+            }
+        }
+        if(manager_position!=scene.indexed_managers_.size())
+            throw std::runtime_error("Submitted manager publication retained inactive contacts");
+    }
     static void verify_pre_witness_device_admission(const Scene& scene) {
         verify_pre_witness_immovable_sources(scene);
         if(scene.gpu_dy_prewitness_solve_) {
+            verify_active_manager_order(scene);
             if(scene.solver_tasks_.size()!=
                (scene.accurate_islands_.active_islands.empty()?0u:1u))
                 throw std::runtime_error("Submitted Dy retained host numerical task grouping");
@@ -7649,9 +7664,33 @@ void verify_sleeping_new_touch_device_admission(
     const std::array mixed_g{make_mixed(mixed_gpu,0.f),
                              make_mixed(mixed_gpu,20.f),
                              make_mixed(mixed_gpu,40.f)};
+    bool staggered_retirement=false, reinserted=false;
     for(unsigned frame=0u;frame<40u;++frame) {
+        // Retire the first contact group while both later groups remain
+        // active, then append the same retained contact group on wake.
+        if(frame>0u && frame<5u)
+            for(std::size_t i=1u;i<mixed_g.size();++i) {
+                mixed_cpu.set_velocity(mixed_c[i][0],{});
+                mixed_gpu.set_velocity(mixed_g[i][0],{});
+            }
+        const bool wake=staggered_retirement && !reinserted;
+        if(wake) {
+            mixed_cpu.set_velocity(mixed_c[0][0],{});
+            mixed_gpu.set_velocity(mixed_g[0][0],{});
+        }
         mixed_cpu.step(seconds);
         mixed_gpu.step(seconds);
+        native::GpuPcmFrictionAnchorFixture::verify_active_manager_order(mixed_gpu);
+        if(wake) {
+            require(!mixed_gpu.body_is_sleeping(mixed_g[0][0]) &&
+                    native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(mixed_gpu),
+                "Retained contact group did not reenter submitted publication");
+            reinserted=true;
+        }
+        if(mixed_gpu.body_is_sleeping(mixed_g[0][0]) &&
+           !mixed_gpu.body_is_sleeping(mixed_g[1][0]) &&
+           !mixed_gpu.body_is_sleeping(mixed_g[2][0]))
+            staggered_retirement=true;
         if(frame==0u) {
             const auto stats=mixed_producer->dy_launch_stats();
             require(native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(mixed_gpu)==0u &&
@@ -7667,6 +7706,8 @@ void verify_sleeping_new_touch_device_admission(
                         mixed_gpu.body_is_sleeping(mixed_g[i][0]);
         if(sleeping)break;
     }
+    require(staggered_retirement && reinserted,
+        "Mixed contact fixture did not exercise ordered retirement and reinsertion");
     require(mixed_cpu.contacts().size()==mixed_c.size() &&
             mixed_gpu.contacts().size()==mixed_g.size(),
         "Mixed wake fixture lost its dormant Gu floor contacts");
@@ -7910,6 +7951,7 @@ void verify_sleeping_new_touch_device_admission(
                     ready_producer->dy_launch_stats().motion_report_readback_bytes==28u &&
                     std::ranges::equal(deactivated,cpu_deactivated),
                 "Device sleep admission did not publish the complete component in source order");
+            native::GpuPcmFrictionAnchorFixture::verify_active_manager_order(ready_gpu);
             slept=true;
             break;
         }

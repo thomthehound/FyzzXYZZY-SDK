@@ -8985,7 +8985,7 @@ void Scene::publish_device_accurate_deactivations() {
         graph.active_island_visit_stamp=1u;
     }
     const auto stamp=graph.active_island_visit_stamp;
-    auto& order=accurate_publication_order_;
+    auto& order=accurate_device_sleep_order_;
     order.clear();
     for(const auto ordinal:deactivated) {
         if(ordinal>=gpu_dy_integration_sources_.size())
@@ -9625,7 +9625,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     // Submitted Dy has one publication task. Activity changes update its
     // bounds directly; only changes to the ordered manager stream republish Gu.
     if(retain_publication) {
-        const auto& graph=accurate_islands_;
+        auto& graph=accurate_islands_;
         if(gpu_dy_early_joint_count_!=active_constraint_handles_.size())
             throw std::logic_error("Early Sc joint admission changed before Dy publication");
         const auto& edits=step_checkpoint_.active_island_edits[true];
@@ -9637,44 +9637,107 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
                      graph.islands[edit.moved].contact_count!=0u);
             });
         if(manager_order_changed) {
-            indexed_managers_.swap(step_checkpoint_.indexed_managers);
-            step_checkpoint_.indexed_managers_saved=true;
-            indexed_managers_.clear();
-            // Previous manager groups and newly active contact islands
-            // are the complete source set when connectivity is unchanged.
-            auto& order=accurate_publication_order_;
-            order.clear();
-            auto previous=IslandGraph::invalid;
-            for(const auto index:step_checkpoint_.indexed_managers) {
-                const auto& manager=manifolds_[index];
-                const auto& edge=island_edges_[manager.edge_handle];
-                const auto node=actors_[edge.pair.a].motion==Motion::Dynamic
-                    ? edge.pair.a : edge.pair.b;
-                const auto handle=graph.node_island[node];
-                if(handle==previous)continue;
-                previous=handle;
-                if(graph.islands[handle].active_index!=invalid_instance)
-                    order.push_back(handle);
+            const auto& previous=indexed_managers_;
+            // Recover the original ranks of just the affected owners.
+            // Every other contact group retains its original active index.
+            std::size_t active_count=graph.active_islands.size();
+            for(auto it=edits.rbegin();it!=edits.rend();++it)
+                if(it->index==invalid_instance)--active_count;
+                else ++active_count;
+            if(++graph.active_island_visit_stamp==0) {
+                std::fill(graph.active_island_seen.begin(),graph.active_island_seen.end(),0u);
+                graph.active_island_visit_stamp=1u;
             }
-            for(const auto& edit:edits)
-                if(edit.index==invalid_instance &&
-                   graph.islands[edit.id].active_index!=invalid_instance &&
-                   graph.islands[edit.id].contact_count!=0u)
-                    order.push_back(edit.id);
-            std::sort(order.begin(),order.end(),[&](auto a,auto b) {
-                return graph.islands[a].active_index<graph.islands[b].active_index;
-            });
-            for(const auto handle:order) {
-                const auto& island=graph.islands[handle];
-                std::size_t visited=0u;
-                for(auto edge=island.first_contact;edge!=invalid_edge;
-                    edge=island_edges_[edge].island_next) {
-                    if(++visited>island.contact_count)
-                        throw std::logic_error("PhysX active contact-manager chain contains a cycle");
-                    indexed_managers_.push_back(active_manager_index(edge));
+            const auto stamp=graph.active_island_visit_stamp;
+            auto& groups=changed_manager_groups_;
+            groups.clear();
+            const auto remember=[&](IslandGraph::IslandId handle,std::size_t index) {
+                if(graph.islands[handle].contact_count==0u ||
+                   graph.active_island_seen[handle]==stamp)return;
+                graph.active_island_seen[handle]=stamp;
+                groups.push_back({handle,index});
+            };
+            for(const auto& edit:edits) {
+                remember(edit.id,edit.index);
+                if(edit.index==invalid_instance)++active_count;
+                else {
+                    --active_count;
+                    remember(edit.moved,active_count);
                 }
-                if(visited!=island.contact_count)
-                    throw std::logic_error("PhysX active contact-manager chain is truncated");
+            }
+            std::sort(groups.begin(),groups.end(),[](const auto& a,const auto& b) {
+                return a.handle<b.handle;
+            });
+            const auto old_rank=[&](std::size_t index) {
+                const auto& edge=island_edges_[manifolds_[index].edge_handle];
+                const auto handle=graph.node_island[actors_[edge.pair.a].motion==Motion::Dynamic
+                    ? edge.pair.a : edge.pair.b];
+                if(graph.active_island_seen[handle]!=stamp)
+                    return graph.islands[handle].active_index;
+                const auto group=std::lower_bound(groups.begin(),groups.end(),handle,
+                    [](const auto& entry,auto id){return entry.handle<id;});
+                return group->old_index;
+            };
+            // The prior contiguous stream is sorted by original active
+            // rank, including all managers within each affected group.
+            const auto boundary=[&](std::size_t rank) {
+                return static_cast<std::size_t>(std::lower_bound(previous.begin(),
+                    previous.end(),rank,[&](auto index,auto target) {
+                        return old_rank(index)<target;
+                    })-previous.begin());
+            };
+            auto& ranges=manager_publication_edits_;
+            ranges.clear();
+            for(const auto& group:groups) {
+                const auto& island=graph.islands[group.handle];
+                if(group.old_index==island.active_index)continue;
+                const auto first=group.old_index==invalid_instance
+                    ? invalid_instance:boundary(group.old_index);
+                if(first!=invalid_instance)
+                    ranges.push_back({first,first,group.handle,true});
+                if(island.active_index!=invalid_instance)
+                    ranges.push_back({boundary(island.active_index),first,group.handle,false});
+            }
+            if(!ranges.empty()) {
+                indexed_managers_.swap(step_checkpoint_.indexed_managers);
+                step_checkpoint_.indexed_managers_saved=true;
+                indexed_managers_.clear();
+                const auto& prior=step_checkpoint_.indexed_managers;
+                // Insertions at the same old boundary precede its removal,
+                // ordered by their final rank. All other indices copy in runs.
+                std::sort(ranges.begin(),ranges.end(),[&](const auto& a,const auto& b) {
+                    if(a.position!=b.position)return a.position<b.position;
+                    if(a.erase!=b.erase)return !a.erase;
+                    return graph.islands[a.handle].active_index<graph.islands[b.handle].active_index;
+                });
+                std::size_t cursor=0u;
+                const auto append_range=[&](std::size_t first,std::size_t end) {
+                    indexed_managers_.insert(indexed_managers_.end(),
+                        prior.begin()+first,prior.begin()+end);
+                };
+                for(const auto& range:ranges) {
+                    append_range(cursor,range.position);
+                    cursor=range.position;
+                    const auto& island=graph.islands[range.handle];
+                    if(range.erase) {
+                        cursor+=island.contact_count;
+                        continue;
+                    }
+                    if(range.first!=invalid_instance) {
+                        append_range(range.first,range.first+island.contact_count);
+                        continue;
+                    }
+                    std::size_t visited=0u;
+                    for(auto edge=island.first_contact;edge!=invalid_edge;
+                        edge=island_edges_[edge].island_next) {
+                        if(++visited>island.contact_count)
+                            throw std::logic_error("PhysX active contact-manager chain contains a cycle");
+                        indexed_managers_.push_back(active_manager_index(edge));
+                    }
+                    if(visited!=island.contact_count)
+                        throw std::logic_error("PhysX active contact-manager chain is truncated");
+                }
+                append_range(cursor,prior.size());
             }
         }
         if(graph.active_islands.empty())solver_tasks_.clear();
