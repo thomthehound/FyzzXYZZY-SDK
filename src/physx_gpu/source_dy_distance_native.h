@@ -28,6 +28,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -4849,6 +4850,7 @@ public:
             .active_prefix_count=active_prefix_count,
             .active_body_count=active_bodies,
             .response_capacity=descriptor_capacity,
+            .descriptor_offset=offsets[2],
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
             .edge_indexed_preps=authored_pcm,
@@ -5169,11 +5171,50 @@ public:
             for(std::size_t i=0;i<tasks.size();++i)
                 std::memcpy(&tasks[i].error,
                     body_data+result_offsets[1]+i*4u,4u);
-            for(std::size_t i=0u;i<tasks.size();++i)
-                if(tasks[i].error!=0u)
-                    throw std::overflow_error(
-                        "Source Dy GPU solver task "+std::to_string(i)+
-                        " rejected flags "+std::to_string(tasks[i].error));
+            for(std::size_t i=0u;i<tasks.size();++i) {
+                const auto& task=tasks[i];
+                if(!task.error)continue;
+                auto message="Source Dy GPU solver task "+std::to_string(i)+
+                    " rejected flags "+std::to_string(task.error);
+                if((task.error&0x00200000u)!=0u && pending.source_descriptors) {
+                    const auto count=task.descriptor_end-task.descriptor_begin;
+                    std::vector<native::GpuDyDistanceDescriptor> numerical(count);
+                    const auto bytes=numerical.size()*sizeof(numerical.front());
+                    const auto mapped=addresses_.resolve(arena_.getDevicePtr()+
+                        pending.descriptor_offset+
+                        std::size_t(task.descriptor_begin)*sizeof(numerical.front()),bytes);
+                    context_.download(mapped.buffer,mapped.offset,numerical.data(),bytes);
+                    message+="; "+std::string(std::binary_search(wide_tasks_.begin(),
+                        wide_tasks_.end(),static_cast<std::uint32_t>(i))?"wide":"compact")+
+                        " descriptors ["+std::to_string(task.descriptor_begin)+","+
+                        std::to_string(task.descriptor_end)+"), managers "+
+                        std::to_string(manifolds.size());
+                    for(std::size_t j=0u;j<numerical.size();++j) {
+                        const auto& desc=numerical[j];
+                        if((desc.row_count&255u)!=0u || desc.index<manifolds.size())continue;
+                        message+="; invalid published descriptor "+
+                            std::to_string(task.descriptor_begin+j)+": ("+
+                            std::to_string(desc.index)+","+std::to_string(desc.row0)+","+
+                            std::to_string(desc.row1)+","+std::to_string(desc.row_count)+")";
+                        break;
+                    }
+                    const auto identity=[](const auto& desc) {
+                        return std::array{desc.index,desc.row_count&255u};
+                    };
+                    std::vector<std::array<std::uint32_t,2>> expected,actual;
+                    expected.reserve(count);
+                    actual.reserve(count);
+                    for(std::size_t j=0u;j<count;++j) {
+                        expected.push_back(identity(descriptors[task.descriptor_begin+j]));
+                        actual.push_back(identity(numerical[j]));
+                    }
+                    std::sort(expected.begin(),expected.end());
+                    std::sort(actual.begin(),actual.end());
+                    message+=expected==actual?"; published identities match source":
+                        "; published identities differ from source";
+                }
+                throw std::overflow_error(message);
+            }
         }
         if(invalid_device_admission)
             throw std::overflow_error(
@@ -5921,7 +5962,7 @@ private:
         bool compact_contact_admission=false;
         bool source_indexed_integration=false;
         std::size_t active_prefix_end=0u,active_prefix_count=0u,active_body_count=0u;
-        std::size_t response_capacity=0u;
+        std::size_t response_capacity=0u,descriptor_offset=0u;
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
