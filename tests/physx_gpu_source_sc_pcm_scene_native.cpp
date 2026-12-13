@@ -1254,18 +1254,8 @@ struct GpuPcmFrictionAnchorFixture {
                 [](std::size_t count,std::uint64_t bits) {
                     return count+std::popcount(bits);
                 });
-            if(owned!=scene.solver_active_ids_.size()+
-                       scene.gpu_dy_free_ids_.size() ||
-               scene.gpu_dy_integration_sources_.size()!=
-                   scene.gpu_dy_body_count_+scene.gpu_dy_joined_free_ids_.size())
+            if(owned!=scene.solver_active_ids_.size()+scene.gpu_dy_free_ids_.size())
                 throw std::runtime_error("Joined Sc numerical sources differ from task ownership");
-            for(std::size_t i=0u;i<scene.gpu_dy_joined_free_ids_.size();++i) {
-                const auto ordinal=scene.gpu_dy_body_count_+i;
-                if(ordinal>=scene.gpu_dy_integration_sources_.size() ||
-                   scene.gpu_dy_integration_source(ordinal).source_actor!=
-                       scene.gpu_dy_joined_free_ids_[i])
-                    throw std::runtime_error("Joined Sc free-flight suffix lost its actor owner");
-            }
             const auto verify_source=[&](BodyId id,std::size_t ordinal) {
                 if(ordinal>=scene.gpu_dy_integration_sources_.size())
                     throw std::runtime_error("Joined Sc source exceeds numerical extent");
@@ -1276,9 +1266,17 @@ struct GpuPcmFrictionAnchorFixture {
             };
             for(const auto id:scene.solver_active_ids_)
                 verify_source(id,scene.gpu_dy_source_body_index(id));
-            for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i)
-                verify_source(scene.gpu_dy_free_ids_[i],
-                              scene.gpu_dy_free_result_ordinal(i));
+            auto suffix_end=scene.gpu_dy_body_count_;
+            for(std::size_t i=0u;i<scene.gpu_dy_free_ids_.size();++i) {
+                const auto id=scene.gpu_dy_free_ids_[i];
+                const auto ordinal=scene.gpu_dy_free_result_ordinal(i);
+                if(scene.gpu_dy_find_source_body_index(id)==Scene::invalid_solver_row &&
+                   ordinal!=suffix_end++)
+                    throw std::runtime_error("Joined Sc free-flight suffix lost its actor order");
+                verify_source(id,ordinal);
+            }
+            if(suffix_end!=scene.gpu_dy_integration_sources_.size())
+                throw std::runtime_error("Joined Sc free-flight suffix has incorrect extent");
         }
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||

@@ -75,11 +75,16 @@ Retention is useful only for records that remain necessary.
 numerical records. Stable frames do not reconstruct numerical membership.
 
 Graph actor extent and eligibility follow roster insertion and retirement.
-PCM material edits and imported history nominate stable edge owners
-independently of geometry refresh. Remaining ownership work is sparse
-insertion and retirement of PCM numerical reservations, including their
-capacity aggregates, and independent addressing of free-flight integration
-records.
+PCM numerical reservation edits maintain capacity aggregates and preserve
+surviving preparations independently of refresh ordinals. Material edits
+and imported history nominate stable edge owners. Independent motion uses
+relative source slots and a reserved numerical range separate from graph
+extent; graph capacity growth relocates records without reconstructing
+them. Authored payload uploads do not invalidate retained activity.
+
+The Vulkan integration suite covers these ownership transitions. Final
+cross-backend qualification and retirement of superseded representations
+remain part of tranche closeout.
 
 ### 2. Resident collision topology
 

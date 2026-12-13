@@ -9825,7 +9825,6 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     }
     solver_active_ids_.clear();
     gpu_dy_solver_kinematic_ids_.clear();
-    gpu_dy_joined_free_ids_.clear();
     if(gpu_integration && !gpu_dy_prewitness_solve_)
         gpu_dy_integration_ownership_.clear();
     indexed_joints_.clear();
@@ -9833,7 +9832,6 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     const bool joined_sources=gpu_integration && gpu_dy_early_islands_ &&
         !gpu_dy_prewitness_solve_;
     const auto joined_body_count=gpu_dy_early_actor_ids_.size();
-    std::size_t joined_source_end=joined_body_count;
     bool joined_sources_valid=true;
     if(joined_sources && gpu_dy_source_ordinals_.size()<actors_.size())
         gpu_dy_source_ordinals_.resize(actors_.size());
@@ -9847,6 +9845,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     };
     // Preserve canonical source ordinals for joined device admission.
     if(joined_sources) {
+        gpu_dy_integration_sources_.resize(joined_body_count);
         for(const BodyId id:gpu_dy_early_actor_ids_) {
             if(id>=actors_.size() ||
                id>=accurate_islands_.node_island.size())
@@ -10211,11 +10210,11 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
                     if(ordinal<gpu_dy_early_actor_ids_.size()) {
                         own_gpu_dy_source_ordinal(gpu_dy_integration_ownership_,ordinal);
                     }else {
-                        if(joined_source_end>=invalid_solver_row)
+                        const auto ordinal=gpu_dy_integration_sources_.size();
+                        if(ordinal>=invalid_solver_row)
                             throw std::overflow_error("Sc free-flight source ordinal overflow");
-                        gpu_dy_source_ordinals_[id]=
-                            static_cast<std::uint32_t>(joined_source_end++);
-                        gpu_dy_joined_free_ids_.push_back(id);
+                        gpu_dy_source_ordinals_[id]=static_cast<std::uint32_t>(ordinal);
+                        gpu_dy_integration_sources_.push_back({0u,id});
                     }
                 }
                 gpu_dy_free_ids_.push_back(id);
@@ -10268,8 +10267,7 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
         if(joined_sources) {
             if(!joined_sources_valid)
                 throw std::logic_error("Sc responding source differs from solver order");
-            own_gpu_dy_dense_suffix(joined_body_count,joined_source_end);
-            gpu_dy_integration_sources_.resize(joined_source_end);
+            own_gpu_dy_dense_suffix(joined_body_count,gpu_dy_integration_sources_.size());
         }
         FYZZ_PROFILE_COUNTER("sc.dy_late_source_claims",0u);
         return;
@@ -10279,7 +10277,6 @@ void Scene::prepare_solver_tasks(bool retain_publication) {
     // Wide host tasks retain their prepared row order, not the joined graph.
     if(joined_sources) {
         gpu_dy_integration_ownership_.clear();
-        gpu_dy_joined_free_ids_.clear();
         for(const BodyId id:gpu_dy_solver_kinematic_ids_)
             own_gpu_dy_solver_source(id,actors_[id].solver_row_index);
         for(const BodyId id:solver_active_ids_)
@@ -12339,11 +12336,8 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                     source.active|=32u;
                     return source;
                 }
-                const auto free=ordinal-nodes;
-                if(free>=scene.gpu_dy_joined_free_ids_.size())
-                    throw std::logic_error("Joined Sc free-flight source exceeds task ownership");
                 return scene.prepare_gpu_dy_integration_source(
-                    scene.gpu_dy_joined_free_ids_[free],metadata);
+                    scene.gpu_dy_integration_sources_[ordinal].source_actor,metadata);
             }else if(ordinal>=scene.gpu_dy_body_count_) {
                 const auto free=ordinal-scene.gpu_dy_body_count_;
                 if(free>=scene.gpu_dy_free_ids_.size())

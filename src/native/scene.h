@@ -3114,7 +3114,6 @@ private:
     static constexpr std::uint32_t gpu_dy_independent_bit=0x80000000u;
     std::vector<GpuDySourceIdentity> gpu_dy_independent_sources_;
     std::vector<std::uint64_t> gpu_dy_integration_ownership_;
-    std::vector<BodyId> gpu_dy_joined_free_ids_;
     std::vector<BodyId> gpu_dy_free_ids_;
     bool gpu_dy_pose_ready_=false;
     bool gpu_dy_source_body_order_=false;
