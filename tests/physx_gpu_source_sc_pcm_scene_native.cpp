@@ -502,6 +502,11 @@ struct GpuPcmFrictionAnchorFixture {
     static bool actor_has_selected_source(const Scene& scene,BodyId id) {
         return scene.gpu_dy_actor_source_selected(id);
     }
+    static bool actor_visited_for_staging(const Scene& scene,BodyId id) {
+        return scene.gpu_dy_actor_selection_epoch_!=0u &&
+            id<scene.gpu_dy_actor_selection_epochs_.size() &&
+            scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
+    }
     static std::size_t prewitness_actor_bypasses(const Scene& scene) {
         return scene.gpu_dy_actor_staging_bypasses_;
     }
@@ -1070,13 +1075,9 @@ struct GpuPcmFrictionAnchorFixture {
         std::size_t selected=0u;
         for(BodyId id=0u;id<scene.actors_.size();++id) {
             const auto& actor=scene.actors_[id];
-            const bool stamped=id<scene.gpu_dy_actor_selection_epochs_.size() &&
-                scene.gpu_dy_actor_selection_epochs_[id]==scene.gpu_dy_actor_selection_epoch_;
+            const bool stamped=actor_visited_for_staging(scene,id);
             if(scene.gpu_dy_activity_reused_ && actor.alive &&
                actor.motion==Scene::Motion::Dynamic) {
-                if(id>=scene.gpu_dy_actor_selection_epochs_.size() ||
-                   !scene.gpu_dy_actor_selection_epochs_[id])
-                    throw std::runtime_error("Retained actor has no committed selection");
                 if(scene.gpu_dy_prewitness_solve_) {
                     if(id>=scene.gpu_dy_source_ordinals_.size())
                         throw std::runtime_error("Retained actor has no numerical ordinal");
@@ -7366,7 +7367,7 @@ void verify_sleeping_new_touch_device_admission(
                 sizeof(native::GpuDyCandidateEdge),
         "New touch on a retained dormant candidate rebuilt its source graph");
     require(!native::GpuPcmFrictionAnchorFixture::
-                actor_has_selected_source(gpu,moving_gpu),
+                actor_visited_for_staging(gpu,moving_gpu),
         "Retained dormant actor repeated pre-witness staging on physical wake");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
@@ -7539,7 +7540,7 @@ void verify_sleeping_new_touch_device_admission(
             for(const auto id:native::GpuPcmFrictionAnchorFixture::
                     early_actor_roster(speculative_gpu))
                 require(!native::GpuPcmFrictionAnchorFixture::
-                            actor_has_selected_source(speculative_gpu,id),
+                            actor_visited_for_staging(speculative_gpu,id),
                     "Retained dormant graph repeated pre-witness actor staging");
         }
         native::GpuPcmFrictionAnchorFixture::

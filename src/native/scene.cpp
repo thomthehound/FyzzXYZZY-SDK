@@ -5594,7 +5594,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // Retained touches participate in numerical admission independently
     // of wake propagation, including alongside independent free flight.
     const bool retained_numerical_work=wake_inputs_pending ||
-        gpu_dy_selected_actor_count_!=0u;
+        (gpu_dy_activity_reused_
+            ?gpu_dy_staged_node_count_!=0u ||
+                gpu_dy_early_actor_ids_.size()!=live_dynamic_count_
+            :gpu_dy_selected_actor_count_!=0u);
     if(!gpu_results_pending && retained_numerical_work && may_have_dormant &&
        !retained_touch_seen && (reuse_refresh_membership || reuse_edited_refresh_membership))
         retained_touch_seen=std::any_of(manifolds_.begin(),manifolds_.end(),
@@ -11549,8 +11552,7 @@ void Scene::mark_gpu_dy_actor_edit(BodyId id) noexcept {
 }
 bool Scene::gpu_dy_actor_source_selected(BodyId id) const {
     if(gpu_dy_activity_reused_ && id<actors_.size() &&
-       actors_[id].alive && actors_[id].motion==Motion::Dynamic &&
-       !actors_[id].sleeping)
+       actors_[id].alive && actors_[id].motion==Motion::Dynamic)
         return true;
     return gpu_dy_actor_selection_epoch_!=0u &&
         id<gpu_dy_actor_selection_epochs_.size() &&
@@ -15145,12 +15147,13 @@ void Scene::advance_collision_internal(
             gpu_dy_activity_reused_=false;
         }
         gpu_dy_all_dynamic_selected_=false;
-        gpu_dy_selected_actor_count_=gpu_dy_activity_reused_
-            ?accurate_islands_.active_nodes.size():0u;
+        gpu_dy_selected_actor_count_=gpu_dy_activity_reused_?live_dynamic_count_:0u;
         gpu_dy_actor_staging_bypasses_=gpu_dy_selected_actor_count_;
-        // Every retained free-flight source is awake.
+        // Numerical selection includes dormant graph owners. Only awake
+        // graph members and the awake free suffix contribute activity.
         gpu_dy_staged_node_count_=gpu_dy_activity_reused_
-            ?gpu_dy_selected_actor_count_-(live_dynamic_count_-gpu_dy_early_actor_ids_.size()):0u;
+            ?accurate_islands_.active_nodes.size()-
+                (live_dynamic_count_-gpu_dy_early_actor_ids_.size()):0u;
         if(!gpu_dy_activity_reused_)gpu_dy_staged_integration_prefix_={};
         gpu_dy_integration_dirty_ordinals_.clear();
         gpu_dy_free_ids_.clear();
@@ -15184,11 +15187,8 @@ void Scene::advance_collision_internal(
                         gpu_dy_integration_dirty_ordinals_.push_back(gpu_dy_source_ordinals_[id]);
                         continue;
                     }
-                    if(accurate_islands_.active_node_index[id]==invalid_instance) {
-                        ++gpu_dy_selected_actor_count_;
-                        ++gpu_dy_actor_staging_bypasses_;
+                    if(accurate_islands_.active_node_index[id]==invalid_instance)
                         ++gpu_dy_staged_node_count_;
-                    }
                     append_gpu_dy_actor_source(id,false,false,true);
                 }
             }else {
@@ -15208,7 +15208,9 @@ void Scene::advance_collision_internal(
             FYZZ_PROFILE_COUNTER("sc.dy_activity_source_visits",gpu_dy_activity_reused_
                 ?gpu_dy_actor_edits_.size():accurate_islands_.active_nodes.size()+
                     speculative_islands_.activating_nodes.size());
-            gpu_dy_all_dynamic_selected_=gpu_dy_selected_actor_count_==live_dynamic_count_;
+            gpu_dy_all_dynamic_selected_=gpu_dy_activity_reused_
+                ?gpu_dy_staged_node_count_==gpu_dy_early_actor_ids_.size()
+                :gpu_dy_selected_actor_count_==live_dynamic_count_;
             if(!active_constraint_handles_.empty())stage_gpu_dy_joint_sources();
             submit_gpu_dy_actor_staging();
             gpu_dy_joint_kinematic_edits_.clear();
