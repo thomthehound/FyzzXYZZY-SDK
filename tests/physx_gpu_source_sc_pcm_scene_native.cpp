@@ -655,6 +655,17 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("Dormant manager lost its patch seed");
         return std::bit_cast<std::array<std::uint32_t,5>>(seed);
     }
+    static void verify_pcm_capacity_edits(const Scene& scene,std::size_t visits) {
+        GpuDyPcmNumericalCapacity expected{};
+        for(std::size_t i=0u;i<scene.gpu_dy_pcm_patch_reports_.size();++i) {
+            const auto edge=scene.gpu_dy_contact_prep_pairs_[i].manager_edge;
+            expected.accumulate(scene.gpu_dy_pcm_patch_seeds_[edge],
+                scene.gpu_dy_contact_isolated(scene.island_edges_[edge].pair));
+        }
+        if(scene.gpu_dy_pcm_capacity_!=expected ||
+           scene.gpu_dy_pcm_capacity_visits_!=visits)
+            throw std::runtime_error("PCM numerical capacity did not follow reservation lifecycle");
+    }
     static std::size_t skipped_pcm_preps(const Scene& scene) noexcept {
         return scene.gpu_dy_skipped_pcm_preps_;
     }
@@ -6822,6 +6833,7 @@ void verify_single_pcm_joint_island_admission(
             gpu.lost_pairs().empty() && gpu.contacts().size()==1u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
         "Shared endpoint contact insertion lost device admission");
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,2u);
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
     // Retire and readmit the earlier manager, shifting the retained
@@ -6839,6 +6851,7 @@ void verify_single_pcm_joint_island_admission(
                 gpu.contacts().size()==1u &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
             "Isolation threshold transition changed contact ownership");
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,2u);
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
         test::compound_compare_state(gpu.body_state(empty_gpu),
@@ -6902,6 +6915,7 @@ void verify_single_pcm_joint_island_admission(
                 std::equal(roster.begin(),roster.end(),expected.begin()),
             "Contact lifecycle displaced retained numerical actor identities");
         native::GpuPcmFrictionAnchorFixture::verify_graph_roster_metadata(gpu,1u);
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_capacity_edits(gpu,1u);
         require(gpu.pairs().size()==3u-frame &&
                 gpu.contacts().size()==cpu.contacts().size() &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),

@@ -870,6 +870,8 @@ struct GpuDyPcmNumericalCapacity {
     std::size_t local_normal_rows=0u,local_friction_rows=0u;
     std::size_t shared_bases=0u,single_anchors=0u,multi_point_sources=0u;
 
+    bool operator==(const GpuDyPcmNumericalCapacity&) const noexcept=default;
+
     template<bool Remove=false>
     void accumulate(const GpuDyPcmPatchSeed& seed,bool exclusive) {
         const auto adjust=[](std::size_t& total,std::size_t count) {
@@ -2204,7 +2206,8 @@ private:
                                                bool reserve_pcm_rows=false,
                                                bool retained_pcm_routing=false,
                                                bool retained_numerical_membership=false,
-                                               bool retained_only_epoch=false);
+                                               bool retained_only_epoch=false,
+                                               bool retain_actor_roster=false);
     void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
@@ -3383,6 +3386,7 @@ private:
     std::vector<ContactManifold> gpu_dy_gu_publication_;
     bool gpu_dy_pcm_sparse_reservation_=false;
     GpuDyPcmNumericalCapacity gpu_dy_pcm_capacity_{};
+    std::size_t gpu_dy_pcm_capacity_visits_=0u;
     std::size_t gpu_dy_pcm_history_sources_=0u;
     bool gpu_dy_pcm_layout_retained_=false;
     std::vector<Pair> pending_pairs_;
