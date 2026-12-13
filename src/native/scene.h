@@ -3171,7 +3171,6 @@ private:
     bool gpu_dy_activity_retainable_=false;
     bool gpu_dy_activity_reused_=false;
     std::uint32_t gpu_dy_actor_selection_epoch_=0u;
-    std::size_t gpu_dy_actor_stage_count_=0u;
     std::size_t gpu_dy_actor_stage_slot_end_=0u;
     std::size_t gpu_dy_selected_actor_count_=0u;
     std::size_t gpu_dy_actor_staging_bypasses_=0u;

@@ -11994,7 +11994,7 @@ void Scene::begin_gpu_dy_actor_staging() {
     gpu_dy_actor_metadata_view_=gpu_broadphase_->gpu_dy_actor_metadata();
     if(gpu_dy_actor_selection_epochs_.size()<actors_.size())
         gpu_dy_actor_selection_epochs_.resize(actors_.size(),0u);
-    gpu_dy_actor_stage_count_=0u;
+    gpu_dy_actor_staging_sources_.clear();
     gpu_dy_actor_stage_slot_end_=0u;
 }
 std::uint32_t Scene::gpu_dy_authored_candidate_word(
@@ -12078,22 +12078,17 @@ void Scene::append_gpu_dy_actor_source(
         ++gpu_dy_actor_staging_bypasses_;
         return;
     }
-    if(gpu_dy_actor_stage_count_==gpu_dy_actor_staging_sources_.size())
-        gpu_dy_actor_staging_sources_.emplace_back();
-    auto& input=gpu_dy_actor_staging_sources_[gpu_dy_actor_stage_count_++];
-    input={};
-    input.source_actor=id;
-    input.active=1u|(resident?gpu_dy_resident_actor_metadata:0u)|
-        (immovable?0x100u:pose);
+    gpu_dy_actor_staging_sources_.push_back({
+        1u|(resident?gpu_dy_resident_actor_metadata:0u)|(immovable?0x100u:pose),id});
     gpu_dy_actor_stage_slot_end_=std::max(
         gpu_dy_actor_stage_slot_end_,std::size_t(id)+1u);
 }
 void Scene::submit_gpu_dy_actor_staging() {
     gpu_dy_actor_metadata_view_={};
-    if(gpu_dy_actor_stage_count_)
+    if(!gpu_dy_actor_staging_sources_.empty())
         gpu_broadphase_->enqueue_gpu_dy_actor_sources(
             gpu_dy_integration_view(0.f,GpuDySourceMode::Staging),gpu_dy_actor_stage_slot_end_);
-    gpu_dy_actor_stage_count_=0u;
+    gpu_dy_actor_staging_sources_.clear();
     gpu_dy_actor_stage_slot_end_=0u;
 }
 void Scene::pack_gpu_dy_actor_input(
@@ -12252,7 +12247,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
     const auto independent=mode==GpuDySourceMode::Scheduled
         ?std::span{gpu_dy_independent_sources_}:std::span<GpuDySourceIdentity>{};
     const bool staging=mode==GpuDySourceMode::Staging;
-    if(staging)sources=std::span{gpu_dy_actor_staging_sources_}.first(gpu_dy_actor_stage_count_);
+    if(staging)sources=std::span{gpu_dy_actor_staging_sources_};
     GpuDyScheduledIntegrationPrefix prefix{};
     if(mode==GpuDySourceMode::Scheduled) {
         // Only the submission uses the concatenated logical result order.
