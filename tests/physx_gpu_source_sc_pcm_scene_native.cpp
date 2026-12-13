@@ -986,8 +986,8 @@ struct GpuPcmFrictionAnchorFixture {
     static bool early_graph_valid(const Scene& scene) noexcept {
         return scene.gpu_dy_early_graph_valid_;
     }
-    static std::uint64_t early_node_revision(const Scene& scene) noexcept {
-        return scene.gpu_dy_early_node_revision_;
+    static std::uint64_t early_wake_revision(const Scene& scene) noexcept {
+        return scene.gpu_dy_early_wake_revision_;
     }
     static bool cached_node_preparation(const Scene& scene) noexcept {
         return scene.gpu_dy_cached_node_preparation_;
@@ -1027,7 +1027,7 @@ struct GpuPcmFrictionAnchorFixture {
     static void verify_singleton_wake_admission(const Scene& scene) {
         if(!scene.gpu_dy_prewitness_solve_ ||
            scene.gpu_dy_early_actor_ids_.size()!=1u ||
-           scene.gpu_dy_island_node_flags_.size()!=1u)
+           !scene.gpu_dy_island_node_flags_.empty())
             throw std::runtime_error(
                 "Singleton physical touch retained speculative wake membership");
     }
@@ -6641,7 +6641,7 @@ void verify_single_pcm_joint_island_admission(
     gpu.set_kinematic(extra_gpu,true);
     cpu.set_shape_simulation_enabled(extra_cpu,false);
     gpu.set_shape_simulation_enabled(extra_gpu,false);
-    std::uint64_t graph_revision=0u,node_revision=0u;
+    std::uint64_t graph_revision=0u,wake_revision=0u;
     for(std::uint32_t frame=0u;frame<3u;++frame) {
         if(frame==2u) {
             RigidBodyDynamics iterations{};
@@ -6670,15 +6670,14 @@ void verify_single_pcm_joint_island_admission(
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
         constexpr auto edge_bytes=4u*sizeof(native::GpuDyCandidateEdge)+
             6u*sizeof(BodyId);
-        constexpr auto node_bytes=6u*sizeof(std::uint32_t);
         const auto retained=producer->sc_island_source_retained_bytes();
-        const auto expected_retained=frame==0u?0u:edge_bytes+node_bytes;
-        const auto current_node_revision=
-            native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
+        const auto expected_retained=frame==0u?0u:edge_bytes;
+        const auto current_wake_revision=
+            native::GpuPcmFrictionAnchorFixture::early_wake_revision(gpu);
         const bool canonical=native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu);
-        if(!canonical || revision==0u || current_node_revision==0u ||
+        if(!canonical || revision==0u ||
            (frame!=0u && (revision!=graph_revision ||
-                          current_node_revision!=node_revision)) ||
+                          current_wake_revision!=wake_revision)) ||
            retained!=expected_retained ||
            native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu)!=(frame!=0u))
             throw std::runtime_error(
@@ -6686,11 +6685,11 @@ void verify_single_pcm_joint_island_admission(
                 " canonical="+std::to_string(canonical)+
                 " edge_revision="+std::to_string(revision)+
                 " previous_edge_revision="+std::to_string(graph_revision)+
-                " node_revision="+std::to_string(current_node_revision)+
+                " wake_revision="+std::to_string(current_wake_revision)+
                 " retained="+std::to_string(retained)+
                 " expected="+std::to_string(expected_retained));
         graph_revision=revision;
-        node_revision=current_node_revision;
+        wake_revision=current_wake_revision;
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&
                 stats.device_island_indirect_dispatches==1u &&
@@ -6769,7 +6768,7 @@ void verify_single_pcm_joint_island_admission(
             "Isolation threshold transition changed free-flight motion");
     }
     // Replace both separated candidates without changing their dynamic endpoint.
-    node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu);
+    wake_revision=native::GpuPcmFrictionAnchorFixture::early_wake_revision(gpu);
     const Vec3 replacement{38.92f,-0.08f,0.f};
     const auto replacement_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},replacement);
     const auto replacement_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},replacement);
@@ -6787,7 +6786,7 @@ void verify_single_pcm_joint_island_admission(
             replaced_roster.size()==expected.size() &&
             std::equal(replaced_roster.begin(),replaced_roster.end(),expected.begin()) &&
             native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu) &&
-            native::GpuPcmFrictionAnchorFixture::early_node_revision(gpu)==node_revision &&
+            native::GpuPcmFrictionAnchorFixture::early_wake_revision(gpu)==wake_revision &&
             native::GpuPcmFrictionAnchorFixture::staged_integration_order_current(gpu) &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
         "Contact replacement invalidated unchanged node preparation");
@@ -7493,14 +7492,14 @@ void verify_sleeping_new_touch_device_admission(
     // Refresh an invalidated static candidate while the group sleeps.
     // The unchanged internal speculative miss requires no PCM work.
     const Vec3 group_miss{2.16f,3.16f,0.f};
-    std::uint64_t group_node_revision=0u;
+    std::uint64_t group_wake_revision=0u;
     for(unsigned frame=0u;frame<2u;++frame) {
         speculative_cpu.set_pose(static_cpu,group_miss,{});
         speculative_gpu.set_pose(static_gpu,group_miss,{});
         speculative_cpu.step(seconds);
         speculative_gpu.step(seconds);
         const auto revision=native::GpuPcmFrictionAnchorFixture::
-            early_node_revision(speculative_gpu);
+            early_wake_revision(speculative_gpu);
         require(speculative_gpu.pairs().size()==2u &&
                 speculative_gpu.contacts().empty() &&
                 speculative_cpu.contacts().empty() &&
@@ -7513,12 +7512,12 @@ void verify_sleeping_new_touch_device_admission(
         const auto nodes=native::GpuPcmFrictionAnchorFixture::
             early_actor_roster(speculative_gpu).size();
         physx_gpu::SourceScDeviceIslandFixture::verify_island_source_extent(
-            *speculative_producer,nodes,nodes);
-        if(frame==0u)group_node_revision=revision;
-        else require(revision==group_node_revision &&
+            *speculative_producer,nodes,0u);
+        if(frame==0u)group_wake_revision=revision;
+        else require(revision==group_wake_revision &&
                      speculative_producer->sc_island_source_retained_bytes()==
                         (speculative_gpu.pairs().size()+2u)*sizeof(native::GpuDyCandidateEdge)+
-                        nodes*(sizeof(BodyId)+sizeof(std::uint32_t)),
+                        nodes*sizeof(BodyId),
             "Unchanged speculative wake membership was retransferred");
         native::GpuPcmFrictionAnchorFixture::
             verify_pre_witness_device_admission(speculative_gpu);
@@ -7769,7 +7768,7 @@ void verify_sleeping_new_touch_device_admission(
     }
     require(mixed_ready,"Joint component never reached mixed sleep readiness");
     const auto publication=native::GpuPcmFrictionAnchorFixture::island_activity_identity(ready_gpu);
-    const auto node_revision=native::GpuPcmFrictionAnchorFixture::early_node_revision(ready_gpu);
+    const auto wake_revision=native::GpuPcmFrictionAnchorFixture::early_wake_revision(ready_gpu);
     ready_cpu.set_velocity(ready_c[0],{});
     ready_gpu.set_velocity(ready_g[0],{});
     ready_cpu.step(seconds);
@@ -7777,7 +7776,7 @@ void verify_sleeping_new_touch_device_admission(
     require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
             ready_producer->dy_gpu_integrated_body_count()==4u,
         "Mixed-readiness component waited for Sc integration authorization");
-    require(native::GpuPcmFrictionAnchorFixture::early_node_revision(ready_gpu)!=node_revision &&
+    require(native::GpuPcmFrictionAnchorFixture::early_wake_revision(ready_gpu)==wake_revision &&
             ready_producer->dy_launch_stats().retained_integration_prefix_records==1u &&
             ready_producer->dy_launch_stats().integration_admission_visits==3u,
         "Readiness changes invalidated unrelated resident integration records");

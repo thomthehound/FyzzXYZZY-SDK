@@ -627,6 +627,10 @@ inline constexpr std::uint32_t gpu_dy_island_kinematic_b_bit=512u;
 inline constexpr std::uint32_t gpu_dy_island_kinematic_mask=
     gpu_dy_island_kinematic_a_bit|gpu_dy_island_kinematic_b_bit;
 inline constexpr std::uint32_t gpu_dy_candidate_kinematic_awake_bit=1u<<19u;
+inline constexpr std::uint32_t gpu_dy_candidate_active_bit=1u<<20u;
+inline constexpr std::uint32_t gpu_dy_candidate_sleeping_bit=1u<<21u;
+inline constexpr std::uint32_t gpu_dy_candidate_activity_mask=
+    gpu_dy_candidate_active_bit|gpu_dy_candidate_sleeping_bit;
 // Kinematic identities remain in the source edge but never project to responding nodes.
 struct GpuDyCandidateEdge {
     std::uint32_t edge_index=0;
@@ -904,14 +908,15 @@ struct GpuDyIslandSources {
     bool speculative_wake=false;
     // Nonzero edge revisions identify complete Sc candidate graphs.
     std::uint64_t edge_revision=0u;
+    // Revision of explicit node words or canonical wake sources.
     std::uint64_t node_revision=0u;
     // Only the numerical PCM reservation prefix participates in capacity.
     std::span<const std::uint32_t> pcm_source_ordinals{};
     std::span<const GpuDyCompactContactPrep> pcm_preps{};
     std::span<const GpuDyPcmPatchSeed> pcm_seeds{};
     bool pcm_layout_retained=false;
-    // Retired endpoint pairs follow the packed node words, using the
-    // same identity space as live graph endpoints.
+    // Retired endpoint pairs follow explicit node words. Complete graphs
+    // supply only bridges and seeds; activity resides in the actor table.
     std::uint32_t speculative_bridge_count=0u;
     // Participating BodyIds in integration order. Admission constructs
     // the inverse projection within the authored actor slot extent.
@@ -1251,8 +1256,9 @@ public:
     virtual void set_device_shape_pose_cache_enabled(BodyId,bool) {
         throw std::logic_error("Source GPU owner cannot set shape pose cache admission");
     }
-    // Authored candidate inputs are independent of activity and PCM touch.
+    // Candidate topology and iteration bounds are independent of activity and PCM touch.
     virtual void set_gpu_dy_candidate_actor(BodyId,std::uint32_t) {}
+    virtual void set_gpu_dy_candidate_actor_activity(BodyId,std::uint32_t) {}
     virtual void set_gpu_dy_candidate_joint(std::uint32_t,Pair) {}
     virtual void configure_gpu_dy_candidate_envelope(bool,std::size_t) {}
     virtual GpuDyWideScheduleBounds gpu_dy_candidate_wide_bounds() const {
@@ -2340,8 +2346,8 @@ private:
         float seconds,bool staging,GpuDyBodyIntegrationInput& input) const;
     void begin_gpu_dy_actor_staging();
     static std::uint32_t gpu_dy_authored_candidate_word(
-        Motion,const RigidBodyDynamics&) noexcept;
-    static std::uint32_t gpu_dy_candidate_node_word(
+        const Actor&,const RigidBodyDynamics&) noexcept;
+    static std::uint32_t gpu_dy_candidate_activity_word(
         const Actor& actor) noexcept;
     void append_gpu_dy_actor_source(BodyId id,bool immovable=false,
                                     bool include_dormant=false,
@@ -3066,7 +3072,7 @@ private:
     std::vector<GpuDyIslandEdge> gpu_dy_late_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
-    std::uint64_t gpu_dy_early_node_revision_=0u;
+    std::uint64_t gpu_dy_early_wake_revision_=0u;
     std::uint32_t gpu_dy_early_graph_response_capacity_=0u;
     std::size_t gpu_dy_early_graph_non_singleton_count_=0u;
     std::size_t gpu_dy_early_graph_dynamic_link_count_=0u;
@@ -3093,7 +3099,6 @@ private:
     std::size_t gpu_dy_staged_node_count_=0u;
     GpuDyScheduledIntegrationPrefix gpu_dy_staged_integration_prefix_{};
     std::vector<std::uint32_t> gpu_dy_integration_dirty_ordinals_;
-    bool gpu_dy_staged_nodes_changed_=false;
     bool gpu_dy_staged_node_inertia_valid_=true;
     bool gpu_dy_staged_free_sources_ready_=true;
     bool gpu_dy_cached_node_preparation_=false;

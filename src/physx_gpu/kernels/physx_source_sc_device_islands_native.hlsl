@@ -71,6 +71,7 @@ static const uint isolatedContact=128u;
 static const uint orderedCandidates=0x400u;
 static const uint kinematicA=256u,kinematicB=512u;
 static const uint actorKinematicAwake=1u<<19u;
+static const uint actorActive=1u<<20u,actorSleeping=1u<<21u;
 
 // The existing admission record retains the endpoint projection. Only
 // a changed graph or a replaced work allocation needs to resolve BodyIds.
@@ -90,10 +91,15 @@ uint actorId(uint ordinal) {
     return scEdges.Load(p.edgeBias+p.edgeCount*stride+ordinal*4u);
 }
 uint admissionNodeWord(uint node) {
-    const uint flags=nodeFlags.Load(p.nodeBias+node*4u);
-    if((p.radixFlags&orderedCandidates)==0u)return flags;
-    return (flags&0xffff0000u)|
-        (actorWords.Load(p.fullDescriptorCount+actorId(node)*4u)&0xffffu);
+    if((p.radixFlags&orderedCandidates)!=0u) {
+        const uint word=actorWords.Load(p.fullDescriptorCount+actorId(node)*4u);
+        return (word&0xffffu)|((word&actorActive)>>4u)|
+            ((word&actorSleeping)>>2u)|requireContactTask;
+    }
+    return nodeFlags.Load(p.nodeBias+node*4u);
+}
+uint wakeTailBase() {
+    return (p.radixFlags&orderedCandidates)!=0u?0u:p.nodeCount;
 }
 // During admission blockBias carries the actor slot extent.
 void scatterActorOrdinal(uint ordinal) {
@@ -258,9 +264,9 @@ uint findRoot(uint node,uint parentBias,uint parentMask) {
     return invalid;
 }
 bool respondingNode(uint node) {
-    return node!=invalid && node<p.nodeCount &&
-        ((p.radixFlags&orderedCandidates)!=0u ||
-         (nodeFlags.Load(p.nodeBias+node*4u)&nonrespondingNode)==0u);
+    if(node>=p.nodeCount)return false;
+    if((p.radixFlags&orderedCandidates)!=0u)return true;
+    return (nodeFlags.Load(p.nodeBias+node*4u)&nonrespondingNode)==0u;
 }
 void connectNodes(uint a,uint b,uint parentBias) {
     if(a==b)return;
@@ -459,9 +465,10 @@ bool runnableRoot(uint index) {
     if(index>=p.nodeCount || work.Load(p.workBias)!=0u ||
        work.Load(p.rootBias+index*4u)!=index)return false;
     const uint count=p.countBias+index*24u;
-    return work.Load(count)!=0u && work.Load(count+8u)!=0u &&
-        ((nodeFlags.Load(p.nodeBias+index*4u)&requireContactTask)==0u ||
-         work.Load(count+4u)!=0u);
+    if(work.Load(count)==0u || work.Load(count+8u)==0u)return false;
+    if((p.radixFlags&orderedCandidates)!=0u)return work.Load(count+4u)!=0u;
+    return (nodeFlags.Load(p.nodeBias+index*4u)&requireContactTask)==0u ||
+        work.Load(count+4u)!=0u;
 }
 // A strictly ordered stream of current eligible identities is complete
 // when its cardinality agrees with the current admission count.
@@ -538,7 +545,7 @@ void connectSpeculative(uint item,uint2 endpoints) {
     if(retired) {
         const uint bridge=item-p.edgeCount;
         if(bridge>=p.blockTilesBias)return;
-        endpoints=nodeFlags.Load2(p.nodeBias+(p.nodeCount+2u*bridge)*4u);
+        endpoints=nodeFlags.Load2(p.nodeBias+(wakeTailBase()+2u*bridge)*4u);
         if((p.radixFlags&stableEndpoints)!=0u)
             endpoints=uint2(actorOrdinal(endpoints.x),actorOrdinal(endpoints.y));
     }else if(!validNode(endpoints.x) || !validNode(endpoints.y))return;
@@ -559,7 +566,7 @@ void seedSpeculativeWake(uint node,uint reason) {
 // have no speculative root and require no numerical work.
 void seedAuthoredWake(uint item) {
     uint node=nodeFlags.Load(p.nodeBias+
-        (p.nodeCount+2u*p.blockTilesBias+item)*4u);
+        (wakeTailBase()+2u*p.blockTilesBias+item)*4u);
     if((p.radixFlags&stableEndpoints)!=0u)node=actorOrdinal(node);
     seedSpeculativeWake(node,speculativeRootAuthored);
 }
@@ -571,7 +578,7 @@ void propagateSpeculativeWake(uint node) {
     // An authored/SAP wake reaches sleeping members. A conditional
     // physical touch can also activate ready accurate roots.
     if(wake==0u || ((wake&speculativeRootAuthored)!=0u &&
-       (nodeFlags.Load(p.nodeBias+node*4u)&speculativeWakeSleeping)==0u))return;
+       (admissionNodeWord(node)&speculativeWakeSleeping)==0u))return;
     const uint root=work.Load(p.rootBias+node*4u);
     if(root>=p.nodeCount){reject(4u);return;}
     uint previous;

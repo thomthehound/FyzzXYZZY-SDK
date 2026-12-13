@@ -57,9 +57,13 @@ public:
         if(prior==word)return;
         if(!actor_republish_)actor_dirty_.push_back(id);
         actors_[id]=word;
-        const auto changed=(prior^word)&~native::gpu_dy_candidate_kinematic_awake_bit;
+        const auto changed=(prior^word)&~(native::gpu_dy_candidate_kinematic_awake_bit|
+            native::gpu_dy_candidate_activity_mask);
         topology_dirty_|=(changed>>16u)!=0u;
         iterations_dirty_|=changed!=0u;
+    }
+    void set_actor_activity(BodyId id,std::uint32_t activity) {
+        set_actor(id,(actors_.at(id)&~native::gpu_dy_candidate_activity_mask)|activity);
     }
     void set_joint(std::uint32_t id,native::Pair pair) {
         if(id>joints_.size())throw std::logic_error("Candidate joint slots are not contiguous");

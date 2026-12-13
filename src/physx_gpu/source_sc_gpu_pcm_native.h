@@ -857,18 +857,18 @@ public:
             throw std::overflow_error("Device Sc island input exceeds 32-bit view");
         const auto bridge_words=std::uint64_t(sources.speculative_bridge_count)*2u;
         const auto wake_words=bridge_words+sources.speculative_seed_count;
+        constexpr bool complete_candidates=std::is_same_v<Edge,native::GpuDyCandidateEdge>;
         if((!sources.speculative_wake && wake_words) ||
-           wake_words>node_flags.size())
+           wake_words>node_flags.size() ||
+           (complete_candidates && wake_words!=node_flags.size()))
             throw std::invalid_argument("Device Sc wake input is truncated");
         const auto node_count=static_cast<std::uint32_t>(
-            node_flags.size()-wake_words);
+            complete_candidates?sources.actor_ids.size():node_flags.size()-wake_words);
         const auto edge_count=static_cast<std::uint32_t>(edges.size());
         const auto edge_bytes=edges.size_bytes()+sources.actor_ids.size_bytes();
-        constexpr bool complete_candidates=std::is_same_v<Edge,native::GpuDyCandidateEdge>;
         if(complete_candidates!=(sources.edge_revision!=0u) ||
            complete_candidates!=!sources.actor_ids.empty() ||
-           (complete_candidates && (sources.actor_ids.size()!=node_count ||
-                                    sources.actor_slot_end<node_count ||
+           (complete_candidates && (sources.actor_ids.size()>sources.actor_slot_end ||
                                     std::uint64_t(sources.joint_sources)+
                                         sources.contact_managers!=edges.size() ||
                                     sources.full_descriptors!=0u ||
@@ -1051,7 +1051,7 @@ public:
                     last_island_source_direct_bytes_+=edge_bytes;
                 }
             }else island_edge_input_.observe_idle();
-            if(node_count) {
+            if(!node_flags.empty()) {
                 if(same_nodes && island_node_input_.retain(node_flags.size_bytes())) {
                     source_nodes=island_node_input_.address();
                     last_island_source_retained_bytes_+=node_flags.size_bytes();
@@ -1067,7 +1067,7 @@ public:
             const bool nodes_replaced=update_transient(
                 island_nodes_,island_nodes_working_set_,node_flags.size_bytes());
             if(edge_bytes)source_edges=island_edges_.getDevicePtr();
-            if(node_count)source_nodes=island_nodes_.getDevicePtr();
+            if(!node_flags.empty())source_nodes=island_nodes_.getDevicePtr();
             auto& uploads=stream_.upload_scratch();
             if(edge_bytes) {
                 if(same_edges && !replaced)
@@ -1081,7 +1081,7 @@ public:
                     last_island_source_upload_bytes_+=edge_bytes;
                 }
             }
-            if(node_count) {
+            if(!node_flags.empty()) {
                 if(same_nodes && !nodes_replaced)
                     last_island_source_retained_bytes_+=node_flags.size_bytes();
                 else {

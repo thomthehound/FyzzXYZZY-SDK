@@ -214,7 +214,7 @@ BodyId Scene::add(Actor actor) {
     if(gpu_broadphase_) {
         gpu_broadphase_->retain_rigid_actor(id);
         gpu_broadphase_->set_gpu_dy_candidate_actor(id,
-            gpu_dy_authored_candidate_word(actor.motion,actor.dynamics));
+            gpu_dy_authored_candidate_word(actor,actor.dynamics));
     }
     actor.alive=true;
     actors_.push_back(actor);
@@ -1146,7 +1146,7 @@ void Scene::set_kinematic(BodyId id,bool enabled) {
         authored_activation_pending_=true;
     }
     if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
-        gpu_dy_authored_candidate_word(actor.motion,actor.dynamics));
+        gpu_dy_authored_candidate_word(actor,actor.dynamics));
     for(ShapeId shape=actor.first_shape;shape!=invalid_shape;shape=shapes_[shape].next)
         shapes_[shape].motion=actor.motion;
     refresh_kinematic_node(id,false);
@@ -1292,7 +1292,7 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         gpu_dy_pcm_sparse_reservation_=false;
     }
     if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
-        gpu_dy_authored_candidate_word(actor.motion,d));
+        gpu_dy_authored_candidate_word(actor,d));
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     mark_gpu_dy_actor_edit(id);
@@ -2148,7 +2148,7 @@ void Scene::calculate_kinematic_velocities(float inverse_dt) {
         Actor& body=actors_[id];
         if(!body.alive || body.motion!=Motion::Kinematic)continue;
         if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
-            gpu_dy_authored_candidate_word(body.motion,body.dynamics)|
+            gpu_dy_authored_candidate_word(body,body.dynamics)|
                 (!body.ready_for_sleep?gpu_dy_candidate_kinematic_awake_bit:0u));
         step_checkpoint_.save_motion(*this,id);
         if(!body.kinematic_target_pending) {
@@ -5903,14 +5903,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const auto count=gpu_dy_early_actor_ids_.size();
             const auto prior_node_words=gpu_dy_island_node_flags_.size();
             const bool staged_nodes=!roster_changed && all_dynamic_available &&
-                gpu_dy_staged_node_count_==count &&
-                prior_node_words==count;
+                gpu_dy_staged_node_count_==count;
             gpu_dy_cached_node_preparation_=staged_nodes;
-            bool nodes_changed=roster_changed || gpu_dy_staged_nodes_changed_;
             if(roster_changed)gpu_dy_early_actor_slot_end_=0u;
             const bool wake_graph=wake_inputs_pending &&
                 (gpu_dy_early_graph_dynamic_link_count_!=0u || has_preloss_bridge);
-            gpu_dy_island_node_flags_.resize(count,0u);
+            gpu_dy_island_node_flags_.clear();
             if(staged_nodes) {
                 early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
                 // The staged integration order follows the actor roster,
@@ -5928,9 +5926,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(roster_changed)
                     gpu_dy_early_actor_slot_end_=std::max(
                         gpu_dy_early_actor_slot_end_,id+1u);
-                const auto word=gpu_dy_candidate_node_word(actor);
-                nodes_changed|=gpu_dy_island_node_flags_[i]!=word;
-                gpu_dy_island_node_flags_[i]=word;
+                gpu_broadphase_->set_gpu_dy_candidate_actor_activity(
+                    id,gpu_dy_candidate_activity_word(actor));
                 // Raw wake sources and dynamic connectivity bound the
                 // device union; only its roots select the affected bodies.
                 early_speculative_wake|=wake_graph && actor.sleeping;
@@ -5971,12 +5968,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     seed(pair.b);
                 }
             }
-            nodes_changed|=prior_node_words!=gpu_dy_island_node_flags_.size() ||
-                speculative_bridge_count!=0u || speculative_seed_count!=0u;
-            if(nodes_changed) {
-                if(gpu_dy_early_node_revision_==std::numeric_limits<std::uint64_t>::max())
-                    throw std::overflow_error("Sc candidate node revision exhausted");
-                ++gpu_dy_early_node_revision_;
+            if(prior_node_words!=gpu_dy_island_node_flags_.size() ||
+               speculative_bridge_count!=0u || speculative_seed_count!=0u) {
+                if(gpu_dy_early_wake_revision_==std::numeric_limits<std::uint64_t>::max())
+                    throw std::overflow_error("Sc wake source revision exhausted");
+                ++gpu_dy_early_wake_revision_;
             }
             if(legacy_gu_present) {
                 // CPU Gu physical touch must enter the ordered queue
@@ -5987,7 +5983,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_dy_island_edges_,gpu_dy_island_node_flags_,
                     {static_cast<std::uint32_t>(previous_pairs_.size()),
                      static_cast<std::uint32_t>(gpu_dy_early_joint_count_),0u,early_speculative_wake,
-                     gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
+                     gpu_dy_early_graph_revision_,gpu_dy_early_wake_revision_,
                      std::span<const std::uint32_t>{gpu_dy_contact_prep_sources_}.first(gpu_dy_pcm_patch_reports_.size()),
                      std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
                      gpu_dy_pcm_patch_sources().seeds,
@@ -6541,7 +6537,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_dy_island_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
              static_cast<std::uint32_t>(gpu_dy_early_joint_count_),0u,early_speculative_wake,
-             gpu_dy_early_graph_revision_,gpu_dy_early_node_revision_,
+             gpu_dy_early_graph_revision_,gpu_dy_early_wake_revision_,
              std::span<const std::uint32_t>{gpu_dy_contact_prep_sources_}.first(gpu_dy_pcm_patch_reports_.size()),
              std::span<const GpuDyCompactContactPrep>{gpu_dy_contact_prep_pairs_}.first(gpu_dy_pcm_patch_reports_.size()),
              gpu_dy_pcm_patch_sources().seeds,
@@ -11532,15 +11528,16 @@ void Scene::begin_gpu_dy_actor_staging() {
     gpu_dy_actor_stage_slot_end_=0u;
 }
 std::uint32_t Scene::gpu_dy_authored_candidate_word(
-        Motion motion,const RigidBodyDynamics& dynamics) noexcept {
-    return (1u<<18u)|(motion==Motion::Dynamic?(1u<<16u):0u)|
+        const Actor& actor,const RigidBodyDynamics& dynamics) noexcept {
+    return (1u<<18u)|(actor.motion==Motion::Dynamic
+        ?(1u<<16u)|gpu_dy_candidate_activity_word(actor):0u)|
         (dynamics.max_contact_impulse!=0.f?(1u<<17u):0u)|
         dynamics.position_iterations|(std::uint32_t(dynamics.velocity_iterations)<<8u);
 }
-std::uint32_t Scene::gpu_dy_candidate_node_word(
+std::uint32_t Scene::gpu_dy_candidate_activity_word(
         const Actor& actor) noexcept {
-    return (!actor.sleeping && !actor.ready_for_sleep?(1u<<16u):0u)|
-        (1u<<18u)|(actor.sleeping?gpu_dy_speculative_wake_sleeping:0u);
+    return actor.sleeping?gpu_dy_candidate_sleeping_bit:
+        actor.ready_for_sleep?0u:gpu_dy_candidate_active_bit;
 }
 void Scene::append_gpu_dy_actor_source(
     BodyId id,bool immovable,bool include_dormant,bool collect_cached_nodes) {
@@ -11566,10 +11563,8 @@ void Scene::append_gpu_dy_actor_source(
             ?gpu_dy_source_ordinals_[id]:invalid_solver_row;
         const bool graph_node=ordinal<nodes && gpu_dy_early_actor_ids_[ordinal]==id;
         if(graph_node) {
-            const auto word=gpu_dy_candidate_node_word(actor);
-            auto& cached=gpu_dy_island_node_flags_[ordinal];
-            gpu_dy_staged_nodes_changed_|=cached!=word;
-            cached=word;
+            gpu_broadphase_->set_gpu_dy_candidate_actor_activity(
+                id,gpu_dy_candidate_activity_word(actor));
             gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
             if(!retained)++gpu_dy_staged_node_count_;
             gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
@@ -12331,9 +12326,6 @@ void Scene::validate_gpu_integration(std::size_t integrated) {
             message+=" [actor="+std::to_string(id)+
                 " ordinal="+std::to_string(ordinal)+
                 " input="+std::to_string(input.active)+
-                " node="+std::to_string(gpu_dy_source_body_order_ &&
-                    ordinal<gpu_dy_island_node_flags_.size()
-                    ?gpu_dy_island_node_flags_[ordinal]:0u)+
                 " pose="+std::to_string(valid)+
                 " sleeping="+std::to_string(actor.sleeping)+
                 " ready="+std::to_string(actor.ready_for_sleep)+
@@ -14841,6 +14833,7 @@ void Scene::step(float seconds) {
         throw std::logic_error(
             "Native Dy task ranges did not cover prepared solver bodies/Gu managers");
     gpu_dy_activity_retainable_=gpu_dy_prewitness_solve_ && gpu_dy_pose_ready_ &&
+        !device_sleep_candidates &&
         gpu_dy_early_graph_valid_ && gpu_dy_cached_node_preparation_ &&
         (gpu_dy_activity_reused_ || gpu_dy_actor_staging_bypasses_==live_dynamic_count_) &&
         gpu_dy_staged_integration_prefix_.graph_revision==gpu_dy_early_graph_revision_ &&
@@ -15096,7 +15089,6 @@ void Scene::advance_collision_internal(
         if(!gpu_dy_activity_reused_)gpu_dy_staged_integration_prefix_={};
         gpu_dy_integration_dirty_ordinals_.clear();
         gpu_dy_free_ids_.clear();
-        gpu_dy_staged_nodes_changed_=false;
         gpu_dy_staged_node_inertia_valid_=true;
         gpu_dy_staged_free_sources_ready_=true;
         gpu_dy_cached_node_preparation_=false;
@@ -15116,8 +15108,7 @@ void Scene::advance_collision_internal(
             // Sc activity streams own early rigid inputs. Current
             // PCM/Gu sources stage their immovable endpoints after SAP.
             begin_gpu_dy_actor_staging();
-            const bool collect_cached_nodes=gpu_dy_early_graph_valid_ &&
-                gpu_dy_island_node_flags_.size()==gpu_dy_early_actor_ids_.size();
+            const bool collect_cached_nodes=gpu_dy_early_graph_valid_;
             if(collect_cached_nodes) {
                 gpu_dy_staged_integration_prefix_.graph_revision=gpu_dy_early_graph_revision_;
                 if(gpu_dy_source_ordinals_.size()<actors_.size())

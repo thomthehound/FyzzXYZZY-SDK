@@ -89,7 +89,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         constexpr std::size_t record_bytes=240u;
         // Joint-only scenes have no physical-touch arena. Active seeds
         // and authored iteration limits remain separate from connectivity.
-        if(node_flags.empty()) {
+        if(node_flags.empty() && !(limits && limits->edge_revision)) {
             node_flags.resize(node_count);
             for(std::uint32_t node=0u;node<node_count;++node)
                 node_flags[node]=(4u+node%3u)|
@@ -109,7 +109,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             count=std::max(count,edge.source_index+1u);
         }
         if(limits)sources=*limits;
-        require(node_flags.size()==std::size_t(node_count)+
+        require(node_flags.size()==(sources.edge_revision?0u:std::size_t(node_count))+
                     std::size_t(sources.speculative_bridge_count)*2u+
                     sources.speculative_seed_count,
                 "Device Sc test node metadata does not cover its graph");
@@ -195,7 +195,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         SourceSapDmaNative stream(context,addresses);
         stream.queue_uploads(uploads);
         const auto upload_commands=stream.commands().size();
-        stage.append(stream,addresses,edge_addr,touch_addr,node_addr,output_addr,
+        stage.append(stream,addresses,edge_addr,touch_addr,
+                     node_flags.empty()?0u:node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
                      previous!=nullptr,retain_projection,{actor_addr,actor_bytes});
@@ -511,10 +512,10 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         sources.actor_slot_end=*std::max_element(ids.begin(),ids.end())+1u;
         std::vector<SourceScDeviceIslandEdge> edges{
             {0u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
-        const std::vector<std::uint32_t> flags(nodes,
-            source_sc_device_island_active_bit);
+        const std::vector<std::uint32_t> flags;
         std::vector<std::uint32_t> words(sources.actor_slot_end,0u);
-        for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u);
+        for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_active_bit;
         const auto next=[&](const DeviceResult* previous,bool retained,
                             std::vector<std::uint32_t> touches) {
             return evaluate(nodes,edges,std::move(touches),flags,{},sources,
@@ -533,7 +534,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 "Stable actor endpoints were not projected into device ordinals");
         // Rebuild a projection with unchanged topology, then retain it
         // across a physical-touch change.
-        words[ids[1]]=8u|(3u<<8u)|(1u<<16u)|(1u<<18u);
+        words[ids[1]]=8u|(3u<<8u)|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_active_bit;
         const auto projected=next(&initial,false,{0x10101u,0x10101u});
         no_errors(projected);
         check_task_mapping(projected);
@@ -1656,9 +1658,10 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         const std::vector<SourceScDeviceIslandEdge> edges{
             {0u,ids[0],kin,0u,fyzz::native::gpu_dy_island_kinematic_b_bit},
             {1u,kin,ids[1],1u,fyzz::native::gpu_dy_island_kinematic_a_bit}};
-        const std::vector<std::uint32_t> flags(nodes,0u);
+        const std::vector<std::uint32_t> flags;
         std::vector<std::uint32_t> words(kin+1u,0u);
-        for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u);
+        for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_sleeping_bit;
         const auto next=[&](const DeviceResult* previous,bool awake) {
             words[kin]=awake?fyzz::native::gpu_dy_candidate_kinematic_awake_bit:0u;
             return evaluate(nodes,edges,{1u,1u},flags,{1u,1u},sources,

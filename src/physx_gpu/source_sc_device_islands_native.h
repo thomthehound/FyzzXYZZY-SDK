@@ -351,7 +351,10 @@ public:
            (actor_words.first && (!stable_endpoints || sources.full_descriptors ||
             actor_words.second<std::size_t(actor_slots)*4u)))
             throw std::invalid_argument("Device Sc resident actor view disagrees with candidate extent");
-        if(!output || !task_dispatch || (node_count && !node_flags) ||
+        const auto node_input_bytes=std::uint64_t(sources.edge_revision?0u:node_count)*4u+
+            std::uint64_t(sources.speculative_bridge_count)*8u+
+            std::uint64_t(sources.speculative_seed_count)*4u;
+        if(!output || !task_dispatch || (node_input_bytes && !node_flags) ||
            ((edge_count || stable_endpoints) && !edges) ||
            (edge_capacity && !touch_history))
             throw std::invalid_argument("Missing device Sc island resource");
@@ -371,11 +374,8 @@ public:
         if((!sources.speculative_wake || !node_count) &&
            (sources.speculative_bridge_count || sources.speculative_seed_count))
             throw std::invalid_argument("Device Sc wake sources lack participating nodes");
-        const auto node_bytes=node_count
-            ?source_allocation_bytes(node_count,4u)+
-                std::uint64_t(sources.speculative_bridge_count)*8u+
-                std::uint64_t(sources.speculative_seed_count)*4u:edge_bytes;
-        const auto node_address=node_count?node_flags:edge_address;
+        const auto node_bytes=node_input_bytes?node_input_bytes:edge_bytes;
+        const auto node_address=node_input_bytes?node_flags:edge_address;
         const auto touch_bytes=edge_capacity
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
         const auto touch_address=edge_capacity?touch_history:edge_address;
@@ -487,7 +487,7 @@ public:
                                    sources.contact_managers,edge_capacity,phase,
                                    0u,retain_roots,stable_endpoints,
                                    project_endpoints?static_cast<std::size_t>(actor_slots):0u,
-                                   actor_words.first!=0u);
+                                   actor_words.first!=0u,node_input_bytes!=0u);
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -672,7 +672,7 @@ private:
             std::size_t edge_capacity,std::uint32_t phase,
             std::size_t joint_sources=0u,bool retain_roots=false,
             bool stable_endpoints=false,std::size_t projection_slots=0u,
-            bool resident_actor_words=false) {
+            bool resident_actor_words=false,bool node_input=true) {
         using A=compute::BufferAccess;
         auto& accesses=dispatch.accesses;
         accesses.clear();
@@ -714,7 +714,7 @@ private:
         };
         const auto keys=[&]() {
             header(A::Read);roots(A::Read);counts(A::Read);admissions(A::Read);
-            if(nodes)input(2u);
+            if(nodes && !resident_actor_words)input(2u);
         };
         const auto response_bytes=std::size_t(layout.response_capacity)*4u;
         const auto scatter=[&]() {
@@ -739,7 +739,7 @@ private:
                 roots(A::Read);admissions(A::Read);
                 if(edges && !stable_endpoints)input(0u);
                 if(edge_capacity)input(1u);
-                if(nodes)input(2u);
+                if(nodes && !resident_actor_words)input(2u);
             }
             if(phase==42u || phase==44u)wake_bits(A::Write);
         }else if(phase==1u || phase==45u || phase==2u || phase==40u) {
@@ -749,7 +749,7 @@ private:
             if(!unions)roots(A::ReadWrite);
             if(edges && !stable_endpoints)input(0u);
             if(edge_capacity)input(1u);
-            if(nodes)input(2u);
+            if(nodes && node_input)input(2u);
             if(unions) {
                 if(projection_slots) {
                     input(0u);
@@ -772,11 +772,13 @@ private:
             }
         }else if(phase==41u) {
             header(A::ReadWrite);roots(A::Read);counts(A::ReadWrite);
-            wake_bits(A::ReadWrite);input(2u);
+            wake_bits(A::ReadWrite);
+            if(resident_actor_words) {input(0u);input(5u);}
+            else input(2u);
         }else if(phase==3u || phase==6u) {
             header(phase==3u?A::ReadWrite:A::Read);
             roots(A::Read);counts(phase==3u?A::Read:A::ReadWrite);
-            if(nodes)input(2u);
+            if(nodes && !resident_actor_words)input(2u);
             block_ranges(phase==3u?A::Write:A::Read);
             if(phase==3u && retain_roots) {
                 admissions(A::Read);tasks(A::Read);

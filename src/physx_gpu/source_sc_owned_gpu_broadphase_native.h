@@ -793,6 +793,9 @@ public:
     void set_gpu_dy_candidate_actor(BodyId id,std::uint32_t word) override {
         finite_pairs_->set_candidate_actor(id,word);
     }
+    void set_gpu_dy_candidate_actor_activity(BodyId id,std::uint32_t activity) override {
+        finite_pairs_->set_candidate_actor_activity(id,activity);
+    }
     void set_gpu_dy_candidate_joint(std::uint32_t id,native::Pair pair) override {
         finite_pairs_->set_candidate_joint(id,pair);
     }
