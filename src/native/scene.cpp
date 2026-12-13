@@ -6622,8 +6622,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const auto awake_source=[&](BodyId id) {
         const auto& actor=actors_[id];
         return actor.alive && actor.motion==Motion::Dynamic &&
-            !actor.sleeping && !actor.ready_for_sleep &&
-            actor.angular_inertia_available;
+            !actor.sleeping && actor.angular_inertia_available;
     };
     // A Gu-only graph needs no PCM witness, regardless of which
     // geometry producers the scene has enabled.
@@ -8988,9 +8987,9 @@ void Scene::publish_device_accurate_deactivations() {
     auto& order=accurate_device_sleep_order_;
     order.clear();
     for(const auto ordinal:deactivated) {
-        if(ordinal>=gpu_dy_early_actor_ids_.size())
+        if(ordinal>=gpu_dy_integration_sources_.size())
             throw std::logic_error("Device sleep result has no dynamic source");
-        const auto id=gpu_dy_early_actor_ids_[ordinal];
+        const auto id=gpu_dy_integration_sources_[ordinal].source_actor;
         const auto& actor=actors_[id];
         const auto owner=graph.node_island[id];
         if(actor.sleeping || !actor.ready_for_sleep || owner>=graph.islands.size() ||
@@ -11627,8 +11626,7 @@ void Scene::append_gpu_dy_actor_source(
                     gpu_dy_integration_sources_.push_back({0u,id});
                 else gpu_dy_free_ids_.push_back(id);
             }
-            gpu_dy_staged_free_sources_ready_&=
-                !actor.ready_for_sleep && actor.angular_inertia_available;
+            gpu_dy_staged_free_sources_ready_&=actor.angular_inertia_available;
         }
         auto& prefix=gpu_dy_staged_integration_prefix_;
         prefix.first_actor=std::min(prefix.first_actor,std::size_t(id));
@@ -11641,7 +11639,7 @@ void Scene::append_gpu_dy_actor_source(
         const auto conditional=(actor.sleeping || actor.ready_for_sleep)
             ?gpu_dy_conditional_integration:0u;
         const auto wake=actor.sleeping?gpu_dy_wake_integration:0u;
-        const bool changed_activity=graph_node &&
+        const bool changed_activity=
             (ordinal>=gpu_dy_integration_sources_.size() ||
              (gpu_dy_integration_sources_[ordinal].active&
                 (gpu_dy_conditional_integration|gpu_dy_wake_integration))!=(conditional|wake));
@@ -11799,7 +11797,7 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
         if(gpu_dy_cached_node_preparation_) {
             prefix=gpu_dy_staged_integration_prefix_;
             prefix.count=sources.size();
-            prefix.retains_order=gpu_dy_activity_reused_;
+            prefix.retains_records=gpu_dy_activity_reused_;
         }else {
             prefix=gpu_dy_graph_integration_prefix_;
             prefix.count=gpu_dy_early_actor_ids_.size();
@@ -11827,16 +11825,19 @@ GpuDyIntegrationView Scene::gpu_dy_integration_view(float seconds,GpuDySourceMod
                     (actor.sleeping?gpu_dy_wake_integration:0u);
                 return source;
             }
-            if(scene.gpu_dy_activity_reused_ && scene.gpu_dy_cached_node_preparation_ &&
-               scene.gpu_dy_early_graph_valid_ &&
-               scene.gpu_dy_staged_integration_prefix_.graph_revision==
-                   scene.gpu_dy_early_graph_revision_)
-                return scene.prepare_gpu_dy_integration_source(
-                    scene.gpu_dy_integration_sources_[ordinal].source_actor,metadata);
             const auto free=ordinal-nodes;
-            if(free>=scene.gpu_dy_free_ids_.size())
+            const bool retained=scene.gpu_dy_activity_reused_ &&
+                scene.gpu_dy_cached_node_preparation_ && scene.gpu_dy_early_graph_valid_ &&
+                scene.gpu_dy_staged_integration_prefix_.graph_revision==
+                    scene.gpu_dy_early_graph_revision_;
+            if(!retained && free>=scene.gpu_dy_free_ids_.size())
                 throw std::logic_error("Scheduled Dy source exceeds actor order");
-            return scene.prepare_gpu_dy_integration_source(scene.gpu_dy_free_ids_[free],metadata);
+            const auto id=retained?scene.gpu_dy_integration_sources_[ordinal].source_actor:
+                scene.gpu_dy_free_ids_[free];
+            auto source=scene.prepare_gpu_dy_integration_source(id,metadata);
+            if(scene.actors_[id].ready_for_sleep)
+                source.active|=gpu_dy_conditional_integration;
+            return source;
         };
     }else if(mode==GpuDySourceMode::Claimed) {
         admission=[](const void* owner,std::size_t ordinal,GpuDyActorMetadataView metadata) {
@@ -14522,10 +14523,7 @@ void Scene::integrate_solver_task(
                 if(was_ready!=actor.ready_for_sleep)
                     publish_gpu_dy_candidate_activity(id);
                 if(actor.ready_for_sleep) {
-                    // Conditional graph sources retain ownership through sleep.
-                    // A free suffix actor becoming ready changes its admission.
-                    if(!submitted || pose_index>=gpu_dy_early_actor_ids_.size())
-                        gpu_dy_activity_retainable_=false;
+                    if(!submitted)gpu_dy_activity_retainable_=false;
                     if(!was_ready)ready_nodes.push_back(id);
                 }
                 // The GPU task runs on the caller after accurate admission.
@@ -15154,13 +15152,31 @@ void Scene::advance_collision_internal(
         gpu_dy_all_dynamic_selected_=false;
         gpu_dy_selected_actor_count_=0u;
         gpu_dy_actor_staging_bypasses_=0u;
-        // The retained suffix is entirely awake, independently of the
-        // dormant graph and sleeping actors outside numerical ownership.
+        gpu_dy_integration_dirty_ordinals_.clear();
+        if(gpu_dy_activity_reused_) {
+            // The prior accurate sleep publication retires independent sources.
+            // Only a displaced suffix record needs a new numerical ordinal.
+            const auto nodes=gpu_dy_early_actor_ids_.size();
+            for(const auto id:step_checkpoint_.accurate_islands.nodes_to_deactivate) {
+                const auto ordinal=gpu_dy_source_ordinals_[id];
+                if(ordinal<nodes || ordinal>=gpu_dy_integration_sources_.size() ||
+                   gpu_dy_integration_sources_[ordinal].source_actor!=id)continue;
+                auto& sources=gpu_dy_integration_sources_;
+                if(ordinal!=sources.size()-1u) {
+                    sources[ordinal]=sources.back();
+                    gpu_dy_source_ordinals_[sources[ordinal].source_actor]=ordinal;
+                    gpu_dy_integration_dirty_ordinals_.push_back(ordinal);
+                }
+                sources.pop_back();
+                gpu_dy_source_ordinals_[id]=invalid_solver_row;
+            }
+            std::erase_if(gpu_dy_integration_dirty_ordinals_,[&](auto ordinal) {
+                return ordinal>=gpu_dy_integration_sources_.size();
+            });
+        }else gpu_dy_staged_integration_prefix_={};
         gpu_dy_staged_node_count_=gpu_dy_activity_reused_
             ?accurate_islands_.active_nodes.size()-
                 (gpu_dy_integration_sources_.size()-gpu_dy_early_actor_ids_.size()):0u;
-        if(!gpu_dy_activity_reused_)gpu_dy_staged_integration_prefix_={};
-        gpu_dy_integration_dirty_ordinals_.clear();
         gpu_dy_free_ids_.clear();
         gpu_dy_staged_free_sources_ready_=true;
         gpu_dy_cached_node_preparation_=false;

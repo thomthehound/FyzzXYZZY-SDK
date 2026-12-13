@@ -1074,7 +1074,9 @@ struct GpuPcmFrictionAnchorFixture {
             if(scene.gpu_dy_prewitness_solve_ && actor.alive &&
                actor.motion==Scene::Motion::Dynamic) {
                 const bool required=!actor.sleeping ||
-                    scene.gpu_dy_find_source_body_index(id)!=Scene::invalid_solver_row;
+                    scene.gpu_dy_find_source_body_index(id)!=Scene::invalid_solver_row ||
+                    std::ranges::find(scene.accurate_islands_.nodes_to_deactivate,id)!=
+                        scene.accurate_islands_.nodes_to_deactivate.end();
                 const auto ordinal=id<scene.gpu_dy_source_ordinals_.size()
                     ?scene.gpu_dy_source_ordinals_[id]:Scene::invalid_solver_row;
                 const bool owned=ordinal<scene.gpu_dy_integration_sources_.size() &&
@@ -7990,6 +7992,50 @@ void verify_sleeping_new_touch_device_admission(
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(ready_gpu);
     test::compound_compare_state(ready_gpu.body_state(isolated_g),ready_cpu.body_state(isolated_c),
         0.003f,"Sparse independent wake changed motion");
+    // Deactivate the earlier free source while its successor remains awake.
+    ready_cpu.set_velocity(free_c,{});
+    ready_gpu.set_velocity(free_g,{});
+    bool free_slept=false;
+    for(unsigned frame=0u;frame<40u;++frame) {
+        ready_cpu.step(seconds);
+        ready_gpu.step(seconds);
+        require(ready_gpu.body_is_sleeping(free_g)==ready_cpu.body_is_sleeping(free_c) &&
+                ready_gpu.body_ready_for_sleep(free_g)==ready_cpu.body_ready_for_sleep(free_c) &&
+                !ready_gpu.body_is_sleeping(isolated_g),
+            "Independent sleep arbitration diverged");
+        if(!ready_gpu.body_is_sleeping(free_g))continue;
+        const auto stats=ready_producer->dy_launch_stats();
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+                native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+                stats.retained_integration_prefix_records==4u &&
+                stats.integration_admission_visits==1u &&
+                ready_producer->dy_gpu_integrated_body_count()==1u &&
+                ready_producer->gpu_dy_deactivated_motion_sources().size()==1u &&
+                std::ranges::equal(ready_gpu.deactivating_accurate_nodes(),
+                                   ready_cpu.deactivating_accurate_nodes()),
+            "Independent sleep rebuilt the numerical roster or omitted its event");
+        free_slept=true;
+        break;
+    }
+    require(free_slept,"Independent free source did not deactivate");
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    const auto compacted=ready_producer->dy_launch_stats();
+    require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(ready_gpu) &&
+            native::GpuPcmFrictionAnchorFixture::reused_activity(ready_gpu) &&
+            compacted.retained_integration_prefix_records==3u &&
+            compacted.integration_admission_visits==1u &&
+            ready_producer->dy_gpu_integrated_body_count()==1u &&
+            ready_producer->gpu_dy_deactivated_motion_sources().empty(),
+        "Free-flight retirement reconsidered unrelated numerical records");
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(ready_gpu);
+    test::compound_compare_state(ready_gpu.body_state(isolated_g),ready_cpu.body_state(isolated_c),
+        0.003f,"Free-flight compaction changed the displaced actor's motion");
+    ready_cpu.step(seconds);
+    ready_gpu.step(seconds);
+    require(ready_producer->dy_launch_stats().retained_integration_prefix_records==4u &&
+            ready_producer->dy_launch_stats().integration_admission_visits==0u,
+        "Compacted free-flight membership repeated numerical preparation");
     // Multiple edits of a dormant actor share one pending identity.
     auto edited_dynamics=dynamics;
     edited_dynamics.position_iterations=dynamics.position_iterations==1u?2u:1u;

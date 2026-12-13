@@ -1095,10 +1095,10 @@ public:
             integration.ownership().empty() && scheduled_prefix.graph_revision!=0u && prior_actor_numerical &&
             prior_integration_count>=prior_prefix_count &&
             prior_integration_prefix[0]==scheduled_prefix.graph_revision &&
-            (prior_prefix_count==scheduled_prefix.count ||
-             (scheduled_prefix.retains_order && prior_prefix_count>=bodies.size() &&
-              prior_prefix_count<scheduled_prefix.count));
-        const auto retained_prefix_count=retain_integration_prefix?prior_prefix_count:0u;
+            prior_prefix_count>=bodies.size();
+        const auto retained_prefix_count=retain_integration_prefix
+            ?(scheduled_prefix.retains_records
+                ?std::min(prior_prefix_count,scheduled_prefix.count):bodies.size()):0u;
         bool device_generated_inertia=device_world_motion;
         bool has_shape_targets=false;
         std::size_t active_bodies=0u,needed_actor_slots=0u;
@@ -1121,8 +1121,18 @@ public:
         const auto integration_record_bytes=integration.size()*integration_stride;
         const auto host_retained_integration_count=
             std::min(prior_integration_count,integration.size());
-        if(host_retained_integration_count>packed_integration_.size())
+        if(prior_integration_count>packed_integration_.size())
             throw std::logic_error("Dy retained numerical records exceed host mirror");
+        constexpr auto conditional_flags=source_dy_conditional_integration_flag|
+            source_dy_wake_integration_flag;
+        if(retain_integration_prefix) {
+            for(std::size_t ordinal=host_retained_integration_count;
+                ordinal<prior_integration_count;++ordinal) {
+                const auto flags=packed_integration_[ordinal].active&conditional_flags;
+                conditional_motion_count_-=flags!=0u;
+                awake_sleep_candidate_count_-=flags==source_dy_conditional_integration_flag;
+            }
+        }
         packed_integration_.resize(integration.size());
         integration_record_uploads_.clear();
         last_schedule_.integration_record_upload_bytes=0u;
@@ -1320,8 +1330,8 @@ public:
                !(active&source_dy_conditional_integration_flag))
                 throw std::logic_error("Dormant Dy source lacks conditional integration");
             if((active&source_dy_conditional_integration_flag) &&
-               (!source_indexed_integration || ordinal>=bodies.size() ||
-                !(source.active&1u)))
+               (!source_indexed_integration || !(source.active&1u) ||
+                (ordinal>=bodies.size() && (!mapped_motion || dormant))))
                 throw std::logic_error("Conditional Dy integration lacks a Sc source");
             // Bits [8:13] are exact authored velocity-change components;
             // Bits 14 and 15 select device inertia and conditional integration.
@@ -1570,6 +1580,9 @@ public:
         integration_recheck_.clear();
         if(retain_integration_prefix) {
             integration_recheck_.swap(integration_transient_ordinals_);
+            std::erase_if(integration_recheck_,[&](auto ordinal) {
+                return ordinal>=retained_prefix_count;
+            });
             integration_recheck_.insert(integration_recheck_.end(),
                 scheduled_prefix.dirty_ordinals.begin(),scheduled_prefix.dirty_ordinals.end());
             std::sort(integration_recheck_.begin(),integration_recheck_.end());
@@ -1584,10 +1597,8 @@ public:
                     integration_recheck_.end(),retained_prefix_count),integration_recheck_.end());
         }
         integration_transient_ordinals_.clear();
-        constexpr auto conditional_flags=source_dy_conditional_integration_flag|
-            source_dy_wake_integration_flag;
         const auto visit_source=[&](std::size_t ordinal) {
-            const auto prior=ordinal<retained_prefix_count
+            const auto prior=retain_integration_prefix && ordinal<host_retained_integration_count
                 ?packed_integration_[ordinal].active&conditional_flags:0u;
             if(native::gpu_dy_source_owned(ownership,ordinal)) {
                 const auto source=admit_source(ordinal);

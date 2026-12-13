@@ -2717,6 +2717,16 @@ void sourceDyRejectMotion(uint ordinal) {
         arena.InterlockedMin(p.writebackBias+report+8u,ordinal);
 }
 
+void sourceDyPublishDeactivation(uint report,uint ordinal) {
+    uint event;
+    arena.InterlockedAdd(report+4u,1u,event);
+    const uint capacity=arena.Load(report+12u);
+    if(event<capacity)
+        arena.Store(report-(capacity-event)*4u,ordinal);
+    else
+        arena.InterlockedMin(report+8u,ordinal);
+}
+
 // Both lane-owned and shared solver state use the same integration operation.
 bool integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
                         SourceDyLaneBodies owned) {
@@ -2739,6 +2749,14 @@ bool integrateBodyState(uint ordinal,bool freeSource,SourceDyBodyDeltas deltas,
     // Position integration consumes the saved position-iteration state.
     if((inputFlags&1u)==0u)return true;
     const uint destination=sourceDyPoseResultAddress(resultOrdinal);
+    // An independent sleep-ready source has no component that can veto sleep.
+    if(ordinal>=p.bodyCount && (inputFlags&0x8000u)!=0u) {
+        arena.Store(destination+28u,2u);
+        const uint report=p.writebackBias+arena.Load(p.integrationBias+96u);
+        arena.InterlockedAdd(report,0xffffffffu);
+        sourceDyPublishDeactivation(report,ordinal);
+        return true;
+    }
     arena.Store(destination+28u,0u);
     const uint local=sourceDyIntegrationLocal(input);
     const uint locks=actorNumerical.Load(sourceDyActorNumerical(input))&63u;
@@ -4321,15 +4339,8 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
                             if(root<p.bodyCount) {
                                 InterlockedAdd(dyInactiveMotionCount,1u);
                                 // Already dormant sources emit no new event.
-                                if((flags&sourceDyWakeIntegrationFlag)==0u) {
-                                    uint event;
-                                    arena.InterlockedAdd(report+4u,1u,event);
-                                    const uint capacity=arena.Load(report+12u);
-                                    if(event<capacity)
-                                        arena.Store(report-(capacity-event)*4u,ordinal);
-                                    else
-                                        arena.InterlockedMin(report+8u,ordinal);
-                                }
+                                if((flags&sourceDyWakeIntegrationFlag)==0u)
+                                    sourceDyPublishDeactivation(report,ordinal);
                             }else sourceDyRejectMotion(ordinal);
                         }
                         continue;
