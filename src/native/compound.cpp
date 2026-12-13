@@ -75,6 +75,7 @@ void Scene::wake_shape_partners(ShapeId id) {
             authored_activation_pending_|=partner.sleeping;
             partner.sleeping=false;
             partner.ready_for_sleep=false;
+            publish_gpu_dy_candidate_activity(other);
             mark_gpu_dy_actor_edit(other);
             partner.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_sleep;
             partner.wake_counter=std::max(partner.wake_counter,0.4f);
@@ -228,8 +229,11 @@ void Scene::update_mass_properties(BodyId id,float density) {
     // Friction anchors are expressed in the old mass frames.
     erase_body_friction_history(id);
     if(body.motion==Motion::Dynamic &&
-       (!body.angular_inertia_available || body.inverse_mass<=0.f))
+       (!body.angular_inertia_available || body.inverse_mass<=0.f)) {
         gpu_dy_activity_retainable_=false;
+        if(!body.angular_inertia_available)
+            gpu_dy_early_graph_valid_=false;
+    }
     mark_gpu_dy_actor_edit(id);
     if(gpu_broadphase_)gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
     body.inverse_mass=inverse_mass;

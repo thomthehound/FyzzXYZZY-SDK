@@ -5670,7 +5670,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     bool early_speculative_wake=false;
     std::uint32_t speculative_bridge_count=0u,speculative_seed_count=0u;
     const bool early_host_pcm=host_pcm_seen;
-    bool early_actor_inputs_valid=true;
     if(early_device_graph) {
         constexpr std::uint32_t invalid=0xffffffffu;
         gpu_dy_early_joint_count_=active_constraint_handles_.size();
@@ -5918,37 +5917,42 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const bool staged_nodes=!roster_changed && all_dynamic_available &&
                 gpu_dy_staged_node_count_==count;
             gpu_dy_cached_node_preparation_=staged_nodes;
-            if(roster_changed)gpu_dy_early_actor_slot_end_=0u;
             const bool wake_graph=wake_inputs_pending &&
                 (gpu_dy_early_graph_dynamic_link_count_!=0u || has_preloss_bridge);
             gpu_dy_island_node_flags_.clear();
             if(staged_nodes) {
-                early_actor_inputs_valid=gpu_dy_staged_node_inertia_valid_;
                 // The staged integration order follows the actor roster,
                 // not the contact graph's revision.
                 gpu_dy_staged_integration_prefix_.graph_revision=gpu_dy_early_graph_revision_;
             }
-            if(!all_dynamic_available)begin_gpu_dy_actor_staging();
-            if(!staged_nodes)for(std::size_t i=0u;i<gpu_dy_early_actor_ids_.size();++i) {
-                const auto id=gpu_dy_early_actor_ids_[i];
-                const auto& actor=actors_[id];
-                const auto& dynamics=actor.dynamics;
-                if(!actor.alive || actor.motion!=Motion::Dynamic ||
-                   !dynamics.position_iterations)
-                    throw std::logic_error("Sc retained node has invalid actor ownership");
-                if(roster_changed)
+            // Roster admission owns the actor extent and inertia eligibility.
+            // Retained dormant actors acquire any changed numerical inputs
+            // through Dy admission, without a second pre-witness staging pass.
+            if(roster_changed) {
+                gpu_dy_early_actor_slot_end_=0u;
+                gpu_dy_early_actor_inputs_valid_=true;
+                if(!all_dynamic_available)begin_gpu_dy_actor_staging();
+                for(const auto id:gpu_dy_early_actor_ids_) {
+                    const auto& actor=actors_[id];
+                    if(!actor.alive || actor.motion!=Motion::Dynamic ||
+                       !actor.dynamics.position_iterations)
+                        throw std::logic_error("Sc candidate node has invalid actor ownership");
                     gpu_dy_early_actor_slot_end_=std::max(
                         gpu_dy_early_actor_slot_end_,id+1u);
-                // Raw wake sources and dynamic connectivity bound the
-                // device union; only its roots select the affected bodies.
-                early_speculative_wake|=wake_graph && actor.sleeping;
-                early_actor_inputs_valid&=actor.angular_inertia_available;
-                if(!all_dynamic_available)
-                    append_gpu_dy_actor_source(id,false,true);
+                    gpu_dy_early_actor_inputs_valid_&=actor.angular_inertia_available;
+                    early_speculative_wake|=wake_graph && actor.sleeping;
+                    if(!all_dynamic_available)
+                        append_gpu_dy_actor_source(id,false,true);
+                }
+                if(!all_dynamic_available)submit_gpu_dy_actor_staging();
+            }else if(wake_graph && gpu_dy_staged_node_count_!=count) {
+                // Only actual wake events require dormant reachability.
+                early_speculative_wake=std::any_of(
+                    gpu_dy_early_actor_ids_.begin(),gpu_dy_early_actor_ids_.end(),
+                    [&](BodyId id) {return actors_[id].sleeping;});
             }
-            if(!all_dynamic_available)submit_gpu_dy_actor_staging();
             FYZZ_PROFILE_COUNTER("sc.early_node_preparation_bypassed",
-                staged_nodes?gpu_dy_early_actor_ids_.size():0u);
+                roster_changed?0u:count);
             if(early_speculative_wake && preloss_bridges) {
                 // Retired dynamic edges preserve pre-loss connectivity
                 // independently of whether their component wakes.
@@ -6606,7 +6610,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         gu_only_membership || joint_only_device_admission) &&
        (gpu_dy_prewitness_contact_rows_ || gpu_dy_early_joint_count_ ||
         gu_numerical_prepared) &&
-       !early_host_pcm && early_actor_inputs_valid;
+       !early_host_pcm && gpu_dy_early_actor_inputs_valid_;
     const GpuDyWideScheduleBounds wide_bounds=prewitness_ready &&
         gpu_dy_early_actor_ids_.size()>=gpu_dy_wide_task_threshold
         ?gpu_broadphase_->gpu_dy_candidate_wide_bounds():GpuDyWideScheduleBounds{};
@@ -11583,7 +11587,6 @@ void Scene::append_gpu_dy_actor_source(
             ?gpu_dy_source_ordinals_[id]:invalid_solver_row;
         const bool graph_node=ordinal<nodes && gpu_dy_early_actor_ids_[ordinal]==id;
         if(graph_node) {
-            gpu_dy_staged_node_inertia_valid_&=actor.angular_inertia_available;
             if(!retained)++gpu_dy_staged_node_count_;
             gpu_dy_staged_integration_prefix_.positive_mass&=actor.inverse_mass>0.0f;
         }else if(!retained) {
@@ -15113,7 +15116,6 @@ void Scene::advance_collision_internal(
         if(!gpu_dy_activity_reused_)gpu_dy_staged_integration_prefix_={};
         gpu_dy_integration_dirty_ordinals_.clear();
         gpu_dy_free_ids_.clear();
-        gpu_dy_staged_node_inertia_valid_=true;
         gpu_dy_staged_free_sources_ready_=true;
         gpu_dy_cached_node_preparation_=false;
         gpu_dy_early_joint_count_=0u;

@@ -3079,6 +3079,7 @@ private:
     std::size_t gpu_dy_early_graph_dynamic_link_count_=0u;
     std::uint32_t gpu_dy_early_actor_slot_end_=0u;
     bool gpu_dy_early_graph_valid_=false;
+    bool gpu_dy_early_actor_inputs_valid_=false;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
     std::vector<Pair> gpu_dy_pcm_refresh_edits_;
     std::vector<BodyId> gpu_dy_pcm_woken_nodes_;
@@ -3100,7 +3101,6 @@ private:
     std::size_t gpu_dy_staged_node_count_=0u;
     GpuDyScheduledIntegrationPrefix gpu_dy_staged_integration_prefix_{};
     std::vector<std::uint32_t> gpu_dy_integration_dirty_ordinals_;
-    bool gpu_dy_staged_node_inertia_valid_=true;
     bool gpu_dy_staged_free_sources_ready_=true;
     bool gpu_dy_cached_node_preparation_=false;
     // The joint prefix of gpu_dy_island_edges_ follows descending constraint slots.

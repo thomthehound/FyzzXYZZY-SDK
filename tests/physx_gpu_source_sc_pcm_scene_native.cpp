@@ -1128,13 +1128,9 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.gpu_dy_early_islands_ ||
            scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
            scene.gpu_dy_early_actor_ids_.empty() ||
-           selected!=scene.gpu_dy_selected_actor_count_ ||
-           std::any_of(scene.gpu_dy_early_actor_ids_.begin(),
-                       scene.gpu_dy_early_actor_ids_.end(),[&](BodyId id) {
-               return !actor_has_selected_source(scene,id);
-           }))
+           selected!=scene.gpu_dy_selected_actor_count_)
             throw std::runtime_error(
-                "Sc did not queue compact actor and contact identities before Gu");
+                "Sc compact graph and staged actor ownership disagree");
         const auto& owner=*static_cast<const
             physx_gpu::SourceScOwnedGpuBroadphaseNative*>(
                 scene.gpu_broadphase_.get());
@@ -1169,6 +1165,13 @@ struct GpuPcmFrictionAnchorFixture {
             const auto id=scene.gpu_dy_early_actor_ids_[i];
             if(scene.gpu_dy_find_source_body_index(id)!=i)
                 throw std::runtime_error("Early Sc actor source lost its unique ordinal");
+            if(scene.gpu_dy_prewitness_solve_) {
+                if(i>=scene.gpu_dy_integration_sources_.size())
+                    throw std::runtime_error("Early Sc actor source has no integration record");
+                const auto source=scene.gpu_dy_integration_source(i);
+                if(source.source_actor!=id || !(source.active&1u))
+                    throw std::runtime_error("Early Sc actor source lost numerical ownership");
+            }
             const auto& actor=scene.actors_[id];
             if(actor.solver_row_generation!=
                scene.solver_preparation_generation_)continue;
@@ -6854,8 +6857,10 @@ void verify_retained_dormant_contact_admission(
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
     gpu.set_gpu_dy_device_admission_enabled(true);
-    cpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
-    const auto dormant_fixed_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},{0.f,0.f,0.f});
+    const auto dormant_fixed_cpu=cpu.create_body({},false);
+    const auto dormant_fixed_gpu=gpu.create_body({},false);
+    const auto dormant_shape_cpu=cpu.attach_box(dormant_fixed_cpu,{0.5f,0.5f,0.5f},{});
+    const auto dormant_shape_gpu=gpu.attach_box(dormant_fixed_gpu,{0.5f,0.5f,0.5f},{});
     const auto dormant_cpu=cpu.add_dynamic_box(
         {0.5f,0.5f,0.5f},{0.997f,0.f,0.f},1.f);
     const auto dormant_gpu=gpu.add_dynamic_box(
@@ -6937,8 +6942,11 @@ void verify_retained_dormant_contact_admission(
             gpu.set_position(empty_fixed_gpu,{24.f,0.f,0.f});
         }
         if(frame==5u) {
-            cpu.set_position(dormant_cpu,cpu.body_state(dormant_cpu).position);
-            gpu.set_position(dormant_gpu,dormant_pose.position);
+            cpu.set_shape_local_pose(dormant_shape_cpu,{});
+            gpu.set_shape_local_pose(dormant_shape_gpu,{});
+            require(!cpu.body_is_sleeping(dormant_cpu) &&
+                    !gpu.body_is_sleeping(dormant_gpu),
+                "Authored shape edit did not wake its touching partner");
         }
         if(frame==6u) {
             cpu.set_shape_simulation_enabled(tail_cpu,false);
@@ -7357,9 +7365,9 @@ void verify_sleeping_new_touch_device_admission(
             producer->sc_island_source_retained_bytes()>=
                 sizeof(native::GpuDyCandidateEdge),
         "New touch on a retained dormant candidate rebuilt its source graph");
-    require(native::GpuPcmFrictionAnchorFixture::
+    require(!native::GpuPcmFrictionAnchorFixture::
                 actor_has_selected_source(gpu,moving_gpu),
-        "Dormant candidate actor source waited for physical touch publication");
+        "Retained dormant actor repeated pre-witness staging on physical wake");
     test::compound_compare_state(
         gpu.body_state(moving_gpu),cpu.body_state(moving_cpu),0.04f,
         "Sleeping first-touch device admission diverged from CPU PGS");
@@ -7514,14 +7522,27 @@ void verify_sleeping_new_touch_device_admission(
         physx_gpu::SourceScDeviceIslandFixture::verify_island_source_extent(
             *speculative_producer,nodes,0u);
         if(frame==0u)group_wake_revision=revision;
-        else require(revision==group_wake_revision &&
-                     speculative_producer->sc_island_source_retained_bytes()==
-                        (speculative_gpu.pairs().size()+2u)*sizeof(native::GpuDyCandidateEdge)+
-                        nodes*sizeof(BodyId),
-            "Unchanged speculative wake membership was retransferred");
+        else {
+            require(revision==group_wake_revision &&
+                    speculative_producer->sc_island_source_retained_bytes()==
+                       (speculative_gpu.pairs().size()+2u)*sizeof(native::GpuDyCandidateEdge)+
+                       nodes*sizeof(BodyId),
+                "Unchanged speculative wake membership was retransferred");
+            for(const auto id:native::GpuPcmFrictionAnchorFixture::
+                    early_actor_roster(speculative_gpu))
+                require(!native::GpuPcmFrictionAnchorFixture::
+                            actor_has_selected_source(speculative_gpu,id),
+                    "Retained dormant graph repeated pre-witness actor staging");
+        }
         native::GpuPcmFrictionAnchorFixture::
             verify_pre_witness_device_admission(speculative_gpu);
     }
+    // A dormant numerical-property edit needs no pre-witness actor
+    // traversal, even when the next physical touch wakes the component.
+    auto dormant_dynamics=dynamics;
+    dormant_dynamics.linear_damping=0.125f;
+    speculative_cpu.set_dynamics(joint_cpu[0],dormant_dynamics);
+    speculative_gpu.set_dynamics(joint_gpu[0],dormant_dynamics);
     const Vec3 new_touch{1.08f,2.75f,0.f};
     speculative_cpu.set_pose(static_cpu,new_touch,{});
     speculative_gpu.set_pose(static_gpu,new_touch,{});
