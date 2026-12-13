@@ -1015,6 +1015,9 @@ struct GpuPcmFrictionAnchorFixture {
     }
     static bool sparse_singleton_activity(const Scene& scene,BodyId id,bool wake) noexcept {
         const auto& checkpoint=scene.step_checkpoint_;
+        // Independent free-flight activity changes the task bounds,
+        // never the ordered Gu manager publication.
+        if(checkpoint.indexed_managers_saved)return false;
         for(bool accurate:{false,true}) {
             const auto& graph=accurate?scene.accurate_islands_:scene.speculative_islands_;
             const auto& nodes=checkpoint.active_node_edits[accurate];

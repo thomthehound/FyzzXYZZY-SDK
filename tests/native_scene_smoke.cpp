@@ -5598,7 +5598,6 @@ struct ContactCorrelationSourceFixture {
         scene.step_checkpoint_.capture(scene);
         // Rebuild the source task input inside the checkpoint before
         // exercising the ordinary correlation and force stages.
-        scene.prepare_active_accurate_island_batches();
         scene.prepare_solver_tasks(false);
         if(scene.indexed_managers_.size()!=1)
             throw std::runtime_error(

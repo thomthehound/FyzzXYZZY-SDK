@@ -2612,7 +2612,7 @@ private:
         std::size_t discovery;
     };
     std::vector<SpeculativeSleepCandidate> speculative_sleep_order_;
-    std::vector<IslandGraph::IslandId> accurate_device_sleep_order_;
+    std::vector<IslandGraph::IslandId> accurate_publication_order_;
     // Saved at the wake/third-pass boundary, BEFORE the active-node
     // reconciliation can swap-last and retire speculative split handles.
     // This is generation-stamped scratch, not another island owner.
@@ -2836,7 +2836,12 @@ private:
             std::uint32_t id;
             std::size_t index, prefix_tail=invalid_instance;
         };
-        std::array<std::vector<ActiveEdit>,2> active_node_edits,active_island_edits;
+        struct ActiveIslandEdit {
+            std::uint32_t id, moved=IslandGraph::invalid;
+            std::size_t index=invalid_instance;
+        };
+        std::array<std::vector<ActiveEdit>,2> active_node_edits;
+        std::array<std::vector<ActiveIslandEdit>,2> active_island_edits;
         // Edge publication does not change component ownership. Journal
         // only the modified slots preceding a structural snapshot.
         struct IslandEdgeListUndo {
