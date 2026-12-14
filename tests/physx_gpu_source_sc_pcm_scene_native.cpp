@@ -756,8 +756,12 @@ struct GpuPcmFrictionAnchorFixture {
             if(slot>=scene.gpu_dy_pcm_reservation_count_ ||
                scene.gpu_dy_contact_prep_pairs_[slot].manager_edge!=scene.gpu_pcm_pairs_[i].edge)
                 throw std::runtime_error("Retained PCM recheck lost its refresh owner");
-            const bool queued=std::binary_search(scene.gpu_dy_pcm_recheck_.begin(),
-                scene.gpu_dy_pcm_recheck_.end(),source);
+            const auto edge=scene.gpu_pcm_pairs_[i].edge;
+            const auto recheck=std::lower_bound(scene.gpu_dy_pcm_recheck_.begin(),
+                scene.gpu_dy_pcm_recheck_.end(),edge,[&](auto a,auto b) {
+                    return scene.island_edges_[a].shapes<scene.island_edges_[b].shapes;
+                });
+            const bool queued=recheck!=scene.gpu_dy_pcm_recheck_.end() && *recheck==edge;
             const auto& numerical=scene.gpu_dy_candidate_sources_.at(scene.gpu_pcm_pairs_[i].edge);
             const bool special=numerical.retained_count!=0u ||
                 numerical.material.max_contact_impulse==0.f;

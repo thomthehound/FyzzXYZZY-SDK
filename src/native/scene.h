@@ -2227,8 +2227,14 @@ private:
     void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
-    std::size_t gpu_pcm_refresh_index(std::uint32_t source) const noexcept;
+    std::size_t gpu_pcm_refresh_index(EdgeIndex edge) const noexcept;
+    void sort_pcm_manager_edits(std::vector<EdgeIndex>& edits) const;
     bool gpu_dy_contact_isolated(Pair endpoints) const noexcept;
+    struct GpuPcmReservationEdit {
+        EdgeIndex edge;
+        std::size_t prior_index;
+        bool found;
+    };
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
                                                bool collect_immovable=false,
                                                bool reuse_submitted_sources=false,
@@ -2237,7 +2243,7 @@ private:
                                                bool retained_numerical_membership=false,
                                                bool retained_only_epoch=false,
                                                bool retain_actor_roster=false,
-                                               std::optional<std::span<const GpuPairEdit>> reservation_edits={});
+                                               std::optional<std::span<const GpuPcmReservationEdit>> reservation_edits={});
     void prepare_pcm_friction_source(EdgeIndex edge,bool retained_material);
     void materialize_gpu_pcm_manifold(const ContactManifold& manifold);
     void materialize_gpu_pcm_points();
@@ -3176,7 +3182,7 @@ private:
     }
     bool gpu_dy_early_graph_valid_=false;
     bool gpu_dy_pcm_refresh_membership_valid_=false;
-    std::vector<Pair> gpu_dy_pcm_refresh_edits_;
+    std::vector<EdgeIndex> gpu_dy_pcm_refresh_edits_;
     std::vector<BodyId> gpu_dy_pcm_woken_nodes_;
     bool gpu_dy_pcm_schedule_reusable_=false;
     bool gpu_dy_pcm_refresh_has_misses_=false;
@@ -3438,8 +3444,8 @@ private:
     std::size_t gpu_dy_skipped_pcm_preps_=0u;
     // Imported history offsets are frame-local; nominate their edge owners.
     std::vector<EdgeIndex> gpu_dy_pcm_imported_history_edges_;
-    // Sorted Sc candidate ordinals requiring numerical preparation.
-    std::vector<std::uint32_t> gpu_dy_pcm_recheck_;
+    // Stable managers requiring numerical preparation, in pair order.
+    std::vector<EdgeIndex> gpu_dy_pcm_recheck_;
     std::vector<EdgeIndex> gpu_dy_pcm_material_edits_;
     std::vector<std::uint32_t> gpu_dy_gu_candidate_ordinals_;
     std::vector<ContactManifold> gpu_dy_gu_publication_;
