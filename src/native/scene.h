@@ -137,8 +137,6 @@ struct GpuPcmBoxPair {
     // general managers in the same batch remain GPU-owned.
     bool candidate_complete=false;
     bool host_generated=false;
-    // Transient Sc publication rank, independent of finite PCM routing.
-    std::uint32_t candidate_ordinal=0xffffffffu;
     bool early_host_normal=false;
     // Stable finite manager identity is independent of refresh ordinal.
     bool routing_retained=false;

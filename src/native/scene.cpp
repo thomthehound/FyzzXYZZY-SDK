@@ -5601,7 +5601,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         std::size_t prior=0u,prior_end=prior_pcm_count,edited=0u;
         // Merge refresh requests with cache resets and newly found pairs.
         // A reset already in the refresh stream consumes both nominations.
-        const auto next_edited_source=[&]() -> std::size_t {
+        const auto next_edited_source=[&]() -> EdgeIndex {
             while(prior<prior_end && island_edges_[gpu_pcm_pairs_[prior].edge].retiring)
                 ++prior;
             const bool insert=edited<refresh_edits.size() &&
@@ -5617,44 +5617,45 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     prior+=remaining;
                     prior_end+=remaining;
                 }
-                const auto pair=island_edges_[refresh_edits[edited++]].shapes;
-                return static_cast<std::size_t>(std::lower_bound(previous_pairs_.begin(),
-                    previous_pairs_.end(),pair)-previous_pairs_.begin());
+                return refresh_edits[edited++];
             }
-            if(prior==prior_end)return previous_pairs_.size();
-            const auto& request=gpu_pcm_pairs_[prior++];
-            const auto pair=island_edges_[request.edge].shapes;
-            if(edited<refresh_edits.size() && refresh_edits[edited]==request.edge)
+            if(prior==prior_end)return invalid_edge;
+            const auto edge=gpu_pcm_pairs_[prior++].edge;
+            if(edited<refresh_edits.size() && refresh_edits[edited]==edge)
                 ++edited;
-            return remap_retained_candidate(pair,request.candidate_ordinal);
+            return edge;
         };
         const auto route_limit=gpu_dy_pcm_route_visits_;
         if(reuse_edited_refresh_membership)gpu_dy_pcm_route_visits_=0u;
         for(std::size_t scan=0u;;++scan) {
-            std::size_t i;
+            EdgeIndex edge;
             if(reuse_edited_refresh_membership) {
-                i=next_edited_source();
-                if(i==previous_pairs_.size())break;
+                edge=next_edited_source();
+                if(edge==invalid_edge)break;
                 ++gpu_dy_pcm_route_visits_;
             }else {
                 if(scan==route_limit)break;
-                i=reuse_refresh_membership
-                    ?std::size_t(gpu_pcm_pairs_[scan].candidate_ordinal):scan;
+                edge=reuse_refresh_membership
+                    ?gpu_pcm_pairs_[scan].edge:active_edge_handles_[scan];
             }
-            if(i>=previous_pairs_.size())
-                throw std::logic_error("Resident PCM refresh lost its Sc candidate");
-            const Pair pair=previous_pairs_[i];
+            const auto& manager=island_edges_[edge];
+            if(!manager.live || manager.retiring ||
+               manager.type!=IslandEdgeType::ContactManager)
+                throw std::logic_error("PCM refresh lost its live Sc manager");
+            const Pair pair=manager.shapes;
             const Shape& a=shapes_[pair.a];
             const Shape& b=shapes_[pair.b];
             const bool plane=a.geometry==Geometry::Plane ||
                 b.geometry==Geometry::Plane;
-            const EdgeIndex edge=active_edge_handles_[i];
             if((plane && !pcm_plane_box_enabled_) ||
                (!plane && !pcm_box_box_enabled_)) {
                 check_numerical_membership(edge,false);
                 retained_numerical_membership=false;
                 legacy_gu_present=true;
-                gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(i));
+                const auto source=reuse_refresh_membership || reuse_edited_refresh_membership
+                    ?static_cast<std::size_t>(std::lower_bound(previous_pairs_.begin(),
+                        previous_pairs_.end(),pair)-previous_pairs_.begin()):scan;
+                gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(source));
                 wake_inputs_pending|=may_have_dormant && !island_edges_[edge].connected;
                 if(device_pcm_seen && !overlap_legacy_gu &&
                    !dormant_geometry(pair,edge))overlap_legacy_gu=true;
@@ -5684,17 +5685,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
                 throw std::overflow_error("Native Gu contact distance overflow");
-            const auto& manager=island_edges_[edge];
             const bool previously_touching=manager.connected;
             // Only current geometry producers can establish a new touch.
             wake_inputs_pending|=may_have_dormant && !previously_touching;
             const bool reset_cache=!manager.pcm_cache.initialized ||
                                    !manager.pcm_cache.device_history;
             if(reset_cache)step_checkpoint_.save_edge(*this,edge);
-            if(i>=std::numeric_limits<std::uint32_t>::max())
-                throw std::overflow_error(
-                    "PCM candidate source ordinal exceeds Dy index space");
-            const auto ordinal=static_cast<std::uint32_t>(i);
             const bool swapped=manager.gu_order_reversed;
             const auto first=plane
                 ?(a.geometry==Geometry::Plane?pair.a:pair.b)
@@ -5710,7 +5706,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 !gpu_pcm_pairs_[pcm_count].plane_pair;
             if(retain) {
                 const bool recheck=refresh_retained_source(pcm_count,previously_touching);
-                gpu_pcm_pairs_[pcm_count].candidate_ordinal=ordinal;
                 gpu_pcm_pairs_[pcm_count].reset_cache=reset_cache;
                 if(reset_cache)reset_ordinals.push_back(static_cast<std::uint32_t>(pcm_count));
                 if(recheck || reset_cache)
@@ -5742,7 +5737,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     request={first,second,edge,reset_cache,
                         capacity,false,0.f,0.f,previously_touching,complete};
                 }
-                request.candidate_ordinal=ordinal;
                 request.routing_retained=!plane && !reset_cache;
                 if(pcm_count<gpu_pcm_pairs_.size())
                     gpu_pcm_pairs_[pcm_count]=request;
@@ -6366,10 +6360,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
 
         // The submitted PCM stream owns admission and witness capacity.
         if(gpu_pcm_index<gpu_pcm_pairs_.size() &&
-           gpu_pcm_pairs_[gpu_pcm_index].candidate_ordinal==candidate_ordinal) {
+           gpu_pcm_pairs_[gpu_pcm_index].edge==edge) {
             const auto& request=gpu_pcm_pairs_[gpu_pcm_index];
             if(gpu_pcm_index>=gpu_pcm_results_.size() ||
-               request.edge!=edge || request.previously_touching!=previously_touching)
+               request.previously_touching!=previously_touching)
                 throw std::logic_error(
                     "Source PCM admission differs from the Sc candidate");
             const auto reservation=request.candidate_capacity==1u?1u:4u;
@@ -7026,12 +7020,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             };
             for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
                 auto& request=gpu_pcm_pairs_[index];
-                const auto source=request.candidate_ordinal;
-                if(source>=previous_pairs_.size() ||
-                   (!sparse_pcm_publication && source!=index) ||
-                   request.edge!=active_edge_handles_[source])
+                const auto pair=island_edges_[request.edge].shapes;
+                if(!sparse_pcm_publication && request.edge!=active_edge_handles_[index])
                     throw std::logic_error("Direct PCM publication lost its candidate");
-                const auto pair=previous_pairs_[source];
                 if(sparse_pcm_publication) {
                     while(prior_cursor<manifolds_.size() &&
                           manifolds_[prior_cursor].pair<pair)
@@ -7067,7 +7058,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     if(request.previously_touching)next_lost_contacts_.push_back(pair);
                     continue;
                 }
-                auto manifold=source_manifold(pair,request.edge,request.candidate_ordinal,prior);
+                // Only physical publication requires a candidate rank.
+                auto source=index;
+                if(sparse_pcm_publication) {
+                    source=prior?remap_retained_candidate(pair,prior->candidate_ordinal):
+                        static_cast<std::size_t>(std::lower_bound(previous_pairs_.begin(),
+                            previous_pairs_.end(),pair)-previous_pairs_.begin());
+                    if(source>=active_edge_handles_.size() || active_edge_handles_[source]!=request.edge)
+                        throw std::logic_error("Direct PCM publication lost its candidate");
+                }
+                auto manifold=source_manifold(pair,request.edge,source,prior);
                 manifold.pcm_result_index=static_cast<std::uint32_t>(index);
                 manifold.count=request.candidate_capacity==1u?1u:4u;
                 publish_witness(manifold,index);
@@ -7104,10 +7104,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             auto& gu=gpu_dy_gu_publication_;
             gu.assign(next_manifolds_.begin(),next_manifolds_.end());
             next_manifolds_.clear();
-            std::size_t gu_cursor=0u;
-            for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index) {
+            std::size_t gu_cursor=0u,gu_rank=0u,source=0u;
+            for(std::size_t index=0u;index<gpu_pcm_pairs_.size();++index,++source) {
                 const auto& request=gpu_pcm_pairs_[index];
-                const auto source=request.candidate_ordinal;
+                while(gu_rank<gpu_dy_gu_candidate_ordinals_.size() &&
+                      gpu_dy_gu_candidate_ordinals_[gu_rank]==source) {
+                    ++source;
+                    ++gu_rank;
+                }
                 if(source>=previous_pairs_.size() || request.edge!=active_edge_handles_[source])
                     throw std::logic_error("Mixed PCM publication lost its candidate");
                 const auto pair=previous_pairs_[source];
