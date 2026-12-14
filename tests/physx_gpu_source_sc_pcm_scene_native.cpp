@@ -1720,6 +1720,9 @@ struct GpuPcmFrictionAnchorFixture {
     static std::size_t pcm_route_visits(const Scene& scene) noexcept {
         return scene.gpu_dy_pcm_route_visits_;
     }
+    static bool pcm_schedule_reusable(const Scene& scene) noexcept {
+        return scene.gpu_dy_pcm_schedule_reusable_;
+    }
     static void verify_resident_joint_rows(const Scene& scene) {
         const bool canonical=scene.gpu_dy_source_body_order_;
         const auto edge_count=canonical?scene.gpu_dy_early_joint_count_:
@@ -9013,23 +9016,44 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
             "Local static shape offsets changed contact response");
-    // Change the terminal reserved immovable endpoint without changing
-    // geometry or touch. Both capacity and endpoint bounds follow the edit.
+    // Reestablish the supported contacts after the geometry and retirement
+    // checks. Response-only edits require a committed, reusable schedule.
+    for(std::size_t i=0u;i<gpu_responders.size();++i) {
+        const Vec3 position{5.f*float(i),0.83f,0.f};
+        cpu.set_position(cpu_responders[i],position);
+        gpu.set_position(gpu_responders[i],position);
+        cpu.set_velocity(cpu_responders[i],{});
+        gpu.set_velocity(gpu_responders[i],{});
+    }
+    for(unsigned frame=0u;frame<2u;++frame) {
+        cpu.step(dt*0.5f);
+        gpu.step(dt*0.5f);
+    }
+    require(gpu.pairs().size()==inactive+1u && gpu.contacts().size()==2u &&
+            native::GpuPcmFrictionAnchorFixture::pcm_schedule_reusable(gpu),
+        "Response edit fixture lacks a reusable PCM schedule");
+    // Change the terminal immovable reservation without changing geometry.
     for(const bool responding:{false,true}) {
         RigidBodyDynamics dynamics{};
         dynamics.gravity_enabled=false;
         if(!responding)dynamics.max_contact_impulse=0.f;
         cpu.set_dynamics(cpu_candidates.back(),dynamics);
         gpu.set_dynamics(gpu_candidates.back(),dynamics);
-        cpu.step(dt);
-        gpu.step(dt);
+        require(native::GpuPcmFrictionAnchorFixture::pcm_schedule_reusable(gpu),
+            "Response edit invalidated the PCM refresh schedule");
+        cpu.step(dt*0.5f);
+        gpu.step(dt*0.5f);
         native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,1u);
-        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-                native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u &&
-                native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive-2u &&
-                physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*device)==0u &&
+        require(gpu.found_pairs().empty() && gpu.lost_pairs().empty() &&
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
+            "Response edit fixture changed candidate membership or admission");
+        require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u,
+            "Response edit repeated PCM routing");
+        require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive-2u,
+            "Response edit revisited unrelated PCM reservations");
+        require(physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*device)==0u &&
                 physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*device)==0u,
-            "Response edit rebuilt unrelated PCM reservations or routing");
+            "Response edit retransferred unchanged candidate topology");
         test::compound_compare_state(gpu.body_state(gpu_candidates.back()),
             cpu.body_state(cpu_candidates.back()),0.003f,
             "Response edit changed separated candidate motion");
