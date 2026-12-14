@@ -724,9 +724,15 @@ struct GpuPcmFrictionAnchorFixture {
                scene.gpu_dy_contact_prep_slot(manager.candidate_ordinal)>=
                    scene.gpu_dy_pcm_reservation_count_)
                 continue;
-            const auto report=scene.gpu_dy_candidate_sources_[manager.edge_handle].pcm_report;
+            const auto edge=manager.edge_handle;
+            const auto report=scene.gpu_dy_candidate_sources_[edge].pcm_report;
+            const auto patch=scene.gpu_dy_pcm_patch_seeds_[edge].published(report);
+            const auto& published=scene.friction_patches_.at(manager.friction_patch_offset);
             if((report&gpu_dy_pcm_extent_valid_bit)==0u ||
-               ((report>>gpu_dy_pcm_extent_shift)&gpu_dy_pcm_extent_count_mask)!=manager.count)
+               patch.contact_count!=manager.count ||
+               published.contact_count!=patch.contact_count ||
+               published.anchor_count!=patch.anchor_count ||
+               published.broken!=(patch.broken!=0u))
                 throw std::runtime_error("PCM numerical report lost its persistent contact owner");
         }
     }

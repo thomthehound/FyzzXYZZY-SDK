@@ -5195,12 +5195,59 @@ public:
         // The GPU task stream defines body writeback ownership; its
         // descriptor ordinals need not match the CPU's public Gu index
         // permutation. Source-manager identity owns contact/patch output.
+        const auto read_pcm_extent=[&](std::size_t report_index,std::size_t capacity,
+                                       std::uint32_t& report) {
+            admitted_pcm_rows+=capacity;
+            std::memcpy(&report,result_at(4u,result_offsets[4]+
+                report_index*patch_report_stride,sizeof(report)),sizeof(report));
+            if((report&source_dy_pcm_extent_valid_bit)==0u)
+                throw std::logic_error(
+                    "Source Dy resident PCM contact extent was not published");
+            const auto count=(report>>source_dy_pcm_extent_shift)&
+                source_dy_pcm_extent_count_mask;
+            if(count>capacity || count>4u)
+                throw std::logic_error("Source Dy resident PCM contact extent exceeds capacity");
+            return count;
+        };
+        const auto device_normal_begin=[&](std::size_t report_index,std::size_t count) {
+            std::uint32_t offset=0u;
+            std::memcpy(&offset,result_at(4u,result_offsets[4]+
+                report_index*patch_report_stride+4u,4u),4u);
+            if(offset>contact_forces.size() || count>contact_forces.size()-offset)
+                throw std::logic_error("Device Dy normal publication exceeds capacity");
+            return std::size_t(offset);
+        };
         const auto publish_contact=[&](std::size_t source,bool require_prepared) {
             if(source>=(pending.edge_contact_admission?
-                manifolds.resident.source_indices.size():manifolds.size()))
+                frame_packed_.size():manifolds.size()))
                 throw std::logic_error("Source Dy manager writeback index invalid");
-            const auto manager=pending.edge_contact_admission?
-                manifolds.by_edge(static_cast<std::uint32_t>(source)):manifolds[source];
+            if(pending.edge_contact_admission && frame_packed_[source].pcm_edge()!=0xffffffffu) {
+                if(frame_packed_[source].pcm_edge()!=source)
+                    throw std::logic_error("Admitted PCM contact lost its edge owner");
+                const auto& seed=patches.pcm.seeds[source];
+                const auto capacity=seed.counts&255u;
+                if(!capacity || capacity>contact_forces.size())
+                    throw std::logic_error("Admitted PCM contact lacks numerical capacity");
+                std::uint32_t report=0u;
+                const auto count=read_pcm_extent(source,capacity,report);
+                device_normal_begin(source,count);
+                const auto anchors=(seed.flags&0x80000000u)!=0u
+                    ?(report>>1u)&3u:seed.counts>>8u;
+                const auto anchor_capacity=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u
+                    ?1u:2u;
+                if(anchors>anchor_capacity ||
+                   (anchors && (!compact_friction || patch_report_stride!=12u)))
+                    throw std::logic_error("Source Dy PCM friction writeback range invalid");
+                patches.pcm.candidates[source].pcm_report=report;
+                return;
+            }
+            const auto manager=[&] {
+                if(!pending.edge_contact_admission)return manifolds[source];
+                const auto gu=frame_packed_[source].source&~native::gpu_dy_gu_manager_bit;
+                if(gu>=manifolds.resident.gu.size())
+                    throw std::logic_error("Admitted Gu contact lost its numerical source");
+                return manifolds.resident.gu[gu];
+            }();
             if(!manager.patch_count) {
                 if(require_prepared)
                     throw std::logic_error(
@@ -5210,14 +5257,15 @@ public:
             if(manager.patch_offset>patches.size() ||
                manager.patch_count>patches.size()-manager.patch_offset)
                 throw std::logic_error("Source Dy contact writeback range invalid");
-            const auto prep=pending.edge_indexed_preps
+            const auto prep=pending.edge_contact_admission?source:
+                pending.edge_indexed_preps
                 ?manifolds.resident.preps[manager.prep_index].manager_edge
                 :manager.prep_index;
             const auto origin=prep<prep_count
                 ?frame_packed_[prep]:SourceDyPackedContactPrepNative{};
             const bool resident=origin.pcm_edge()!=0xffffffffu;
-            const auto report_first=!pending.edge_contact_admission?manager.patch_offset:
-                resident?prep:prep_count+manager.patch_offset-patches.pcm.size();
+            const auto report_first=pending.edge_contact_admission
+                ?prep_count+manager.patch_offset-patches.pcm.size():manager.patch_offset;
             const bool resident_extent=pending.source_descriptors &&
                 manager.patch_count==1u && resident;
             const std::size_t capacity=resident_extent
@@ -5232,29 +5280,10 @@ public:
             // from the GPU result rather than the host manifold.
             std::size_t exact_contacts=capacity;
             std::uint32_t extent_report=0u;
-            if(resident_extent) {
-                admitted_pcm_rows+=capacity;
-                std::memcpy(&extent_report,result_at(4u,result_offsets[4]+
-                            report_first*patch_report_stride,sizeof(extent_report)),sizeof(extent_report));
-                if((extent_report&source_dy_pcm_extent_valid_bit)==0u)
-                    throw std::logic_error(
-                        "Source Dy resident PCM contact extent was not published");
-                exact_contacts=(extent_report>>source_dy_pcm_extent_shift)&
-                    source_dy_pcm_extent_count_mask;
-                if(exact_contacts>capacity || exact_contacts>4u)
-                    throw std::logic_error(
-                        "Source Dy resident PCM contact extent exceeds capacity");
-            }
-            std::size_t publication_begin=source_begin;
-            if(pending.device_admission) {
-                std::uint32_t offset=0u;
-                std::memcpy(&offset,result_at(4u,result_offsets[4]+
-                    report_first*patch_report_stride+4u,4u),4u);
-                publication_begin=offset;
-                if(publication_begin>contact_forces.size() ||
-                   exact_contacts>contact_forces.size()-publication_begin)
-                    throw std::logic_error("Device Dy normal publication exceeds capacity");
-            }
+            if(resident_extent)
+                exact_contacts=read_pcm_extent(report_first,capacity,extent_report);
+            const auto publication_begin=pending.device_admission
+                ?device_normal_begin(report_first,exact_contacts):source_begin;
             std::size_t written=0u;
             for(std::size_t patch_index=manager.patch_offset;
                 patch_index<manager.patch_offset+manager.patch_count;
