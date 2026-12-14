@@ -705,7 +705,7 @@ struct GpuPcmFrictionAnchorFixture {
             const bool response=scene.gpu_dy_candidate_sources_[edge].material.max_contact_impulse!=0.f;
             const auto endpoint=[&](BodyId id) -> std::uint32_t {
                 if(!response)return 0xffffffffu;
-                if(scene.actors_[id].motion==Motion::Dynamic)return gpu_dy_pending_contact_body;
+                if(scene.actors_[id].motion==Scene::Motion::Dynamic)return gpu_dy_pending_contact_body;
                 return static_cast<std::uint32_t>(id*gpu_dy_actor_local_stride)|3u;
             };
             if(record.body0_source!=endpoint(owner.gu_order_reversed?owner.pair.b:owner.pair.a) ||
