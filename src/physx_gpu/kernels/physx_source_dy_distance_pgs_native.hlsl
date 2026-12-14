@@ -941,6 +941,11 @@ uint sourceDyPrepAddress(uint index) {
     return arena.Load(p.prepBias+40u)+index*20u;
 }
 
+static const uint sourceDyGuManagerBit=0x80000000u;
+uint sourceDyPcmEdge(uint pair) {
+    const uint source=contactPreps.Load(pair+12u);
+    return source<sourceDyGuManagerBit?source:invalidBody;
+}
 uint sourceDyPrepMaterial(uint pair) {
     return arena.Load(p.prepBias+44u)+contactPreps.Load(pair+8u)*28u;
 }
@@ -1006,7 +1011,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
-    const uint ownerEdge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
+    const uint ownerEdge=sourceDyPcmEdge(sourceDyPrepAddress(prepIndex));
     const bool pcm=ownerEdge!=invalidBody;
     const uint reportSlot=sourceDyPatchReportSlot(patchFirst,ownerEdge);
     const uint source=arena.Load(manager+20u);
@@ -1135,20 +1140,35 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
         uint manager=p.manifoldBias+managerIndex*24u;
         if(seedOffset!=0u) {
             uint2 gu=arena.Load2(seeds);
-            const bool implicitPcm=(gu.x&0x80000000u)!=0u;
+            const bool mapless=(gu.x&0x80000000u)!=0u;
             gu.x&=0x7fffffffu;
             const uint edgeCount=arena.Load(seeds+12u);
-            const uint mapCount=edgeCount!=0u?edgeCount:candidateCount;
+            const uint mapCount=mapless?0u:edgeCount!=0u?edgeCount:candidateCount;
             const uint mapIndex=edgeCount!=0u?(edgeToken?index:identity.y):candidate;
             if(edgeCount!=0u && (admission==0u || mapIndex>=edgeCount)) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
-            const bool devicePcmSlots=(arena.Load(p.integrationBias+72u)&0x80000000u)!=0u;
-            const bool devicePcm=devicePcmSlots && (extent&0x20000000u)!=0u;
-            const uint slot=devicePcm?sourceDyContactPrefix(
-                arena.Load(p.integrationBias+28u),responseIndex).z:
-                implicitPcm?candidate:arena.Load(seeds+16u+mapIndex*4u);
+            const bool deviceSlots=(arena.Load(p.integrationBias+72u)&0x80000000u)!=0u;
+            const bool devicePcm=deviceSlots && (extent&0x20000000u)!=0u;
+            uint slot;
+            if(deviceSlots) {
+                if(!mapless || identity.y>=p.prepCount) {
+                    sourceDyTaskErrorOr(errorAddress,65536u);
+                    return false;
+                }
+                if(devicePcm)slot=sourceDyContactPrefix(
+                    arena.Load(p.integrationBias+28u),responseIndex).z;
+                else {
+                    const uint source=contactPreps.Load(sourceDyPrepAddress(identity.y)+12u);
+                    const uint suffix=source&~sourceDyGuManagerBit;
+                    if(source==invalidBody || source<sourceDyGuManagerBit || suffix>=gu.y) {
+                        sourceDyTaskErrorOr(errorAddress,65536u);
+                        return false;
+                    }
+                    slot=gu.x+suffix;
+                }
+            }else slot=mapless?candidate:arena.Load(seeds+16u+mapIndex*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
             const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
             // PCM working slots follow admitted responses, not reservation order.
@@ -1159,13 +1179,13 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 return false;
             }
             manager=p.manifoldBias+managerIndex*24u;
-            const uint edge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
-            if(devicePcmSlots && devicePcm!=(edge!=invalidBody)) {
+            const uint edge=sourceDyPcmEdge(sourceDyPrepAddress(prepIndex));
+            if(devicePcm && edge!=prepIndex) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
             if(edge==invalidBody) {
-                if(implicitPcm || (slot&0x80000000u)!=0u || scheduleIndex<gu.x ||
+                if((slot&0x80000000u)!=0u || scheduleIndex<gu.x ||
                    scheduleIndex-gu.x>=gu.y) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
@@ -1272,9 +1292,9 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 if(pendingA)refs.x=(endpoints.x<<2u)|1u;
                 if(pendingB)refs.y=(endpoints.y<<2u)|1u;
             }
-            if(contactPreps.Load(prep+12u)!=invalidBody) {
+            const uint edge=sourceDyPcmEdge(prep);
+            if(edge!=invalidBody) {
                 // Numerical patch slots and persistent Sc witnesses have independent addresses.
-                const uint edge=contactPreps.Load(prep+12u);
                 if(edge>=arena.Load(p.prepBias+36u)) {
                     sourceDyTaskErrorOr(errorAddress,65536u);
                     return false;
@@ -2480,7 +2500,7 @@ void admitPcmContactExtents(uint begin,uint end,uint lane,uint endError) {
             sourceDyTaskErrorOr(endError,65536u);
             continue;
         }
-        if(contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u)==invalidBody)
+        if(sourceDyPcmEdge(sourceDyPrepAddress(prepIndex))==invalidBody)
             continue;
         uint4 resolved;
         sourceDyExpandDescriptor(0xc0000000u|desc.x,0u,invalidBody,0u,0u,

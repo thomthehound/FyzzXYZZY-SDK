@@ -4754,6 +4754,9 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
             throw std::logic_error("Sc PCM immovable endpoint is invalid");
         return static_cast<std::uint32_t>(offset)|3u;
     };
+    const auto source=prep.pcm_source!=invalid?edge:response?
+        gpu_dy_gu_manager_bit|(gpu_dy_contact_prep_indices_[edge]-
+            static_cast<std::uint32_t>(gpu_dy_pcm_reservation_count_)):invalid;
     response &= material.max_contact_impulse!=0.f;
     const auto a=response?endpoint(prep.source_body0,prep.solver_ordinal0,prep.inverse_mass0):invalid;
     const auto b=response?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
@@ -4780,8 +4783,7 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
             }
         }
     }
-    const GpuDyPackedContactPrep record{a,b,slot,
-        prep.pcm_source==invalid?invalid:edge,prep.cpu_gu_offset};
+    const GpuDyPackedContactPrep record{a,b,slot,source,prep.cpu_gu_offset};
     if(target!=record) {
         target=record;
         advance_gpu_dy_pcm_prep_revision();

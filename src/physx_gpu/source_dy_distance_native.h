@@ -2146,7 +2146,7 @@ public:
                 throw std::logic_error("Source Dy contact prep index invalid");
             auto& target=packed_[manager.prep_index];
             if(retain_endpoint_tags) {
-                if(target.pcm_edge!=compact_contact_prep[manager.prep_index].manager_edge ||
+                if(target.pcm_edge()!=compact_contact_prep[manager.prep_index].manager_edge ||
                    compact_contact_prep[manager.prep_index].pcm_source!=native::gpu_dy_reserved_pcm_source ||
                    manager.prep_index!=manager.patch_offset)
                     throw std::logic_error("Retained PCM contact prep lost its unique manager");
@@ -2349,7 +2349,8 @@ public:
                 (resident_managers.source_indices[edge]&0x7fffffffu)!=i))
                 throw std::logic_error("Resident numerical preparation lost its manager");
             if(authored_pcm && (edge>=pcm_stream.preps.size() ||
-               pcm_stream.preps[edge].pcm_edge!=invalid))
+               pcm_stream.preps[edge].source!=(resident_managers.source_indices[edge]==i
+                   ?native::gpu_dy_gu_manager_bit|narrow(i-pcm_source_count):invalid)))
                 throw std::logic_error("Sc Gu numerical source lost its manager");
             if(resident_pcm_sources && !authored_pcm) {
                 ++last_schedule_.fused_pcm_source_visits;
@@ -2373,7 +2374,7 @@ public:
                 pack_manager(manager,invalid,invalid);
             const auto& pair=authored_pcm?pcm_stream.preps[compact_contact_prep[i].manager_edge]:
                 packed_.at(manager.prep_index);
-            const bool pcm=pair.pcm_edge!=invalid;
+            const bool pcm=pair.pcm_edge()!=invalid;
             if(pcm && (manager.patch_count!=1u ||
                        manager.patch_offset>=patches.size() ||
                        manager.contact_count!=0u ||
@@ -2601,12 +2602,12 @@ public:
             !early_retained && !direct?retained_source_count*stride:0u;
         last_schedule_.late_retained_friction_direct_bytes=
             !early_retained && direct?retained_source_count*stride:0u;
-        // Edge-owned PCM responses assign their working slots on the device.
-        const bool implicit_pcm_managers=direct_manager_sources && direct_pcm_patches &&
-            resident_managers.gu.empty() &&
-            (edge_contact_admission || pcm_source_count==manifolds.size());
+        // Edge-owned preparations carry Gu suffix addresses; PCM slots are assigned by Sc.
+        const bool mapless_managers=direct_manager_sources && direct_pcm_patches &&
+            (edge_contact_admission ||
+             (resident_managers.gu.empty() && pcm_source_count==manifolds.size()));
         const std::span<const SourceDyManagerSeedNative> manager_seed_view=
-            implicit_pcm_managers?std::span<const SourceDyManagerSeedNative>{}:
+            mapless_managers?std::span<const SourceDyManagerSeedNative>{}:
             direct_manager_sources?resident_managers.source_indices:
                 std::span<const SourceDyManagerSeedNative>{manager_seeds_};
         const std::span<const native::GpuDyContactManifold> gu_manager_view=
@@ -2772,7 +2773,7 @@ public:
                 const auto& manager=manifolds[desc.index];
                 if(manager.patch_count!=1u)continue;
                 const auto& patch=patches[manager.patch_offset];
-                const bool pcm=packed_.at(manager.prep_index).pcm_edge!=invalid;
+                const bool pcm=packed_.at(manager.prep_index).pcm_edge()!=invalid;
                 const auto count=pcm?patch.contact_count:manager.contact_count;
                 if(count!=0u && count<=4u &&
                    (pcm || (count==1u && patch.contact_count==1u))) {
@@ -3013,7 +3014,7 @@ public:
                     "Source Sc device admission capacity exceeds its typed stream");
         }
         const bool resolve_contact_admission=edge_contact_tokens || authored_pcm ||
-            pending_device_contact_references || (direct_manager_sources && !implicit_pcm_managers);
+            pending_device_contact_references || (direct_manager_sources && !mapless_managers);
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
                 std::uint64_t(host_token_count)*4ull+
@@ -3441,7 +3442,7 @@ public:
         for(std::size_t i=0u;i<manifolds.size();++i) {
             const auto& manager=manifolds[i];
             if(!manager.patch_count)continue;
-            const bool pcm=packed_.at(manager.prep_index).pcm_edge!=invalid;
+            const bool pcm=packed_.at(manager.prep_index).pcm_edge()!=invalid;
             const auto address=offsets[9]+i*sizeof(native::GpuDyContactManifold);
             const bool local=local_normal_cursor<local_normal_managers_.size() &&
                 local_normal_managers_[local_normal_cursor]==i;
@@ -3692,7 +3693,7 @@ public:
         }
         const auto address=arena_address;
         const auto manager_offset=offsets[11]+manager_seed_begin;
-        const bool immutable_pcm_managers=implicit_pcm_managers;
+        const bool immutable_pcm_managers=mapless_managers && gu_manager_view.empty();
         const std::array<std::uint64_t,4> manager_layout{
             address+manager_offset,manager_header_bytes+manager_seed_bytes,gu_base,
             manifolds.size()};
@@ -3712,9 +3713,9 @@ public:
             last_schedule_.retained_manager_seed_bytes=manager_seed_bytes;
         }else if(device_manager_sources) {
             const std::array<std::uint32_t,4> header{
-                narrow(gu_base)|(implicit_pcm_managers?0x80000000u:0u),
+                narrow(gu_base)|(mapless_managers?0x80000000u:0u),
                 narrow(gu_manager_view.size()),narrow(manifolds.size()),
-                direct_manager_sources && !implicit_pcm_managers
+                direct_manager_sources && !mapless_managers
                     ?narrow(manager_seed_view.size()):0u};
             write_input(manager_offset,header.data(),sizeof(header));
             write_input(manager_offset+manager_header_bytes,
@@ -4983,8 +4984,8 @@ public:
                         managers.resident.candidate_edges[source];
                     std::size_t report=edge;
                     if(pending.edge_contact_admission) {
-                        if(frame_packed_[edge].pcm_edge==0xffffffffu)continue; // Gu suffix.
-                        if(frame_packed_[edge].pcm_edge!=edge)
+                        if(frame_packed_[edge].pcm_edge()==0xffffffffu)continue; // Gu suffix.
+                        if(frame_packed_[edge].pcm_edge()!=edge)
                             throw std::logic_error("Dy PCM result lost its edge owner");
                     }else {
                         const auto manager=managers.by_edge(edge);
@@ -4993,7 +4994,7 @@ public:
                         const auto i=manager.prep_index;
                         if(i>=pcm.size())continue;
                         const auto prep=pending.edge_indexed_preps?edge:i;
-                        if(prep>=frame_packed_.size() || frame_packed_[prep].pcm_edge!=edge ||
+                        if(prep>=frame_packed_.size() || frame_packed_[prep].pcm_edge()!=edge ||
                            pcm.preps[i].manager_edge!=edge)
                             throw std::logic_error("Dy PCM result lost its preparation owner");
                         report=i;
@@ -5214,7 +5215,7 @@ public:
                 :manager.prep_index;
             const auto origin=prep<prep_count
                 ?frame_packed_[prep]:SourceDyPackedContactPrepNative{};
-            const bool resident=origin.pcm_edge!=0xffffffffu;
+            const bool resident=origin.pcm_edge()!=0xffffffffu;
             const auto report_first=!pending.edge_contact_admission?manager.patch_offset:
                 resident?prep:prep_count+manager.patch_offset-patches.pcm.size();
             const bool resident_extent=pending.source_descriptors &&

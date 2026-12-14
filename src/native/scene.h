@@ -744,9 +744,14 @@ struct GpuDyContactFrame {
 // Stable actor references and material slots form the resident PCM input ABI.
 inline constexpr std::uint32_t gpu_dy_actor_local_stride=144u;
 inline constexpr std::uint32_t gpu_dy_pending_contact_body=0xfffffffdu;
+inline constexpr std::uint32_t gpu_dy_gu_manager_bit=0x80000000u;
 struct GpuDyPackedContactPrep {
     std::uint32_t body0_source=0xffffffffu,body1_source=0xffffffffu,material=0xffffffffu;
-    std::uint32_t pcm_edge=0xffffffffu,cpu_gu_offset=0xffffffffu;
+    // PCM EdgeIndex or tagged Gu manager suffix index.
+    std::uint32_t source=0xffffffffu,cpu_gu_offset=0xffffffffu;
+    std::uint32_t pcm_edge() const noexcept {
+        return (source&gpu_dy_gu_manager_bit)!=0u?0xffffffffu:source;
+    }
     bool operator==(const GpuDyPackedContactPrep&) const noexcept=default;
 };
 static_assert(sizeof(GpuDyPackedContactPrep)==20u);

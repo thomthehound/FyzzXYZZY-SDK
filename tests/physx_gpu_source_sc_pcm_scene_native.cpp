@@ -93,7 +93,7 @@ struct SourceScDeviceIslandFixture {
            records.size()!=pcm_stream.preps.size() ||
            dy.resident_pcm_material_revision_!=pcm_stream.material_revision))
             throw std::runtime_error("Dy did not borrow the Sc PCM numerical stream");
-        if(prep>=records.size() || (authored && records[prep].pcm_edge!=edge) ||
+        if(prep>=records.size() || (authored && records[prep].pcm_edge()!=edge) ||
            records[prep].material>=materials.size() ||
            materials[records[prep].material]!=expected)
             throw std::runtime_error("Dy contact material differs from Sc ownership");
@@ -660,7 +660,7 @@ struct GpuPcmFrictionAnchorFixture {
            material.dynamic_friction!=expected.dynamic_friction)
             throw std::runtime_error("Dormant manager lost authored numerical material");
         const auto& prep=scene.gpu_dy_pcm_preps_.at(edge);
-        if(prep.pcm_edge!=edge || prep.material>=scene.gpu_dy_pcm_materials_.size())
+        if(prep.pcm_edge()!=edge || prep.material>=scene.gpu_dy_pcm_materials_.size())
             throw std::runtime_error("Dormant manager lost its packed numerical source");
         return prep;
     }
@@ -10854,11 +10854,17 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             const auto stats=producer->dy_launch_stats();
             const auto expected_bytes=
                 source_count*sizeof(native::GpuDyCompactContactPrep);
-            if(stats.sc_pcm_preps)
+            if(stats.sc_pcm_preps) {
                 require(actual_count<gpu.pairs().size() &&
                         stats.device_manager_storage_bytes==
                             actual_count*sizeof(native::GpuDyContactManifold),
                         "Resident Dy manager storage includes unreserved candidates");
+                if(device_admission)
+                    require(stats.device_manager_seed_bytes==
+                        (actual_count-native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu))*
+                            sizeof(native::GpuDyContactManifold),
+                        "Mixed Dy uploaded redundant manager indices");
+            }
             const auto packed_bytes=native::GpuPcmFrictionAnchorFixture::
                 packed_contact_prep_count(gpu,stats.sc_pcm_preps)*
                     sizeof(physx_gpu::SourceDyPackedContactPrepNative);
