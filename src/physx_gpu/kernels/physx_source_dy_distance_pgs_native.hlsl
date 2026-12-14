@@ -2474,7 +2474,19 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     normal=(SourceDyPreparedNormal)0;
     friction=(SourceDyPreparedFriction)0;
     if(desc.x>=p.manifoldCount) {
-        sourceDyTaskErrorOr(endError,0x00200000u);
+        if(sourceDyDeviceAdmission())
+            sourceDyTaskErrorOr(endError,0x00200000u);
+        else {
+            uint previous;
+            arena.InterlockedOr(endError,0x00200000u,previous);
+            if((previous&0x00200000u)==0u) {
+                const uint task=(endError-p.taskBias-32u)/36u;
+                const uint capacity=arena.Load(p.integrationBias+24u);
+                const uint record=p.taskBias+capacity*36u+task*24u;
+                arena.Store4(record,desc);
+                arena.Store2(record+16u,uint2(FYZZXYZZY_DY_STAGE,p.manifoldCount));
+            }
+        }
         return;
     }
     uint mo=p.manifoldBias+desc.x*24u;
