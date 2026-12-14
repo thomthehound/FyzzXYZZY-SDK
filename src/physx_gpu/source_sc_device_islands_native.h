@@ -753,6 +753,7 @@ private:
             if(unions) {
                 if(projection_slots) {
                     input(0u);
+                    if(resident_actor_words && edges)input(5u);
                     work(layout.joint_remap,projection_slots*4u,A::Read);
                     if(retain_roots)roots(A::Read);
                     admissions(retain_roots?A::ReadWrite:A::Write);

@@ -70,7 +70,8 @@ static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
 static const uint orderedCandidates=0x400u;
 static const uint kinematicA=256u,kinematicB=512u;
-static const uint actorKinematicAwake=1u<<19u;
+static const uint actorDynamic=1u<<16u,actorAlive=1u<<18u;
+static const uint actorKinematicAwake=1u<<19u,actorKinematic=1u<<22u;
 static const uint actorActive=1u<<20u,actorSleeping=1u<<21u;
 
 // The existing admission record retains the endpoint projection. Only
@@ -112,6 +113,14 @@ uint actorOrdinal(uint id) {
     if(ordinal>=p.nodeCount)return p.nodeCount;
     return actorId(ordinal)==id?ordinal:p.nodeCount;
 }
+uint projectCandidateEndpoint(uint id,uint actorCount,uint kinematicBit,inout uint kind) {
+    if(id>=actorCount)return p.nodeCount;
+    const uint word=actorWords.Load(p.fullDescriptorCount+id*4u);
+    if((word&actorAlive)==0u)return p.nodeCount;
+    if((word&actorDynamic)!=0u)return actorOrdinal(id);
+    if((word&actorKinematic)!=0u)kind|=kinematicBit;
+    return invalid;
+}
 uint4 projectGraphEdge(uint item,out uint kind) {
     if((p.radixFlags&projectEndpoints)==0u)return graphEdge(item,kind);
     const bool ordered=(p.radixFlags&orderedCandidates)!=0u;
@@ -120,9 +129,15 @@ uint4 projectGraphEdge(uint item,out uint kind) {
     if(ordered) {
         kind=edge.w&~isolatedContact;
         edge.w=(kind&jointEdge)!=0u?item:item-p.jointRowCount;
-    }else kind=scEdges.Load(input+16u)&~isolatedContact;
-    edge.yz=uint2((ordered && (kind&kinematicA)!=0u)?invalid:actorOrdinal(edge.y),
-                  (ordered && (kind&kinematicB)!=0u)?invalid:actorOrdinal(edge.z));
+        uint bytes;
+        actorWords.GetDimensions(bytes);
+        const uint actorCount=(bytes-p.fullDescriptorCount)/4u;
+        edge.y=projectCandidateEndpoint(edge.y,actorCount,kinematicA,kind);
+        edge.z=projectCandidateEndpoint(edge.z,actorCount,kinematicB,kind);
+    }else {
+        kind=scEdges.Load(input+16u)&~isolatedContact;
+        edge.yz=uint2(actorOrdinal(edge.y),actorOrdinal(edge.z));
+    }
     return edge;
 }
 void storeGraphEdge(uint item,uint4 edge,uint kind) {

@@ -119,17 +119,12 @@ struct SourceScDeviceIslandFixture {
     static void verify_complete_contact_classification(
             const SourceScOwnedGpuBroadphaseNative& owner,
             std::span<const native::GpuDyCandidateEdge> contacts,
-            std::size_t joints) {
+            std::size_t joints,bool singleton) {
         if(!owner.pcm_ || !owner.pcm_->island_exclusive_contacts_.empty())
             throw std::runtime_error("Complete Sc graph duplicated its contact classification");
         const auto responses=joints+std::count_if(contacts.begin(),contacts.end(),
             [](const auto& edge) {
                 return (edge.kind&source_sc_device_island_no_response_bit)==0u;
-            });
-        const bool singleton=joints==0u && std::all_of(contacts.begin(),contacts.end(),
-            [](const auto& edge) {
-                return (edge.kind&native::gpu_dy_island_isolated_contact_bit)!=0u &&
-                    ((edge.responding_a()==0xffffffffu)!=(edge.responding_b()==0xffffffffu));
             });
         if(owner.pcm_->island_response_capacity_!=responses ||
            owner.pcm_->island_edge_singleton_!=singleton)
@@ -1300,7 +1295,7 @@ struct GpuPcmFrictionAnchorFixture {
             scene.gpu_dy_island_node_flags_.size());
         physx_gpu::SourceScDeviceIslandFixture::verify_complete_contact_classification(
             owner,std::span<const GpuDyCandidateEdge>{scene.gpu_dy_island_edges_}.subspan(joints),
-            joints);
+            joints,scene.gpu_dy_early_graph_non_singleton_count_==0u);
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyCandidateEdge)+
             scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId);
@@ -1345,28 +1340,23 @@ struct GpuPcmFrictionAnchorFixture {
             previous_row=actor.solver_row_index;
             seen_row=true;
         }
-        constexpr auto kinematic_mask=gpu_dy_island_kinematic_mask;
+        const auto responding=[&](BodyId id) {
+            return scene.actors_.at(id).motion==Scene::Motion::Dynamic?id:0xffffffffu;
+        };
         std::vector<std::uint32_t> candidate_degrees(scene.gpu_dy_early_actor_ids_.size());
         std::size_t joint_row=0u,dynamic_links=0u,non_singletons=joints;
         for(std::size_t i=0u;i<scene.gpu_dy_island_edges_.size();++i) {
             const auto& edge=scene.gpu_dy_island_edges_[i];
-            dynamic_links+=edge.responding_a()!=0xffffffffu && edge.responding_b()!=0xffffffffu;
+            dynamic_links+=responding(edge.node_a)!=0xffffffffu && responding(edge.node_b)!=0xffffffffu;
             const auto id=i<joints?scene.constraint_records_.at(edge.edge_index).edge:edge.edge_index;
             const auto endpoints=scene.island_edges_[id].pair;
             const bool swapped=i<joints && scene.constraint_records_[edge.edge_index].swapped;
             const auto first=swapped?endpoints.b:endpoints.a;
             const auto second=swapped?endpoints.a:endpoints.b;
-            const auto expected_endpoint=[&](BodyId id) {
-                return scene.actors_[id].motion==Scene::Motion::Static?0xffffffffu:id;
-            };
-            const auto expected_kinematic=
-                (scene.actors_[first].motion==Scene::Motion::Kinematic?gpu_dy_island_kinematic_a_bit:0u)|
-                (scene.actors_[second].motion==Scene::Motion::Kinematic?gpu_dy_island_kinematic_b_bit:0u);
-            if(edge.node_a!=expected_endpoint(first) || edge.node_b!=expected_endpoint(second) ||
-               (edge.kind&kinematic_mask)!=expected_kinematic)
-                throw std::runtime_error("Canonical graph lost stable kinematic endpoint identity");
+            if(edge.node_a!=first || edge.node_b!=second)
+                throw std::runtime_error("Canonical graph lost stable actor endpoint identity");
             if(i<joints) {
-                if((edge.kind&~kinematic_mask)!=17u ||
+                if(edge.kind!=17u ||
                    (i && scene.gpu_dy_island_edges_[i-1u].edge_index<=edge.edge_index))
                     throw std::runtime_error(
                         "Early device Sc graph lost its typed joint row");
@@ -1390,10 +1380,6 @@ struct GpuPcmFrictionAnchorFixture {
                 const auto expected_kind=(reversed
                     ?physx_gpu::source_sc_device_island_reverse_contact_bit:0u)|
                     (responds?0u:physx_gpu::source_sc_device_island_no_response_bit);
-                const auto check_node=[&](BodyId id,std::uint32_t node) {
-                    return scene.actors_[id].motion==Scene::Motion::Dynamic
-                        ?node==id:node==0xffffffffu;
-                };
                 constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
                 if((edge.kind&retained)!=0u) {
                     const auto slot=scene.gpu_dy_contact_prep_slot(candidate);
@@ -1417,12 +1403,11 @@ struct GpuPcmFrictionAnchorFixture {
                     }
                 }
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
-                   (edge.kind&~(kinematic_mask|retained|gpu_dy_island_isolated_contact_bit))!=expected_kind ||
-                   !check_node(a,edge.responding_a()) || !check_node(b,edge.responding_b()))
+                   (edge.kind&~(retained|gpu_dy_island_isolated_contact_bit))!=expected_kind)
                     throw std::runtime_error(
                         "Early device Sc graph lost its contact connectivity");
             }
-            for(const auto node:{edge.responding_a(),edge.responding_b()}) {
+            for(const auto node:{responding(edge.node_a),responding(edge.node_b)}) {
                 if(node==0xffffffffu)continue;
                 const auto ordinal=scene.gpu_dy_find_source_body_index(node);
                 if(ordinal>=candidate_degrees.size())
@@ -1438,12 +1423,12 @@ struct GpuPcmFrictionAnchorFixture {
                 return id==invalid ||
                     candidate_degrees[scene.gpu_dy_source_body_index(id)]==1u;
             };
-            const bool isolated=(edge.responding_a()!=invalid || edge.responding_b()!=invalid) &&
-                single(edge.responding_a()) && single(edge.responding_b());
+            const bool isolated=(responding(edge.node_a)!=invalid || responding(edge.node_b)!=invalid) &&
+                single(responding(edge.node_a)) && single(responding(edge.node_b));
             if(((edge.kind&gpu_dy_island_isolated_contact_bit)!=0u)!=isolated)
                 throw std::runtime_error(
                     "Early Sc capacity classification differs from candidate connectivity");
-            non_singletons+=!isolated || ((edge.responding_a()==invalid)==(edge.responding_b()==invalid));
+            non_singletons+=!isolated || ((responding(edge.node_a)==invalid)==(responding(edge.node_b)==invalid));
         }
         if(scene.gpu_dy_early_graph_dynamic_link_count_!=dynamic_links ||
            scene.gpu_dy_early_graph_non_singleton_count_!=non_singletons)
@@ -1508,8 +1493,8 @@ struct GpuPcmFrictionAnchorFixture {
                 const bool reversed=scene.island_edges_[edge.edge_index].
                     gu_order_reversed;
                 const auto& prep=scene.gpu_dy_contact_prep_pairs_[i];
-                const auto expected0=reversed?edge.responding_b():edge.responding_a();
-                const auto expected1=reversed?edge.responding_a():edge.responding_b();
+                const auto expected0=reversed?responding(edge.node_b):responding(edge.node_a);
+                const auto expected1=reversed?responding(edge.node_a):responding(edge.node_b);
                 const auto numerical_source=[invalid](std::uint32_t node) {
                     return node==invalid
                         ?invalid:native::gpu_dy_unresolved_solver_ordinal;
@@ -1545,19 +1530,6 @@ struct GpuPcmFrictionAnchorFixture {
                joint_row!=scene.live_joint_row_count_ ||
                joint_row!=owner.dy_launch_stats().device_joint_input_rows)
                 throw std::runtime_error("Early Dy joint capacity differs from authored rows");
-            for(std::size_t i=0u;i<joints;++i) {
-                const auto& edge=scene.gpu_dy_island_edges_[i];
-                const auto& joint=scene.constraint_records_[edge.edge_index];
-                const auto pair=scene.island_edges_[joint.edge].pair;
-                const auto a=joint.swapped?pair.b:pair.a;
-                const auto b=joint.swapped?pair.a:pair.b;
-                const auto responding=[&](BodyId id) {
-                    return scene.actors_[id].motion==Scene::Motion::Dynamic?id:0xffffffffu;
-                };
-                if(edge.responding_a()!=responding(a) || edge.responding_b()!=responding(b))
-                    throw std::runtime_error(
-                        "Device joint token does not address its authored source");
-            }
         }
     }
     static void poison_integration_scratch(Scene& scene) {

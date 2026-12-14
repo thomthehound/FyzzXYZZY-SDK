@@ -1650,21 +1650,25 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         std::vector<fyzz::BodyId> ids(nodes);
         for(std::uint32_t i=0u;i<nodes;++i)ids[i]=i*2u;
         const auto kin=ids.back()+5u;
+        const auto fixed=kin+1u;
         SourceScDeviceIslandSources sources{};
-        sources.contact_managers=2u;
+        sources.contact_managers=3u;
         sources.edge_revision=1u;
         sources.actor_ids=ids;
         sources.actor_slot_end=ids.back()+1u;
         const std::vector<SourceScDeviceIslandEdge> edges{
-            {0u,ids[0],kin,0u,fyzz::native::gpu_dy_island_kinematic_b_bit},
-            {1u,kin,ids[1],1u,fyzz::native::gpu_dy_island_kinematic_a_bit}};
+            {0u,ids[0],kin,0u,0u},
+            {1u,kin,ids[1],1u,0u},
+            {2u,ids[2],fixed,2u,0u}};
         const std::vector<std::uint32_t> flags;
-        std::vector<std::uint32_t> words(kin+1u,0u);
+        std::vector<std::uint32_t> words(fixed+1u,0u);
+        words[fixed]=1u<<18u;
         for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
             fyzz::native::gpu_dy_candidate_sleeping_bit;
         const auto next=[&](const DeviceResult* previous,bool awake) {
-            words[kin]=awake?fyzz::native::gpu_dy_candidate_kinematic_awake_bit:0u;
-            return evaluate(nodes,edges,{1u,1u},flags,{1u,1u},sources,
+            words[kin]=(1u<<18u)|fyzz::native::gpu_dy_candidate_kinematic_bit|
+                (awake?fyzz::native::gpu_dy_candidate_kinematic_awake_bit:0u);
+            return evaluate(nodes,edges,{1u,1u,1u},flags,{1u,1u,1u},sources,
                 {},std::nullopt,{},0u,previous,previous!=nullptr,words);
         };
         const auto quiet=next(nullptr,false);
@@ -1675,8 +1679,11 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             check_task_mapping(*result);
             require(root(*result,0u)!=root(*result,1u) &&
                     admitted(*result,0u).node_b==invalid &&
-                    admitted(*result,1u).node_a==invalid,
-                "Canonical kinematic identity became a responding node");
+                    admitted(*result,1u).node_a==invalid &&
+                    admitted(*result,2u).node_b==invalid &&
+                    root(*result,2u)!=root(*result,0u) &&
+                    root(*result,2u)!=root(*result,1u),
+                "Canonical immovable identity became a responding node");
         }
         require(header(quiet).runnable_components==0u &&
                 header(awake).runnable_components==2u &&

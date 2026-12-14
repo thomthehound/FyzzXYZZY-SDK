@@ -633,26 +633,18 @@ struct GpuDyIslandEdge {
 static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Complete candidate streams derive typed source indices from stream order.
 // Joint entries carry constraint slots; contact entries carry EdgeIndex.
-inline constexpr std::uint32_t gpu_dy_island_kinematic_a_bit=256u;
-inline constexpr std::uint32_t gpu_dy_island_kinematic_b_bit=512u;
-inline constexpr std::uint32_t gpu_dy_island_kinematic_mask=
-    gpu_dy_island_kinematic_a_bit|gpu_dy_island_kinematic_b_bit;
+inline constexpr std::uint32_t gpu_dy_candidate_kinematic_bit=1u<<22u;
 inline constexpr std::uint32_t gpu_dy_candidate_kinematic_awake_bit=1u<<19u;
 inline constexpr std::uint32_t gpu_dy_candidate_active_bit=1u<<20u;
 inline constexpr std::uint32_t gpu_dy_candidate_sleeping_bit=1u<<21u;
 inline constexpr std::uint32_t gpu_dy_candidate_activity_mask=
     gpu_dy_candidate_active_bit|gpu_dy_candidate_sleeping_bit;
-// Kinematic identities remain in the source edge but never project to responding nodes.
+// Endpoints retain their authored BodyIds, including immovable actors.
+// Admission projects them using the resident actor motion class.
 struct GpuDyCandidateEdge {
     std::uint32_t edge_index=0;
-    std::uint32_t node_a=0xffffffffu,node_b=0xffffffffu;
+    BodyId node_a=0xffffffffu,node_b=0xffffffffu;
     std::uint32_t kind=0;
-    constexpr std::uint32_t responding_a() const noexcept {
-        return kind&gpu_dy_island_kinematic_a_bit?0xffffffffu:node_a;
-    }
-    constexpr std::uint32_t responding_b() const noexcept {
-        return kind&gpu_dy_island_kinematic_b_bit?0xffffffffu:node_b;
-    }
 };
 static_assert(sizeof(GpuDyCandidateEdge)==16u);
 // Committed Gu touch participates in connectivity without a numerical source.
