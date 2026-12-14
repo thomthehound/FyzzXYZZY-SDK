@@ -658,7 +658,7 @@ struct GpuDyCandidateContact {
 static_assert(sizeof(GpuDyCandidateContact)==12u);
 struct GpuDyContactOrderEdit {
     std::size_t prior_index=0u;
-    bool found=false;
+    std::uint32_t inserted_manager=0xffffffffu;
 };
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;

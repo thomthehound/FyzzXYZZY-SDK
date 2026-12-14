@@ -1144,17 +1144,17 @@ public:
                     // directly between resident allocations.
                     const auto walk_edits=[&](auto retain,auto insert) {
                         std::size_t read=0u,write=0u;
-                        for(const auto edit:sources.contact_order_edits) {
+                        for(const auto& edit:sources.contact_order_edits) {
                             if(edit.prior_index<read || edit.prior_index>prior_order_count)
                                 throw std::logic_error("Sc contact order edit exceeds committed order");
                             const auto count=edit.prior_index-read;
                             retain(read,write,count);
                             read+=count;
                             write+=count;
-                            if(edit.found) {
+                            if(edit.inserted_manager!=invalid) {
                                 if(write>=order.size())
                                     throw std::logic_error("Sc contact order insertion exceeds current order");
-                                insert(write++);
+                                insert(write++,edit.inserted_manager);
                             }else {
                                 if(read>=prior_order_count)
                                     throw std::logic_error("Sc contact order retirement exceeds committed order");
@@ -1169,7 +1169,7 @@ public:
                     bool shifted=false;
                     walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
                         shifted|=count!=0u && read!=write;
-                    },[](std::size_t){});
+                    },[](std::size_t,std::uint32_t){});
                     auto& target=shifted?island_next_contact_order_:island_contact_order_;
                     const auto prefix=shifted?0u:
                         std::min<std::size_t>(prior_order_count,order.size())*4u;
@@ -1182,8 +1182,8 @@ public:
                         if(!shifted || !count)return;
                         stream_.queue_device_copy(destination+write*4u,old+read*4u,count*4u);
                         last_island_contact_order_copy_bytes_+=count*4u;
-                    },[&](std::size_t write) {
-                        uploads.push_back({destination+write*4u,order.data()+write,4u});
+                    },[&](std::size_t write,const std::uint32_t& manager) {
+                        uploads.push_back({destination+write*4u,&manager,4u});
                         last_island_contact_order_upload_bytes_+=4u;
                     });
                     if(shifted)physx::PxgCudaBuffer::swapBuffer(

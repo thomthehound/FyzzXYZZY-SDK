@@ -3589,7 +3589,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=active_edge_handles_[old_index];
         if(gpu_dy_early_graph_valid_) {
-            gpu_dy_island_contact_order_edits_.push_back({old_index,false});
+            gpu_dy_island_contact_order_edits_.push_back({old_index});
             auto& candidate=gpu_dy_island_contact_edges_[id];
             const bool a=actors_[candidate.node_a].motion==Motion::Dynamic;
             const bool b=actors_[candidate.node_b].motion==Motion::Dynamic;
@@ -3620,7 +3620,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=allocate_contact_edge(body_pair(pair),pair);
         if(gpu_dy_early_graph_valid_) {
-            gpu_dy_island_contact_order_edits_.push_back({prior_index,true});
+            gpu_dy_island_contact_order_edits_.push_back({prior_index,id});
             gpu_dy_island_contact_edges_.resize(island_edges_.size());
             gpu_dy_island_contact_edges_[id]={};
         }
@@ -6110,12 +6110,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         roster_changed=true;
                     }
                 }
-                for(const auto shapes:found_) {
-                    const auto pair=body_pair(shapes);
-                    for(const BodyId id:{pair.a,pair.b})
-                        if(actors_[id].motion==Motion::Dynamic)
-                            append_source(id);
-                }
             }
             FYZZ_PROFILE_COUNTER("sc.early_actor_roster_reused",
                 retain_actor_roster?1u:0u);
@@ -6169,20 +6163,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             FYZZ_PROFILE_COUNTER("sc.early_joint_graph_prepared",
                 retain_actor_roster?0u:gpu_dy_early_joint_count_);
             std::size_t prepared_contacts=0u;
-            const auto prepare_contact=[&](std::size_t i) {
-                const auto edge=active_edge_handles_[i];
-                if(edge>=island_edges_.size() ||
-                   !(island_edges_[edge].shapes==previous_pairs_[i])) {
-                    admitted=false;
-                    return;
-                }
+            const auto prepare_contact=[&](EdgeIndex edge) {
                 const auto& manager=island_edges_[edge];
                 const auto [id0,id1]=manager.pair;
                 for(const BodyId id:{id0,id1}) {
                     const auto& actor=actors_[id];
                     if(actor.motion!=Motion::Dynamic)continue;
                     if(!actor.dynamics.position_iterations)admitted=false;
-                    if(!retain_actor_roster)append_source(id);
+                    append_source(id);
                 }
                 if(!admitted)return;
                 auto& candidate=contacts[edge];
@@ -6198,10 +6186,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 ++prepared_contacts;
             };
             if(admitted && retain_actor_roster) {
-                for(const auto pair:found_) {
-                    const auto i=static_cast<std::size_t>(std::lower_bound(
-                        previous_pairs_.begin(),previous_pairs_.end(),pair)-previous_pairs_.begin());
-                    prepare_contact(i);
+                for(const auto& edit:gpu_dy_island_contact_order_edits_) {
+                    if(edit.inserted_manager==invalid_edge)continue;
+                    prepare_contact(edit.inserted_manager);
                     if(!admitted)break;
                 }
             }else if(admitted) {
@@ -6213,7 +6200,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                         gpu_pcm_pairs_[refresh].candidate_ordinal==i;
                     if(refreshed && gpu_pcm_pairs_[refresh++].edge!=edge)
                         throw std::logic_error("Early Sc graph lost its refreshed source");
-                    prepare_contact(i);
+                    if(edge>=island_edges_.size() || island_edges_[edge].shapes!=pair) {
+                        admitted=false;
+                        break;
+                    }
+                    prepare_contact(edge);
                     if(!admitted)break;
                     if(!refreshed && source_gpu_pcm &&
                        island_edges_[edge].pcm_cache.device_history &&
