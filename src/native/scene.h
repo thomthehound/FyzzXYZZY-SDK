@@ -3226,6 +3226,9 @@ private:
     }
     GpuDyContactFrame gpu_dy_contact_frame_{};
     std::vector<GpuDyPackedContactPrep> gpu_dy_pcm_preps_;
+    bool gpu_dy_reserves_pcm(EdgeIndex edge) const noexcept {
+        return edge<gpu_dy_pcm_preps_.size() && gpu_dy_pcm_preps_[edge].pcm_edge()==edge;
+    }
     std::vector<GpuDyNumericalMaterial> gpu_dy_pcm_materials_;
     std::vector<std::size_t> gpu_dy_pcm_material_refs_;
     std::vector<std::uint32_t> gpu_dy_pcm_free_materials_,gpu_dy_pcm_retiring_materials_;

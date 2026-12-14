@@ -1012,6 +1012,16 @@ struct GpuPcmFrictionAnchorFixture {
            resident.preps.data()!=scene.gpu_dy_contact_prep_pairs_.data() ||
            resident.preps.size()!=scene.gpu_dy_contact_prep_pairs_.size())
             throw std::runtime_error("Resident PCM does not borrow Sc preparation identity");
+        if(scene.gpu_dy_pcm_preps_.size()!=scene.island_edges_.size() ||
+           scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size())
+            throw std::runtime_error("Resident PCM numerical records lost their edge extent");
+        for(std::size_t i=0u;i<scene.island_edges_.size();++i) {
+            const auto edge=static_cast<EdgeIndex>(i);
+            const bool reserved=scene.gpu_dy_contact_prep_edge_slot(edge)<resident.pcm_count;
+            if((scene.gpu_dy_pcm_preps_[edge].pcm_edge()==edge)!=reserved ||
+               (!reserved && scene.gpu_dy_pcm_patch_seeds_[edge].counts!=0u))
+                throw std::runtime_error("PCM edge membership differs from numerical reservations");
+        }
         for(std::size_t slot=0u;slot<resident.preps.size();++slot) {
             const auto edge=resident.preps[slot].manager_edge;
             if(edge>=resident.source_indices.size() ||
@@ -1052,8 +1062,7 @@ struct GpuPcmFrictionAnchorFixture {
                     throw std::runtime_error("Retained PCM touch has no numerical reservation");
                 return touching;
             }));
-        if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size() ||
-           scene.gpu_dy_pcm_reservation_count_!=scene.gpu_pcm_pairs_.size()+retained)
+        if(scene.gpu_dy_pcm_reservation_count_!=scene.gpu_pcm_pairs_.size()+retained)
             throw std::runtime_error("Resident PCM patch sources lost producer ownership");
         std::size_t gu_patches=0u;
         for(const auto& manager:scene.gpu_dy_gu_managers_)

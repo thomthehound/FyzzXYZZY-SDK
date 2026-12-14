@@ -3545,8 +3545,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         gpu_dy_pcm_sparse_reservation_ && !gpu_dy_contact_preps_compacted_ &&
         !gpu_dy_contact_prep_indices_.empty();
     const auto reserved=[&](EdgeIndex edge) {
-        return retained_capacity &&
-            gpu_dy_contact_prep_edge_slot(edge)<gpu_dy_pcm_reservation_count_;
+        return retained_capacity && gpu_dy_reserves_pcm(edge);
     };
     // At insertion the new edge is not linked yet; at retirement it
     // has already been unlinked. A degree transition leaves exactly
@@ -4902,6 +4901,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 }
                 history-=(seed.flags&gpu_dy_pcm_resident_history)!=0u;
                 release_gpu_dy_pcm_endpoints(bounds,record);
+                retire_gpu_dy_pcm_prep(edge);
                 if(slot!=preps.size()-1u) {
                     preps[slot]=preps.back();
                     indices[preps[slot].manager_edge]=slot|unadmitted_dy_prep;
@@ -4922,9 +4922,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             const auto& owner=island_edges_[edge];
             if(!owner.live || owner.retiring || owner.type!=IslandEdgeType::ContactManager)
                 return;
-            const auto slot=gpu_dy_contact_prep_edge_slot(edge);
-            if(slot<retained_patch_count)
-                changed.push_back(edge);
+            if(gpu_dy_reserves_pcm(edge))changed.push_back(edge);
         };
         for(const auto edge:gpu_dy_pcm_material_edits_)nominate(edge);
         for(const auto edge:gpu_dy_pcm_imported_history_edges_)nominate(edge);
@@ -5041,8 +5039,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     preps.resize(pcm_count);
     if(collect_immovable)begin_gpu_dy_actor_staging();
     const bool author_pcm=reserve_pcm_rows && collect_immovable && pcm_count!=0u;
-    if(author_pcm || !gpu_dy_pcm_preps_.empty())
-        resize_gpu_dy_pcm_preps(island_edges_.size());
+    resize_gpu_dy_pcm_preps(author_pcm?island_edges_.size():0u);
     for(const auto edge:retired_edge_handles_)retire_gpu_dy_pcm_prep(edge);
     gpu_dy_pcm_endpoint_bounds_=sparse?gpu_dy_pcm_prefix_bounds_:GpuDyPcmEndpointBounds{};
     if(!sparse)gpu_dy_pcm_immovable_refs_.clear();
@@ -5232,6 +5229,18 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             prepare_source(edge,pcm,refreshed?refresh++:refresh_count);
         }
     }
+    if(edited) {
+        for(const auto& edit:*reservation_edits)
+            if(!edit.found)author_patch(edit.edge,{});
+    }else if(!sparse && reserve_pcm_rows) {
+        // A rebuilt membership can exclude live managers as well as retired edges.
+        for(std::size_t i=0u;i<gpu_dy_pcm_patch_seeds_.size();++i) {
+            const auto edge=static_cast<EdgeIndex>(i);
+            if(gpu_dy_contact_prep_edge_slot(edge)<pcm_count)continue;
+            if(gpu_dy_reserves_pcm(edge))retire_gpu_dy_pcm_prep(edge);
+            author_patch(edge,{});
+        }
+    }
     if(sparse && !retain_capacity) {
         for(const auto& prep:preps)
             numerical_capacity.accumulate(gpu_dy_pcm_patch_seeds_[prep.manager_edge],
@@ -5253,7 +5262,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 if(manager.type!=IslandEdgeType::ContactManager || manager.retiring ||
                    gpu_dy_pcm_patch_seeds_[edge].counts==0u)
                     continue;
-                if(gpu_dy_contact_prep_edge_slot(edge)<pcm_count) {
+                if(gpu_dy_reserves_pcm(edge)) {
                     append_gpu_dy_actor_source(id,true);
                     return;
                 }
@@ -5491,8 +5500,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     std::vector<GpuPcmReservationEdit> reservation_edits;
     if(edit_reservations)for(const auto edge:retired_edge_handles_) {
         if(island_edges_[edge].type!=IslandEdgeType::ContactManager)continue;
-        const auto slot=gpu_dy_contact_prep_edge_slot(edge);
-        if(slot<gpu_dy_pcm_reservation_count_)
+        if(gpu_dy_reserves_pcm(edge))
             reservation_edits.push_back({edge,false});
     }
     // With unchanged candidates, omitted managers retain their committed
@@ -5505,8 +5513,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         !gpu_dy_contact_prep_indices_.empty();
     const auto check_numerical_membership=[&](EdgeIndex edge,bool reserved) {
         if(!retained_numerical_membership && !edit_reservations)return;
-        const auto slot=gpu_dy_contact_prep_edge_slot(edge);
-        const bool unchanged=(slot<gpu_dy_pcm_reservation_count_)==reserved;
+        const bool unchanged=gpu_dy_reserves_pcm(edge)==reserved;
         retained_numerical_membership&=unchanged;
         if(edit_reservations && !unchanged)
             reservation_edits.push_back({edge,reserved});
@@ -10721,7 +10728,7 @@ void Scene::prepare_resident_pcm_public_patch(ContactManifold& manifold,
     // The edge owns the numerical capacity before or after submission.
     if(!gpu_dy_candidate_sources_[edge].material.prepared)
         throw std::logic_error("Resident PCM publication lacks its material");
-    if(edge>=gpu_dy_pcm_preps_.size() || gpu_dy_pcm_preps_[edge].pcm_edge()!=edge ||
+    if(!gpu_dy_reserves_pcm(edge) ||
        gpu_dy_pcm_preps_[edge].cpu_gu_offset!=0xffffffffu)
         throw std::logic_error("Resident PCM publication lacks its numerical windows");
     const auto& seed=gpu_dy_pcm_patch_seeds_[edge];
@@ -10850,24 +10857,22 @@ void Scene::prepare_contact_constraints(
         return Vec3{r.x+p.x,r.y+p.y,r.z+p.z};
     };
     const auto source=manifold.candidate_ordinal;
-    const auto pending_slot=gpu_normal_prep &&
+    const bool edge_pcm=gpu_normal_prep && source_body_order &&
+        gpu_dy_reserves_pcm(edge);
+    const auto pending_slot=gpu_normal_prep && !edge_pcm &&
         edge<gpu_dy_contact_prep_indices_.size()
         ?gpu_dy_contact_prep_indices_[edge]:0xffffffffu;
     const auto prep_slot=pending_slot&~unadmitted_dy_prep;
-    const bool edge_pcm=gpu_normal_prep && source_body_order &&
-        prep_slot<gpu_dy_pcm_reservation_count_;
     if(gpu_normal_prep &&
        (source>=active_edge_handles_.size() ||
         active_edge_handles_[source]!=edge ||
         edge>=gpu_dy_candidate_sources_.size() ||
         !gpu_dy_candidate_sources_[edge].material.prepared ||
-        (edge_pcm
-            ?edge>=gpu_dy_pcm_preps_.size() || gpu_dy_pcm_preps_[edge].pcm_edge()!=edge
-            :pending_slot==0xffffffffu ||
-             prep_slot>=gpu_dy_contact_prep_pairs_.size() ||
-             gpu_dy_contact_prep_pairs_[prep_slot].manager_edge!=edge ||
-             gpu_dy_contact_prep_pairs_[prep_slot].source_body0!=id0 ||
-             gpu_dy_contact_prep_pairs_[prep_slot].source_body1!=id1)))
+        (!edge_pcm && (pending_slot==0xffffffffu ||
+            prep_slot>=gpu_dy_contact_prep_pairs_.size() ||
+            gpu_dy_contact_prep_pairs_[prep_slot].manager_edge!=edge ||
+            gpu_dy_contact_prep_pairs_[prep_slot].source_body0!=id0 ||
+            gpu_dy_contact_prep_pairs_[prep_slot].source_body1!=id1))))
         throw std::logic_error(
             "GPU Dy contact preparation lost its pre-witness source");
     const bool resident_pcm=gpu_normal_prep &&
@@ -12337,20 +12342,18 @@ void Scene::pack_gpu_dy_contact_descriptor(
        active_edge_handles_[source]!=m.edge_handle)
         throw std::logic_error(
             "GPU Dy contact source differs from Sc candidate identity");
-    const auto prep_index=gpu_dy_contact_prep_edge_slot(m.edge_handle);
-    if(early_device_admission && prep_index<gpu_dy_pcm_reservation_count_) {
+    if(early_device_admission && gpu_dy_reserves_pcm(m.edge_handle)) {
         const auto edge=m.edge_handle;
         const auto capacity=pcm_normal_capacity(
             shapes_[m.pair.a].geometry,shapes_[m.pair.b].geometry);
-        if(edge>=gpu_dy_pcm_preps_.size() ||
-           gpu_dy_pcm_preps_[edge].pcm_edge()!=edge ||
-           edge>=gpu_dy_pcm_patch_seeds_.size() ||
+        if(edge>=gpu_dy_pcm_patch_seeds_.size() ||
            m.friction_patch_count!=1u || m.solver_offset!=0u ||
            m.count>capacity || capacity>prepared_contact_rows_ ||
            (gpu_dy_pcm_patch_seeds_[edge].counts&255u)!=capacity)
             throw std::logic_error("PCM publication changed numerical source descriptor");
         return;
     }
+    const auto prep_index=gpu_dy_contact_prep_edge_slot(m.edge_handle);
     if(prep_index>=gpu_dy_contact_prep_pairs_.size() ||
        m.edge_handle>=gpu_dy_candidate_sources_.size())
         throw std::logic_error("GPU Dy source lacks its compact numerical preparation");
@@ -13312,8 +13315,7 @@ void Scene::prepare_submitted_friction_publication() {
             manager.friction_patch_offset=destination;
             continue;
         }
-        const bool pcm=gpu_dy_pcm_reservation_count_!=0u &&
-            gpu_dy_pcm_preps_[manager.edge_handle].pcm_edge()==manager.edge_handle;
+        const bool pcm=gpu_dy_reserves_pcm(manager.edge_handle);
         if(pcm)prepare_resident_pcm_public_patch(manager,epoch);
         else if(manager.prepared_friction_epoch!=epoch || !manager.friction_patch_count)
             throw std::logic_error("Admitted Gu manager lacks correlated numerical sources");
