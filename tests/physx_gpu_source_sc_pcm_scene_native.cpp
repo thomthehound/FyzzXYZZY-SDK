@@ -731,6 +731,8 @@ struct GpuPcmFrictionAnchorFixture {
             const auto patch=scene.gpu_dy_pcm_patch_seeds_[edge].published(report);
             const auto& published=scene.friction_patches_.at(manager.friction_patch_offset);
             if((report&gpu_dy_pcm_extent_valid_bit)==0u ||
+               manager.friction_patch_count!=1u ||
+               manager.solver_offset!=0u || published.row_offset!=0u ||
                patch.contact_count!=manager.count ||
                published.contact_count!=patch.contact_count ||
                published.anchor_count!=patch.anchor_count ||

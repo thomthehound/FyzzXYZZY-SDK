@@ -2320,7 +2320,7 @@ private:
     void prepare_constraints(float seconds);
     void append_gpu_pcm_public_patch(ContactManifold& manifold,
         bool source_body_order,std::uint64_t next_cache_epoch);
-    void publish_submitted_pcm_contact(ContactManifold& manifold,
+    void prepare_resident_pcm_public_patch(ContactManifold& manifold,
         std::uint64_t next_cache_epoch);
     void prepare_submitted_friction_publication();
     void prepare_contact_constraints(ContactManifold& manifold,float seconds,
