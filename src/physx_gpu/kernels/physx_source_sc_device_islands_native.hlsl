@@ -43,6 +43,7 @@ struct Parameters {
     uint rootBias,countBias,admissionBias,taskBias;
     uint blockBias,nodeCount,edgeCount,edgeCapacity;
     uint phase,first,maxGroups,blockCount;
+    // responseBiasB holds the contact producer epoch in the activity phase.
     uint responseBiasA,responseBiasB,histBias,primaryCapacity;
     uint tokenBias,radixFlags,bodyOrderBias,sortCapacity;
     uint responseOrderBias,jointRowCount,fullDescriptorCount,blockTilesBias;
@@ -157,7 +158,7 @@ uint4 projectGraphEdge(uint item,out uint kind) {
     uint4 edge;
     if(ordered) {
         edge=candidateSourceEdge(item);
-        kind=edge.w&~isolatedContact;
+        kind=edge.w&~(isolatedContact|retainedContact);
         edge.w=(kind&jointEdge)!=0u?item:item-p.jointRowCount;
         uint bytes;
         actorWords.GetDimensions(bytes);
@@ -239,6 +240,12 @@ bool validSource(uint source,uint kind) {
     }
     return true;
 }
+bool newContactTouch(uint edge,uint kind) {
+    if((kind&(jointEdge|retainedContact))!=0u)return false;
+    const uint prior=edgeHistory.Load(p.touchBias+edge*240u+76u);
+    return (prior&1u)==0u && ((p.radixFlags&orderedCandidates)==0u ||
+        (prior>>1u)==p.responseBiasB);
+}
 bool kinematicWake(uint item,uint edge,uint kind) {
     if((kind&(kinematicA|kinematicB))==0u)return (kind&kinematicAwake)!=0u;
     // Connectivity has already resolved the stable manager identity.
@@ -253,7 +260,11 @@ bool kinematicWake(uint item,uint edge,uint kind) {
         return false;
     }
     const bool awake=(actorWords.Load(p.fullDescriptorCount+actor*4u)&actorKinematicAwake)!=0u;
-    if(awake && (kind&retainedContact)!=0u)reject(1u);
+    if(awake && (kind&jointEdge)==0u &&
+       ((kind&retainedContact)!=0u ||
+        ((p.radixFlags&orderedCandidates)!=0u &&
+         (edgeHistory.Load(p.touchBias+edge*240u+76u)>>1u)!=p.responseBiasB)))
+        reject(1u);
     return awake;
 }
 bool edgeConnected(uint edge,uint kind) {
@@ -768,8 +779,7 @@ void admitCompact(uint lane,bool speculativeWake) {
                         work.InterlockedAdd(count+4u,1u,previous);
                     if(kinematicWake(item,edge.x,kind))
                         work.InterlockedAdd(count+8u,1u,previous);
-                    if((kind&(jointEdge|retainedContact))==0u &&
-                       (edgeHistory.Load(p.touchBias+edge.x*240u+76u)&1u)==0u) {
+                    if(newContactTouch(edge.x,kind)) {
                         work.InterlockedAdd(count+8u,1u,previous);
                         if(speculativeWake) {
                             seedSpeculativeWake(edge.y,speculativeRootTouch);
@@ -1172,18 +1182,11 @@ void main(uint3 thread:SV_DispatchThreadID,
                     if(kinematicWake(index,edge.x,kind))
                         work.InterlockedAdd(p.countBias+owner*24u+8u,
                                             1u,previous);
-                    // Physical new-touch activation is derived from
-                    // the journaled prior state for both Gu producers.
-                    if((kind&(jointEdge|retainedContact))==0u) {
-                        const uint cache=p.touchBias+edge.x*240u;
-                        const uint prior=edgeHistory.Load(cache+76u)&1u;
-                        if(prior==0u) {
-                            work.InterlockedAdd(p.countBias+owner*24u+8u,
-                                                1u,previous);
-                            if(p.phase==40u) {
-                                seedSpeculativeWake(edge.y,speculativeRootTouch);
-                                seedSpeculativeWake(edge.z,speculativeRootTouch);
-                            }
+                    if(newContactTouch(edge.x,kind)) {
+                        work.InterlockedAdd(p.countBias+owner*24u+8u,1u,previous);
+                        if(p.phase==40u) {
+                            seedSpeculativeWake(edge.y,speculativeRootTouch);
+                            seedSpeculativeWake(edge.z,speculativeRootTouch);
                         }
                     }
                 }

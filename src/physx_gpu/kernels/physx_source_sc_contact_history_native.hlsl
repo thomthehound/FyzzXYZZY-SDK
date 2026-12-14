@@ -24,7 +24,7 @@ RWByteAddressBuffer witnesses:register(u3,space0);
 
 struct Parameters {
     uint pairBias,edgeBias,checkpointBias,phase;
-    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias;
+    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias,contactEpoch;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -36,6 +36,12 @@ ConstantBuffer<Parameters> p:register(b0,space0);
 void main(uint3 dispatch:SV_DispatchThreadID) {
     const uint word=p.wordStart+dispatch.x;
     if(word>=p.wordCount)return;
+    const uint epoch=p.contactEpoch<<1u;
+    if(p.phase==8u) {
+        const uint prior=p.edgeBias+(p.clearBegin+word)*240u+76u;
+        edgeCaches.Store(prior,edgeCaches.Load(prior)&1u);
+        return;
+    }
     if(p.phase==6u || p.phase==7u) {
         // CPU-only Gu uses eight bytes per EdgeIndex, not a synthetic
         // PCM manifold. Journal its physical touch on the same queue
@@ -48,7 +54,7 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         if(p.phase==6u) {
             const uint bits=pairInputs.Load(source+4u);
             checkpoint.Store2(journal,edgeCaches.Load2(cache));
-            edgeCaches.Store2(cache,uint2(bits&0x2ff01u,(bits>>1u)&1u));
+            edgeCaches.Store2(cache,uint2(bits&0x2ff01u,epoch|((bits>>1u)&1u)));
         }else edgeCaches.Store2(cache,checkpoint.Load2(journal));
         return;
     }
@@ -67,7 +73,7 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
                 checkpoint.Store(saved,edgeCaches.Load(cache+lane*4u));
                 const uint value=lane==0u
                     ?(transition==1u || transition==2u?1u:0u)|0x10000u|(emitted<<8u)
-                    :(transition==2u || transition==3u?1u:0u);
+                    :epoch|(transition==2u || transition==3u?1u:0u);
                 edgeCaches.Store(cache+lane*4u,value);
             }else edgeCaches.Store(cache+lane*4u,checkpoint.Load(saved));
         }else {
@@ -90,7 +96,7 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         const uint emitted=(packed>>10u)&7u;
         edgeCaches.Store2(p.edgeBias+edge*240u+72u,uint2(
             (transition==1u || transition==2u?1u:0u)|0x10000u|(emitted<<8u),
-            transition==2u || transition==3u?1u:0u));
+            epoch|(transition==2u || transition==3u?1u:0u)));
         return;
     }
     const uint record=word/81u,lane=word%81u;

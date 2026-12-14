@@ -343,7 +343,8 @@ public:
                 bool retain_roots=false,bool retain_projection=false,
                 std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={},
                 std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words={},
-                std::pair<CudaDeviceAddressMap::Address,std::size_t> order_words={}) const {
+                std::pair<CudaDeviceAddressMap::Address,std::size_t> order_words={},
+                std::uint32_t contact_epoch=0u) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
@@ -484,6 +485,8 @@ public:
             args[8]=actor_slots;
             args[12]=sources.speculative_wake?39u:32u;
             args[13]=retain_roots?1u:0u;
+            // Compact admission does not use the radix scratch bias.
+            args[17]=contact_epoch;
             if(project_endpoints)args[18]=projection_bias;
             if(sources.speculative_wake) {
                 args[15]=sources.speculative_seed_count;
@@ -541,8 +544,11 @@ public:
         if(sources.speculative_wake)
             launch(45u,edge_count+sources.speculative_bridge_count);
         else launch(1u,edge_count);
+        const auto radix_scratch_bias=args[17];
+        args[17]=contact_epoch;
         launch(sources.speculative_wake?40u:2u,
                std::max({node_count,edge_count,sources.speculative_seed_count}));
+        args[17]=radix_scratch_bias;
         if(sources.speculative_wake)launch(41u,node_count);
         // Stable task ordinals are the exclusive prefix of runnable
         // roots. The compact block scan avoids atomic task ordering,

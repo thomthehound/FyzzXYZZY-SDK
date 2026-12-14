@@ -263,6 +263,13 @@ struct SourceScDeviceIslandFixture {
                                 state.data(),sizeof(state));
         return state;
     }
+    static std::uint32_t producer_stamp(const SourceScOwnedGpuBroadphaseNative& owner,
+                                        std::uint32_t prior) {
+        return (owner.pcm_->contact_epoch_<<1u)|prior;
+    }
+    static void force_producer_epoch_rollover(SourceScOwnedGpuBroadphaseNative& owner) {
+        owner.pcm_->contact_epoch_=0x7fffffffu;
+    }
     static std::span<const std::uint32_t> joined_admissions(
             SourceScOwnedGpuBroadphaseNative& owner) {
         if(!owner.pcm_ || !owner.pcm_->device_island_admission_in_witness())
@@ -3157,7 +3164,13 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             repeated[0].touch_transition()==native::GpuPcmTouchTransition::Persists,
         "PCM scratch retirement lost the resident contact on reuse");
 
-    // A committed PCM edge can supply a response without a Gu refresh.
+    // A committed PCM edge can supply a response without a Gu refresh,
+    // including when its producer stamp must be cleared before rollover.
+    const auto prior_epoch_touch=physx_gpu::SourceScDeviceIslandFixture::touch(*producer,edge);
+    require(prior_epoch_touch[1]==
+                physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*producer,1u),
+        "GPU PCM did not publish its producer epoch");
+    physx_gpu::SourceScDeviceIslandFixture::force_producer_epoch_rollover(*producer);
     auto retained_edges=source_edges;
     retained_edges[0].kind|=physx_gpu::source_sc_device_island_retained_contact_bit;
     producer->enqueue_gpu_pcm_box_contacts({}, {},history_capacity);
@@ -3173,6 +3186,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
             producer->pcm_contact_readback_bytes()==0u,
         "Retained PCM admission required a new Gu witness");
     producer->commit_gpu_step();
+    require(physx_gpu::SourceScDeviceIslandFixture::touch(*producer,edge)==
+                std::array<std::uint32_t,2>{prior_epoch_touch[0],prior_epoch_touch[1]&1u} &&
+            physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*producer,0u)==2u,
+        "Producer epoch rollover changed committed physical touch");
 
     // A corrupted resident transform must invalidate the actual GPU PCM
     // producer, even if the pair's cached contact would otherwise vanish.
@@ -3302,7 +3319,8 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     producer->finish_gpu_pcm_box_contacts();
     const auto changed=physx_gpu::SourceScDeviceIslandFixture::touch(
         *producer,gu_edge);
-    require(changed[0]==gu_extent && changed[1]==0u,
+    require(changed[0]==gu_extent && changed[1]==
+            physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*producer,0u),
             "CPU-only Gu contact extent did not reach device history");
     producer->invalidate_after_rollback();
     std::array<native::GpuPcmBoxResult,1> restored_pcm{};
@@ -3331,7 +3349,8 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     const auto gu_only_observed=
         physx_gpu::SourceScDeviceIslandFixture::touch(*producer,gu_edge);
     require(gu_only_observed==
-                std::array<std::uint32_t,2>{gu_only_extent,0u},
+                std::array<std::uint32_t,2>{gu_only_extent,
+                    physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*producer,0u)},
         "Gu-only device epoch lost its exact numerical extent");
     producer->invalidate_after_rollback();
     const auto before_restore=producer->stream_submission_stats().command_batches;
@@ -3650,7 +3669,8 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         *producer,collision_only_edge);
     require(after_commit_batches==before_commit_batches+1u &&
             producer->stream_submission_stats().queue_drains==before_commit_drains+1u &&
-            committed_touch[0]==1u && committed_touch[1]==0u,
+            committed_touch[0]==1u && committed_touch[1]==
+                physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*producer,0u),
         "Collision-only Gu touch did not finish its source transaction");
 
     // CPU-origin PCM has no device witness to fetch. The existing
@@ -10306,7 +10326,7 @@ void verify_plane_pcm_without_finite_pcm(
                 return std::array<std::uint32_t,2>{
                     0x20001u |
                         (static_cast<std::uint32_t>(manager.count)<<8u),
-                    prior};
+                    physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*source,prior)};
             }
         throw std::runtime_error("Finite Gu contact manager was not published");
     };
@@ -10347,13 +10367,14 @@ void verify_plane_pcm_without_finite_pcm(
     gpu.set_position(g[1],{8.f,2.f,0.f});
     cpu.advance_collision();
     gpu.advance_collision();
-    require(physx_gpu::SourceScDeviceIslandFixture::touch(
-                *source,box_edge)==std::array<std::uint32_t,2>{0u,1u},
+    const auto retired_touch=physx_gpu::SourceScDeviceIslandFixture::touch(*source,box_edge);
+    require(retired_touch==std::array<std::uint32_t,2>{0u,
+                physx_gpu::SourceScDeviceIslandFixture::producer_stamp(*source,1u)},
         "BP-retired Gu manager retained physical touch on the device");
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(physx_gpu::SourceScDeviceIslandFixture::touch(
-                *source,box_edge)==std::array<std::uint32_t,2>{0u,1u},
+                *source,box_edge)==retired_touch,
         "Retired Gu EdgeIndex unexpectedly advanced without a contact producer");
     // Reusing the retired handle must admit a fresh Found touch. The
     // generation's first observation replaces both history words;
@@ -10966,7 +10987,8 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
                 require(manager.count<=255u &&
                         touch[0]==(0x20001u|
                             (static_cast<std::uint32_t>(manager.count)<<8u)) &&
-                        touch[1]==(frame>0u?1u:0u),
+                        touch[1]==physx_gpu::SourceScDeviceIslandFixture::
+                            producer_stamp(*producer,frame>0u?1u:0u),
                     "CPU Gu contact extent was not journaled to the shared GPU EdgeIndex");
             }
             for(std::size_t i=0;i<cpu.solved_normal_impulses().size();++i) {

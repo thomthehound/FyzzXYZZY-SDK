@@ -51,6 +51,7 @@ struct Parameters {
     uint hullBias;
     uint hullCount;
     uint headerBias;
+    uint contactEpoch;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -442,7 +443,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
         uint prior=(flags&0x80000000u)!=0u
             ? ((flags&0x20000000u)!=0u?1u:0u)
             : (edgeCaches.Load(state+72u)&1u);
-        edgeCaches.Store(state+76u,prior);
+        edgeCaches.Store(state+76u,(p.contactEpoch<<1u)|prior);
     }
     if((flags&0x40000000u)!=0u) {
         sourcePcmPlanePair(i,b,edge,result,asfloat(a),asfloat(geometryPolicy),flags);

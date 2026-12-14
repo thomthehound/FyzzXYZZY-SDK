@@ -96,6 +96,7 @@ struct SourcePcmScEdgeCacheNative {
     std::uint32_t needs_gjk;
     // Device Sc physical-touch history, indexed by this same EdgeIndex.
     std::uint32_t last_published_touch;
+    // Low bit is prior physical touch; upper bits identify its producer epoch.
     std::uint32_t prior_batch_touch;
     SourcePcmBoxCandidateNative contacts[4];
 };
@@ -120,7 +121,7 @@ public:
         desc.storage_buffer_binding_count=8u;
         desc.storage_buffer_views.assign(
             8u,compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=52u;
+        desc.push_constant_bytes=56u;
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"pcm.candidates");
@@ -147,17 +148,17 @@ public:
                 std::uint32_t pair_count,
                 std::uint32_t shape_capacity,
                 std::uint32_t edge_capacity,
-                bool compact_header=false) const {
+                bool compact_header=false,std::uint32_t contact_epoch=0u) const {
         if(!pair_count)return;
         if(!shape_capacity || pair_count>edge_capacity)
             throw std::invalid_argument("Source PCM GPU requires valid shape and route capacity");
         const auto groups=(std::uint64_t(pair_count)+63u)/64u;
         if(groups>context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM GPU dispatch exceeds device limit");
-        std::array<std::uint32_t,13> params{
+        std::array<std::uint32_t,14> params{
             pair_count,0u,0u,0u,0u,0u,
             shape_capacity,edge_capacity,0u,0u,0u,
-            vertex_count,0xffffffffu};
+            vertex_count,0xffffffffu,contact_epoch};
         const auto view=[&](CudaDeviceAddressMap::Address address,
                             std::size_t bytes,std::uint32_t slot,
                             compute::BufferAccess access) {
@@ -217,11 +218,11 @@ public:
                 std::uint32_t pair_count,
                 std::uint32_t shape_capacity,
                 std::uint32_t edge_capacity,
-                bool compact_header=false) const {
+                bool compact_header=false,std::uint32_t contact_epoch=0u) const {
         append(stream.commands(),addresses,transforms,geometry,pairs,
                results,edge_cache,dispatch_args,output,
                convex_vertices,vertex_count,pair_count,shape_capacity,
-               edge_capacity,compact_header);
+               edge_capacity,compact_header,contact_epoch);
     }
 
 private:

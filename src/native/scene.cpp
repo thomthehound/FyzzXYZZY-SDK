@@ -5434,7 +5434,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // The current Gu routing owns contact eligibility for early admission.
     bool early_contacts_eligible=true;
     bool legacy_gu_present=!source_gpu_pcm && !previous_pairs_.empty();
-    bool retained_contact_kind_changed=false;
     const bool refresh_retained_kinds=retain_actor_roster &&
         (!gpu_dy_early_graph_valid_ || may_have_dormant ||
          gpu_pcm_pairs_.size()!=previous_pairs_.size());
@@ -5443,10 +5442,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         auto& edge=gpu_dy_island_contact_edges_[id];
         const auto kind=(edge.kind&~gpu_dy_island_retained_contact_bit)|
             (retained?gpu_dy_island_retained_contact_bit:0u);
-        if(kind==edge.kind)return;
-        retained_contact_kind_changed=true;
+        // Retained refresh classification serves host publication only.
         edge.kind=kind;
-        gpu_dy_island_dirty_contacts_.push_back(id);
     };
     const auto prior_pcm_count=gpu_pcm_pairs_.size();
     const bool edit_reservations=source_gpu_pcm && device_wake_sources &&
@@ -5920,10 +5917,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             ++gpu_dy_early_graph_revision_;
         };
         gpu_dy_early_graph_valid_=false;
-        if(reuse_graph) {
-            if(retained_contact_kind_changed)
-                advance_graph_revision();
-        }else if(admitted) {
+        if(!reuse_graph && admitted) {
             auto& joints=gpu_dy_island_joint_edges_;
             auto& contacts=gpu_dy_island_contact_edges_;
             const auto joint_count=gpu_dy_early_joint_count_;

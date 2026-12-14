@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <span>
@@ -82,7 +83,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                             std::uint32_t joint_row_capacity=0u,
                             const DeviceResult* previous=nullptr,
                             bool retain_projection=false,
-                            std::vector<std::uint32_t> actor_words={}) {
+                            std::vector<std::uint32_t> actor_words={},
+                            std::uint32_t contact_epoch=0u) {
         const auto start=Clock::now();
         std::cerr<<"Sc admission case "<<++case_number<<": "<<node_count
                  <<" nodes, "<<edges.size()<<" edges, "
@@ -229,7 +231,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
                      previous!=nullptr,retain_projection,{actor_addr,actor_bytes},
-                     {contact_addr,contact_bytes},{order_addr,order_bytes});
+                     {contact_addr,contact_bytes},{order_addr,order_bytes},contact_epoch);
         const auto admission_commands=stream.commands().size()-upload_commands;
         if(node_count<=256u && edges.size()<=256u)
             require(admission_commands==1u,
@@ -1749,6 +1751,42 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 header(awake).connectivity_reused!=0u &&
                 header(settled).connectivity_reused!=0u,
             "Resident actor activity did not update retained graph admission");
+    }
+
+    // An omitted PCM manager retains physical touch, but a previous
+    // producer's new-touch marker must not activate it again. Both
+    // admission schedules retain their endpoint projection.
+    for(const auto nodes:{3u,257u}) {
+        std::vector<fyzz::BodyId> ids(nodes);
+        std::iota(ids.begin(),ids.end(),0u);
+        SourceScDeviceIslandSources sources{};
+        sources.contact_managers=1u;
+        sources.pcm_capacity.sources=1u;
+        sources.edge_revision=1u;
+        sources.actor_ids=ids;
+        sources.actor_slot_end=nodes;
+        const std::vector<SourceScDeviceIslandEdge> edges{{0u,0u,1u,0u,0u}};
+        const std::vector<std::uint32_t> words(nodes,4u|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_response_bit|
+            fyzz::native::gpu_dy_candidate_sleeping_bit);
+        const auto next=[&](const DeviceResult* previous,std::uint32_t stamp,
+                            std::uint32_t epoch) {
+            return evaluate(nodes,edges,{0x10101u},{},{stamp},sources,
+                {},std::nullopt,{},0u,previous,previous!=nullptr,words,epoch);
+        };
+        const auto found=next(nullptr,2u<<1u,2u);
+        const auto omitted=next(&found,2u<<1u,3u);
+        const auto refreshed=next(&omitted,(4u<<1u)|1u,4u);
+        const auto found_again=next(&refreshed,5u<<1u,5u);
+        for(const auto* result:{&found,&omitted,&refreshed,&found_again})
+            no_errors(*result);
+        require(header(found).runnable_components==1u &&
+                header(omitted).runnable_components==0u &&
+                header(refreshed).runnable_components==0u &&
+                header(found_again).runnable_components==1u &&
+                header(omitted).connectivity_reused!=0u &&
+                header(refreshed).connectivity_reused!=0u,
+            "Retained contact producer epoch did not preserve new-touch activation");
     }
 
     // No responding nodes may coexist with live static/kinematic
