@@ -4827,7 +4827,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     std::optional<std::span<const GpuPcmReservationEdit>> reservation_edits) {
     FYZZ_PROFILE_SCOPE("dy.prewitness_contact_prep");
     gpu_dy_contact_stream_ready_=false;
-    gpu_dy_pcm_rebuild_edges_.clear();
     gpu_dy_pcm_material_base_revision_=gpu_dy_pcm_material_revision_;
     gpu_dy_pcm_prep_base_revision_=gpu_dy_pcm_prep_revision_;
     gpu_dy_pcm_dirty_materials_.clear();
@@ -4954,17 +4953,19 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     auto& preps=gpu_dy_contact_prep_pairs_;
     auto& indices=gpu_dy_contact_prep_indices_;
     const bool relocate_reservations=retain_capacity && !sparse;
+    auto pcm_count=retained_patch_count;
     if(!sparse) {
+        pcm_count=0u;
         if(relocate_reservations) {
             for(std::size_t i=prior_patch_count;i<preps.size();++i)
                 indices[preps[i].manager_edge]=0xffffffffu;
             preps.resize(prior_patch_count);
         }else for(const auto& prep:preps)
             indices[prep.manager_edge]=0xffffffffu;
-        gpu_dy_pcm_rebuild_edges_.reserve(refresh_count);
+        preps.reserve(refresh_count);
         const auto reserve_source=[&](EdgeIndex edge) {
+            const auto next=pcm_count++;
             if(relocate_reservations) {
-                const auto next=gpu_dy_pcm_rebuild_edges_.size();
                 const auto prior=gpu_dy_contact_prep_edge_slot(edge);
                 if(prior<preps.size()) {
                     if(prior<next || preps[prior].manager_edge!=edge)
@@ -4985,8 +4986,11 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     preps[next].manager_edge=edge;
                 }
                 indices[edge]=static_cast<std::uint32_t>(next)|unadmitted_dy_prep;
+            }else if(next==preps.size())preps.emplace_back().manager_edge=edge;
+            else if(preps[next].manager_edge!=edge) {
+                preps[next]={};
+                preps[next].manager_edge=edge;
             }
-            gpu_dy_pcm_rebuild_edges_.push_back(edge);
         };
         // Reconstruct the membership union when the retained layout is invalid.
         std::size_t refresh=0u;
@@ -5011,7 +5015,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         while(refresh<refresh_count)
             reserve_source(gpu_pcm_pairs_[refresh++].edge);
         if(relocate_reservations) {
-            for(std::size_t i=gpu_dy_pcm_rebuild_edges_.size();i<preps.size();++i) {
+            for(std::size_t i=pcm_count;i<preps.size();++i) {
                 const auto edge=preps[i].manager_edge;
                 const auto& owner=island_edges_[edge];
                 if(!owner.retiring) {
@@ -5023,7 +5027,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             }
         }
     }
-    const auto pcm_count=sparse?retained_patch_count:gpu_dy_pcm_rebuild_edges_.size();
     if(pcm_count>unadmitted_dy_prep)
         throw std::overflow_error("PCM numerical preparation exceeds sparse slot range");
     preps.resize(pcm_count);
@@ -5080,7 +5083,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     }
     std::size_t refresh=0u;
     for(std::size_t work=0u;work<work_count;++work) {
-        const auto edge=sparse?gpu_dy_pcm_recheck_[work]:gpu_dy_pcm_rebuild_edges_[work];
+        const auto edge=sparse?gpu_dy_pcm_recheck_[work]:preps[work].manager_edge;
         const auto pcm=sparse?gpu_dy_contact_prep_edge_slot(edge):work;
         if(pcm>=pcm_count || (sparse && preps[pcm].manager_edge!=edge))
             throw std::logic_error("PCM recheck lost its numerical slot");
@@ -5217,7 +5220,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 gpu_dy_contact_isolated(island_edges_[prep.manager_edge].pair));
         gpu_dy_pcm_capacity_visits_+=pcm_count;
     }
-    gpu_dy_pcm_rebuild_edges_.clear();
     if(sparse && collect_immovable) {
         // Resolve changed immovable endpoints against current numerical
         // membership, after pair retirement and insertion.
@@ -14575,7 +14577,6 @@ void Scene::StepCheckpoint::rollback(Scene& scene) noexcept {
     scene.gpu_dy_materials_valid_=false;
     scene.gpu_dy_contact_stream_ready_=false;
     scene.gpu_dy_contact_prep_pairs_.clear();
-    scene.gpu_dy_pcm_rebuild_edges_.clear();
     scene.gpu_dy_contact_prep_indices_.clear();
     scene.gpu_dy_pcm_reservation_count_=0u;
     scene.gpu_dy_pcm_preps_.clear();

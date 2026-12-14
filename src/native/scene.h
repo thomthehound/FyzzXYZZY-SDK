@@ -3304,8 +3304,6 @@ private:
     std::vector<std::uint32_t> gpu_dy_contact_order_;
     std::vector<std::size_t> gpu_dy_public_patch_permutation_;
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
-    // Full rebuilds select the next order before consuming prior preparations.
-    std::vector<EdgeIndex> gpu_dy_pcm_rebuild_edges_;
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
     // Persistent EdgeIndex slots resolve authored numerical sources.
     static constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;

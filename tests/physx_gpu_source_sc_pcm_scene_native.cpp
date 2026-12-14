@@ -1040,8 +1040,7 @@ struct GpuPcmFrictionAnchorFixture {
                 return touching;
             }));
         if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size() ||
-           scene.gpu_dy_pcm_reservation_count_!=scene.gpu_pcm_pairs_.size()+retained ||
-           !scene.gpu_dy_pcm_rebuild_edges_.empty())
+           scene.gpu_dy_pcm_reservation_count_!=scene.gpu_pcm_pairs_.size()+retained)
             throw std::runtime_error("Resident PCM patch sources lost producer ownership");
         std::size_t gu_patches=0u;
         for(const auto& manager:scene.gpu_dy_gu_managers_)
