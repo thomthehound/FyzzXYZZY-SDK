@@ -654,6 +654,10 @@ struct GpuDyCandidateContact {
     std::uint32_t kind=0u;
 };
 static_assert(sizeof(GpuDyCandidateContact)==12u);
+struct GpuDyContactOrderEdit {
+    std::size_t prior_index=0u;
+    bool found=false;
+};
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
 // Complete candidate contact edges carry the lifecycle-owned isolation
@@ -954,8 +958,9 @@ struct GpuDyIslandSources {
     std::span<const GpuDyCandidateContact> contact_records{};
     std::span<const std::uint32_t> contact_order{};
     std::span<const std::uint32_t> dirty_contacts{};
-    bool rebuild_contacts=false,contact_order_changed=false;
+    bool rebuild_contacts=false;
     bool actor_roster_retained=false;
+    std::span<const GpuDyContactOrderEdit> contact_order_edits{};
 };
 
 struct GpuDyPcmPatchSources {
@@ -3136,6 +3141,7 @@ private:
     std::vector<GpuDyCandidateEdge> gpu_dy_island_joint_edges_;
     std::vector<GpuDyCandidateContact> gpu_dy_island_contact_edges_;
     std::vector<std::uint32_t> gpu_dy_island_dirty_contacts_;
+    std::vector<GpuDyContactOrderEdit> gpu_dy_island_contact_order_edits_;
     std::size_t gpu_dy_candidate_edge_count() const noexcept {
         return gpu_dy_island_joint_edges_.size()+active_edge_handles_.size();
     }

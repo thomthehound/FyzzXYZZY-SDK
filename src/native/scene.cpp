@@ -3537,6 +3537,7 @@ void Scene::reset_pcm_cache(EdgeIndex edge) {
 void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     FYZZ_PROFILE_SCOPE("sc.publish_pairs");
     if(!gpu_dy_early_graph_valid_)gpu_dy_island_dirty_contacts_.clear();
+    gpu_dy_island_contact_order_edits_.clear();
     // Graph node heads must grow on actor admission even with no BP delta.
     speculative_node_first_.resize(actors_.size(),invalid_instance);
     accurate_node_first_.resize(actors_.size(),invalid_instance);
@@ -3599,6 +3600,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=active_edge_handles_[old_index];
         if(gpu_dy_early_graph_valid_) {
+            gpu_dy_island_contact_order_edits_.push_back({old_index,false});
             auto& candidate=gpu_dy_island_contact_edges_[id];
             const bool a=actors_[candidate.node_a].motion==Motion::Dynamic;
             const bool b=actors_[candidate.node_b].motion==Motion::Dynamic;
@@ -3623,10 +3625,11 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         retired_edge_handles_.push_back(id);
         next_lost_.push_back(previous_pairs_[old_index]);
     };
-    const auto create=[&](Pair pair) {
+    const auto create=[&](Pair pair,std::size_t prior_index) {
         step_checkpoint_.save_handle_lists(*this);
         const EdgeIndex id=allocate_contact_edge(body_pair(pair),pair);
         if(gpu_dy_early_graph_valid_) {
+            gpu_dy_island_contact_order_edits_.push_back({prior_index,true});
             gpu_dy_island_contact_edges_.resize(island_edges_.size());
             gpu_dy_island_contact_edges_[id]={};
         }
@@ -3670,7 +3673,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
             retain(edit.prior_index);
             if(edit.found) {
                 pending_pairs_.push_back(edit.pair);
-                create(edit.pair);
+                create(edit.pair,prior);
             } else retire(prior++);
         }
         retain(previous_pairs_.size());
@@ -3685,7 +3688,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
                 retire(old_index++);
             } else if(old_index==previous_pairs_.size() ||
                       pending_pairs_[new_index]<previous_pairs_[old_index]) {
-                create(pending_pairs_[new_index++]);
+                create(pending_pairs_[new_index++],old_index);
             } else {
                 next_edge_handles_.push_back(active_edge_handles_[old_index++]);
                 ++new_index;
@@ -5971,7 +5974,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix().actor_end),
              gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u,
              gpu_dy_island_contact_edges_,active_edge_handles_,dirty,
-             !retain_actor_roster,!found_.empty() || !lost_.empty(),!roster_changed});
+             !retain_actor_roster,!roster_changed,gpu_dy_island_contact_order_edits_});
+        gpu_dy_island_contact_order_edits_.clear();
         dirty.clear();
         gpu_dy_early_islands_=true;
     };

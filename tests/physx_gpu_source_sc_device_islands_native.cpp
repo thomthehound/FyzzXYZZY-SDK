@@ -163,12 +163,16 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             actor_words.size()*sizeof(std::uint32_t),MemoryPlacement::DeviceLocal);
         const auto contact_record_bytes=records.size()*sizeof(records[0]);
         const auto order_bytes=order.size()*sizeof(order[0]);
-        const auto contact_bytes=order.empty()?0u:contact_record_bytes+order_bytes;
+        const auto contact_bytes=order.empty()?0u:contact_record_bytes;
         const auto contact_buffer=contact_bytes?context.create_buffer(
             contact_bytes,MemoryPlacement::DeviceLocal):BufferId{};
+        const auto order_buffer=order_bytes?context.create_buffer(
+            order_bytes,MemoryPlacement::DeviceLocal):BufferId{};
         CudaDeviceAddressMap addresses{};
         const auto contact_addr=contact_buffer?addresses.register_slice(
             contact_buffer,0u,contact_bytes):0u;
+        const auto order_addr=order_buffer?addresses.register_slice(
+            order_buffer,0u,order_bytes):0u;
         const auto edge_addr=addresses.register_slice(
             edge_buffer,0u,input_bytes);
         const auto touch_addr=addresses.register_slice(
@@ -189,7 +193,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(actor_addr)uploads.push_back({actor_addr,actor_words.data(),actor_bytes});
         if(contact_addr) {
             uploads.push_back({contact_addr,records.data(),contact_record_bytes});
-            uploads.push_back({contact_addr+contact_record_bytes,order.data(),order_bytes});
+            uploads.push_back({order_addr,order.data(),order_bytes});
         }
         constexpr std::array<std::uint32_t,4> prior{
             0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
@@ -222,7 +226,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
                      previous!=nullptr,retain_projection,{actor_addr,actor_bytes},
-                     {contact_addr,contact_bytes});
+                     {contact_addr,contact_bytes},{order_addr,order_bytes});
         const auto admission_commands=stream.commands().size()-upload_commands;
         if(node_count<=256u && edges.size()<=256u)
             require(admission_commands==1u,
@@ -300,7 +304,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(!node_count && (!edges.empty() || !touches.empty())) {
             const auto* dispatch=std::get_if<DispatchCommand>(
                 &stream.commands().back());
-            require(dispatch && dispatch->buffers.size()==7u &&
+            require(dispatch && dispatch->buffers.size()==8u &&
                     dispatch->buffers[2].buffer!=output_buffer,
                     "Nonresponding Sc node input aliases writable task output");
         }
@@ -353,6 +357,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 "Sc numerical launch classes disagree with the admission header");
         if(actor_addr)addresses.unregister_slice(actor_addr);
         if(contact_addr)addresses.unregister_slice(contact_addr);
+        if(order_addr)addresses.unregister_slice(order_addr);
         addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
         addresses.unregister_slice(node_addr);
@@ -362,6 +367,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 "Device Sc island stage leaked virtual allocations");
         if(actor_buffer)context.destroy_buffer(actor_buffer);
         if(contact_buffer)context.destroy_buffer(contact_buffer);
+        if(order_buffer)context.destroy_buffer(order_buffer);
         context.destroy_buffer(dispatch_buffer);
         context.destroy_buffer(output_buffer);
         context.destroy_buffer(node_buffer);

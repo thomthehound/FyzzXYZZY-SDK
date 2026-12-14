@@ -33,6 +33,10 @@ RWByteAddressBuffer actorWords:register(u5,space0);
 [[vk::binding(6,0)]]
 #endif
 RWByteAddressBuffer contactSources:register(u6,space0);
+#ifdef __spirv__
+[[vk::binding(7,0)]]
+#endif
+RWByteAddressBuffer contactOrder:register(u7,space0);
 
 struct Parameters {
     uint edgeBias,touchBias,nodeBias,workBias;
@@ -126,17 +130,20 @@ uint projectCandidateEndpoint(uint id,uint actorCount,uint kinematicBit,inout ui
     if((word&actorKinematic)!=0u)kind|=kinematicBit;
     return invalid;
 }
-// The exact bound view ends with Sc's existing contact handle order.
-// Stable contact payloads precede that order at EdgeIndex-addressed slots.
+uint3 candidateContactRecord(uint edge) {
+    uint bytes;
+    contactSources.GetDimensions(bytes);
+    return contactSources.Load3(bytes-p.edgeCapacity*12u+edge*12u);
+}
+// The encounter order addresses stable manager slots independently
+// of the extent of the retained topology allocation.
 uint4 candidateSourceEdge(uint item) {
     if(item<p.jointRowCount)return scEdges.Load4(p.edgeBias+item*16u);
     uint bytes;
-    contactSources.GetDimensions(bytes);
-    const uint orderBase=bytes-p.primaryCapacity*4u;
-    const uint recordBase=orderBase-p.edgeCapacity*12u;
-    const uint edge=contactSources.Load(orderBase+(item-p.jointRowCount)*4u);
+    contactOrder.GetDimensions(bytes);
+    const uint edge=contactOrder.Load(bytes-p.primaryCapacity*4u+(item-p.jointRowCount)*4u);
     if(edge>=p.edgeCapacity)return uint4(invalid,invalid,invalid,0u);
-    return uint4(edge,contactSources.Load3(recordBase+edge*12u));
+    return uint4(edge,candidateContactRecord(edge));
 }
 uint4 projectGraphEdge(uint item,out uint kind) {
     if((p.radixFlags&projectEndpoints)==0u)return graphEdge(item,kind);
@@ -227,11 +234,13 @@ bool validSource(uint source,uint kind) {
     }
     return true;
 }
-bool kinematicWake(uint item,uint kind) {
+bool kinematicWake(uint item,uint edge,uint kind) {
     if((kind&(kinematicA|kinematicB))==0u)return (kind&kinematicAwake)!=0u;
-    // Only connected edges with a responding endpoint reach this query.
-    const uint4 source=candidateSourceEdge(item);
-    const uint actor=(kind&kinematicA)!=0u?source.y:source.z;
+    // Connectivity has already resolved the stable manager identity.
+    uint3 source;
+    if((kind&jointEdge)!=0u)source=scEdges.Load3(p.edgeBias+item*16u+4u);
+    else source=candidateContactRecord(edge);
+    const uint actor=(kind&kinematicA)!=0u?source.x:source.y;
     uint bytes;
     actorWords.GetDimensions(bytes);
     if(bytes<p.fullDescriptorCount || actor>=(bytes-p.fullDescriptorCount)/4u) {
@@ -741,7 +750,7 @@ void admitCompact(uint lane,bool speculativeWake) {
                     uint previous;
                     if((kind&noResponse)==0u)
                         work.InterlockedAdd(count+4u,1u,previous);
-                    if(kinematicWake(item,kind))
+                    if(kinematicWake(item,edge.x,kind))
                         work.InterlockedAdd(count+8u,1u,previous);
                     if((kind&(jointEdge|retainedContact))==0u &&
                        (edgeHistory.Load(p.touchBias+edge.x*240u+76u)&1u)==0u) {
@@ -1138,7 +1147,7 @@ void main(uint3 thread:SV_DispatchThreadID,
                     if((kind&noResponse)==0u)
                         work.InterlockedAdd(p.countBias+owner*24u+4u,
                                             1u,previous);
-                    if(kinematicWake(index,kind))
+                    if(kinematicWake(index,edge.x,kind))
                         work.InterlockedAdd(p.countBias+owner*24u+8u,
                                             1u,previous);
                     // Physical new-touch activation is derived from

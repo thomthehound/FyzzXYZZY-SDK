@@ -89,6 +89,8 @@ public:
           gu_touch_journal_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_contact_records_(allocator,physx::PxsHeapStats::eNARROWPHASE),
+          island_contact_order_(allocator,physx::PxsHeapStats::eNARROWPHASE),
+          island_next_contact_order_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_nodes_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_work_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           island_edge_input_(context,addresses,stream),
@@ -888,7 +890,7 @@ public:
         if(complete_candidates && sources.contact_managers &&
            (sources.contact_records.empty() || sources.contact_records.size()>edge_capacity))
             throw std::invalid_argument("Sc contact records exceed the resident EdgeIndex extent");
-        const auto prior_history_capacity=island_source_history_capacity_;
+        const auto prior_order_count=island_contact_count_;
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
         island_roots_committed_=false;
@@ -1084,24 +1086,24 @@ public:
             }
             if(!uploads.empty())stream_.queue_uploads(uploads);
         }
-        // Contact records have a stable slot prefix; the current handle
-        // order follows the history extent. Only membership edits move
-        // the order, and only changed live slots transfer their payload.
-        std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words{};
+        // Stable topology records and ordered manager handles have
+        // independent allocation and publication lifetimes.
+        std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words{},order_words{};
         last_island_contact_record_upload_bytes_=0u;
+        last_island_contact_order_upload_bytes_=0u;
+        last_island_contact_order_copy_bytes_=0u;
         if constexpr(complete_candidates) {
             if(sources.contact_managers) {
                 constexpr auto stride=sizeof(native::GpuDyCandidateContact);
                 const auto record_bytes=std::size_t(edge_capacity)*stride;
                 const auto order_bytes=sources.contact_order.size_bytes();
-                const auto bytes=record_bytes+order_bytes;
                 const auto prior_records=island_contact_record_count_;
                 const bool preserve=committed && prior_records!=0u &&
                     !sources.rebuild_contacts;
-                island_contact_records_.allocateCopyPrefixAsync(bytes,
+                island_contact_records_.allocateCopyPrefixAsync(record_bytes,
                     preserve?prior_records*stride:0u,stream_,PX_FL);
                 const auto base=island_contact_records_.getDevicePtr();
-                contact_words={base,bytes};
+                contact_words={base,record_bytes};
                 auto& uploads=stream_.upload_scratch();
                 uploads.clear();
                 const auto& records=sources.contact_records;
@@ -1128,30 +1130,88 @@ public:
                         upload_records(first,end);
                     }
                 }
-                const bool upload_order=!preserve || sources.contact_order_changed ||
-                    prior_history_capacity!=edge_capacity;
-                if(upload_order)
-                    uploads.push_back({base+record_bytes,sources.contact_order.data(),order_bytes});
+                const auto order=sources.contact_order;
+                if(!preserve) {
+                    island_contact_order_.allocateCopyPrefixAsync(order_bytes,0u,stream_,PX_FL);
+                    uploads.push_back({island_contact_order_.getDevicePtr(),order.data(),order_bytes});
+                    last_island_contact_order_upload_bytes_=order_bytes;
+                }else if(sources.contact_order_edits.empty()) {
+                    if(prior_order_count!=order.size())
+                        throw std::logic_error("Sc contact order changed without lifecycle edits");
+                }else {
+                    // Lifecycle edits address the previous committed order.
+                    // Preserve unmoved ranges in place; moved ranges copy
+                    // directly between resident allocations.
+                    const auto walk_edits=[&](auto retain,auto insert) {
+                        std::size_t read=0u,write=0u;
+                        for(const auto edit:sources.contact_order_edits) {
+                            if(edit.prior_index<read || edit.prior_index>prior_order_count)
+                                throw std::logic_error("Sc contact order edit exceeds committed order");
+                            const auto count=edit.prior_index-read;
+                            retain(read,write,count);
+                            read+=count;
+                            write+=count;
+                            if(edit.found) {
+                                if(write>=order.size())
+                                    throw std::logic_error("Sc contact order insertion exceeds current order");
+                                insert(write++);
+                            }else {
+                                if(read>=prior_order_count)
+                                    throw std::logic_error("Sc contact order retirement exceeds committed order");
+                                ++read;
+                            }
+                        }
+                        const auto tail=prior_order_count-read;
+                        if(write+tail!=order.size())
+                            throw std::logic_error("Sc contact order edits do not cover current membership");
+                        retain(read,write,tail);
+                    };
+                    bool shifted=false;
+                    walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
+                        shifted|=count!=0u && read!=write;
+                    },[](std::size_t){});
+                    auto& target=shifted?island_next_contact_order_:island_contact_order_;
+                    const auto prefix=shifted?0u:
+                        std::min<std::size_t>(prior_order_count,order.size())*4u;
+                    if(order_bytes>target.getSize())
+                        last_island_contact_order_copy_bytes_+=prefix;
+                    target.allocateCopyPrefixAsync(order_bytes,prefix,stream_,PX_FL);
+                    const auto old=island_contact_order_.getDevicePtr();
+                    const auto destination=target.getDevicePtr();
+                    walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
+                        if(!shifted || !count)return;
+                        stream_.queue_device_copy(destination+write*4u,old+read*4u,count*4u);
+                        last_island_contact_order_copy_bytes_+=count*4u;
+                    },[&](std::size_t write) {
+                        uploads.push_back({destination+write*4u,order.data()+write,4u});
+                        last_island_contact_order_upload_bytes_+=4u;
+                    });
+                    if(shifted)physx::PxgCudaBuffer::swapBuffer(
+                        island_contact_order_,island_next_contact_order_);
+                }
+                order_words={island_contact_order_.getDevicePtr(),order_bytes};
                 if(!uploads.empty())stream_.queue_uploads(uploads);
                 last_island_source_upload_bytes_+=last_island_contact_record_upload_bytes_+
-                    (upload_order?order_bytes:0u);
+                    last_island_contact_order_upload_bytes_;
                 last_island_source_retained_bytes_+=records.size_bytes()-
-                    last_island_contact_record_upload_bytes_+(upload_order?0u:order_bytes);
+                    last_island_contact_record_upload_bytes_+order_bytes-
+                    last_island_contact_order_upload_bytes_;
                 island_contact_record_count_=records.size();
             }
         }
-        if(!contact_words.first) {
-            island_contact_record_count_=0u;
-            update_transient(island_contact_records_,island_contacts_working_set_,0u);
-        }
+        if(!contact_words.first)retire_contact_topology();
         FYZZ_PROFILE_COUNTER("sc.contact_topology_record_upload_bytes",
             last_island_contact_record_upload_bytes_);
+        FYZZ_PROFILE_COUNTER("sc.contact_order_upload_bytes",
+            last_island_contact_order_upload_bytes_);
+        FYZZ_PROFILE_COUNTER("sc.contact_order_copy_bytes",
+            last_island_contact_order_copy_bytes_);
         const auto before_islands=stream_.commands().size();
         island_stage_.append(stream_,addresses_,
             source_edges,device_edge_history_address(),source_nodes,
             island_work_.getDevicePtr(),indirect_address_,
             node_count,edge_count,edge_capacity,sources,island_layout_,retain_roots,
-            same_edges && retain_roots,actor_words,contact_words);
+            same_edges && retain_roots,actor_words,contact_words,order_words);
         last_island_dispatches_=stream_.commands().size()-before_islands;
         // Early admission starts before Sc's GPU witness join. Its
         // submission remains ordered with PCM and later Dy remapping,
@@ -1490,8 +1550,8 @@ public:
     }
     std::size_t island_storage_capacity() const noexcept {
         return island_work_.getSize()+island_edges_.getSize()+
-            island_contact_records_.getSize()+
-            island_nodes_.getSize()+island_edge_input_.capacity()+
+            island_contact_records_.getSize()+island_contact_order_.getSize()+
+            island_next_contact_order_.getSize()+island_nodes_.getSize()+island_edge_input_.capacity()+
             island_node_input_.capacity();
     }
 private:
@@ -1525,9 +1585,15 @@ private:
         update_transient(work_,continuation_working_set_,work_bytes);
     }
 
-    void retire_idle_island_inputs() {
+    void retire_contact_topology() {
         island_contact_record_count_=0u;
         update_transient(island_contact_records_,island_contacts_working_set_,0u);
+        update_transient(island_contact_order_,island_order_working_set_,0u);
+        update_transient(island_next_contact_order_,island_next_order_working_set_,0u);
+    }
+
+    void retire_idle_island_inputs() {
+        retire_contact_topology();
         if(island_edge_input_.direct()) {
             island_edge_input_.observe_idle();
             island_node_input_.observe_idle();
@@ -1667,10 +1733,12 @@ private:
     FrameWorkingSet journal_working_set_;
     physx::PxgCudaBuffer gu_touch_records_,gu_touch_journal_;
     FrameWorkingSet gu_records_working_set_,gu_journal_working_set_;
-    physx::PxgCudaBuffer island_edges_,island_contact_records_,island_nodes_,island_work_;
+    physx::PxgCudaBuffer island_edges_,island_contact_records_,island_contact_order_,
+                         island_next_contact_order_,island_nodes_,island_work_;
     SourceFrameInputArenaNative island_edge_input_,island_node_input_;
     FrameWorkingSet island_working_set_,island_edges_working_set_,
-                    island_nodes_working_set_,island_contacts_working_set_;
+                    island_nodes_working_set_,island_contacts_working_set_,
+                    island_order_working_set_,island_next_order_working_set_;
     SourceScDeviceIslandLayout island_layout_{};
     std::uint32_t island_node_count_=0u,island_edge_count_=0u,
                   island_contact_count_=0u,island_response_capacity_=0u;
@@ -1745,6 +1813,8 @@ private:
     std::size_t last_island_source_direct_bytes_=0u;
     std::size_t last_island_source_upload_bytes_=0u;
     std::size_t last_island_contact_record_upload_bytes_=0u;
+    std::size_t last_island_contact_order_upload_bytes_=0u;
+    std::size_t last_island_contact_order_copy_bytes_=0u;
     std::size_t last_island_source_retained_bytes_=0u;
     std::size_t published_edge_span_bytes_=0u;
     std::size_t edge_relocation_generation_=0u;

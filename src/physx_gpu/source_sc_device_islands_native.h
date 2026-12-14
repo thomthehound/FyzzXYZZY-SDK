@@ -282,9 +282,9 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc pipeline{};
         pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=7u;
+        pipeline.storage_buffer_binding_count=8u;
         pipeline.storage_buffer_views.assign(
-            7u,compute::StorageBufferViewKind::RawReadWrite);
+            8u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
         try {
@@ -336,7 +336,8 @@ public:
                 const SourceScDeviceIslandLayout& layout,
                 bool retain_roots=false,bool retain_projection=false,
                 std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={},
-                std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words={}) const {
+                std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words={},
+                std::pair<CudaDeviceAddressMap::Address,std::size_t> order_words={}) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
@@ -354,10 +355,12 @@ public:
             actor_words.second<std::size_t(actor_slots)*4u)))
             throw std::invalid_argument("Device Sc resident actor view disagrees with candidate extent");
         const auto contact_bytes=sources.edge_revision && sources.contact_managers
-            ?std::uint64_t(edge_capacity)*sizeof(native::GpuDyCandidateContact)+
-                std::uint64_t(sources.contact_managers)*sizeof(std::uint32_t):0u;
+            ?std::uint64_t(edge_capacity)*sizeof(native::GpuDyCandidateContact):0u;
+        const auto order_bytes=sources.edge_revision
+            ?std::uint64_t(sources.contact_managers)*sizeof(std::uint32_t):0u;
         if(bool(contact_words.first)!=(contact_bytes!=0u) ||
-           contact_words.second!=contact_bytes)
+           contact_words.second!=contact_bytes ||
+           bool(order_words.first)!=(order_bytes!=0u) || order_words.second!=order_bytes)
             throw std::invalid_argument("Device Sc contact topology view disagrees with candidate extent");
         const auto node_input_bytes=std::uint64_t(sources.edge_revision?0u:node_count)*4u+
             std::uint64_t(sources.speculative_bridge_count)*8u+
@@ -389,7 +392,7 @@ public:
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
         const auto touch_address=edge_capacity?touch_history:edge_address;
         std::array<std::uint32_t,32> args{};
-        std::uint32_t actor_bias=0u,contact_bias=0u;
+        std::uint32_t actor_bias=0u,contact_bias=0u,order_bias=0u;
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
         dispatch.buffers={
@@ -409,7 +412,10 @@ public:
                 alignment_,5u,compute::BufferAccess::Read,actor_bias,max_view_),
             source_native_view(addresses,contact_words.first?contact_words.first:edge_address,
                 contact_words.first?contact_words.second:edge_bytes,
-                alignment_,6u,compute::BufferAccess::Read,contact_bias,max_view_)};
+                alignment_,6u,compute::BufferAccess::Read,contact_bias,max_view_),
+            source_native_view(addresses,order_words.first?order_words.first:edge_address,
+                order_words.first?order_words.second:edge_bytes,
+                alignment_,7u,compute::BufferAccess::Read,order_bias,max_view_)};
         const auto offset=[](std::size_t value,std::uint32_t bias) {
             const auto sum=std::uint64_t(value)+bias;
             if(sum>=std::numeric_limits<std::uint32_t>::max())
@@ -630,7 +636,9 @@ public:
             source_native_view(addresses,mapping,bytes,
                 alignment_,5u,compute::BufferAccess::Read,unused_bias,max_view_),
             source_native_view(addresses,mapping,bytes,
-                alignment_,6u,compute::BufferAccess::Read,unused_bias,max_view_)};
+                alignment_,6u,compute::BufferAccess::Read,unused_bias,max_view_),
+            source_native_view(addresses,mapping,bytes,
+                alignment_,7u,compute::BufferAccess::Read,unused_bias,max_view_)};
         const auto offset=[](std::size_t pos,std::uint32_t bias) {
             const auto value=std::uint64_t(pos)+bias;
             if(value>=std::numeric_limits<std::uint32_t>::max())
@@ -770,7 +778,7 @@ private:
                 if(projection_slots) {
                     input(0u);
                     if(resident_actor_words && edges)input(5u);
-                    if(resident_contact_words)input(6u);
+                    if(resident_contact_words) {input(6u);input(7u);}
                     work(layout.joint_remap,projection_slots*4u,A::Read);
                     if(retain_roots)roots(A::Read);
                     admissions(retain_roots?A::ReadWrite:A::Write);

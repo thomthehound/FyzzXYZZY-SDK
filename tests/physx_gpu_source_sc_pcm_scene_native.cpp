@@ -141,6 +141,12 @@ struct SourceScDeviceIslandFixture {
     static std::size_t contact_topology_upload_bytes(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_->last_island_contact_record_upload_bytes_;
     }
+    static std::size_t contact_order_upload_bytes(const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_->last_island_contact_order_upload_bytes_;
+    }
+    static std::size_t contact_order_copy_bytes(const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_->last_island_contact_order_copy_bytes_;
+    }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
@@ -6926,9 +6932,10 @@ void verify_single_pcm_joint_island_admission(
     const auto verify_roster_transfer=[&] {
         const auto source_bytes=native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(gpu);
         const auto edited=physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*producer);
-        require(producer->sc_island_source_retained_bytes()==
-                    source_bytes-gpu.pairs().size()*sizeof(std::uint32_t)-edited,
-                "Contact membership edit retransferred the unchanged actor and joint input");
+        const auto inserted=gpu.found_pairs().size()*sizeof(std::uint32_t);
+        require(physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*producer)==inserted &&
+                producer->sc_island_source_retained_bytes()==source_bytes-inserted-edited,
+                "Contact membership edit retransferred retained source inputs");
     };
     verify_roster_transfer();
     // Retire and readmit the earlier manager, shifting the retained
@@ -6962,22 +6969,31 @@ void verify_single_pcm_joint_island_admission(
             cpu.body_state(empty_cpu),0.003f,
             "Isolation threshold transition changed free-flight motion");
     }
-    // Replace both separated candidates without changing their dynamic endpoint.
+    // Replace the last separated candidate in place, then retire the earlier one.
     wake_revision=native::GpuPcmFrictionAnchorFixture::early_wake_revision(gpu);
     const Vec3 replacement{38.92f,-0.08f,0.f};
     const auto replacement_cpu=cpu.add_static_box({0.5f,0.5f,0.5f},replacement);
     const auto replacement_gpu=gpu.add_static_box({0.5f,0.5f,0.5f},replacement);
     cpu.set_pose(replacement_cpu,replacement,empty_tilt);
     gpu.set_pose(replacement_gpu,replacement,empty_tilt);
-    cpu.set_shape_simulation_enabled(fixed_cpu,false);
-    gpu.set_shape_simulation_enabled(fixed_gpu,false);
     cpu.set_shape_simulation_enabled(extra_cpu,false);
     gpu.set_shape_simulation_enabled(extra_gpu,false);
     cpu.step(1.f/120.f);
     gpu.step(1.f/120.f);
+    require(gpu.pairs().size()==3u && gpu.found_pairs().size()==1u &&
+            gpu.lost_pairs().size()==1u && gpu.contacts().size()==1u &&
+            physx_gpu::SourceScDeviceIslandFixture::contact_order_copy_bytes(*producer)==0u,
+        "Equal-rank candidate replacement moved retained handles");
+    verify_roster_transfer();
+    native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+    native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+    cpu.set_shape_simulation_enabled(fixed_cpu,false);
+    gpu.set_shape_simulation_enabled(fixed_gpu,false);
+    cpu.step(1.f/120.f);
+    gpu.step(1.f/120.f);
     const auto replaced_roster=native::GpuPcmFrictionAnchorFixture::early_actor_roster(gpu);
-    require(gpu.pairs().size()==2u && gpu.found_pairs().size()==1u &&
-            gpu.lost_pairs().size()==2u && gpu.contacts().size()==1u &&
+    require(gpu.pairs().size()==2u && gpu.found_pairs().empty() &&
+            gpu.lost_pairs().size()==1u && gpu.contacts().size()==1u &&
             replaced_roster.size()==expected.size() &&
             std::equal(replaced_roster.begin(),replaced_roster.end(),expected.begin()) &&
             native::GpuPcmFrictionAnchorFixture::cached_node_preparation(gpu) &&
@@ -8914,7 +8930,8 @@ void verify_sparse_large_device_response_graph(
     cpu.step(dt);
     gpu.step(dt);
     const auto sparse=device->dy_launch_stats();
-    require(physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*device)==0u,
+    require(physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*device)==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*device)==0u,
             "Middle candidate retirement retransferred surviving topology records");
     if(!(gpu.pairs().size()==inactive+1u &&
          gpu.found_pairs().empty() && gpu.lost_pairs().size()==1u &&
