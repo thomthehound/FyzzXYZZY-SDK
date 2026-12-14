@@ -10744,18 +10744,17 @@ void Scene::append_gpu_pcm_public_patch(ContactManifold& manifold,
 void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
         std::uint64_t next_cache_epoch) {
     const auto edge=manifold.edge_handle;
-    const auto source=manifold.candidate_ordinal;
-    if(!gpu_dy_source_body_order_ || source>=active_edge_handles_.size() ||
-       edge>=gpu_dy_contact_prep_indices_.size() ||
-       active_edge_handles_[source]!=edge ||
+    if(!gpu_dy_source_body_order_ || edge>=island_edges_.size() ||
+       island_edges_[edge].type!=IslandEdgeType::ContactManager ||
+       island_edges_[edge].retiring || island_edges_[edge].shapes!=manifold.pair ||
        edge>=gpu_dy_candidate_sources_.size() ||
        edge>=gpu_dy_pcm_patch_seeds_.size())
-        throw std::logic_error("Submitted PCM publication lost its Sc candidate");
+        throw std::logic_error("Submitted PCM publication lost its Sc manager");
     manifold.prepared_friction_epoch=next_cache_epoch;
     manifold.solver_offset=prepared_contact_rows_;
     manifold.friction_patch_offset=next_friction_patches_.size();
     manifold.friction_patch_count=0u;
-    // The admitted candidate addresses its submitted numerical manager.
+    // The admitted manager owns its submitted numerical windows.
     if(!gpu_dy_candidate_sources_[edge].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
     const auto slot=gpu_dy_contact_prep_edge_slot(edge);
@@ -12415,11 +12414,12 @@ void Scene::pack_gpu_dy_contact_descriptor(
         throw std::logic_error("Source CPU Gu geometry lost numerical contact order");
     }
     if(early_device_admission && resident_pcm) {
-        const auto manager=gpu_dy_contact_managers()[source];
+        if(prep_index>=gpu_dy_pcm_reservation_count_)
+            throw std::logic_error("PCM publication lost its numerical reservation");
+        const auto manager=gpu_dy_contact_managers().by_edge(m.edge_handle);
         if(manager.patch_count!=1u || manager.patch_offset!=prep_index ||
            manager.prep_index!=prep_index ||
            manager.source_order_offset!=0u || m.solver_offset!=0u ||
-           prep_index>=gpu_dy_pcm_reservation_count_ ||
            prep.pcm_source!=gpu_dy_reserved_pcm_source ||
            (gpu_dy_pcm_patch_seeds_[m.edge_handle].counts&255u)!=numerical_count)
             throw std::logic_error("PCM publication changed numerical source descriptor");
@@ -13470,8 +13470,13 @@ Scene::ContactPublication Scene::publish_contact_range(
            manifold.count>row_count-manifold.solver_offset)
             throw std::logic_error(
                 "Native Dy contact writeback offset exceeds solver rows");
-        const auto patch_begin=gpu_dy_pose_ready_
-            ?gpu_dy_contact_managers()[manifold.candidate_ordinal].patch_offset:0u;
+        std::size_t patch_begin=0u;
+        if(gpu_dy_pose_ready_) {
+            const auto managers=gpu_dy_contact_managers();
+            patch_begin=(managers.resident.source_indices.empty()
+                ?managers.dense[manifold.candidate_ordinal]
+                :managers.by_edge(manifold.edge_handle)).patch_offset;
+        }
         const auto normal_results=gpu_dy_pose_ready_
             ?gpu_broadphase_->gpu_dy_normal_results(patch_begin,manifold.solver_offset,manifold.count)
             :std::span<const std::uint8_t>{};

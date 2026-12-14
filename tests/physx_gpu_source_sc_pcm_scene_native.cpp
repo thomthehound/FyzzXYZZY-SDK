@@ -1004,12 +1004,16 @@ struct GpuPcmFrictionAnchorFixture {
             if(scene.gpu_dy_contact_prep_edge_slot(edge)!=0xffffffffu)
                 throw std::runtime_error("Recycled EdgeIndex retained numerical ownership");
         std::size_t gu=0u;
-        for(std::size_t i=0u;i<resident.candidate_edges.size();++i) {
-            const auto manager=scene.gpu_dy_contact_managers()[i];
+        const auto managers=scene.gpu_dy_contact_managers();
+        for(const auto edge:resident.candidate_edges) {
+            const auto manager=managers.by_edge(edge);
             if(!manager.patch_count)continue;
-            if(resident.preps[manager.prep_index].manager_edge!=scene.active_edge_handles_[i])
+            if(manager.prep_index!=scene.gpu_dy_contact_prep_edge_slot(edge) ||
+               resident.preps[manager.prep_index].manager_edge!=edge)
                 throw std::runtime_error("Resident manager lost its EdgeIndex");
             if(manager.prep_index>=resident.pcm_count)++gu;
+            else if(manager.patch_offset!=manager.prep_index || manager.patch_count!=1u)
+                throw std::runtime_error("Resident PCM lost its numerical patch owner");
         }
         const auto gu_records=std::count_if(resident.gu.begin(),resident.gu.end(),
             [](const auto& manager) {return manager.patch_count!=0u;});

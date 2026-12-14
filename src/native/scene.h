@@ -1047,7 +1047,7 @@ struct GpuDyContactManagerView {
         if(slot==0xffffffffu)return {};
         const auto prep=slot&0x7fffffffu;
         if(prep<resident.pcm_count) {
-            const auto& patch=resident.pcm[resident.preps[prep].manager_edge];
+            const auto& patch=resident.pcm[edge];
             if((patch.counts&255u)==0u)return {};
             return {prep,1u,0xffffffffu,0u,prep,0u};
         }
