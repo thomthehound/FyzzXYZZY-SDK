@@ -2234,6 +2234,8 @@ private:
     void update_contacts(bool defer_device_points,float step_seconds,
                          bool reuse_submitted_sources,bool retain_actor_roster);
     void prepare_gpu_dy_contact_prep(EdgeIndex edge,float seconds);
+    bool prepare_gpu_dy_contact_material(Pair pair,EdgeIndex edge,
+        GpuDyCandidateSource& source) const;
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     std::size_t gpu_pcm_refresh_index(EdgeIndex edge) const noexcept;
@@ -3259,7 +3261,7 @@ private:
         const bool retained=!gpu_dy_contact_preps_compacted_ &&
             pcm_count!=0u &&
             gpu_dy_reused_contact_preps_==pcm_count &&
-            gpu_dy_contact_prep_pairs_.size()==pcm_count;
+            gpu_dy_contact_prep_pairs_.empty();
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
                 gpu_dy_contact_frame_,retained,
                 retained && gpu_dy_pcm_sparse_reservation_ &&
@@ -3285,32 +3287,26 @@ private:
         return {gpu_dy_pcm_patch_seeds_,gpu_dy_candidate_sources_,
                 gpu_dy_pcm_reservation_count_,
                 gpu_dy_pcm_patch_sequence_,gpu_dy_pcm_patch_dirty_end_,
-                gpu_dy_pcm_patch_dirty_slots_,gpu_dy_contact_prep_pairs_};
+                gpu_dy_pcm_patch_dirty_slots_};
     }
     std::size_t gpu_dy_patch_count() const noexcept {
         return gpu_dy_pcm_reservation_count_+gpu_dy_patches_.size();
-    }
-    GpuDyContactPatch gpu_dy_patch_result(EdgeIndex edge,std::size_t i) const noexcept {
-        return i<gpu_dy_pcm_reservation_count_
-            ?gpu_dy_pcm_patch_seeds_[edge].published(gpu_dy_candidate_sources_[edge].pcm_report)
-            :gpu_dy_patches_[i-gpu_dy_pcm_reservation_count_];
     }
     std::vector<GpuDyContactManifold> gpu_dy_manifolds_;
     std::vector<GpuDyContactManifold> gpu_dy_gu_managers_;
     GpuDyResidentManagerSources gpu_dy_resident_managers() const noexcept {
         if(gpu_dy_pcm_reservation_count_==0u)return {};
-        return {gpu_dy_contact_prep_indices_,active_edge_handles_,
-                gpu_dy_pcm_patch_seeds_,gpu_dy_gu_managers_,
-                gpu_dy_contact_prep_pairs_,gpu_dy_pcm_reservation_count_};
+        return {{},active_edge_handles_,gpu_dy_pcm_patch_seeds_,
+                gpu_dy_gu_managers_,{},gpu_dy_pcm_reservation_count_};
     }
-    GpuDyContactManagerView gpu_dy_contact_managers() const noexcept {
-        return {gpu_dy_manifolds_,gpu_dy_resident_managers()};
+    std::size_t gpu_dy_contact_manager_count() const noexcept {
+        return gpu_dy_pcm_reservation_count_?active_edge_handles_.size():gpu_dy_manifolds_.size();
     }
     std::vector<std::uint32_t> gpu_dy_contact_order_;
     std::vector<std::size_t> gpu_dy_public_patch_permutation_;
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
-    // Persistent EdgeIndex slots resolve authored numerical sources.
+    // Compact slots belong only to Gu and host-authored numerical tasks.
     static constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;
     std::vector<std::uint32_t> gpu_dy_contact_prep_indices_;
     std::uint32_t gpu_dy_contact_prep_edge_slot(EdgeIndex edge) const noexcept {

@@ -374,17 +374,6 @@ public:
         const auto deferred_points=pcm_
             ?pcm_->deferred_point_downloads():
              std::span<const compute::DownloadSpan>{};
-        // Edge-indexed admission consumes authored PCM tables; only the
-        // compact Gu suffix crosses this boundary.
-        if(pcm_ && pcm_->device_island_work_address() &&
-           pcm_->device_island_layout().edge_contact_admission) {
-            if(pcm_patches.size()>compact_contact_prep.size())
-                throw std::logic_error("Dy Gu suffix exceeds compact contact sources");
-            compact_contact_prep=compact_contact_prep.subspan(pcm_patches.size());
-            pcm_patches.preps={};
-            resident_managers.preps={};
-            resident_managers.source_indices={};
-        }
         dy_distance_->enqueue(bodies,rows,descriptors,partitions,ordinals,tasks,
                             contact_forces,cpu_gu,friction,anchors,patches,manifolds,contact_order,
                             contact_prep,integration,integrated_poses,
