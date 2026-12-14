@@ -2596,10 +2596,10 @@ public:
             !early_retained && !direct?retained_source_count*stride:0u;
         last_schedule_.late_retained_friction_direct_bytes=
             !early_retained && direct?retained_source_count*stride:0u;
-        // A complete ordered PCM schedule is the candidate-to-preparation map.
+        // A complete PCM reservation prefix follows candidate order regardless
+        // of which managers refresh their geometry in the current epoch.
         const bool implicit_pcm_managers=direct_manager_sources && direct_pcm_patches &&
-            resident_managers.gu.empty() && pcm_source_count==manifolds.size() &&
-            pcm_source_count==pcm_refresh_count;
+            resident_managers.gu.empty() && pcm_source_count==manifolds.size();
         const std::span<const SourceDyManagerSeedNative> manager_seed_view=
             implicit_pcm_managers?std::span<const SourceDyManagerSeedNative>{}:
             direct_manager_sources?resident_managers.source_indices:

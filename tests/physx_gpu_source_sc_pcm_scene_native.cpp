@@ -1019,6 +1019,10 @@ struct GpuPcmFrictionAnchorFixture {
             else if(manager.patch_offset!=manager.prep_index || manager.patch_count!=1u)
                 throw std::runtime_error("Resident PCM lost its numerical patch owner");
         }
+        if(resident.pcm_count==resident.candidate_edges.size())
+            for(std::size_t i=0u;i<resident.pcm_count;++i)
+                if(resident.preps[i].manager_edge!=resident.candidate_edges[i])
+                    throw std::runtime_error("Complete PCM reservation lost candidate order");
         const auto gu_records=std::count_if(resident.gu.begin(),resident.gu.end(),
             [](const auto& manager) {return manager.patch_count!=0u;});
         if(gu!=static_cast<std::size_t>(gu_records))
@@ -7468,6 +7472,7 @@ void verify_retained_dormant_contact_admission(
     joint_gpu.step(1.f/120.f);
     const auto joint_stats=joint_producer->dy_launch_stats();
     require(joint_gpu.contacts().size()==2u && joint_cpu.contacts().size()==2u &&
+            joint_gpu.pairs().size()==2u &&
             native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(joint_gpu)==0u &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(joint_gpu) &&
             joint_stats.sc_pcm_preps && joint_stats.device_admitted_descriptors==2u &&
@@ -7492,11 +7497,13 @@ void verify_retained_dormant_contact_admission(
     const auto refreshed_stats=joint_producer->dy_launch_stats();
     require(refreshed_stats.retained_integration_prefix_records>=1u,
         "Joint wake refresh rebuilt independent dormant actor integration");
-    require(joint_stats.sc_pcm_capacity && refreshed_stats.sc_pcm_capacity &&
+    require(joint_stats.device_manager_seed_bytes==0u &&
+            refreshed_stats.device_manager_seed_bytes==0u &&
+            joint_stats.sc_pcm_capacity && refreshed_stats.sc_pcm_capacity &&
             joint_stats.local_normal_rows==4u && joint_stats.local_friction_rows==4u &&
             refreshed_stats.local_normal_rows==joint_stats.local_normal_rows &&
             refreshed_stats.local_friction_rows==joint_stats.local_friction_rows,
-        "Joint wake changed independent PCM numerical capacity");
+        "Joint wake changed PCM numerical capacity or uploaded redundant manager indices");
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(joint_gpu);
     for(std::size_t i=0u;i<jc.size();++i)
         test::compound_compare_state(joint_gpu.body_state(jg[i]),joint_cpu.body_state(jc[i]),
