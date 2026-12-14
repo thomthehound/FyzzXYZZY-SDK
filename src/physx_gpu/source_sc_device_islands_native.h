@@ -232,11 +232,13 @@ struct SourceScContactExclusivity {
     std::span<const native::GpuDyCandidateContact> candidates{};
     std::span<const std::uint32_t> order{};
     std::span<const std::uint8_t> subgraph{};
+    bool contains_edge(std::uint32_t edge) const noexcept {
+        return edge<candidates.size() &&
+            (candidates[edge].kind&native::gpu_dy_island_isolated_contact_bit)!=0u;
+    }
     bool contains(std::size_t source) const noexcept {
         if(!order.empty())
-            return source<order.size() &&
-                (candidates[order[source]].kind&
-                    native::gpu_dy_island_isolated_contact_bit)!=0u;
+            return source<order.size() && contains_edge(order[source]);
         return source<subgraph.size() && subgraph[source]!=0u;
     }
 };

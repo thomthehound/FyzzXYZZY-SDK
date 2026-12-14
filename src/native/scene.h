@@ -778,7 +778,6 @@ struct GpuDyContactSources {
     std::span<const GpuDyCandidateSource> candidates{};
     GpuDyContactFrame frame{};
     bool retained_pcm_materials=false;
-    GpuDyOrdinalView source_ordinals{};
     bool retained_pcm_reservation=false;
     std::size_t pcm_history_sources=0u;
     GpuDyPcmContactStream pcm_stream{};
@@ -1041,7 +1040,10 @@ struct GpuDyContactManagerView {
     std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactManifold);}
     GpuDyContactManifold operator[](std::size_t index) const {
         if(resident.source_indices.empty())return dense[index];
-        const auto slot=resident.slot(index);
+        return by_edge(resident.candidate_edges[index]);
+    }
+    GpuDyContactManifold by_edge(std::uint32_t edge) const {
+        const auto slot=resident.source_indices[edge];
         if(slot==0xffffffffu)return {};
         const auto prep=slot&0x7fffffffu;
         if(prep<resident.pcm_count) {
@@ -3251,9 +3253,6 @@ private:
             gpu_dy_contact_prep_pairs_.size()==pcm_count;
         return {gpu_dy_pcm_anchor_prefix_,gpu_dy_candidate_sources_,
                 gpu_dy_contact_frame_,retained,
-                 {gpu_dy_contact_prep_pairs_.size(),this,[](const void* owner,std::size_t slot) {
-                     return static_cast<const Scene*>(owner)->gpu_dy_contact_prep_source(slot);
-                 }},
                 retained && gpu_dy_pcm_sparse_reservation_ &&
                     (gpu_dy_pcm_layout_retained_ ||
                      (gpu_dy_reused_pcm_seed_pairs_==pcm_count &&
@@ -3303,7 +3302,6 @@ private:
     std::vector<GpuDyCompactContactPrep> gpu_dy_contact_prep_pairs_;
     // Full rebuilds select the next order before consuming prior preparations.
     std::vector<EdgeIndex> gpu_dy_pcm_rebuild_edges_;
-    std::uint32_t gpu_dy_contact_prep_source(std::size_t slot) const;
     std::vector<GpuDyRetainedFrictionCandidate> gpu_dy_history_candidates_;
     // Persistent EdgeIndex slots resolve authored numerical sources.
     static constexpr std::uint32_t unadmitted_dy_prep=0x80000000u;

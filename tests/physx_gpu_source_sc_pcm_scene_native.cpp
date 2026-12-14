@@ -1497,16 +1497,21 @@ struct GpuPcmFrictionAnchorFixture {
                         "Canonical Dy numerical integration contains an immovable actor");
             constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
             for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
-                const auto source=scene.gpu_dy_contact_prep_source(i);
+                const auto manager_edge=scene.gpu_dy_contact_prep_pairs_[i].manager_edge;
+                const auto pair=scene.island_edges_.at(manager_edge).shapes;
+                const auto source=static_cast<std::size_t>(std::lower_bound(
+                    scene.previous_pairs_.begin(),scene.previous_pairs_.end(),pair)-
+                    scene.previous_pairs_.begin());
                 if(source>=scene.previous_pairs_.size() ||
                    joints+source>=scene.gpu_dy_candidate_edge_count())
                     throw std::runtime_error(
                         "Device contact preparation has no source graph edge");
                 const auto edge=candidate_edge(scene,joints+source);
-                if(edge.edge_index!=scene.active_edge_handles_[source])
+                if(edge.edge_index!=manager_edge ||
+                   scene.active_edge_handles_[source]!=manager_edge ||
+                   scene.previous_pairs_[source]!=pair)
                     throw std::runtime_error(
                         "Device contact preparation lost its Sc EdgeIndex");
-                const auto& pair=scene.previous_pairs_[source];
                 const bool reversed=scene.island_edges_[edge.edge_index].
                     gu_order_reversed;
                 const auto& prep=scene.gpu_dy_contact_prep_pairs_[i];
@@ -2128,9 +2133,9 @@ struct GpuPcmFrictionAnchorFixture {
                 "GPU Dy duplicated CPU numerical contact rows or lost Gu order");
         for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
             const auto& prep=scene.gpu_dy_contact_prep_pairs_[i];
-            const auto source=scene.gpu_dy_contact_prep_source(i);
-            if(source>=scene.active_edge_handles_.size() ||
-               prep.manager_edge!=scene.active_edge_handles_[source])
+            const auto pair=scene.island_edges_.at(prep.manager_edge).shapes;
+            if(scene.contact_edge_index(pair)!=prep.manager_edge ||
+               scene.gpu_dy_contact_prep_edge_slot(prep.manager_edge)!=i)
                 throw std::runtime_error(
                     "Compact GPU contact preparation lost its persistent manager");
             const auto verify=[&](BodyId id,float inverse_mass,

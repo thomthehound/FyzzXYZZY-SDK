@@ -4583,16 +4583,6 @@ GpuDyPairMaterial Scene::prepare_contact_material(
     return result;
 }
 
-std::uint32_t Scene::gpu_dy_contact_prep_source(std::size_t slot) const {
-    const auto edge=gpu_dy_contact_prep_pairs_[slot].manager_edge;
-    const auto pair=island_edges_[edge].shapes;
-    const auto source=static_cast<std::size_t>(std::lower_bound(
-        previous_pairs_.begin(),previous_pairs_.end(),pair)-previous_pairs_.begin());
-    if(source>=active_edge_handles_.size() || active_edge_handles_[source]!=edge)
-        throw std::logic_error("Dy preparation lost its Sc candidate");
-    return static_cast<std::uint32_t>(source);
-}
-
 void Scene::prepare_gpu_dy_contact_prep(EdgeIndex edge,float seconds) {
     if(edge>=island_edges_.size() ||
        seconds<=0.0f || seconds!=gpu_dy_contact_frame_.seconds)
