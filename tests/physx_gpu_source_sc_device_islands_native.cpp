@@ -121,16 +121,27 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             node_count,static_cast<std::uint32_t>(edges.size()),
             sources.contact_managers,responses,
             sources.actor_slot_end);
-        std::vector<fyzz::native::GpuDyCandidateEdge> candidates;
+        std::vector<fyzz::native::GpuDyCandidateEdge> joints;
+        std::vector<fyzz::native::GpuDyCandidateContact> records;
+        std::vector<std::uint32_t> order;
         if(sources.edge_revision) {
-            candidates.reserve(edges.size());
-            for(const auto& edge:edges)
-                candidates.push_back({edge.edge_index,edge.node_a,edge.node_b,edge.kind});
+            records.resize(touches.size());
+            for(std::size_t i=0u;i<edges.size();++i) {
+                const auto& edge=edges[i];
+                if(i<sources.joint_sources)
+                    joints.push_back({edge.edge_index,edge.node_a,edge.node_b,edge.kind});
+                else {
+                    records.at(edge.edge_index)={edge.node_a,edge.node_b,edge.kind};
+                    order.push_back(edge.edge_index);
+                }
+            }
+            sources.contact_records=records;
+            sources.contact_order=order;
         }
         const auto edge_bytes=sources.edge_revision
-            ?candidates.size()*sizeof(candidates[0]):edges.size()*sizeof(edges[0]);
+            ?joints.size()*sizeof(joints[0]):edges.size()*sizeof(edges[0]);
         const void* edge_data=sources.edge_revision
-            ?static_cast<const void*>(candidates.data()):edges.data();
+            ?static_cast<const void*>(joints.data()):edges.data();
         const auto input_bytes=std::max<std::size_t>(
             sizeof(SourceScDeviceIslandEdge),edge_bytes+sources.actor_ids.size_bytes());
         const auto edge_buffer=context.create_buffer(
@@ -150,7 +161,14 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             sizeof(SourceScDeviceIslandDispatch),MemoryPlacement::DeviceLocal);
         const auto actor_buffer=actor_words.empty()?BufferId{}:context.create_buffer(
             actor_words.size()*sizeof(std::uint32_t),MemoryPlacement::DeviceLocal);
+        const auto record_bytes=records.size()*sizeof(records[0]);
+        const auto order_bytes=order.size()*sizeof(order[0]);
+        const auto contact_bytes=order.empty()?0u:record_bytes+order_bytes;
+        const auto contact_buffer=contact_bytes?context.create_buffer(
+            contact_bytes,MemoryPlacement::DeviceLocal):BufferId{};
         CudaDeviceAddressMap addresses{};
+        const auto contact_addr=contact_buffer?addresses.register_slice(
+            contact_buffer,0u,contact_bytes):0u;
         const auto edge_addr=addresses.register_slice(
             edge_buffer,0u,input_bytes);
         const auto touch_addr=addresses.register_slice(
@@ -169,6 +187,10 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 sources.actor_ids.data(),sources.actor_ids.size_bytes()},
             {node_addr,node_flags.data(),node_flags.size()*sizeof(node_flags[0])}};
         if(actor_addr)uploads.push_back({actor_addr,actor_words.data(),actor_bytes});
+        if(contact_addr) {
+            uploads.push_back({contact_addr,records.data(),record_bytes});
+            uploads.push_back({contact_addr+record_bytes,order.data(),order_bytes});
+        }
         constexpr std::array<std::uint32_t,4> prior{
             0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
         if(!node_count)
@@ -199,7 +221,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                      node_flags.empty()?0u:node_addr,output_addr,
                      dispatch_addr,node_count,static_cast<std::uint32_t>(edges.size()),
                      static_cast<std::uint32_t>(touches.size()),sources,layout,
-                     previous!=nullptr,retain_projection,{actor_addr,actor_bytes});
+                     previous!=nullptr,retain_projection,{actor_addr,actor_bytes},
+                     {contact_addr,contact_bytes});
         const auto admission_commands=stream.commands().size()-upload_commands;
         if(node_count<=256u && edges.size()<=256u)
             require(admission_commands==1u,
@@ -277,7 +300,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(!node_count && (!edges.empty() || !touches.empty())) {
             const auto* dispatch=std::get_if<DispatchCommand>(
                 &stream.commands().back());
-            require(dispatch && dispatch->buffers.size()==6u &&
+            require(dispatch && dispatch->buffers.size()==7u &&
                     dispatch->buffers[2].buffer!=output_buffer,
                     "Nonresponding Sc node input aliases writable task output");
         }
@@ -329,6 +352,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                  (header.dispatch_x==packed.x && header.dispatch_y==packed.y)),
                 "Sc numerical launch classes disagree with the admission header");
         if(actor_addr)addresses.unregister_slice(actor_addr);
+        if(contact_addr)addresses.unregister_slice(contact_addr);
         addresses.unregister_slice(dispatch_addr);
         addresses.unregister_slice(output_addr);
         addresses.unregister_slice(node_addr);
@@ -337,6 +361,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         require(addresses.live_allocations()==0u,
                 "Device Sc island stage leaked virtual allocations");
         if(actor_buffer)context.destroy_buffer(actor_buffer);
+        if(contact_buffer)context.destroy_buffer(contact_buffer);
         context.destroy_buffer(dispatch_buffer);
         context.destroy_buffer(output_buffer);
         context.destroy_buffer(node_buffer);
@@ -511,14 +536,17 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         sources.actor_ids=ids;
         sources.actor_slot_end=*std::max_element(ids.begin(),ids.end())+1u;
         std::vector<SourceScDeviceIslandEdge> edges{
-            {0u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
+            {5u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
         const std::vector<std::uint32_t> flags;
         std::vector<std::uint32_t> words(sources.actor_slot_end,0u);
         for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
             fyzz::native::gpu_dy_candidate_active_bit;
         const auto next=[&](const DeviceResult* previous,bool retained,
-                            std::vector<std::uint32_t> touches) {
-            return evaluate(nodes,edges,std::move(touches),flags,{},sources,
+                            std::array<std::uint32_t,2> touches) {
+            std::vector<std::uint32_t> history(6u,0u);
+            for(std::size_t i=0u;i<edges.size();++i)
+                history[edges[i].edge_index]=touches[i];
+            return evaluate(nodes,edges,std::move(history),flags,{},sources,
                 {},std::nullopt,{},0u,previous,retained,words);
         };
         const auto initial=next(nullptr,false,{0x10101u,0x10101u});
@@ -528,7 +556,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 task(initial,0u).position_iterations==4u &&
                 task(initial,0u).velocity_iterations==0u &&
                 admitted(initial,0u).source_index==0u &&
+                admitted(initial,0u).edge_index==5u &&
                 admitted(initial,1u).source_index==1u &&
+                admitted(initial,1u).edge_index==1u &&
                 admitted(initial,1u).node_a==1u &&
                 admitted(initial,1u).node_b==2u,
                 "Stable actor endpoints were not projected into device ordinals");
@@ -550,11 +580,13 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         require(root(retained,2u)==2u &&
                 admitted(retained,1u).node_b==2u,
                 "Retained endpoint projection lost physical touch changes");
+        edges[1].edge_index=3u;
         edges[1].node_b=201u;
         const auto replaced=next(&retained,false,{0x10101u,0x10101u});
         no_errors(replaced);
         check_task_mapping(replaced);
         require(root(replaced,2u)==2u &&
+                admitted(replaced,1u).edge_index==3u &&
                 admitted(replaced,1u).node_a==1u &&
                 admitted(replaced,1u).node_b==0u,
                 "Replaced stable endpoint retained its old device ordinal");

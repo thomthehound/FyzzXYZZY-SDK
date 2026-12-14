@@ -29,6 +29,10 @@ RWByteAddressBuffer taskDispatch:register(u4,space0);
 [[vk::binding(5,0)]]
 #endif
 RWByteAddressBuffer actorWords:register(u5,space0);
+#ifdef __spirv__
+[[vk::binding(6,0)]]
+#endif
+RWByteAddressBuffer contactSources:register(u6,space0);
 
 struct Parameters {
     uint edgeBias,touchBias,nodeBias,workBias;
@@ -88,8 +92,9 @@ uint4 graphEdge(uint item,out uint kind) {
     return scEdges.Load4(input);
 }
 uint actorId(uint ordinal) {
-    const uint stride=(p.radixFlags&orderedCandidates)!=0u?16u:20u;
-    return scEdges.Load(p.edgeBias+p.edgeCount*stride+ordinal*4u);
+    const uint bytes=(p.radixFlags&orderedCandidates)!=0u
+        ?p.jointRowCount*16u:p.edgeCount*20u;
+    return scEdges.Load(p.edgeBias+bytes+ordinal*4u);
 }
 uint admissionNodeWord(uint node) {
     if((p.radixFlags&orderedCandidates)!=0u) {
@@ -121,12 +126,25 @@ uint projectCandidateEndpoint(uint id,uint actorCount,uint kinematicBit,inout ui
     if((word&actorKinematic)!=0u)kind|=kinematicBit;
     return invalid;
 }
+// The exact bound view ends with Sc's existing contact handle order.
+// Stable contact payloads precede that order at EdgeIndex-addressed slots.
+uint4 candidateSourceEdge(uint item) {
+    if(item<p.jointRowCount)return scEdges.Load4(p.edgeBias+item*16u);
+    uint bytes;
+    contactSources.GetDimensions(bytes);
+    const uint orderBase=bytes-p.primaryCapacity*4u;
+    const uint recordBase=orderBase-p.edgeCapacity*12u;
+    const uint edge=contactSources.Load(orderBase+(item-p.jointRowCount)*4u);
+    if(edge>=p.edgeCapacity)return uint4(invalid,invalid,invalid,0u);
+    return uint4(edge,contactSources.Load3(recordBase+edge*12u));
+}
 uint4 projectGraphEdge(uint item,out uint kind) {
     if((p.radixFlags&projectEndpoints)==0u)return graphEdge(item,kind);
     const bool ordered=(p.radixFlags&orderedCandidates)!=0u;
-    const uint input=p.edgeBias+item*(ordered?16u:20u);
-    uint4 edge=scEdges.Load4(input);
+    const uint input=p.edgeBias+item*20u;
+    uint4 edge;
     if(ordered) {
+        edge=candidateSourceEdge(item);
         kind=edge.w&~isolatedContact;
         edge.w=(kind&jointEdge)!=0u?item:item-p.jointRowCount;
         uint bytes;
@@ -135,6 +153,7 @@ uint4 projectGraphEdge(uint item,out uint kind) {
         edge.y=projectCandidateEndpoint(edge.y,actorCount,kinematicA,kind);
         edge.z=projectCandidateEndpoint(edge.z,actorCount,kinematicB,kind);
     }else {
+        edge=scEdges.Load4(input);
         kind=scEdges.Load(input+16u)&~isolatedContact;
         edge.yz=uint2(actorOrdinal(edge.y),actorOrdinal(edge.z));
     }
@@ -211,8 +230,8 @@ bool validSource(uint source,uint kind) {
 bool kinematicWake(uint item,uint kind) {
     if((kind&(kinematicA|kinematicB))==0u)return (kind&kinematicAwake)!=0u;
     // Only connected edges with a responding endpoint reach this query.
-    const uint actor=scEdges.Load(p.edgeBias+item*16u+
-        ((kind&kinematicA)!=0u?4u:8u));
+    const uint4 source=candidateSourceEdge(item);
+    const uint actor=(kind&kinematicA)!=0u?source.y:source.z;
     uint bytes;
     actorWords.GetDimensions(bytes);
     if(bytes<p.fullDescriptorCount || actor>=(bytes-p.fullDescriptorCount)/4u) {

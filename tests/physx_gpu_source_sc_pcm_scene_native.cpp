@@ -118,23 +118,28 @@ struct SourceScDeviceIslandFixture {
     }
     static void verify_complete_contact_classification(
             const SourceScOwnedGpuBroadphaseNative& owner,
-            std::span<const native::GpuDyCandidateEdge> contacts,
-            std::size_t joints,bool singleton) {
+            std::span<const native::GpuDyCandidateContact> records,
+            std::span<const std::uint32_t> order,std::size_t joints,bool singleton) {
         if(!owner.pcm_ || !owner.pcm_->island_exclusive_contacts_.empty())
             throw std::runtime_error("Complete Sc graph duplicated its contact classification");
-        const auto responses=joints+std::count_if(contacts.begin(),contacts.end(),
-            [](const auto& edge) {
-                return (edge.kind&source_sc_device_island_no_response_bit)==0u;
+        const auto responses=joints+std::count_if(order.begin(),order.end(),
+            [&](const auto edge) {
+                return (records[edge].kind&source_sc_device_island_no_response_bit)==0u;
             });
         if(owner.pcm_->island_response_capacity_!=responses ||
            owner.pcm_->island_edge_singleton_!=singleton)
             throw std::runtime_error("Device Sc graph extent differs from candidate classification");
         if(owner.pcm_->island_work_ready_) {
             const auto view=owner.pcm_->device_island_exclusive_contacts();
-            if(view.candidates.data()!=contacts.data() ||
-               view.candidates.size()!=contacts.size() || !view.subgraph.empty())
+            if(view.candidates.data()!=records.data() ||
+               view.candidates.size()!=records.size() ||
+               view.order.data()!=order.data() || view.order.size()!=order.size() ||
+               !view.subgraph.empty())
                 throw std::runtime_error("Complete Sc graph lost its contact classification owner");
         }
+    }
+    static std::size_t contact_topology_upload_bytes(const SourceScOwnedGpuBroadphaseNative& owner) {
+        return owner.pcm_->last_island_contact_record_upload_bytes_;
     }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
@@ -827,8 +832,7 @@ struct GpuPcmFrictionAnchorFixture {
                 scene.gpu_dy_source_body_order_ &&
                 scene.island_edges_[edge].connected &&
                 scene.island_edges_[edge].pcm_cache.device_history &&
-                (scene.gpu_dy_island_edges_[
-                    scene.gpu_dy_early_joint_count_+i].kind&
+                (scene.gpu_dy_island_contact_edges_[edge].kind&
                     physx_gpu::source_sc_device_island_retained_contact_bit)!=0u;
             if(slot>=scene.gpu_dy_contact_prep_pairs_.size() ||
                scene.gpu_dy_contact_prep_pairs_[slot].manager_edge!=edge ||
@@ -968,7 +972,7 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.gpu_dy_early_islands_ ||
            !scene.gpu_dy_responding_island_count_ ||
            !scene.ordered_constraints_.empty() ||
-           scene.gpu_dy_island_edges_.empty())
+           scene.gpu_dy_candidate_edge_count()==0u)
             throw std::runtime_error(
                 "Early device Sc graph retained host numerical descriptors");
         verify_resident_manager_sources(scene);
@@ -1006,10 +1010,11 @@ struct GpuPcmFrictionAnchorFixture {
         if(gu!=static_cast<std::size_t>(gu_records))
             throw std::runtime_error("Resident PCM Gu manager source ownership differs");
         const auto retained=static_cast<std::size_t>(std::count_if(
-            scene.gpu_dy_island_edges_.begin(),scene.gpu_dy_island_edges_.end(),
-            [&](const auto& edge) {
-                return (edge.kind&physx_gpu::source_sc_device_island_retained_contact_bit)!=0u &&
-                    scene.island_edges_[edge.edge_index].connected;
+            scene.active_edge_handles_.begin(),scene.active_edge_handles_.end(),
+            [&](const auto edge) {
+                return (scene.gpu_dy_island_contact_edges_[edge].kind&
+                            physx_gpu::source_sc_device_island_retained_contact_bit)!=0u &&
+                    scene.island_edges_[edge].connected;
             }));
         if(scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size() ||
            scene.gpu_dy_pcm_reservation_count_!=scene.gpu_pcm_pairs_.size()+retained ||
@@ -1282,7 +1287,8 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Joined Sc free-flight suffix has incorrect extent");
         }
         if(!scene.gpu_dy_early_islands_ ||
-           scene.gpu_dy_island_edges_.size()!=scene.previous_pairs_.size()+joints ||
+           scene.gpu_dy_island_joint_edges_.size()!=joints ||
+           scene.gpu_dy_island_contact_edges_.size()!=scene.island_edges_.size() ||
            scene.gpu_dy_early_actor_ids_.empty() ||
            selected!=scene.gpu_dy_selected_actor_count_)
             throw std::runtime_error(
@@ -1294,23 +1300,22 @@ struct GpuPcmFrictionAnchorFixture {
             owner,scene.gpu_dy_early_actor_ids_.size(),
             scene.gpu_dy_island_node_flags_.size());
         physx_gpu::SourceScDeviceIslandFixture::verify_complete_contact_classification(
-            owner,std::span<const GpuDyCandidateEdge>{scene.gpu_dy_island_edges_}.subspan(joints),
+            owner,scene.gpu_dy_island_contact_edges_,scene.active_edge_handles_,
             joints,scene.gpu_dy_early_graph_non_singleton_count_==0u);
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
-        const auto edge_bytes=scene.gpu_dy_island_edges_.size()*sizeof(GpuDyCandidateEdge)+
-            scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId);
+        const auto edge_bytes=candidate_source_bytes(scene);
+        const auto contact_bytes=scene.active_edge_handles_.empty()?0u:
+            scene.island_edges_.size()*sizeof(GpuDyCandidateContact)+
+            scene.active_edge_handles_.size()*sizeof(std::uint32_t);
         const auto bytes=edge_bytes+
             scene.gpu_dy_island_node_flags_.size()*sizeof(std::uint32_t);
         const auto direct=owner.sc_island_source_direct_bytes();
         const auto staged=owner.sc_island_source_upload_bytes();
         const auto retained=owner.sc_island_source_retained_bytes();
-        const auto node_bytes=bytes-edge_bytes;
-        if((retained!=0u && retained!=edge_bytes &&
-            retained!=node_bytes && retained!=bytes) ||
-           direct+staged+retained!=bytes ||
+        if(direct+staged+retained!=bytes ||
            (physx_gpu::SourceScDeviceIslandFixture::shared_frame_input(owner)
-                ?(direct!=bytes-retained || staged!=0u)
-                :(staged!=bytes-retained || direct!=0u)))
+                ?(direct>bytes-contact_bytes || staged>contact_bytes)
+                :direct!=0u))
             throw std::runtime_error(
                 "Pre-witness Sc numerical graph used an unexpected source transfer");
         if(!scene.solver_rows_.empty())
@@ -1345,8 +1350,8 @@ struct GpuPcmFrictionAnchorFixture {
         };
         std::vector<std::uint32_t> candidate_degrees(scene.gpu_dy_early_actor_ids_.size());
         std::size_t joint_row=0u,dynamic_links=0u,non_singletons=joints;
-        for(std::size_t i=0u;i<scene.gpu_dy_island_edges_.size();++i) {
-            const auto& edge=scene.gpu_dy_island_edges_[i];
+        for(std::size_t i=0u;i<scene.gpu_dy_candidate_edge_count();++i) {
+            const auto edge=candidate_edge(scene,i);
             dynamic_links+=responding(edge.node_a)!=0xffffffffu && responding(edge.node_b)!=0xffffffffu;
             const auto id=i<joints?scene.constraint_records_.at(edge.edge_index).edge:edge.edge_index;
             const auto endpoints=scene.island_edges_[id].pair;
@@ -1357,7 +1362,7 @@ struct GpuPcmFrictionAnchorFixture {
                 throw std::runtime_error("Canonical graph lost stable actor endpoint identity");
             if(i<joints) {
                 if(edge.kind!=17u ||
-                   (i && scene.gpu_dy_island_edges_[i-1u].edge_index<=edge.edge_index))
+                   (i && scene.gpu_dy_island_joint_edges_[i-1u].edge_index<=edge.edge_index))
                     throw std::runtime_error(
                         "Early device Sc graph lost its typed joint row");
                 const auto& joint=scene.constraint_records_[edge.edge_index];
@@ -1416,8 +1421,8 @@ struct GpuPcmFrictionAnchorFixture {
                 ++candidate_degrees[ordinal];
             }
         }
-        for(std::size_t i=joints;i<scene.gpu_dy_island_edges_.size();++i) {
-            const auto& edge=scene.gpu_dy_island_edges_[i];
+        for(std::size_t i=joints;i<scene.gpu_dy_candidate_edge_count();++i) {
+            const auto edge=candidate_edge(scene,i);
             constexpr auto invalid=0xffffffffu;
             const auto single=[&](BodyId id) {
                 return id==invalid ||
@@ -1482,10 +1487,10 @@ struct GpuPcmFrictionAnchorFixture {
             for(std::size_t i=0u;i<scene.gpu_dy_contact_prep_pairs_.size();++i) {
                 const auto source=scene.gpu_dy_contact_prep_source(i);
                 if(source>=scene.previous_pairs_.size() ||
-                   joints+source>=scene.gpu_dy_island_edges_.size())
+                   joints+source>=scene.gpu_dy_candidate_edge_count())
                     throw std::runtime_error(
                         "Device contact preparation has no source graph edge");
-                const auto& edge=scene.gpu_dy_island_edges_[joints+source];
+                const auto edge=candidate_edge(scene,joints+source);
                 if(edge.edge_index!=scene.active_edge_handles_[source])
                     throw std::runtime_error(
                         "Device contact preparation lost its Sc EdgeIndex");
@@ -1676,13 +1681,26 @@ struct GpuPcmFrictionAnchorFixture {
                 return scene.island_edges_[request.edge].shapes==pair;
             });
     }
+    static std::size_t candidate_source_bytes(const Scene& scene) noexcept {
+        return scene.active_constraint_handles_.size()*sizeof(GpuDyCandidateEdge)+
+            scene.gpu_dy_early_actor_ids_.size()*sizeof(BodyId)+
+            (scene.active_edge_handles_.empty()?0u:
+                scene.island_edges_.size()*sizeof(GpuDyCandidateContact)+
+                scene.active_edge_handles_.size()*sizeof(std::uint32_t));
+    }
+    static GpuDyCandidateEdge candidate_edge(const Scene& scene,std::size_t source) {
+        const auto joints=scene.gpu_dy_island_joint_edges_.size();
+        if(source<joints)return scene.gpu_dy_island_joint_edges_[source];
+        const auto id=scene.active_edge_handles_.at(source-joints);
+        const auto& contact=scene.gpu_dy_island_contact_edges_.at(id);
+        return {id,contact.node_a,contact.node_b,contact.kind};
+    }
     static bool retains_pcm_pair(const Scene& scene,Pair pair) {
         const auto it=std::lower_bound(scene.previous_pairs_.begin(),
             scene.previous_pairs_.end(),pair);
         if(it==scene.previous_pairs_.end() || !(*it==pair))return false;
-        const auto index=scene.gpu_dy_early_joint_count_+
-            static_cast<std::size_t>(it-scene.previous_pairs_.begin());
-        return (scene.gpu_dy_island_edges_.at(index).kind&
+        const auto edge=scene.active_edge_handles_[it-scene.previous_pairs_.begin()];
+        return (scene.gpu_dy_island_contact_edges_.at(edge).kind&
             gpu_dy_island_retained_contact_bit)!=0u;
     }
     static std::uint64_t contact_epoch(const Scene& scene) noexcept {
@@ -1708,7 +1726,7 @@ struct GpuPcmFrictionAnchorFixture {
                 "GPU joint preparation retained CPU rows or omitted compact sources");
         std::size_t expected_rows=0u;
         for(std::size_t i=0u;i<edge_count;++i) {
-            const auto id=canonical?scene.constraint_records_.at(scene.gpu_dy_island_edges_[i].edge_index).edge:
+            const auto id=canonical?scene.constraint_records_.at(scene.gpu_dy_island_joint_edges_[i].edge_index).edge:
                 scene.indexed_joints_[i];
             const auto& edge=scene.island_edges_[id];
             const auto& joint=scene.constraint_records_[edge.constraint_id];
@@ -1716,8 +1734,8 @@ struct GpuPcmFrictionAnchorFixture {
                 joint.kind==Scene::JointKind::Spherical?3u:
                 joint.kind==Scene::JointKind::Fixed?6u:5u;
             if(canonical) {
-                if(!joint.live || scene.gpu_dy_island_edges_[i].edge_index!=edge.constraint_id ||
-                   (i && scene.gpu_dy_island_edges_[i-1u].edge_index<=edge.constraint_id))
+                if(!joint.live || scene.gpu_dy_island_joint_edges_[i].edge_index!=edge.constraint_id ||
+                   (i && scene.gpu_dy_island_joint_edges_[i-1u].edge_index<=edge.constraint_id))
                     throw std::runtime_error("Canonical graph changed constraint identity");
             }else {
                 const auto& source=scene.gpu_dy_joint_sources_[i];
@@ -6825,8 +6843,7 @@ void verify_single_pcm_joint_island_admission(
                     (frame==0u?3u*sizeof(std::uint32_t):0u),
             "Dy revisited retained joint admission after actor-only mutations");
         const auto revision=native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu);
-        constexpr auto edge_bytes=4u*sizeof(native::GpuDyCandidateEdge)+
-            6u*sizeof(BodyId);
+        const auto edge_bytes=native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(gpu);
         const auto retained=producer->sc_island_source_retained_bytes();
         const auto expected_retained=frame==0u?0u:edge_bytes;
         const auto current_wake_revision=
@@ -7592,7 +7609,7 @@ void verify_sleeping_new_touch_device_admission(
             native::GpuPcmFrictionAnchorFixture::early_graph_revision(gpu)==
                 dormant_graph_revision &&
             producer->sc_island_source_retained_bytes()>=
-                sizeof(native::GpuDyCandidateEdge),
+                sizeof(native::GpuDyCandidateContact)+sizeof(std::uint32_t),
         "New touch on a retained dormant candidate rebuilt its source graph");
     require(!native::GpuPcmFrictionAnchorFixture::
                 actor_has_selected_source(gpu,moving_gpu),
@@ -7780,8 +7797,7 @@ void verify_sleeping_new_touch_device_admission(
         else {
             require(revision==group_wake_revision &&
                     speculative_producer->sc_island_source_retained_bytes()==
-                       (speculative_gpu.pairs().size()+2u)*sizeof(native::GpuDyCandidateEdge)+
-                       nodes*sizeof(BodyId),
+                       native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(speculative_gpu),
                 "Unchanged speculative wake membership was retransferred");
             const auto stats=speculative_producer->dy_launch_stats();
             require(stats.retained_integration_prefix_records==nodes &&
@@ -8854,6 +8870,8 @@ void verify_sparse_large_device_response_graph(
     cpu.step(dt);
     gpu.step(dt);
     const auto sparse=device->dy_launch_stats();
+    require(physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*device)==0u,
+            "Middle candidate retirement retransferred surviving topology records");
     if(!(gpu.pairs().size()==inactive+1u &&
          gpu.found_pairs().empty() && gpu.lost_pairs().size()==1u &&
          gpu.contacts().size()==2u &&

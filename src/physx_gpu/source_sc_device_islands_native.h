@@ -229,12 +229,13 @@ struct SourceScDeviceIslandLayout {
 // Complete graphs already carry lifecycle-owned contact classification.
 // Explicit numerical subgraphs classify their own partial connectivity.
 struct SourceScContactExclusivity {
-    std::span<const native::GpuDyCandidateEdge> candidates{};
+    std::span<const native::GpuDyCandidateContact> candidates{};
+    std::span<const std::uint32_t> order{};
     std::span<const std::uint8_t> subgraph{};
     bool contains(std::size_t source) const noexcept {
-        if(!candidates.empty())
-            return source<candidates.size() &&
-                (candidates[source].kind&
+        if(!order.empty())
+            return source<order.size() &&
+                (candidates[order[source]].kind&
                     (native::gpu_dy_island_isolated_contact_bit|
                      source_sc_device_island_no_response_bit))==
                     native::gpu_dy_island_isolated_contact_bit;
@@ -281,9 +282,9 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc pipeline{};
         pipeline.shader=std::move(shader);
-        pipeline.storage_buffer_binding_count=6u;
+        pipeline.storage_buffer_binding_count=7u;
         pipeline.storage_buffer_views.assign(
-            6u,compute::StorageBufferViewKind::RawReadWrite);
+            7u,compute::StorageBufferViewKind::RawReadWrite);
         pipeline.push_constant_bytes=128u;
         pipeline_=context_.create_compute_pipeline(pipeline);
         try {
@@ -318,7 +319,7 @@ public:
     }
 
     // Appends one ordered device-only frame-topology transaction to the
-    // source queue. Sc supplies the live EdgeIndices and typed responding
+    // source queue. Sc supplies stable manager identities and authored
     // endpoints; the actual touch comes exclusively from device history.
     // The resulting source-indexed admission stream has no atomically
     // reordered edges, including when multiple islands are discovered.
@@ -334,7 +335,8 @@ public:
                 SourceScDeviceIslandSources sources,
                 const SourceScDeviceIslandLayout& layout,
                 bool retain_roots=false,bool retain_projection=false,
-                std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={}) const {
+                std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={},
+                std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words={}) const {
         // Even a frame without responding nodes must clear the device
         // runnable-task header. Reused output storage may contain a
         // preceding frame's nonzero task admission.
@@ -351,6 +353,12 @@ public:
            (actor_words.first && (!stable_endpoints || sources.full_descriptors ||
             actor_words.second<std::size_t(actor_slots)*4u)))
             throw std::invalid_argument("Device Sc resident actor view disagrees with candidate extent");
+        const auto contact_bytes=sources.edge_revision && sources.contact_managers
+            ?std::uint64_t(edge_capacity)*sizeof(native::GpuDyCandidateContact)+
+                std::uint64_t(sources.contact_managers)*sizeof(std::uint32_t):0u;
+        if(bool(contact_words.first)!=(contact_bytes!=0u) ||
+           contact_words.second!=contact_bytes)
+            throw std::invalid_argument("Device Sc contact topology view disagrees with candidate extent");
         const auto node_input_bytes=std::uint64_t(sources.edge_revision?0u:node_count)*4u+
             std::uint64_t(sources.speculative_bridge_count)*8u+
             std::uint64_t(sources.speculative_seed_count)*4u;
@@ -363,8 +371,9 @@ public:
         // Unused source bindings reuse a real read-only input whenever
         // an edge, node, or contact-history allocation exists.
         const auto edge_bytes=edge_count || stable_endpoints
-            ?std::size_t(edge_count)*(sources.edge_revision
-                ?sizeof(native::GpuDyCandidateEdge):sizeof(SourceScDeviceIslandEdge))+
+            ?(sources.edge_revision
+                ?std::size_t(sources.joint_sources)*sizeof(native::GpuDyCandidateEdge)
+                :std::size_t(edge_count)*sizeof(SourceScDeviceIslandEdge))+
                 sources.actor_ids.size_bytes()
             :node_count?source_allocation_bytes(node_count,4u)
             :edge_capacity?source_allocation_bytes(edge_capacity,240u)
@@ -380,7 +389,7 @@ public:
             ?source_allocation_bytes(edge_capacity,240u):edge_bytes;
         const auto touch_address=edge_capacity?touch_history:edge_address;
         std::array<std::uint32_t,32> args{};
-        std::uint32_t actor_bias=0u;
+        std::uint32_t actor_bias=0u,contact_bias=0u;
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
         dispatch.buffers={
@@ -397,7 +406,10 @@ public:
             task_dispatch_view(addresses,task_dispatch),
             source_native_view(addresses,actor_words.first?actor_words.first:edge_address,
                 actor_words.first?actor_words.second:edge_bytes,
-                alignment_,5u,compute::BufferAccess::Read,actor_bias,max_view_)};
+                alignment_,5u,compute::BufferAccess::Read,actor_bias,max_view_),
+            source_native_view(addresses,contact_words.first?contact_words.first:edge_address,
+                contact_words.first?contact_words.second:edge_bytes,
+                alignment_,6u,compute::BufferAccess::Read,contact_bias,max_view_)};
         const auto offset=[](std::size_t value,std::uint32_t bias) {
             const auto sum=std::uint64_t(value)+bias;
             if(sum>=std::numeric_limits<std::uint32_t>::max())
@@ -487,7 +499,8 @@ public:
                                    sources.contact_managers,edge_capacity,phase,
                                    0u,retain_roots,stable_endpoints,
                                    project_endpoints?static_cast<std::size_t>(actor_slots):0u,
-                                   actor_words.first!=0u,node_input_bytes!=0u);
+                                   actor_words.first!=0u,node_input_bytes!=0u,
+                                   contact_words.first!=0u);
             for(std::uint32_t first=0u;first<count;) {
                 const auto groups=std::min<std::uint64_t>(
                     max_groups,(std::uint64_t(count-first)+127u)/128u);
@@ -615,7 +628,9 @@ public:
                 args[3],max_view_),
             task_dispatch_view(addresses,task_dispatch),
             source_native_view(addresses,mapping,bytes,
-                alignment_,5u,compute::BufferAccess::Read,unused_bias,max_view_)};
+                alignment_,5u,compute::BufferAccess::Read,unused_bias,max_view_),
+            source_native_view(addresses,mapping,bytes,
+                alignment_,6u,compute::BufferAccess::Read,unused_bias,max_view_)};
         const auto offset=[](std::size_t pos,std::uint32_t bias) {
             const auto value=std::uint64_t(pos)+bias;
             if(value>=std::numeric_limits<std::uint32_t>::max())
@@ -672,7 +687,8 @@ private:
             std::size_t edge_capacity,std::uint32_t phase,
             std::size_t joint_sources=0u,bool retain_roots=false,
             bool stable_endpoints=false,std::size_t projection_slots=0u,
-            bool resident_actor_words=false,bool node_input=true) {
+            bool resident_actor_words=false,bool node_input=true,
+            bool resident_contact_words=false) {
         using A=compute::BufferAccess;
         auto& accesses=dispatch.accesses;
         accesses.clear();
@@ -754,6 +770,7 @@ private:
                 if(projection_slots) {
                     input(0u);
                     if(resident_actor_words && edges)input(5u);
+                    if(resident_contact_words)input(6u);
                     work(layout.joint_remap,projection_slots*4u,A::Read);
                     if(retain_roots)roots(A::Read);
                     admissions(retain_roots?A::ReadWrite:A::Write);
@@ -764,6 +781,7 @@ private:
                 if(resident_actor_words && (nodes || edges)) {
                     if(phase!=40u || !projection_slots)input(0u);
                     input(5u);
+                    if(resident_contact_words)input(6u);
                 }
             }
             if(phase==45u || phase==40u)wake_bits(A::ReadWrite);

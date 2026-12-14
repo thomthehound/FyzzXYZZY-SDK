@@ -632,7 +632,8 @@ struct GpuDyIslandEdge {
 };
 static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Complete candidate streams derive typed source indices from stream order.
-// Joint entries carry constraint slots; contact entries carry EdgeIndex.
+// Ordered joint records carry authored constraint slots; contact records
+// are addressed by their stable manager slots.
 inline constexpr std::uint32_t gpu_dy_candidate_kinematic_bit=1u<<22u;
 inline constexpr std::uint32_t gpu_dy_candidate_kinematic_awake_bit=1u<<19u;
 inline constexpr std::uint32_t gpu_dy_candidate_active_bit=1u<<20u;
@@ -647,6 +648,12 @@ struct GpuDyCandidateEdge {
     std::uint32_t kind=0;
 };
 static_assert(sizeof(GpuDyCandidateEdge)==16u);
+// The contact-manager slot is the identity; it is not part of the payload.
+struct GpuDyCandidateContact {
+    BodyId node_a=0xffffffffu,node_b=0xffffffffu;
+    std::uint32_t kind=0u;
+};
+static_assert(sizeof(GpuDyCandidateContact)==12u);
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
 // Complete candidate contact edges carry the lifecycle-owned isolation
@@ -942,6 +949,12 @@ struct GpuDyIslandSources {
     // Complete graphs supply the extent and classification of their own stream.
     std::uint32_t response_capacity=0u;
     bool singleton_contacts=false;
+    // Stable contact payloads and the existing Sc candidate order are
+    // independent inputs. Only changed manager slots need publication.
+    std::span<const GpuDyCandidateContact> contact_records{};
+    std::span<const std::uint32_t> contact_order{};
+    std::span<const std::uint32_t> dirty_contacts{};
+    bool rebuild_contacts=false,contact_order_changed=false;
 };
 
 struct GpuDyPcmPatchSources {
@@ -3119,7 +3132,12 @@ private:
     std::size_t gpu_dy_joint_prepared_count_=0u,gpu_dy_joint_geometry_visits_=0u;
     std::vector<GpuGuTouchRecord> gpu_dy_gu_touches_;
     std::vector<GpuDyDistanceTask> gpu_dy_tasks_;
-    std::vector<GpuDyCandidateEdge> gpu_dy_island_edges_;
+    std::vector<GpuDyCandidateEdge> gpu_dy_island_joint_edges_;
+    std::vector<GpuDyCandidateContact> gpu_dy_island_contact_edges_;
+    std::vector<std::uint32_t> gpu_dy_island_dirty_contacts_;
+    std::size_t gpu_dy_candidate_edge_count() const noexcept {
+        return gpu_dy_island_joint_edges_.size()+active_edge_handles_.size();
+    }
     std::vector<GpuDyIslandEdge> gpu_dy_late_island_edges_;
     std::vector<std::uint32_t> gpu_dy_island_node_flags_;
     std::uint64_t gpu_dy_early_graph_revision_=0u;
@@ -3171,7 +3189,7 @@ private:
     std::vector<std::uint32_t> gpu_dy_integration_dirty_ordinals_;
     bool gpu_dy_staged_free_sources_ready_=true;
     bool gpu_dy_cached_node_preparation_=false;
-    // The joint prefix of gpu_dy_island_edges_ follows descending constraint slots.
+    // Joint source order follows descending constraint slots.
     std::size_t gpu_dy_early_joint_count_=0u;
     bool gpu_dy_early_islands_=false;
     bool gpu_dy_prewitness_solve_=false;
