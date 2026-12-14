@@ -429,7 +429,8 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    const uint edge=schedule.Load(p.scheduleBias+i*4u);
+    const uint refresh=schedule.Load(p.scheduleBias+i*4u);
+    const uint edge=refresh&0x0fffffffu;
     const uint result=p.resultBias+i*32u;
     if(edge>=p.edgeCapacity) {
         publishPair(result,0u,0u,1u,edge,0u,0u,0u);
@@ -441,7 +442,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     const uint source=p.pairBias+edge*16u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
     uint geometryPolicy=pairs.Load(source+8u);
-    uint flags=pairs.Load(source+12u);
+    uint flags=pairs.Load(source+12u)|(refresh&0xb0000000u);
     uint limit=flags&0x0fffffffu;
     if((flags&0x10000000u)!=0u) {
         // Sc's bounded Gu witness already occupies this output slot.

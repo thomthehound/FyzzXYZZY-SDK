@@ -193,7 +193,7 @@ void verify(Context& context,const char* transform_shader,
     pairs[index++]={4u,5u,507u};
     pairs[index++]={7u,8u,508u};
     pairs[index++]={31u,31u,505u};
-    pairs[index++]={1u,6u,0xffffffffu};
+    pairs[index++]={1u,6u,source_pcm_refresh_edge_mask};
     pairs[index++]={1u,6u,710u};
     require(index==pairs.size(),"Source PCM pair fixture size mismatch");
     constexpr std::uint32_t per_pair=16u;
@@ -228,10 +228,10 @@ void verify(Context& context,const char* transform_shader,
             const auto edge=item.edge_handle;
             if(edge<edge_capacity) {
                 const SourcePcmBoxPairNative route{item.first_element,
-                    item.second_element,item.geometry_policy,item.candidate_capacity};
+                    item.second_element,item.geometry_policy,item.candidate_capacity&0x4fffffffu};
                 std::memcpy(routed.data()+std::size_t(edge)*4u,&route,sizeof(route));
             }
-            scheduled[i]=edge;
+            scheduled[i]=edge|(item.candidate_capacity&0xb0000000u);
         }
         context.upload(root,pair_offset,routed.data(),routed.size()*4u);
         context.upload(root,schedule_offset,scheduled.data(),scheduled.size()*4u);
@@ -567,7 +567,7 @@ void verify(Context& context,const char* transform_shader,
                 results[i].face_publication_pending==0u,
                 "Source PCM GPU candidate lost original Sc edge identity");
         if(pairs[i].first_element==pairs[i].second_element ||
-           pairs[i].edge_handle==0xffffffffu) {
+           pairs[i].edge_handle==source_pcm_refresh_edge_mask) {
             require(results[i].status==1u,
                     "Source PCM GPU admitted a retired/invalid pair");
             continue;
@@ -807,7 +807,7 @@ void verify(Context& context,const char* transform_shader,
     context.download(root,result_offset,results.data(),sizeof(results));
     for(std::size_t i=0;i<pairs.size();++i) {
         if(pairs[i].first_element==pairs[i].second_element ||
-           pairs[i].edge_handle==0xffffffffu)continue;
+           pairs[i].edge_handle==source_pcm_refresh_edge_mask)continue;
         require(results[i].regenerated==0u && results[i].status!=2u,
                 "Unchanged Sc PCM edge unnecessarily regenerated");
         require(results[i].candidate_count<=4u,
@@ -1286,8 +1286,8 @@ void verify(Context& context,const char* transform_shader,
             if(mixed) {
                 history.append(stream,addresses,
                     SourceScContactHistoryNativeStage::Phase::Snapshot,
-                    pair_data,edge_data,journal_data,output_data,
-                    static_cast<std::uint32_t>(n),edge_capacity,0u,0u,schedule_data);
+                    schedule_data,edge_data,journal_data,output_data,
+                    static_cast<std::uint32_t>(n),edge_capacity);
                 // Model the distinct GPU and host witness writes after the snapshot.
                 auto& uploads=stream.upload_scratch();
                 std::array<std::array<std::uint32_t,2>,n> physical{};
@@ -1304,8 +1304,8 @@ void verify(Context& context,const char* transform_shader,
             history.append(stream,addresses,
                 mixed?SourceScContactHistoryNativeStage::Phase::PublishHostTouch:
                       SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
-                mixed?pair_data:result_data,edge_data,journal_data,output_data,
-                static_cast<std::uint32_t>(n),edge_capacity,0u,0u,mixed?schedule_data:0u);
+                mixed?schedule_data:result_data,edge_data,journal_data,output_data,
+                static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(true);
             // Reuse the execution inputs before restoring the rejected epoch.

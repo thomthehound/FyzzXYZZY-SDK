@@ -21,14 +21,16 @@ struct SourcePcmBoxPairNative {
     std::uint32_t second_element;
     // Finite pairs request face expansion; plane pairs store contact distance.
     std::uint32_t geometry_policy;
-    // The high bit requests an in-kernel reset of this Sc edge's
-    // persistent Gu PCM witness cache before any refresh reads.
+    // Plane flag and finite candidate capacity.
     std::uint32_t candidate_capacity;
 };
 static_assert(sizeof(SourcePcmBoxPairNative)==16u);
 inline std::size_t source_pcm_route_bytes(std::uint32_t capacity) {
     return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative));
 }
+// Refresh words pack the EdgeIndex with transient reset and producer bits.
+// The 240-byte cache's 32-bit byte addressing bounds EdgeIndex below 2^28.
+constexpr std::uint32_t source_pcm_refresh_edge_mask=0x0fffffffu;
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
 // Plane descriptors store height and contact distance in their geometry words.
 constexpr std::uint32_t source_pcm_plane_bit=0x40000000u;

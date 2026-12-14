@@ -5839,21 +5839,21 @@ void verify_sparse_contact_stream(
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==
-                12u*sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                12u*sizeof(std::uint32_t) &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_retained_pair_routing(*producer)==12u,
         "Initial PCM reset-bit retirement lost retained pair routing");
     check_ordinals();
     // Reset only a middle Sc manager in a twelve-pair device input.
     // Its original pair ordinal and EdgeIndex stay fixed; the GPU
-    // refresh must transfer only that manager's 16-byte descriptor.
+    // refresh must transfer only that manager's four-byte refresh word.
     cpu.set_position(moving_cpu[5],{25.02f,1.f,0.f});
     gpu.set_position(moving_gpu[5],{25.02f,1.f,0.f});
     cpu.advance_collision();
     gpu.advance_collision();
     require(cpu.contacts().size()==12u && gpu.contacts().size()==12u &&
             producer->pcm_pair_upload_bytes()==
-                sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                sizeof(std::uint32_t) &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_retained_pair_routing(*producer)==12u &&
             physx_gpu::SourceScDeviceIslandFixture::
@@ -5865,7 +5865,7 @@ void verify_sparse_contact_stream(
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==
-                sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                sizeof(std::uint32_t) &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_native_route_visits(*producer)==1u,
         "One Sc PCM reset-bit retirement retransmitted unrelated pairs");
@@ -5947,7 +5947,7 @@ void verify_sparse_contact_stream(
     cpu.advance_collision();
     gpu.advance_collision();
     require(producer->pcm_pair_upload_bytes()==
-                2u*sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                2u*sizeof(std::uint32_t) &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_pair_upload_spans(*producer)==2u,
         "Distant Sc PCM edits reuploaded unchanged pair descriptors");
@@ -5956,7 +5956,7 @@ void verify_sparse_contact_stream(
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==
-                2u*sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+                2u*sizeof(std::uint32_t) &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_pair_upload_spans(*producer)==2u,
         "Sparse PCM reset retirement crossed unchanged source ordinals");

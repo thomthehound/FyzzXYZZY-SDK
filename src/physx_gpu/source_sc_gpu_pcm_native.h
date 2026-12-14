@@ -400,12 +400,12 @@ public:
         bool has_gpu_requests=reuse_schedule;
         if(!reuse_schedule)for(const auto& request:requests) {
             ++last_route_source_visits_;
-            if(request.edge==std::numeric_limits<std::uint32_t>::max())
-                throw std::out_of_range("Source Sc edge watermark overflow");
+            if(request.edge>source_pcm_refresh_edge_mask)
+                throw std::out_of_range("Source Sc PCM refresh EdgeIndex overflow");
             edge_capacity=std::max(edge_capacity,request.edge+1u);
             has_gpu_requests|=!request.host_generated;
         }
-        if(pair_count>edge_capacity)
+        if(pair_count>edge_capacity || edge_capacity>source_pcm_refresh_edge_mask+1u)
             throw std::logic_error("PCM refresh exceeds source routing capacity");
         bool needs_continuation=reuse_schedule && prior_plan.needs_continuation;
         bool has_device_witnesses=reuse_schedule,has_host_witnesses=false;
@@ -433,31 +433,29 @@ public:
         if(has_gpu_requests && !reuse_schedule)pair_schedule_.resize(pair_count);
         auto& dirty_slots=pair_dirty_slots_;
         dirty_slots.clear();
-        std::uint32_t first_schedule_dirty=pair_count,last_schedule_dirty=0u;
+        auto& schedule_dirty=schedule_dirty_ordinals_;
+        schedule_dirty.clear();
         if(reuse_schedule) {
             last_retained_pair_routing_=pair_count;
-            // Reset flags are one-epoch mutations of stable route records.
-            constexpr auto reset_bits=source_pcm_reset_cache_bit|source_pcm_prior_touch_bit;
-            for(const auto edge:pair_reset_slots_) {
+            for(const auto ordinal:pair_reset_ordinals_) {
                 ++last_route_source_visits_;
-                pair_host_[edge].candidate_capacity&=~reset_bits;
-                dirty_slots.push_back(edge);
+                pair_schedule_[ordinal]&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
+                schedule_dirty.push_back(ordinal);
             }
-            pair_reset_slots_.clear();
+            pair_reset_ordinals_.clear();
             for(const auto ordinal:reset_ordinals) {
                 ++last_route_source_visits_;
                 const auto& request=requests[ordinal];
-                auto& route=pair_host_[request.edge];
-                route.candidate_capacity|=source_pcm_reset_cache_bit|
+                pair_schedule_[ordinal]|=source_pcm_reset_cache_bit|
                     (request.previously_touching?source_pcm_prior_touch_bit:0u);
-                pair_reset_slots_.push_back(request.edge);
-                dirty_slots.push_back(request.edge);
+                pair_reset_ordinals_.push_back(ordinal);
+                schedule_dirty.push_back(ordinal);
             }
-        }else pair_reset_slots_.clear();
+        }else pair_reset_ordinals_.clear();
         if(!reuse_schedule)for(std::uint32_t i=0u;i<pair_count;++i) {
             ++last_route_source_visits_;
             const auto& request=requests[i];
-            clean_schedule&=!request.reset_cache && !request.plane_pair &&
+            clean_schedule&=!request.plane_pair &&
                 !request.host_generated && !request.early_host_normal;
             needs_continuation|=!request.candidate_complete;
             has_device_witnesses|=!request.host_generated;
@@ -497,11 +495,11 @@ public:
             const auto prior=resetting && request.previously_touching
                 ? source_pcm_prior_touch_bit:0u;
             const auto host=request.host_generated?source_pcm_host_gu_bit:0u;
-            const auto scheduled=request.edge;
+            const auto scheduled=request.edge|reset|prior|host;
+            if(resetting)pair_reset_ordinals_.push_back(i);
             if(i>=old_schedule_count || pair_schedule_[i]!=scheduled) {
                 pair_schedule_[i]=scheduled;
-                first_schedule_dirty=std::min(first_schedule_dirty,i);
-                last_schedule_dirty=i+1u;
+                schedule_dirty.push_back(i);
             }
             // Resolve visited endpoints from the owning ElementSim table.
             // An unrelated projection edit does not change a retained route.
@@ -516,12 +514,12 @@ public:
                     std::bit_cast<std::uint32_t>(request.plane_height),
                     second,
                     std::bit_cast<std::uint32_t>(request.contact_distance),
-                    source_pcm_plane_bit | reset | prior | host}
+                    source_pcm_plane_bit}
                 : SourcePcmBoxPairNative{
                     first,second,expand_faces?1u:0u,
-                    request.candidate_capacity | reset | prior | host};
+                    request.candidate_capacity};
             auto& packed=pair_host_[request.edge];
-            if(!full_upload && !request.plane_pair && !resetting &&
+            if(!full_upload && !request.plane_pair &&
                packed.first_element==first && packed.second_element==second &&
                packed.geometry_policy==next.geometry_policy &&
                (packed.candidate_capacity&
@@ -562,29 +560,29 @@ public:
         // Routing slots and refresh membership have independent lifetimes.
         auto& uploads=stream_.upload_scratch();
         if(has_device_witnesses) {
+            const auto upload_dirty=[&](auto& dirty,const auto& records,auto address) {
+                for(std::size_t cursor=0;cursor<dirty.size();) {
+                    const auto first=dirty[cursor++];
+                    auto end=first+1u;
+                    while(cursor<dirty.size() && dirty[cursor]==end) {
+                        ++end;
+                        ++cursor;
+                    }
+                    const auto bytes=std::size_t(end-first)*sizeof(records[0]);
+                    uploads.push_back({address+std::size_t(first)*sizeof(records[0]),
+                        records.data()+first,bytes});
+                    last_pair_upload_bytes_+=bytes;
+                    ++last_pair_upload_spans_;
+                }
+            };
             std::sort(dirty_slots.begin(),dirty_slots.end());
             dirty_slots.erase(std::unique(dirty_slots.begin(),dirty_slots.end()),dirty_slots.end());
-            for(std::size_t cursor=0;cursor<dirty_slots.size();) {
-                const auto first=dirty_slots[cursor++];
-                auto end=first+1u;
-                while(cursor<dirty_slots.size() && dirty_slots[cursor]==end) {
-                    ++end;
-                    ++cursor;
-                }
-                const auto bytes=std::size_t(end-first)*sizeof(pair_host_[0]);
-                uploads.push_back({pairs_.getDevicePtr()+
-                    std::size_t(first)*sizeof(pair_host_[0]),pair_host_.data()+first,bytes});
-                last_pair_upload_bytes_+=bytes;
-                ++last_pair_upload_spans_;
+            if(reuse_schedule) {
+                std::sort(schedule_dirty.begin(),schedule_dirty.end());
+                schedule_dirty.erase(std::unique(schedule_dirty.begin(),schedule_dirty.end()),schedule_dirty.end());
             }
-            if(first_schedule_dirty<last_schedule_dirty) {
-                const auto bytes=std::size_t(last_schedule_dirty-first_schedule_dirty)*4u;
-                uploads.push_back({schedule_.getDevicePtr()+
-                    std::size_t(first_schedule_dirty)*sizeof(std::uint32_t),
-                    pair_schedule_.data()+first_schedule_dirty,bytes});
-                last_pair_upload_bytes_+=bytes;
-                ++last_pair_upload_spans_;
-            }
+            upload_dirty(dirty_slots,pair_host_,pairs_.getDevicePtr());
+            upload_dirty(schedule_dirty,pair_schedule_,schedule_.getDevicePtr());
         }
         if(!uploads.empty())stream_.queue_uploads(uploads);
         reset_manifolds_=false;
@@ -602,9 +600,8 @@ public:
         if(has_device_witnesses)
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Snapshot,
-                pairs_.getDevicePtr(),edges_.getDevicePtr(),
-                journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity,
-                0u,0u,schedule_.getDevicePtr());
+                schedule_.getDevicePtr(),edges_.getDevicePtr(),
+                journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity);
 
         if(has_device_witnesses) {
             candidates_stage_.append(stream_,addresses_,
@@ -791,10 +788,9 @@ public:
             journal_host_only_
                 ?SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot
                 :SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
-            journal_host_only_?results_.getDevicePtr():pairs_.getDevicePtr(),
+            journal_host_only_?results_.getDevicePtr():schedule_.getDevicePtr(),
             edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),journal_pair_count_,
-            journal_edge_capacity_,0u,contact_epoch_,
-            journal_host_only_?0u:schedule_.getDevicePtr());
+            journal_edge_capacity_,0u,contact_epoch_);
         if(journal_host_only_)
             journal_batch_generation_=stream_.command_batch_generation();
         last_host_contact_upload_bytes_=bytes;
@@ -1769,7 +1765,8 @@ private:
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;
-    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,pair_reset_slots_;
+    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,
+        pair_reset_ordinals_,schedule_dirty_ordinals_;
     std::uint32_t pair_route_capacity_=0u;
     bool pair_inputs_valid_=false;
     struct RoutePlan {

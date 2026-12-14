@@ -18,7 +18,7 @@ namespace fyzz::physx_gpu {
 // Sparse frame journal. Each PCM entry owns the EdgeIndex it restores.
 class SourceScContactHistoryNativeStage final {
 public:
-    static constexpr std::uint32_t pcm_record_bytes=332u,host_record_bytes=96u;
+    static constexpr std::uint32_t pcm_record_bytes=328u,host_record_bytes=96u;
     enum class Phase:std::uint32_t {
         Initialize=0u,Snapshot=1u,Restore=2u,
         PublishHostTouch=3u,PublishHostWithSnapshot=4u,RestoreHost=5u,
@@ -38,10 +38,10 @@ public:
         max_view_=info.max_storage_buffer_range;
         compute::ComputePipelineDesc desc{};
         desc.shader=std::move(shader);
-        desc.storage_buffer_binding_count=5u;
+        desc.storage_buffer_binding_count=4u;
         desc.storage_buffer_views.assign(
-            5u,compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=44u;
+            4u,compute::StorageBufferViewKind::RawReadWrite);
+        desc.push_constant_bytes=40u;
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"sc.contact_history");
@@ -60,8 +60,7 @@ public:
                 CudaDeviceAddressMap::Address witnesses,
                 std::uint32_t pairCount,std::uint32_t edgeCapacity,
                 std::uint32_t clearBegin=0u,
-                std::uint32_t contact_epoch=0u,
-                CudaDeviceAddressMap::Address schedule=0u) const {
+                std::uint32_t contact_epoch=0u) const {
         if(clearBegin>edgeCapacity)
             throw std::out_of_range("Sc contact journal clear exceeds EdgeIndex capacity");
         const bool clear_epoch=phase==Phase::ClearProducerEpoch;
@@ -73,7 +72,6 @@ public:
         const bool host_stream=phase==Phase::PublishHostWithSnapshot ||
             phase==Phase::RestoreHost;
         const bool host_touch=phase==Phase::PublishHostTouch;
-        const bool scheduled=phase==Phase::Snapshot || host_touch;
         if(!initialize && !compact_gu && pairCount>edgeCapacity)
             throw std::out_of_range("Sc contact journal exceeds PCM route capacity");
         const std::uint64_t word_count=std::uint64_t(records)*
@@ -81,7 +79,7 @@ public:
         if(word_count>std::numeric_limits<std::uint32_t>::max())
             throw std::overflow_error("Sc contact journal word count overflow");
         const auto words=static_cast<std::uint32_t>(word_count);
-        std::array<std::uint32_t,11> args{};
+        std::array<std::uint32_t,10> args{};
         const auto edgeBytes=source_allocation_bytes(edgeCapacity,240u);
         const auto witnessBytes=source_allocation_bytes(edgeCapacity,84u);
         const bool restore_pcm=phase==Phase::Restore || phase==Phase::RestoreHost;
@@ -92,7 +90,7 @@ public:
         const auto pairBytes=initialize?edgeBytes:restore_pcm?journalBytes:
             compact_gu?source_allocation_bytes(pairCount,8u):
             host_stream?source_allocation_bytes(pairCount,84u):
-                source_pcm_route_bytes(edgeCapacity);
+                source_allocation_bytes(pairCount,4u);
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
         dispatch.buffers={
@@ -108,10 +106,7 @@ public:
                 compact_gu?edgeBytes:witnessBytes,alignment_,3u,
                 phase==Phase::Snapshot || host_touch || compact_gu || clear_epoch
                     ?compute::BufferAccess::Read:compute::BufferAccess::ReadWrite,
-                args[8],max_view_),
-            source_native_view(addresses,scheduled?schedule:edges,
-                scheduled?source_allocation_bytes(pairCount,4u):edgeBytes,
-                alignment_,4u,compute::BufferAccess::Read,args[10],max_view_)};
+                args[8],max_view_)};
         args[3]=static_cast<std::uint32_t>(phase);
         args[5]=words;
         args[6]=edgeCapacity;

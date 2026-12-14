@@ -21,14 +21,10 @@ RWByteAddressBuffer checkpoint:register(u2,space0);
 [[vk::binding(3,0)]]
 #endif
 RWByteAddressBuffer witnesses:register(u3,space0);
-#ifdef __spirv__
-[[vk::binding(4,0)]]
-#endif
-RWByteAddressBuffer schedule:register(u4,space0);
 
 struct Parameters {
     uint pairBias,edgeBias,checkpointBias,phase;
-    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias,contactEpoch,scheduleBias;
+    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias,contactEpoch;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -95,10 +91,9 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         return;
     }
     if(p.phase==3u) {
-        const uint edge=schedule.Load(p.scheduleBias+word*4u);
-        if(edge>=p.edgeCapacity)return;
-        const uint source=p.pairBias+edge*16u;
-        if((pairInputs.Load(source+12u)&0x10000000u)==0u)return;
+        const uint refresh=pairInputs.Load(p.pairBias+word*4u);
+        const uint edge=refresh&0x0fffffffu;
+        if(edge>=p.edgeCapacity || (refresh&0x10000000u)==0u)return;
         const uint packed=witnesses.Load(p.witnessBias+edge*84u+4u);
         const uint transition=(packed>>13u)&3u;
         const uint emitted=(packed>>10u)&7u;
@@ -116,25 +111,19 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
             lane==60u?0xffffffffu:0u);
         return;
     }
-    const uint entry=p.checkpointBias+record*332u;
+    const uint entry=p.checkpointBias+record*328u;
     const bool snapshot=p.phase==1u;
-    uint edge;
+    uint refresh;
     [branch] if(snapshot) {
-        edge=schedule.Load(p.scheduleBias+record*4u);
-        if(lane==0u)checkpoint.Store(entry,edge);
-    }else edge=checkpoint.Load(entry);
+        refresh=pairInputs.Load(p.pairBias+record*4u);
+        if(lane==0u)checkpoint.Store(entry,refresh);
+    }else refresh=checkpoint.Load(entry);
+    const uint edge=refresh&0x0fffffffu;
     if(edge>=p.edgeCapacity)return;
-    const uint saved=entry+8u+lane*4u;
+    const uint saved=entry+4u+lane*4u;
     if(lane<60u) {
-        // Journal the producer ownership alongside identity; rollback does
-        // not borrow the refresh worklist or its mutable route records.
-        uint host;
-        [branch] if(snapshot) {
-            host=pairInputs.Load(p.pairBias+edge*16u+12u)&0x10000000u;
-            if(lane==0u)checkpoint.Store(entry+4u,host);
-        }else host=checkpoint.Load(entry+4u);
         // Host Gu owns world witnesses and touch, not local PCM geometry.
-        if(host!=0u && lane!=18u && lane!=19u)return;
+        if((refresh&0x10000000u)!=0u && lane!=18u && lane!=19u)return;
         const uint cache=p.edgeBias+edge*240u+lane*4u;
         if(p.phase==1u)checkpoint.Store(saved,edgeCaches.Load(cache));
         else edgeCaches.Store(cache,checkpoint.Load(saved));
