@@ -701,6 +701,16 @@ struct GpuPcmFrictionAnchorFixture {
             history_sources+=(scene.gpu_dy_pcm_patch_seeds_[edge].flags&
                 gpu_dy_pcm_resident_history)!=0u;
             const auto& record=scene.gpu_dy_pcm_preps_[edge];
+            const auto& owner=scene.island_edges_[edge];
+            const bool response=scene.gpu_dy_candidate_sources_[edge].material.max_contact_impulse!=0.f;
+            const auto endpoint=[&](BodyId id) -> std::uint32_t {
+                if(!response)return 0xffffffffu;
+                if(scene.actors_[id].motion==Motion::Dynamic)return gpu_dy_pending_contact_body;
+                return static_cast<std::uint32_t>(id*gpu_dy_actor_local_stride)|3u;
+            };
+            if(record.body0_source!=endpoint(owner.gu_order_reversed?owner.pair.b:owner.pair.a) ||
+               record.body1_source!=endpoint(owner.gu_order_reversed?owner.pair.a:owner.pair.b))
+                throw std::runtime_error("PCM endpoint records differ from Sc actor ownership");
             dynamic_pairs+=record.body0_source==gpu_dy_pending_contact_body &&
                            record.body1_source==gpu_dy_pending_contact_body;
             for(const auto ref:{record.body0_source,record.body1_source}) {

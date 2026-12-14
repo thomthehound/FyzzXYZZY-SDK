@@ -4704,11 +4704,11 @@ void Scene::release_gpu_dy_pcm_endpoints(GpuDyPcmEndpointBounds& bounds,
         --bounds.immovable_refs;
     }
 }
-void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
-                                   const GpuDyPairMaterial& material,bool count_endpoints,
-                                   bool response) {
+void Scene::author_gpu_dy_pcm_prep(EdgeIndex edge,std::uint32_t source,
+                                   std::uint32_t cpu_gu_offset,
+                                   const GpuDyPairMaterial& material,bool count_endpoints) {
     constexpr auto invalid=std::numeric_limits<std::uint32_t>::max();
-    const auto edge=prep.manager_edge;
+    const bool pcm=source==edge;
     auto& target=gpu_dy_pcm_preps_[edge];
     const GpuDyNumericalMaterial key{
         std::bit_cast<std::uint32_t>(material.rest_distance),
@@ -4742,23 +4742,24 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
         ++gpu_dy_pcm_material_refs_[slot];
     }
     auto& bounds=gpu_dy_pcm_endpoint_bounds_;
-    if(count_endpoints && prep.pcm_source!=invalid)
+    if(count_endpoints && pcm)
         bounds.history_end=std::max(bounds.history_end,std::size_t(edge)+1u);
-    const auto endpoint=[&](BodyId id,std::uint32_t ordinal,float mass) -> std::uint32_t {
-        if(id==invalid || !std::isfinite(mass) || mass<0.f)
-            throw std::logic_error("Sc PCM endpoint lacks its actor source");
-        if(ordinal==gpu_dy_unresolved_solver_ordinal)return gpu_dy_pending_contact_body;
+    const auto endpoint=[&](BodyId id) -> std::uint32_t {
+        const auto& actor=actors_[id];
+        if(actor.motion==Motion::Dynamic) {
+            if(!std::isfinite(actor.inverse_mass) || actor.inverse_mass<0.f)
+                throw std::logic_error("Sc PCM endpoint lacks its actor source");
+            return gpu_dy_pending_contact_body;
+        }
         const auto offset=std::uint64_t(id)*gpu_dy_actor_local_stride;
-        if(ordinal!=invalid || mass!=0.f || offset>invalid-gpu_dy_actor_local_stride)
+        if(offset>invalid-gpu_dy_actor_local_stride)
             throw std::logic_error("Sc PCM immovable endpoint is invalid");
         return static_cast<std::uint32_t>(offset)|3u;
     };
-    const auto source=prep.pcm_source!=invalid?edge:response?
-        gpu_dy_gu_manager_bit|(gpu_dy_contact_prep_indices_[edge]-
-            static_cast<std::uint32_t>(gpu_dy_pcm_reservation_count_)):invalid;
-    response &= material.max_contact_impulse!=0.f;
-    const auto a=response?endpoint(prep.source_body0,prep.solver_ordinal0,prep.inverse_mass0):invalid;
-    const auto b=response?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
+    const auto& owner=island_edges_[edge];
+    const bool response=source!=invalid && material.max_contact_impulse!=0.f;
+    const auto a=response?endpoint(owner.gu_order_reversed?owner.pair.b:owner.pair.a):invalid;
+    const auto b=response?endpoint(owner.gu_order_reversed?owner.pair.a:owner.pair.b):invalid;
     // A retained reservation can gain or lose response without changing
     // its manager identity or refresh membership.
     const bool changed_endpoints=target.body0_source!=a || target.body1_source!=b;
@@ -4775,14 +4776,14 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
             }
             const auto id=(ref&~3u)/gpu_dy_actor_local_stride;
             ++bounds.immovable_refs;
-            if(prep.pcm_source!=invalid)++gpu_dy_pcm_immovable_refs_[id];
+            if(pcm)++gpu_dy_pcm_immovable_refs_[id];
             else {
                 bounds.first_immovable=std::min(bounds.first_immovable,std::size_t(id));
                 bounds.immovable_end=std::max(bounds.immovable_end,std::size_t(id)+1u);
             }
         }
     }
-    const GpuDyPackedContactPrep record{a,b,slot,source,prep.cpu_gu_offset};
+    const GpuDyPackedContactPrep record{a,b,slot,source,cpu_gu_offset};
     if(target!=record) {
         target=record;
         advance_gpu_dy_pcm_prep_revision();
@@ -4804,8 +4805,9 @@ void Scene::finalize_gpu_dy_contact_stream() {
         const auto& material=gpu_dy_candidate_sources_[edge].material;
         if(!material.prepared)
             throw std::logic_error("Sc Gu numerical source lacks its material");
-        author_gpu_dy_pcm_prep(prep,material,true,
-            gpu_dy_contact_prep_indices_[edge]==i);
+        const auto source=gpu_dy_contact_prep_indices_[edge]==i
+            ?gpu_dy_gu_manager_bit|static_cast<std::uint32_t>(i-prefix):0xffffffffu;
+        author_gpu_dy_pcm_prep(edge,source,prep.cpu_gu_offset,material,true);
     }
     finish_gpu_dy_pcm_materials();
     gpu_dy_contact_stream_ready_=true;
@@ -5129,7 +5131,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             material.max_contact_impulse!=0.f &&
             gpu_dy_pcm_preps_[edge].body0_source==0xffffffffu;
         if(author_pcm && (!sparse || !retained))
-            author_gpu_dy_pcm_prep(prep,material,!sparse || added);
+            author_gpu_dy_pcm_prep(edge,edge,0xffffffffu,material,!sparse || added);
         // Only changed ownership, host imports and authored sources enter
         // this loop on a retained reservation. Public patch ordinals are not inputs.
         candidate.retained_first=0u;
@@ -5210,8 +5212,15 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 if(!sparse || response_entered || !gpu_dy_actor_metadata_view_.contains(id))
                     append_gpu_dy_actor_source(id,true);
             };
-            if(prep.solver_ordinal0==invalid_solver_row)stage(prep.source_body0);
-            if(prep.solver_ordinal1==invalid_solver_row)stage(prep.source_body1);
+            if(author_pcm) {
+                const auto& record=gpu_dy_pcm_preps_[edge];
+                for(const auto ref:{record.body0_source,record.body1_source})
+                    if(ref!=0xffffffffu && ref!=gpu_dy_pending_contact_body)
+                        stage((ref&~3u)/gpu_dy_actor_local_stride);
+            }else {
+                if(prep.solver_ordinal0==invalid_solver_row)stage(prep.source_body0);
+                if(prep.solver_ordinal1==invalid_solver_row)stage(prep.source_body1);
+            }
         }
     };
     if(sparse) {

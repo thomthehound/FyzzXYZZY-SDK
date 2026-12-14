@@ -3247,9 +3247,9 @@ private:
     void retire_gpu_dy_pcm_prep(EdgeIndex edge);
     void release_gpu_dy_pcm_endpoints(GpuDyPcmEndpointBounds& bounds,
                                        const GpuDyPackedContactPrep& record);
-    void author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
-                               const GpuDyPairMaterial& material,bool count_endpoints,
-                               bool response=true);
+    void author_gpu_dy_pcm_prep(EdgeIndex edge,std::uint32_t source,
+                               std::uint32_t cpu_gu_offset,
+                               const GpuDyPairMaterial& material,bool count_endpoints);
     void finish_gpu_dy_pcm_materials();
     void finalize_gpu_dy_contact_stream();
     void advance_gpu_dy_pcm_material_revision();
