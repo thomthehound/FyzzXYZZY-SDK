@@ -789,22 +789,25 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         check_task_mapping(result);
         require(header(result).admitted_edges==nodes,
                 "Device Sc numerical extent omitted a live contact source");
-        std::uint32_t expected_prefix=0u,expected_publication=0u;
+        std::uint32_t expected_prefix=0u,expected_publication=0u,expected_pcm=0u;
         for(std::uint32_t i=0u;i<nodes;++i) {
             const auto source=load<std::uint32_t>(
                 result.second,result.first.response_order+i*4u);
             const auto extent=load<std::uint32_t>(
                 result.second,result.first.response_extents+i*4u);
             const auto prefix=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*8u);
+                result.second,result.first.response_prefixes+i*12u);
             const auto publication=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*8u+4u);
+                result.second,result.first.response_prefixes+i*12u+4u);
+            const auto pcm_slot=load<std::uint32_t>(
+                result.second,result.first.response_prefixes+i*12u+8u);
             const auto contacts=count(source);
-            const bool local=(source&1u)==0u || contacts==1u;
+            const bool pcm=(source&1u)==0u;
+            const bool local=pcm || contacts==1u;
             const auto expected_extent=0x80000000u|contacts|
-                (local?0x40000000u:0u);
+                (local?0x40000000u:0u)|(pcm?0x20000000u:0u);
             if(source>=nodes || extent!=expected_extent || prefix!=expected_prefix ||
-               publication!=expected_publication)
+               publication!=expected_publication || pcm_slot!=expected_pcm)
                 throw std::runtime_error(
                     "Device Sc numerical extent or contact prefix mismatch: nodes="+
                     std::to_string(nodes)+" source="+std::to_string(source)+
@@ -814,6 +817,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                     " expected_prefix="+std::to_string(expected_prefix));
             if(!local)expected_prefix+=contacts;
             expected_publication+=contacts;
+            expected_pcm+=pcm;
         }
         require(load<std::uint32_t>(result.second,result.first.contact_publication_count)==
                     expected_publication,
@@ -849,7 +853,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 result.first.response_extents-result.first.response_tokens==aligned &&
                 result.first.response_prefixes-result.first.response_extents==aligned &&
                 result.first.contact_admissions-result.first.response_prefixes==
-                    ((std::size_t(capacity)*8u+15u)&~std::size_t(15u)),
+                    ((std::size_t(capacity)*12u+15u)&~std::size_t(15u)),
                 "Sc numerical response storage retained candidate capacity");
         require(load<std::uint32_t>(result.second,result.first.contact_publication_count)==
                     expected*2u,
@@ -858,9 +862,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             require(load<std::uint32_t>(result.second,
                         result.first.response_order+i*4u)==i*127u &&
                     load<std::uint32_t>(result.second,
-                        result.first.response_prefixes+i*8u)==i*2u &&
+                        result.first.response_prefixes+i*12u)==i*2u &&
                     load<std::uint32_t>(result.second,
-                        result.first.response_prefixes+i*8u+4u)==i*2u,
+                        result.first.response_prefixes+i*12u+4u)==i*2u,
                     "Sparse Sc numerical prefix lost admitted rows");
         }
     }
@@ -885,11 +889,11 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             const auto extent=load<std::uint32_t>(
                 result.second,result.first.response_extents+i*4u);
             const auto prefix=load<std::uint32_t>(
-                result.second,result.first.response_prefixes+i*8u);
-            require(source==i && extent==(i==2u?0xc0000001u:0x80000001u) &&
+                result.second,result.first.response_prefixes+i*12u);
+            require(source==i && extent==(i==2u?0xe0000001u:i==0u?0xa0000001u:0x80000001u) &&
                     prefix==i &&
                     load<std::uint32_t>(result.second,
-                        result.first.response_prefixes+i*8u+4u)==i,
+                        result.first.response_prefixes+i*12u+4u)==i,
                     "Coupled normals lost their materialized or publication prefix");
         }
     }

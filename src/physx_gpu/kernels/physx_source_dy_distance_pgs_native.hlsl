@@ -308,9 +308,9 @@ uint sourceDyResponseExtent(uint scratch,uint index) {
     const uint offset=arena.Load(scratch+28u);
     return scIslandWork.Load(p.ordinalBias+offset+index*4u);
 }
-uint2 sourceDyContactPrefix(uint scratch,uint response) {
+uint3 sourceDyContactPrefix(uint scratch,uint response) {
     const uint offset=arena.Load(scratch+44u);
-    return scIslandWork.Load2(p.ordinalBias+offset+response*8u);
+    return scIslandWork.Load3(p.ordinalBias+offset+response*12u);
 }
 uint sourceDyPatchReportStride() {
     return arena.Load(p.integrationBias+72u)&255u;
@@ -1018,7 +1018,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         return false;
     }
     const uint extent=sourceDyResponseExtent(scratch,responseIndex);
-    const uint2 prefix=sourceDyContactPrefix(scratch,responseIndex);
+    const uint3 prefix=sourceDyContactPrefix(scratch,responseIndex);
     if(prefix.y>publicationCount || exact>publicationCount-prefix.y) {
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
@@ -1125,7 +1125,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 return false;
             }
         }
-        // Dense and implicit numerical tables still borrow encounter order.
+        // Explicit and legacy dense numerical tables retain encounter order.
         const uint candidate=edgeToken?identity.x:index;
         if(candidate>=candidateCount) {
             sourceDyTaskErrorOr(errorAddress,1048576u);
@@ -1144,10 +1144,14 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
-            const uint slot=implicitPcm?candidate:arena.Load(seeds+16u+mapIndex*4u);
+            const bool devicePcmSlots=(arena.Load(p.integrationBias+72u)&0x80000000u)!=0u;
+            const bool devicePcm=devicePcmSlots && (extent&0x20000000u)!=0u;
+            const uint slot=devicePcm?sourceDyContactPrefix(
+                arena.Load(p.integrationBias+28u),responseIndex).z:
+                implicitPcm?candidate:arena.Load(seeds+16u+mapIndex*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
             const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
-            // A resident preparation slot owns its working manager.
+            // PCM working slots follow admitted responses, not reservation order.
             managerIndex=scheduleIndex;
             if(slot==invalidBody || prepIndex>=p.prepCount ||
                managerIndex>=p.manifoldCount) {
@@ -1156,6 +1160,10 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             }
             manager=p.manifoldBias+managerIndex*24u;
             const uint edge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
+            if(devicePcmSlots && devicePcm!=(edge!=invalidBody)) {
+                sourceDyTaskErrorOr(errorAddress,65536u);
+                return false;
+            }
             if(edge==invalidBody) {
                 if(implicitPcm || (slot&0x80000000u)!=0u || scheduleIndex<gu.x ||
                    scheduleIndex-gu.x>=gu.y) {

@@ -870,7 +870,7 @@ public:
             std::fill(actor_numerical_valid_.begin(),actor_numerical_valid_.end(),0u);
         const bool prior_schedule=std::exchange(resident_schedule_committed_,false);
         const auto prior_manager_seeds=std::exchange(
-            resident_manager_seed_layout_,std::array<std::uint64_t,3>{});
+            resident_manager_seed_layout_,std::array<std::uint64_t,4>{});
         const auto prior_patch_seeds=std::exchange(
             resident_patch_seed_layout_,std::array<std::uint64_t,2>{});
         const auto prior_pcm_layout=std::exchange(resident_pcm_layout_,PcmManagerLayout{});
@@ -2601,10 +2601,10 @@ public:
             !early_retained && !direct?retained_source_count*stride:0u;
         last_schedule_.late_retained_friction_direct_bytes=
             !early_retained && direct?retained_source_count*stride:0u;
-        // A complete PCM reservation prefix follows candidate order regardless
-        // of which managers refresh their geometry in the current epoch.
+        // Edge-owned PCM responses assign their working slots on the device.
         const bool implicit_pcm_managers=direct_manager_sources && direct_pcm_patches &&
-            resident_managers.gu.empty() && pcm_source_count==manifolds.size();
+            resident_managers.gu.empty() &&
+            (edge_contact_admission || pcm_source_count==manifolds.size());
         const std::span<const SourceDyManagerSeedNative> manager_seed_view=
             implicit_pcm_managers?std::span<const SourceDyManagerSeedNative>{}:
             direct_manager_sources?resident_managers.source_indices:
@@ -3008,7 +3008,7 @@ public:
                (layout.device_contact_prefix &&
                 descriptor_capacity>
                    (layout.contact_admissions-layout.response_prefixes)/
-                       (2u*sizeof(std::uint32_t))))
+                       (3u*sizeof(std::uint32_t))))
                 throw std::out_of_range(
                     "Source Sc device admission capacity exceeds its typed stream");
         }
@@ -3693,8 +3693,9 @@ public:
         const auto address=arena_address;
         const auto manager_offset=offsets[11]+manager_seed_begin;
         const bool immutable_pcm_managers=implicit_pcm_managers;
-        const std::array<std::uint64_t,3> manager_layout{
-            address+manager_offset,manager_header_bytes+manager_seed_bytes,gu_base};
+        const std::array<std::uint64_t,4> manager_layout{
+            address+manager_offset,manager_header_bytes+manager_seed_bytes,gu_base,
+            manifolds.size()};
         // The implicit manager header ends the transient source packet.
         const bool retain_managers=immutable_pcm_managers &&
             (authored_pcm || reuse_retained_pcm) &&
@@ -4254,7 +4255,7 @@ public:
                     sc_region(layout.response_tokens,response_bytes,A::Read);
                     sc_region(layout.response_extents,response_bytes,A::Read);
                     if(layout.device_contact_prefix)
-                        sc_region(layout.response_prefixes,response_bytes*2u,A::Read);
+                        sc_region(layout.response_prefixes,response_bytes*3u,A::Read);
                 }
                 if(canonical_joints && (expands || (joint_phase && prepares)) &&
                    !(expands && resolve_contact_admission))
@@ -6737,7 +6738,7 @@ private:
     std::size_t partition_dispatch_capacity_=0u;
     FrameWorkingSet partition_dispatch_working_set_;
     std::array<std::uint64_t,16> resident_schedule_layout_{};
-    std::array<std::uint64_t,3> resident_manager_seed_layout_{};
+    std::array<std::uint64_t,4> resident_manager_seed_layout_{};
     std::array<std::uint64_t,2> resident_patch_seed_layout_{};
     std::array<std::uint64_t,2> resident_pcm_prep_storage_{},resident_pcm_material_storage_{};
     bool contact_tables_committed_=false;

@@ -209,7 +209,7 @@ struct SourceScDeviceIslandLayout {
         result.response_prefixes=static_cast<std::size_t>(
             align(std::uint64_t(result.response_extents)+response_bytes));
         result.contact_admissions=static_cast<std::size_t>(
-            align(std::uint64_t(result.response_prefixes)+response_bytes*2u));
+            align(std::uint64_t(result.response_prefixes)+response_bytes*3u));
         result.device_contact_prefix=true;
         result.edge_contact_admission=contact_edge_capacity!=0u;
         result.body_admissions=result.contact_admissions+
@@ -587,7 +587,7 @@ public:
                 const auto contact_groups=(contact_blocks+127u)/128u;
                 if(!layout.radix_histogram ||
                    layout.response_order<layout.radix_histogram ||
-                   (contact_blocks+contact_groups)*2u*sizeof(std::uint32_t)>
+                   (contact_blocks+contact_groups)*3u*sizeof(std::uint32_t)>
                        layout.response_order-layout.radix_histogram)
                     throw std::out_of_range(
                         "Device Sc contact prefix has no scan workspace");
@@ -842,16 +842,16 @@ private:
                 work(layout.contact_publication_count,4u,A::Write);
             if(phase==34u || phase==38u) {
                 work(layout.response_extents,response_bytes,A::Read);
-                work(layout.response_prefixes,response_bytes*2u,A::Write);
-                if(phase==34u)work(layout.radix_histogram,contact_blocks*8u,A::Write);
+                work(layout.response_prefixes,response_bytes*3u,A::Write);
+                if(phase==34u)work(layout.radix_histogram,contact_blocks*12u,A::Write);
             }else if(phase==35u) {
-                work(layout.radix_histogram,contact_blocks*8u,A::ReadWrite);
-                work(layout.radix_histogram+contact_blocks*8u,contact_groups*8u,A::Write);
+                work(layout.radix_histogram,contact_blocks*12u,A::ReadWrite);
+                work(layout.radix_histogram+contact_blocks*12u,contact_groups*12u,A::Write);
             }else if(phase==36u) {
-                work(layout.radix_histogram+contact_blocks*8u,contact_groups*8u,A::ReadWrite);
+                work(layout.radix_histogram+contact_blocks*12u,contact_groups*12u,A::ReadWrite);
             }else {
-                work(layout.radix_histogram,(contact_blocks+contact_groups)*8u,A::Read);
-                work(layout.response_prefixes,response_bytes*2u,A::ReadWrite);
+                work(layout.radix_histogram,(contact_blocks+contact_groups)*12u,A::Read);
+                work(layout.response_prefixes,response_bytes*3u,A::ReadWrite);
                 work(layout.response_extents,response_bytes,A::Read);
             }
         }else if(phase>=8u && phase<20u) {

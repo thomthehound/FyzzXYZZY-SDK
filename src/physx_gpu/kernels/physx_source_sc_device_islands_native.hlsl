@@ -59,9 +59,12 @@ static const uint invalid=0xffffffffu;
 static const uint contactEdge=0u;
 static const uint numericalExtentValid=0x80000000u;
 static const uint numericalLocalNormal=0x40000000u;
-uint2 contactRowCounts(uint extent) {
+static const uint numericalPcm=0x20000000u;
+// The prefix assigns materialized normals, public normals and PCM working slots.
+uint3 contactRowCounts(uint extent) {
     const uint emitted=(extent&numericalExtentValid)!=0u?extent&255u:0u;
-    return uint2((extent&numericalLocalNormal)==0u?emitted:0u,emitted);
+    return uint3((extent&numericalLocalNormal)==0u?emitted:0u,emitted,
+                 uint((extent&numericalPcm)!=0u));
 }
 static const uint jointEdge=1u;
 static const uint noResponse=2u;
@@ -374,8 +377,8 @@ bool unionChanged(uint item,uint4 edge,uint kind) {
 groupshared uint taskScan[128],responseScan[128],bodyScan[128];
 groupshared uint taskCarry,responseCarry,bodyCarry;
 groupshared uint radixMasks[1024],radixOffsets[256],radixTotals[256];
-groupshared uint2 compactContactScan[256];
-groupshared uint2 contactGroupCarry;
+groupshared uint3 compactContactScan[256];
+groupshared uint3 contactGroupCarry;
 groupshared uint compactBodyKeys[256],compactBodyStarts[256];
 groupshared uint compactEdgeKeys[256],compactEdgeStarts[256];
 groupshared uint compactRetained,compactTopologyChanged,compactOrderingChanged;
@@ -441,7 +444,8 @@ uint responseExtent(uint edgeIndex) {
     const uint2 counts=work.Load2(p.countBias+root*24u);
     const bool local=(emitted==1u || (pcm && emitted>0u && emitted<=4u)) &&
         counts.x>0u && counts.x<=2u && counts.y==1u;
-    return numericalExtentValid|emitted|(local?numericalLocalNormal:0u);
+    return numericalExtentValid|emitted|(local?numericalLocalNormal:0u)|
+        (pcm?numericalPcm:0u);
 }
 uint itemRoot(uint item) {
     if(item>=p.nodeCount)return responseRoot(item-p.nodeCount);
@@ -986,7 +990,7 @@ void admitCompact(uint lane,bool speculativeWake) {
     const uint responses=work.Load(p.workBias+12u);
     if(responses<=1u) {
         if(lane==0u && responses!=0u) {
-            work.Store2(p.contactPrefixBias,uint2(0u,0u));
+            work.Store3(p.contactPrefixBias,uint3(0u,0u,0u));
             if(p.primaryCapacity!=0u)
                 work.Store(contactPublicationAddress(),
                            contactRowCounts(work.Load(p.extentBias)).y);
@@ -1001,9 +1005,9 @@ void admitCompact(uint lane,bool speculativeWake) {
     GroupMemoryBarrierWithGroupSync();
     [loop]
     for(uint step=1u;step<responses;step<<=1u) {
-        const uint2 a=lane>=step?compactContactScan[lane-step]:uint2(0u,0u);
+        const uint3 a=lane>=step?compactContactScan[lane-step]:uint3(0u,0u,0u);
         const uint other=lane+128u;
-        const uint2 b=other>=step?compactContactScan[other-step]:uint2(0u,0u);
+        const uint3 b=other>=step?compactContactScan[other-step]:uint3(0u,0u,0u);
         GroupMemoryBarrierWithGroupSync();
         compactContactScan[lane]+=a;
         compactContactScan[other]+=b;
@@ -1011,8 +1015,8 @@ void admitCompact(uint lane,bool speculativeWake) {
     }
     for(uint index=lane;index<responses;index+=128u) {
         const uint extent=work.Load(p.extentBias+index*4u);
-        const uint2 count=contactRowCounts(extent);
-        work.Store2(p.contactPrefixBias+index*8u,
+        const uint3 count=contactRowCounts(extent);
+        work.Store3(p.contactPrefixBias+index*12u,
                    compactContactScan[index]-count);
         if(p.primaryCapacity!=0u && index+1u==responses)
             work.Store(contactPublicationAddress(),compactContactScan[index].y);
@@ -1023,7 +1027,7 @@ void admitCompact(uint lane,bool speculativeWake) {
 void scanContactBlock(uint lane) {
     [loop]
     for(uint step=1u;step<128u;step<<=1u) {
-        const uint2 prior=lane>=step?compactContactScan[lane-step]:uint2(0u,0u);
+        const uint3 prior=lane>=step?compactContactScan[lane-step]:uint3(0u,0u,0u);
         GroupMemoryBarrierWithGroupSync();
         compactContactScan[lane]+=prior;
         GroupMemoryBarrierWithGroupSync();
@@ -1344,7 +1348,7 @@ void main(uint3 thread:SV_DispatchThreadID,
         // Bounded response streams retain their exact row prefix in
         // one dispatch without intermediate block and group launches.
         if(group.x!=0u)return;
-        if(lane.x==0u)contactGroupCarry=uint2(0u,0u);
+        if(lane.x==0u)contactGroupCarry=uint3(0u,0u,0u);
         GroupMemoryBarrierWithGroupSync();
         const uint responses=work.Load(p.workBias+12u);
         if(responses>p.edgeCount || p.edgeCount>512u) {
@@ -1355,13 +1359,13 @@ void main(uint3 thread:SV_DispatchThreadID,
             const uint item=start+lane.x;
             const uint extent=item<responses
                 ?work.Load(p.extentBias+item*4u):0u;
-            const uint2 amount=contactRowCounts(extent);
+            const uint3 amount=contactRowCounts(extent);
             compactContactScan[lane.x]=amount;
             GroupMemoryBarrierWithGroupSync();
             scanContactBlock(lane.x);
             if(item<responses) {
-                const uint2 inclusive=contactGroupCarry+compactContactScan[lane.x];
-                work.Store2(p.contactPrefixBias+item*8u,inclusive-amount);
+                const uint3 inclusive=contactGroupCarry+compactContactScan[lane.x];
+                work.Store3(p.contactPrefixBias+item*12u,inclusive-amount);
                 if(item+1u==responses)
                     work.Store(contactPublicationAddress(),inclusive.y);
             }
@@ -1385,51 +1389,51 @@ void main(uint3 thread:SV_DispatchThreadID,
             if(index/128u>=blocks)return;
             const uint extent=index<responses
                 ?work.Load(p.extentBias+index*4u):0u;
-            const uint2 amount=contactRowCounts(extent);
+            const uint3 amount=contactRowCounts(extent);
             compactContactScan[lane.x]=amount;
             GroupMemoryBarrierWithGroupSync();
             scanContactBlock(lane.x);
             if(index<responses) {
-                work.Store2(p.contactPrefixBias+index*8u,
+                work.Store3(p.contactPrefixBias+index*12u,
                            compactContactScan[lane.x]-amount);
                 if(p.edgeCount<=128u && index+1u==responses)
                     work.Store(contactPublicationAddress(),compactContactScan[lane.x].y);
             }
             if(lane.x==127u)
-                work.Store2(p.histBias+
-                    ((p.first>>7u)+group.x)*8u,
+                work.Store3(p.histBias+
+                    ((p.first>>7u)+group.x)*12u,
                     compactContactScan[127u]);
             return;
         }
         if(p.phase==35u) {
             if(index/128u>=groups)return;
-            const uint2 amount=index<blocks
-                ?work.Load2(p.histBias+index*8u):uint2(0u,0u);
+            const uint3 amount=index<blocks
+                ?work.Load3(p.histBias+index*12u):uint3(0u,0u,0u);
             compactContactScan[lane.x]=amount;
             GroupMemoryBarrierWithGroupSync();
             scanContactBlock(lane.x);
             if(index<blocks)
-                work.Store2(p.histBias+index*8u,
+                work.Store3(p.histBias+index*12u,
                            compactContactScan[lane.x]-amount);
             if(lane.x==127u)
-                work.Store2(p.histBias+
-                    (capacityBlocks+(p.first>>7u)+group.x)*8u,
-                    blocks<=128u?uint2(0u,0u):compactContactScan[127u]);
+                work.Store3(p.histBias+
+                    (capacityBlocks+(p.first>>7u)+group.x)*12u,
+                    blocks<=128u?uint3(0u,0u,0u):compactContactScan[127u]);
             return;
         }
         if(p.phase==36u) {
             if(group.x!=0u || blocks<=128u)return;
-            if(lane.x==0u)contactGroupCarry=uint2(0u,0u);
+            if(lane.x==0u)contactGroupCarry=uint3(0u,0u,0u);
             GroupMemoryBarrierWithGroupSync();
             for(uint start=0u;start<groups;start+=128u) {
                 const uint i=start+lane.x;
-                const uint2 amount=i<groups
-                    ?work.Load2(p.histBias+(capacityBlocks+i)*8u):uint2(0u,0u);
+                const uint3 amount=i<groups
+                    ?work.Load3(p.histBias+(capacityBlocks+i)*12u):uint3(0u,0u,0u);
                 compactContactScan[lane.x]=amount;
                 GroupMemoryBarrierWithGroupSync();
                 scanContactBlock(lane.x);
                 if(i<groups)
-                    work.Store2(p.histBias+(capacityBlocks+i)*8u,
+                    work.Store3(p.histBias+(capacityBlocks+i)*12u,
                                contactGroupCarry+
                                compactContactScan[lane.x]-amount);
                 GroupMemoryBarrierWithGroupSync();
@@ -1442,12 +1446,12 @@ void main(uint3 thread:SV_DispatchThreadID,
         if(index<responses) {
             const uint block=index>>7u;
             const uint groupIndex=block>>7u;
-            const uint2 local=work.Load2(p.contactPrefixBias+index*8u);
-            const uint2 blockOffset=work.Load2(p.histBias+block*8u);
-            const uint2 groupOffset=work.Load2(
-                p.histBias+(capacityBlocks+groupIndex)*8u);
-            const uint2 prefix=local+blockOffset+groupOffset;
-            work.Store2(p.contactPrefixBias+index*8u,prefix);
+            const uint3 local=work.Load3(p.contactPrefixBias+index*12u);
+            const uint3 blockOffset=work.Load3(p.histBias+block*12u);
+            const uint3 groupOffset=work.Load3(
+                p.histBias+(capacityBlocks+groupIndex)*12u);
+            const uint3 prefix=local+blockOffset+groupOffset;
+            work.Store3(p.contactPrefixBias+index*12u,prefix);
             if(index+1u==responses)
                 work.Store(contactPublicationAddress(),prefix.y+
                     contactRowCounts(work.Load(p.extentBias+index*4u)).y);
