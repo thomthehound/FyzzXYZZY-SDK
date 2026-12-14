@@ -674,6 +674,9 @@ struct GpuPcmFrictionAnchorFixture {
             throw std::runtime_error("PCM candidate has no reservation");
         return slot;
     }
+    static void invalidate_pcm_refresh_membership(Scene& scene) {
+        scene.gpu_dy_pcm_refresh_membership_valid_=false;
+    }
     static std::array<std::uint32_t,9> retained_compact_prep(const Scene& scene,Pair pair) {
         return std::bit_cast<std::array<std::uint32_t,9>>(
             scene.gpu_dy_contact_prep_pairs_.at(pcm_numerical_slot(scene,pair)));
@@ -6967,7 +6970,7 @@ void verify_single_pcm_joint_island_admission(
                 "Contact membership edit retransferred retained source inputs");
     };
     verify_roster_transfer();
-    // Retire and readmit the earlier manager without shifting surviving runs.
+    // Sparse retirement and full membership readmission preserve surviving slots.
     for(const bool enabled:{false,true}) {
         require(native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu),
             "Isolation transition fixture lost its retained graph");
@@ -6979,6 +6982,8 @@ void verify_single_pcm_joint_island_admission(
         const auto prior_prep=native::GpuPcmFrictionAnchorFixture::retained_compact_prep(gpu,surviving);
         cpu.set_shape_simulation_enabled(fixed_cpu,enabled);
         gpu.set_shape_simulation_enabled(fixed_gpu,enabled);
+        if(enabled)
+            native::GpuPcmFrictionAnchorFixture::invalidate_pcm_refresh_membership(gpu);
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         require(gpu.pairs().size()==(enabled?3u:2u) &&
@@ -6993,6 +6998,11 @@ void verify_single_pcm_joint_island_admission(
         require(native::GpuPcmFrictionAnchorFixture::pcm_numerical_slot(gpu,surviving)==expected_slot &&
                 native::GpuPcmFrictionAnchorFixture::retained_compact_prep(gpu,surviving)==prior_prep,
             "PCM reservation edit displaced an unrelated preparation");
+        if(enabled)
+            require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)==0u &&
+                    native::GpuPcmFrictionAnchorFixture::pcm_numerical_slot(
+                        gpu,{empty_gpu,fixed_gpu})==gpu.pairs().size()-1u,
+                "Full PCM rebuild reordered retained numerical membership");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,2u);
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
         native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
