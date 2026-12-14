@@ -1309,10 +1309,6 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     mark_gpu_dy_actor_edit(id);
-    if(response_changed) {
-        gpu_dy_pcm_sparse_reservation_=false;
-        gpu_dy_pcm_schedule_reusable_=false;
-    }
     if(edit_graph) {
         // Only numerical capacity is host-reserved. The actor word
         // supplies response eligibility during device projection.
@@ -4700,6 +4696,21 @@ void Scene::retire_gpu_dy_pcm_prep(EdgeIndex edge) {
     advance_gpu_dy_pcm_prep_revision();
     gpu_dy_pcm_dirty_preps_.push_back(edge);
 }
+void Scene::release_gpu_dy_pcm_endpoints(GpuDyPcmEndpointBounds& bounds,
+                                         const GpuDyPackedContactPrep& record) {
+    if(record.body0_source==gpu_dy_pending_contact_body &&
+       record.body1_source==gpu_dy_pending_contact_body)
+        --bounds.dynamic_pairs;
+    for(const auto ref:{record.body0_source,record.body1_source}) {
+        if(ref==0xffffffffu || ref==gpu_dy_pending_contact_body)continue;
+        const auto id=(ref&~3u)/gpu_dy_actor_local_stride;
+        auto it=gpu_dy_pcm_immovable_refs_.find(id);
+        if(it==gpu_dy_pcm_immovable_refs_.end())
+            throw std::logic_error("Released PCM endpoint has no reservation");
+        if(--it->second==0u)gpu_dy_pcm_immovable_refs_.erase(it);
+        --bounds.immovable_refs;
+    }
+}
 void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
                                    const GpuDyPairMaterial& material,bool count_endpoints,
                                    bool response) {
@@ -4743,26 +4754,38 @@ void Scene::author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
     const auto endpoint=[&](BodyId id,std::uint32_t ordinal,float mass) -> std::uint32_t {
         if(id==invalid || !std::isfinite(mass) || mass<0.f)
             throw std::logic_error("Sc PCM endpoint lacks its actor source");
-        if(ordinal==gpu_dy_unresolved_solver_ordinal) {
-            if(count_endpoints)bounds.pending_refs=true;
-            return gpu_dy_pending_contact_body;
-        }
+        if(ordinal==gpu_dy_unresolved_solver_ordinal)return gpu_dy_pending_contact_body;
         const auto offset=std::uint64_t(id)*gpu_dy_actor_local_stride;
         if(ordinal!=invalid || mass!=0.f || offset>invalid-gpu_dy_actor_local_stride)
             throw std::logic_error("Sc PCM immovable endpoint is invalid");
-        if(count_endpoints) {
-            ++bounds.immovable_refs;
-            if(prep.pcm_source!=invalid)++gpu_dy_pcm_immovable_refs_[id];
-            bounds.first_immovable=std::min(bounds.first_immovable,std::size_t(id));
-            bounds.immovable_end=std::max(bounds.immovable_end,std::size_t(id)+1u);
-        }
         return static_cast<std::uint32_t>(offset)|3u;
     };
     response &= material.max_contact_impulse!=0.f;
     const auto a=response?endpoint(prep.source_body0,prep.solver_ordinal0,prep.inverse_mass0):invalid;
     const auto b=response?endpoint(prep.source_body1,prep.solver_ordinal1,prep.inverse_mass1):invalid;
-    if(count_endpoints && a==gpu_dy_pending_contact_body && b==gpu_dy_pending_contact_body)
-        ++bounds.dynamic_pairs;
+    // A retained reservation can gain or lose response without changing
+    // its manager identity or refresh membership.
+    const bool changed_endpoints=target.body0_source!=a || target.body1_source!=b;
+    if(!count_endpoints && changed_endpoints)
+        release_gpu_dy_pcm_endpoints(bounds,target);
+    if(count_endpoints || changed_endpoints) {
+        if(a==gpu_dy_pending_contact_body && b==gpu_dy_pending_contact_body)
+            ++bounds.dynamic_pairs;
+        for(const auto ref:{a,b}) {
+            if(ref==invalid)continue;
+            if(ref==gpu_dy_pending_contact_body) {
+                bounds.pending_refs=true;
+                continue;
+            }
+            const auto id=(ref&~3u)/gpu_dy_actor_local_stride;
+            ++bounds.immovable_refs;
+            if(prep.pcm_source!=invalid)++gpu_dy_pcm_immovable_refs_[id];
+            else {
+                bounds.first_immovable=std::min(bounds.first_immovable,std::size_t(id));
+                bounds.immovable_end=std::max(bounds.immovable_end,std::size_t(id)+1u);
+            }
+        }
+    }
     const GpuDyPackedContactPrep record{a,b,slot,
         prep.pcm_source==invalid?invalid:edge,prep.cpu_gu_offset};
     if(target!=record) {
@@ -4911,18 +4934,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     ++gpu_dy_pcm_capacity_visits_;
                 }
                 history-=(seed.flags&gpu_dy_pcm_resident_history)!=0u;
-                if(record.body0_source==gpu_dy_pending_contact_body &&
-                   record.body1_source==gpu_dy_pending_contact_body)
-                    --bounds.dynamic_pairs;
-                for(const auto ref:{record.body0_source,record.body1_source}) {
-                    if(ref==0xffffffffu || ref==gpu_dy_pending_contact_body)continue;
-                    const auto id=(ref&~3u)/gpu_dy_actor_local_stride;
-                    auto it=gpu_dy_pcm_immovable_refs_.find(id);
-                    if(it==gpu_dy_pcm_immovable_refs_.end())
-                        throw std::logic_error("Released PCM endpoint has no reservation");
-                    if(--it->second==0u)gpu_dy_pcm_immovable_refs_.erase(it);
-                    --bounds.immovable_refs;
-                }
+                release_gpu_dy_pcm_endpoints(bounds,record);
                 indices[edge]=0xffffffffu;
                 ++prior;
                 ++read;
@@ -4930,11 +4942,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         }
         retain(prior_patch_count);
         preps.resize(write);
-        bounds.first_immovable=gpu_dy_pcm_immovable_refs_.empty()
-            ?std::numeric_limits<std::size_t>::max():gpu_dy_pcm_immovable_refs_.begin()->first;
-        bounds.immovable_end=gpu_dy_pcm_immovable_refs_.empty()
-            ?0u:std::size_t(gpu_dy_pcm_immovable_refs_.rbegin()->first)+1u;
-        bounds.pending_refs=gpu_dy_pcm_capacity_.normal_rows!=0u;
         auto& changed=gpu_dy_pcm_recheck_;
         std::sort(changed.begin(),changed.end());
         changed.erase(std::unique(changed.begin(),changed.end()),changed.end());
@@ -5180,6 +5187,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         }
         if(refreshed)++refresh;
         const auto& material=candidate.material;
+        const bool response_entered=sparse && author_pcm && !retained &&
+            material.max_contact_impulse!=0.f &&
+            gpu_dy_pcm_preps_[edge].body0_source==0xffffffffu;
         if(author_pcm && (!sparse || !retained))
             author_gpu_dy_pcm_prep(prep,material,!sparse || added);
         // Only changed ownership, host imports and authored sources enter
@@ -5258,7 +5268,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             gpu_dy_pcm_imported_history_edges_.push_back(edge);
         if(collect_immovable && material.max_contact_impulse!=0.f) {
             const auto stage=[&](BodyId id) {
-                if(!sparse || !gpu_dy_actor_metadata_view_.contains(id))
+                if(!sparse || response_entered || !gpu_dy_actor_metadata_view_.contains(id))
                     append_gpu_dy_actor_source(id,true);
             };
             if(prep.solver_ordinal0==invalid_solver_row)stage(prep.source_body0);
@@ -5302,7 +5312,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_prewitness_contact_rows_=numerical_capacity.normal_rows;
         gpu_dy_prewitness_friction_rows_=numerical_capacity.friction_rows;
         gpu_dy_pcm_sparse_reservation_=collect_immovable && pcm_count!=0u;
-        gpu_dy_pcm_prefix_bounds_=gpu_dy_pcm_endpoint_bounds_;
+        auto& bounds=gpu_dy_pcm_endpoint_bounds_;
+        bounds.first_immovable=gpu_dy_pcm_immovable_refs_.empty()
+            ?std::numeric_limits<std::size_t>::max():gpu_dy_pcm_immovable_refs_.begin()->first;
+        bounds.immovable_end=gpu_dy_pcm_immovable_refs_.empty()
+            ?0u:std::size_t(gpu_dy_pcm_immovable_refs_.rbegin()->first)+1u;
+        bounds.pending_refs=numerical_capacity.normal_rows!=0u;
+        gpu_dy_pcm_prefix_bounds_=bounds;
     }
     finish_gpu_dy_pcm_materials();
     if(collect_immovable)submit_gpu_dy_actor_staging();

@@ -77,9 +77,10 @@ numerical records. Stable frames do not reconstruct numerical membership.
 Graph actor extent and eligibility follow roster insertion and retirement.
 PCM numerical reservation edits maintain capacity aggregates and preserve
 surviving preparations independently of refresh ordinals. Material edits
-and imported history nominate stable edge owners. Independent motion uses
-relative source slots and a reserved numerical range separate from graph
-extent; graph capacity growth relocates records without reconstructing
+and imported history nominate stable edge owners, including response-cap
+transitions that change endpoint references and row capacity. Independent
+motion uses relative source slots and a reserved numerical range separate
+from graph extent; graph capacity growth relocates records without reconstructing
 them. Authored payload uploads do not invalidate retained activity.
 
 The integration regressions check retained packed records across middle

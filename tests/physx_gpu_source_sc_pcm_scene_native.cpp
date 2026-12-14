@@ -7096,6 +7096,7 @@ void verify_single_pcm_joint_island_admission(
                     (responding?3u:2u),
             "Response edit changed the numerical descriptor extent");
         native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,1u);
         test::compound_compare_state(gpu.body_state(contact_gpu),cpu.body_state(contact_cpu),
             0.03f,"Response edit diverged from CPU PGS");
     }
@@ -9012,6 +9013,27 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
             "Local static shape offsets changed contact response");
+    // Change the terminal reserved immovable endpoint without changing
+    // geometry or touch. Both capacity and endpoint bounds follow the edit.
+    for(const bool responding:{false,true}) {
+        RigidBodyDynamics dynamics{};
+        dynamics.gravity_enabled=false;
+        if(!responding)dynamics.max_contact_impulse=0.f;
+        cpu.set_dynamics(cpu_candidates.back(),dynamics);
+        gpu.set_dynamics(gpu_candidates.back(),dynamics);
+        cpu.step(dt);
+        gpu.step(dt);
+        native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,1u);
+        require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==0u &&
+                native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=inactive-2u &&
+                physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*device)==0u &&
+                physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*device)==0u,
+            "Response edit rebuilt unrelated PCM reservations or routing");
+        test::compound_compare_state(gpu.body_state(gpu_candidates.back()),
+            cpu.body_state(cpu_candidates.back()),0.003f,
+            "Response edit changed separated candidate motion");
+    }
     std::cout<<"FYZZXYZZY_METRIC sparse_device_response candidates="
              <<gpu.pairs().size()
              <<" admitted_tasks="<<schedule.device_admitted_tasks

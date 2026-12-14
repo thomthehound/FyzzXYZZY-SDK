@@ -3228,6 +3228,8 @@ private:
     void release_gpu_dy_pcm_material(std::uint32_t slot);
     void resize_gpu_dy_pcm_preps(std::size_t count);
     void retire_gpu_dy_pcm_prep(EdgeIndex edge);
+    void release_gpu_dy_pcm_endpoints(GpuDyPcmEndpointBounds& bounds,
+                                       const GpuDyPackedContactPrep& record);
     void author_gpu_dy_pcm_prep(const GpuDyCompactContactPrep& prep,
                                const GpuDyPairMaterial& material,bool count_endpoints,
                                bool response=true);
