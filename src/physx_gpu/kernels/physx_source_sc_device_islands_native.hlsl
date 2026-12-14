@@ -77,6 +77,7 @@ static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact
 static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
 static const uint orderedCandidates=0x400u;
+static const uint edgeContactAdmission=0x800u;
 static const uint kinematicA=256u,kinematicB=512u;
 static const uint actorDynamic=1u<<16u,actorResponse=1u<<17u,actorAlive=1u<<18u;
 static const uint actorKinematicAwake=1u<<19u,actorKinematic=1u<<22u;
@@ -331,7 +332,9 @@ void connectNodes(uint a,uint b,uint parentBias) {
 // Body-remap storage becomes live only after admission. During the
 // parallel union it holds temporary parents, separate from canonical roots.
 uint contactAdmissionWords() {
-    return (p.primaryCapacity>>5u)+uint((p.primaryCapacity&31u)!=0u);
+    const uint capacity=(p.radixFlags&edgeContactAdmission)!=0u
+        ?p.edgeCapacity:p.primaryCapacity;
+    return (capacity>>5u)+uint((capacity&31u)!=0u);
 }
 uint admissionWords() {
     return contactAdmissionWords()+(p.nodeCount>>5u)+uint((p.nodeCount&31u)!=0u)+
@@ -473,8 +476,9 @@ void publishContactSource(uint edge) {
     if(respondingNode(nodeB))
         work.InterlockedOr(bodyBits+(nodeB>>5u)*4u,1u<<(nodeB&31u),unused);
     if((kind&jointEdge)!=0u)return;
-    const uint source=work.Load(address);
-    if(source>=p.primaryCapacity) {
+    const bool stable=(p.radixFlags&edgeContactAdmission)!=0u;
+    const uint source=work.Load(address+(stable?4u:0u));
+    if(source>=(stable?p.edgeCapacity:p.primaryCapacity)) {
         reject(64u);
         return;
     }

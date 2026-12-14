@@ -908,6 +908,11 @@ public:
             device_admission->pcm_capacity.sources!=0u &&
             (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
             !pcm_stream.preps.empty();
+        const bool edge_contact_admission=device_admission &&
+            device_admission->layout.edge_contact_admission;
+        if(edge_contact_admission && (!authored_pcm || !compact_contact_admission ||
+           pcm_stream.preps.size()!=resident_managers.source_indices.size()))
+            throw std::logic_error("Stable Sc contact admission requires edge-owned numerical sources");
         if(authored_pcm &&
            (pcm_stream.preps.size()<prep_count || pcm_stream.materials.empty() ||
             device_admission->contact_manager_capacity!=manifolds.size() ||
@@ -2663,7 +2668,7 @@ public:
             throw std::logic_error("Dy compact result rows disagree with active inputs");
         if(sparse_candidates && sparse_candidate_ordinals_.size()!=active_prefix_count)
             throw std::logic_error("Dy free candidate list disagrees with active inputs");
-        constexpr std::size_t integration_header_bytes=104u;
+        constexpr std::size_t integration_header_bytes=108u;
         const std::size_t packed_input_bytes=integration_header_bytes;
         if(prepared_velocity_components_.size()>
            (std::numeric_limits<std::uint32_t>::max()-packed_input_bytes)/
@@ -2947,8 +2952,12 @@ public:
                 layout.contact_publication_count>layout.bytes ||
                 (device_admission->contact_manager_capacity!=0u &&
                  layout.bytes-layout.contact_publication_count<sizeof(std::uint32_t)) ||
-                ((std::size_t(device_admission->contact_manager_capacity)+31u)/32u)*
-                    sizeof(std::uint32_t)!=layout.body_admissions-layout.contact_admissions ||
+                (!edge_contact_admission &&
+                 ((std::size_t(device_admission->contact_manager_capacity)+31u)/32u)*
+                    sizeof(std::uint32_t)!=layout.body_admissions-layout.contact_admissions) ||
+                (edge_contact_admission &&
+                 (pcm_stream.preps.size()+31u)/32u>
+                    (layout.body_admissions-layout.contact_admissions)/sizeof(std::uint32_t)) ||
                 ((std::size_t(layout.node_count)+31u)/32u)*sizeof(std::uint32_t)!=
                     layout.contact_publication_count-layout.body_admissions))
                 throw std::out_of_range(
@@ -3098,6 +3107,8 @@ public:
                       offsetof(native::GpuDyContactPoint,applied_force)==52u &&
                       offsetof(native::GpuDyFrictionRow,applied_force)==48u &&
                       offsetof(native::GpuDyContactPatch,broken)==12u);
+        const auto patch_report_count=edge_contact_admission
+            ?pcm_stream.preps.size()+patches.dense.size():patches.size();
         std::array<std::size_t,6> result_offsets{};
         std::size_t output_bytes=0u;
         for(std::size_t i=0;i<output_inputs.size();++i) {
@@ -3105,7 +3116,7 @@ public:
                 ?compact_result_rows:i==0u && device_unconstrained_preparation
                 ?integration.size():i==1u && device_admission
                 ?0u:i==2u?contact_forces.size():i==3u && compact_friction
-                    ?anchor_impulses.size():elements[output_inputs[i]];
+                    ?anchor_impulses.size():i==4u?patch_report_count:elements[output_inputs[i]];
             if(n>(std::numeric_limits<std::uint32_t>::max()-output_bytes)/
                 output_strides[i])
                 throw std::overflow_error("Source Dy writeback exceeds 32-bit view ABI");
@@ -3175,9 +3186,9 @@ public:
             device_admission?8u:0u;
         last_schedule_.device_contact_admission_readback_bytes=
             compact_contact_admission
-                ?((std::size_t(device_admission->contact_manager_capacity)+31u)/32u+
-                    (device_admission->contact_manager_capacity!=0u))*
-                    sizeof(std::uint32_t):0u;
+                ?device_admission->layout.body_admissions-
+                    device_admission->layout.contact_admissions+
+                    (device_admission->contact_manager_capacity!=0u?sizeof(std::uint32_t):0u):0u;
         last_schedule_.device_body_admission_readback_bytes=
             compact_contact_admission
                 ?((std::size_t(device_admission->layout.node_count)+31u)/32u)*
@@ -3851,7 +3862,7 @@ public:
             pcm_source_count?source_allocation_bytes(pcm_edge_capacity,84u):total,
             alignment_,1u,compute::BufferAccess::Read,
             params[31],max_view_));
-        std::array<std::uint32_t,26> integration_header{
+        std::array<std::uint32_t,27> integration_header{
             0u,0u,0u,shape_capacity,narrow(ordinal_capacity),
             narrow(descriptor_capacity),narrow(task_capacity),
             device_partitions?narrow(std::size_t(params[28])+offsets[15]):
@@ -3865,9 +3876,11 @@ public:
                 (narrow(std::size_t(params[28])+offsets[16])|
                     (device_generated_inertia?1u:0u)),
             0u,0u,0u,0u,0u,std::bit_cast<std::uint32_t>(integration.frame_seconds()),0u,
-            narrow(patch_report_stride),0u,0u,narrow(friction_bytes),
+            narrow(patch_report_stride)|(edge_contact_admission?0x80000000u:0u),
+            0u,0u,narrow(friction_bytes),
             joint_admission_revision?narrow(logical_joint_rows):0u,0u,
-            narrow(motion_report_offset),narrow(integration_graph_capacity_)};
+            narrow(motion_report_offset),narrow(integration_graph_capacity_),
+            narrow(patch_report_count)};
         const auto bind_shape=[&](CudaDeviceAddressMap::Address source,
                                   std::uint32_t stride,std::uint32_t slot,
                                   compute::BufferAccess access,
@@ -4822,7 +4835,7 @@ public:
                 append_download(view.work+view.layout.body_order,ordinal_bytes,nullptr);
             if(compact_contact_admission) {
                 admitted_contact_word_count_=
-                    (std::size_t(view.contact_manager_capacity)+31u)/32u;
+                    (view.layout.body_admissions-view.layout.contact_admissions)/sizeof(std::uint32_t);
                 admitted_source_words_=view.admission_words;
                 if(admitted_source_words_.size()!=admitted_contact_word_count_+
                     (std::size_t(view.layout.node_count)+31u)/32u+
@@ -4859,7 +4872,7 @@ public:
             .response_capacity=descriptor_capacity,
             .task_capacity=task_capacity,.ordinal_capacity=ordinal_capacity,
             .manifolds=manifolds,.contact_order=contact_order,
-            .edge_indexed_preps=authored_pcm,
+            .edge_indexed_preps=authored_pcm,.edge_contact_admission=edge_contact_admission,
             .compact_contact_sources=!compact_contact_prep.empty(),
             .pcm_anchor_prefix=contact_sources.prefix_count,
             .result_offsets=result_offsets,
@@ -4961,25 +4974,39 @@ public:
             for(std::size_t word=0u;word<admitted.size();++word) {
                 for(auto bits=admitted[word];bits;bits&=bits-1u) {
                     const auto source=word*32u+std::countr_zero(bits);
-                    if(source>=pending.manifolds.size())
+                    const auto& managers=pending.manifolds;
+                    if(source>=(pending.edge_contact_admission?
+                        managers.resident.source_indices.size():managers.size()))
                         throw std::logic_error("Dy result DMA lost its admitted manager");
-                    const auto manager=pending.manifolds[source];
-                    const auto i=manager.prep_index;
-                    if(i>=pcm.size())continue; // Explicit Gu uses the suffix.
+                    const auto edge=pending.edge_contact_admission?static_cast<std::uint32_t>(source):
+                        managers.resident.candidate_edges[source];
+                    std::size_t report=edge;
+                    if(pending.edge_contact_admission) {
+                        if(frame_packed_[edge].pcm_edge==0xffffffffu)continue; // Gu suffix.
+                        if(frame_packed_[edge].pcm_edge!=edge)
+                            throw std::logic_error("Dy PCM result lost its edge owner");
+                    }else {
+                        const auto manager=managers.by_edge(edge);
+                        if(!manager.patch_count)
+                            throw std::logic_error("Dy result DMA has no admitted numerical manager");
+                        const auto i=manager.prep_index;
+                        if(i>=pcm.size())continue;
+                        const auto prep=pending.edge_indexed_preps?edge:i;
+                        if(prep>=frame_packed_.size() || frame_packed_[prep].pcm_edge!=edge ||
+                           pcm.preps[i].manager_edge!=edge)
+                            throw std::logic_error("Dy PCM result lost its preparation owner");
+                        report=i;
+                    }
                     ++last_schedule_.pcm_result_source_visits;
-                    const auto edge=pcm.preps[i].manager_edge;
                     const auto& seed=pcm.seeds[edge];
-                    const auto capacity=seed.counts&255u;
-                    const auto prep=pending.edge_indexed_preps?edge:i;
-                    if(prep>=frame_packed_.size() || !capacity ||
-                       frame_packed_[prep].pcm_edge!=edge ||
-                       pending.manifolds.resident.candidate_edges[source]!=edge)
-                        throw std::logic_error("Dy numerical result exceeds PCM source");
+                    if((seed.counts&255u)==0u)
+                        throw std::logic_error("Dy PCM result has no numerical capacity");
                     if((seed.flags&0x80000000u)!=0u) {
                         const auto anchors=(seed.flags&native::gpu_dy_pcm_single_anchor)!=0u?1u:2u;
                         emitted_anchor_bound+=anchors;
                     }
-                    add_range(2u,offsets[4]+i*report_stride,offsets[4]+(i+1u)*report_stride);
+                    add_range(2u,offsets[4]+report*report_stride,
+                                 offsets[4]+(report+1u)*report_stride);
                 }
             }
             const auto normal_count=admitted_source_words_.back();
@@ -4992,7 +5019,9 @@ public:
                 throw std::logic_error("Dy anchor publication exceeds witness bound");
             const auto anchor_bound=emitted_anchor_bound+anchor_capacity-pending.pcm_anchor_prefix;
             add_range(1u,offsets[3],offsets[3]+anchor_bound*pending.anchor_result_stride);
-            add_range(2u,offsets[4]+pcm.size()*report_stride,offsets[5]);
+            const auto pcm_report_extent=pending.edge_contact_admission?
+                frame_packed_.size():pcm.size();
+            add_range(2u,offsets[4]+pcm_report_extent*report_stride,offsets[5]);
             if(offsets[2])result_download_ranges_.push_back({0u,offsets[2]});
             for(std::size_t section=0u;section<sections.size();++section)
                 result_download_ranges_.insert(result_download_ranges_.end(),
@@ -5165,9 +5194,11 @@ public:
         // descriptor ordinals need not match the CPU's public Gu index
         // permutation. Source-manager identity owns contact/patch output.
         const auto publish_contact=[&](std::size_t source,bool require_prepared) {
-            if(source>=manifolds.size())
+            if(source>=(pending.edge_contact_admission?
+                manifolds.resident.source_indices.size():manifolds.size()))
                 throw std::logic_error("Source Dy manager writeback index invalid");
-            const auto manager=manifolds[source];
+            const auto manager=pending.edge_contact_admission?
+                manifolds.by_edge(static_cast<std::uint32_t>(source)):manifolds[source];
             if(!manager.patch_count) {
                 if(require_prepared)
                     throw std::logic_error(
@@ -5183,6 +5214,8 @@ public:
             const auto origin=prep<prep_count
                 ?frame_packed_[prep]:SourceDyPackedContactPrepNative{};
             const bool resident=origin.pcm_edge!=0xffffffffu;
+            const auto report_first=!pending.edge_contact_admission?manager.patch_offset:
+                resident?prep:prep_count+manager.patch_offset-patches.pcm.size();
             const bool resident_extent=pending.source_descriptors &&
                 manager.patch_count==1u && resident;
             const std::size_t capacity=resident_extent
@@ -5200,7 +5233,7 @@ public:
             if(resident_extent) {
                 admitted_pcm_rows+=capacity;
                 std::memcpy(&extent_report,result_at(4u,result_offsets[4]+
-                            manager.patch_offset*patch_report_stride,sizeof(extent_report)),sizeof(extent_report));
+                            report_first*patch_report_stride,sizeof(extent_report)),sizeof(extent_report));
                 if((extent_report&source_dy_pcm_extent_valid_bit)==0u)
                     throw std::logic_error(
                         "Source Dy resident PCM contact extent was not published");
@@ -5214,7 +5247,7 @@ public:
             if(pending.device_admission) {
                 std::uint32_t offset=0u;
                 std::memcpy(&offset,result_at(4u,result_offsets[4]+
-                    manager.patch_offset*patch_report_stride+4u,4u),4u);
+                    report_first*patch_report_stride+4u,4u),4u);
                 publication_begin=offset;
                 if(publication_begin>contact_forces.size() ||
                    exact_contacts>contact_forces.size()-publication_begin)
@@ -5267,7 +5300,8 @@ public:
                 std::uint32_t report=extent_report;
                 if(!resident_extent && (pcm_growth || patch.anchor_count))
                     std::memcpy(&report,
-                        result_at(4u,result_offsets[4]+patch_index*patch_report_stride,4u),4u);
+                        result_at(4u,result_offsets[4]+
+                            (report_first+patch_index-manager.patch_offset)*patch_report_stride,4u),4u);
                 const auto anchor_count=pcm_growth?(report>>1u)&3u:
                     patch.anchor_count;
                 const auto anchor_capacity=(patch.broken&native::gpu_dy_pcm_single_anchor)!=0u
@@ -5314,10 +5348,8 @@ public:
         FYZZ_PROFILE_SCOPE("dy.contact_result_decode");
         if(pending.device_admission) {
             if(pending.compact_contact_admission) {
-                // Device Sc exposes the original candidate ownership.
-                // Numerical publication does not reconstruct an edge map.
                 const auto contact_sources=admitted_contact_sources();
-                if(contact_sources.size()!=
+                if(!pending.edge_contact_admission && contact_sources.size()!=
                     (manifolds.size()+31u)/32u)
                     throw std::logic_error(
                         "Resident Sc returned an invalid candidate admission mask");
@@ -5909,7 +5941,7 @@ private:
         std::size_t task_capacity=0u,ordinal_capacity=0u;
         native::GpuDyContactManagerView manifolds{};
         std::span<const std::uint32_t> contact_order{};
-        bool edge_indexed_preps=false,compact_contact_sources=false;
+        bool edge_indexed_preps=false,edge_contact_admission=false,compact_contact_sources=false;
         std::size_t pcm_anchor_prefix=0u;
 
         std::array<std::size_t,6> result_offsets{};

@@ -12735,9 +12735,10 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
     }
     if(device_admission) {
         const auto admitted=gpu_broadphase_->gpu_dy_admitted_contact_sources();
-        if(admitted.size()!=(previous_pairs_.size()+31u)/32u)
-            throw std::logic_error(
-                "Sc candidate admission has invalid source capacity");
+        const bool edge_admission=gpu_dy_early_islands_ && gpu_dy_pcm_reservation_count_!=0u;
+        if(edge_admission?admitted.size()<(island_edges_.size()+31u)/32u:
+                          admitted.size()!=(previous_pairs_.size()+31u)/32u)
+            throw std::logic_error("Sc contact admission has invalid source capacity");
         // Late admission uses managers authored after the Gu join.
         // Deferred publication validates the complete physical manifold stream.
         // Only early, non-deferred admission still needs a separate Gu join.
@@ -12746,12 +12747,11 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
             for(std::size_t word=0u;word<admitted.size();++word) {
                 std::uint32_t bits=admitted[word];
                 while(bits) {
-                    const auto candidate=word*32u+std::countr_zero(bits);
-                    if(candidate>=previous_pairs_.size() ||
-                       candidate>=active_edge_handles_.size())
+                    const auto source=word*32u+std::countr_zero(bits);
+                    if(source>=(edge_admission?island_edges_.size():active_edge_handles_.size()))
                         throw std::logic_error(
-                            "Sc device admission returned an unknown contact candidate");
-                    const auto edge=active_edge_handles_[candidate];
+                            "Sc device admission returned an unknown contact manager");
+                    const auto edge=edge_admission?source:active_edge_handles_[source];
                     if(edge>=manifold_by_edge_.size() ||
                        manifold_by_edge_[edge].generation!=
                            manifold_lookup_generation_ ||
@@ -12759,8 +12759,9 @@ std::size_t Scene::solve_gpu_distance_constraints(float seconds,std::size_t inte
                         throw std::logic_error(
                             "Sc device admission returned a contact without a Gu manager");
                     const auto& manifold=manifolds_[manifold_by_edge_[edge].index];
-                    if(manifold.edge_handle!=edge ||
-                       manifold.candidate_ordinal!=candidate ||
+                    const auto candidate=manifold.candidate_ordinal;
+                    if(manifold.edge_handle!=edge || (!edge_admission && candidate!=source) ||
+                       candidate>=previous_pairs_.size() ||
                        !(manifold.pair==previous_pairs_[candidate]))
                         throw std::logic_error(
                             "Sc device contact source differs from Gu");
@@ -13350,7 +13351,8 @@ void Scene::prepare_submitted_friction_publication() {
     for(const auto index:indexed_managers_) {
         auto& manager=manifolds_[index];
         step_checkpoint_.save_manifold_solver_metadata(*this,index);
-        if(!admits_contact_source(admitted,manager.candidate_ordinal)) {
+        if(!admits_contact_source(admitted,gpu_dy_early_islands_ && gpu_dy_pcm_reservation_count_?
+            manager.edge_handle:manager.candidate_ordinal)) {
             if(manager.edge_handle>=next_friction_by_edge_.size())
                 throw std::logic_error("Excluded friction source has no edge");
             next_friction_by_edge_[manager.edge_handle].epoch=0u;
@@ -13441,6 +13443,7 @@ Scene::ContactPublication Scene::publish_contact_range(
     const auto admitted=gpu_dy_pose_ready_ && gpu_broadphase_
         ?gpu_broadphase_->gpu_dy_admitted_contact_sources()
         :std::span<const std::uint32_t>{};
+    const bool edge_admission=gpu_dy_early_islands_ && gpu_dy_pcm_reservation_count_!=0u;
     const auto anchor_stride=gpu_dy_pose_ready_
         ?gpu_broadphase_->gpu_dy_anchor_result_stride():sizeof(GpuDyFrictionAnchorImpulse);
     const auto publish=[&](const ContactManifold& manifold,bool admitted_here) {
@@ -13477,8 +13480,11 @@ Scene::ContactPublication Scene::publish_contact_range(
                 ?managers.dense[manifold.candidate_ordinal]
                 :managers.by_edge(manifold.edge_handle)).patch_offset;
         }
+        const auto report_begin=!edge_admission?patch_begin:
+            patch_begin<gpu_dy_pcm_reservation_count_?manifold.edge_handle:
+            gpu_dy_pcm_preps_.size()+patch_begin-gpu_dy_pcm_reservation_count_;
         const auto normal_results=gpu_dy_pose_ready_
-            ?gpu_broadphase_->gpu_dy_normal_results(patch_begin,manifold.solver_offset,manifold.count)
+            ?gpu_broadphase_->gpu_dy_normal_results(report_begin,manifold.solver_offset,manifold.count)
             :std::span<const std::uint8_t>{};
         for (std::size_t i=0;i<manifold.count;++i) {
             float force=0.f;
@@ -13537,7 +13543,7 @@ Scene::ContactPublication Scene::publish_contact_range(
                     source.anchor_count>gpu_dy_friction_impulse_count_-source.row_offset/2u)))
                     throw std::logic_error("Source GPU friction anchor writeback range invalid");
                 anchor_results=gpu_broadphase_->gpu_dy_anchor_results(
-                    patch_begin+p-manifold.friction_patch_offset,
+                    report_begin+p-manifold.friction_patch_offset,
                     source.row_offset/2u,source.anchor_count);
             }
             for (std::size_t k=0;k<source.anchor_count;++k) {
@@ -13580,7 +13586,8 @@ Scene::ContactPublication Scene::publish_contact_range(
         for(std::size_t index=first;index<last;++index) {
             const auto& manifold=manifolds_[index];
             const auto candidate=manifold.candidate_ordinal;
-            const bool admitted_here=admits_contact_source(admitted,candidate);
+            const bool admitted_here=admits_contact_source(admitted,
+                edge_admission?manifold.edge_handle:candidate);
             if(!admitted.empty()) {
                 if(index!=0u && candidate<=manifolds_[index-1u].candidate_ordinal)
                     throw std::logic_error("Sc Gu candidate order is not unique");
@@ -13620,7 +13627,8 @@ Scene::ContactPublication Scene::publish_contact_range(
     }else {
         for(std::size_t manager=first;manager<last;++manager) {
             const auto& manifold=manifolds_[indexed_managers_[manager]];
-            publish(manifold,admits_contact_source(admitted,manifold.candidate_ordinal));
+            publish(manifold,admits_contact_source(admitted,
+                edge_admission?manifold.edge_handle:manifold.candidate_ordinal));
         }
     }
     return publication;

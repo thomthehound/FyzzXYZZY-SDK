@@ -130,7 +130,7 @@ struct SourceScDeviceIslandLayout {
     std::size_t response_tokens=0u,response_extents=0u;
     std::size_t response_prefixes=0u,contact_admissions=0u,body_admissions=0u;
     std::size_t contact_publication_count=0u,body_remap=0u,joint_remap=0u;
-    bool device_contact_prefix=false;
+    bool device_contact_prefix=false,edge_contact_admission=false;
     std::size_t radix_histogram=0u,bytes=0u;
     std::uint32_t node_count=0u,response_capacity=0u;
     static std::uint32_t radix_passes(std::uint32_t nodes) noexcept {
@@ -143,9 +143,11 @@ struct SourceScDeviceIslandLayout {
     static SourceScDeviceIslandLayout for_counts(
         std::uint32_t node_count,std::uint32_t edge_count,
         std::uint32_t contact_manager_count,std::uint32_t response_capacity,
-        std::uint64_t actor_slot_end=0u) {
+        std::uint64_t actor_slot_end=0u,std::uint32_t contact_edge_capacity=0u) {
         if(response_capacity>edge_count)
             throw std::invalid_argument("Device Sc response capacity exceeds source edges");
+        if(contact_edge_capacity && (!contact_manager_count || contact_edge_capacity<contact_manager_count))
+            throw std::invalid_argument("Device Sc contact edge extent is invalid");
         const auto align=[](std::uint64_t value) {
             return (value+15u)&~std::uint64_t{15u};
         };
@@ -209,8 +211,10 @@ struct SourceScDeviceIslandLayout {
         result.contact_admissions=static_cast<std::size_t>(
             align(std::uint64_t(result.response_prefixes)+response_bytes*2u));
         result.device_contact_prefix=true;
+        result.edge_contact_admission=contact_edge_capacity!=0u;
         result.body_admissions=result.contact_admissions+
-            ((std::uint64_t(contact_manager_count)+31u)/32u)*4u;
+            ((std::uint64_t(result.edge_contact_admission?
+                contact_edge_capacity:contact_manager_count)+31u)/32u)*4u;
         result.contact_publication_count=result.body_admissions+
             ((std::uint64_t(node_count)+31u)/32u)*4u;
         bytes=align(std::uint64_t(result.contact_publication_count)+
@@ -455,7 +459,8 @@ public:
             (!retain_projection || sources.speculative_bridge_count!=0u ||
              sources.speculative_seed_count!=0u);
         args[21]=radix_passes|(stable_endpoints?0x100u:0u)|
-            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u);
+            (project_endpoints?0x200u:0u)|(sources.edge_revision?0x400u:0u)|
+            (layout.edge_contact_admission?0x800u:0u);
         args[22]=offset(layout.body_order,args[3]);
         args[23]=static_cast<std::uint32_t>(
             std::uint64_t(node_count)+layout.response_capacity);
@@ -737,7 +742,7 @@ private:
         };
         const auto contact_bits=[&](A access) {
             work(layout.contact_admissions,
-                (((contacts+31u)/32u)+((nodes+31u)/32u))*4u,access);
+                layout.contact_publication_count-layout.contact_admissions,access);
         };
         const auto keys=[&]() {
             header(A::Read);roots(A::Read);counts(A::Read);admissions(A::Read);

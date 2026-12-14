@@ -313,10 +313,14 @@ uint2 sourceDyContactPrefix(uint scratch,uint response) {
     return scIslandWork.Load2(p.ordinalBias+offset+response*8u);
 }
 uint sourceDyPatchReportStride() {
-    return arena.Load(p.integrationBias+72u);
+    return arena.Load(p.integrationBias+72u)&255u;
 }
 uint sourceDyPatchReportAddress(uint patch) {
     return p.writebackBias+p.resultPatchOffset+patch*sourceDyPatchReportStride();
+}
+uint sourceDyPatchReportSlot(uint patch,uint edge) {
+    if((arena.Load(p.integrationBias+72u)&0x80000000u)==0u)return patch;
+    return edge!=invalidBody?edge:p.prepCount+patch-arena.Load(p.prepBias+32u);
 }
 bool sourceDyDeviceAnchorPublication() {
     return sourceDyPatchReportStride()==12u;
@@ -326,7 +330,7 @@ uint sourceDyAnchorPublicationBegin(uint patchIndex,uint sourceBegin) {
         ?arena.Load(sourceDyPatchReportAddress(patchIndex)+8u):sourceBegin;
 }
 uint sourceDyPoseResultAddress(uint ordinal) {
-    return sourceDyPatchReportAddress(p.patchCount)+ordinal*32u;
+    return sourceDyPatchReportAddress(arena.Load(p.integrationBias+104u))+ordinal*32u;
 }
 uint sourceDyTaskLoad(uint address) {
     return sourceDyDeviceAdmission()
@@ -1002,7 +1006,9 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         sourceDyTaskErrorOr(errorAddress,65536u);
         return false;
     }
-    const bool pcm=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u)!=invalidBody;
+    const uint ownerEdge=contactPreps.Load(sourceDyPrepAddress(prepIndex)+12u);
+    const bool pcm=ownerEdge!=invalidBody;
+    const uint reportSlot=sourceDyPatchReportSlot(patchFirst,ownerEdge);
     const uint source=arena.Load(manager+20u);
     const uint exact=arena.Load(manager+12u);
     const uint publicationCount=sourceDyContactPublicationCount();
@@ -1018,7 +1024,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         return false;
     }
     // Publication is compact even when the normal rows are register-owned.
-    arena.Store(sourceDyPatchReportAddress(patchFirst)+4u,prefix.y);
+    arena.Store(sourceDyPatchReportAddress(reportSlot)+4u,prefix.y);
     if((extent&0x40000000u)!=0u) {
         if(!exclusive || exact==0u || exact>4u || (!pcm && exact!=1u) ||
            patchCount!=1u ||
@@ -1041,7 +1047,7 @@ bool sourceDyRelocateContact(uint4 desc,uint scratch,uint responseIndex,
         if(firstRow!=source) {
             uint previous;
             arena.InterlockedOr(
-                sourceDyPatchReportAddress(patchFirst),
+                sourceDyPatchReportAddress(reportSlot),
                 sourceDyPcmCompacted,previous);
         }
     }else {
@@ -1303,7 +1309,7 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                     arena.Store(patch+4u,emitted);
                 }
                 arena.Store(patch+24u,0x80000000u|sourceBegin);
-                arena.Store(sourceDyPatchReportAddress(patchIndex),
+                arena.Store(sourceDyPatchReportAddress(sourceDyPatchReportSlot(patchIndex,edge)),
                             sourceDyPcmExtentValid|(emitted<<sourceDyPcmExtentShift));
             } else if(sourceDyDeviceAdmission()) {
                 const uint first=arena.Load(manager);
@@ -1316,7 +1322,8 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
                     return false;
                 }
                 for(uint i=0u;i<count;++i)
-                    arena.Store(sourceDyPatchReportAddress(first+i),0u);
+                    arena.Store(sourceDyPatchReportAddress(
+                        sourceDyPatchReportSlot(first+i,invalidBody)),0u);
             }
             const uint refA=refs.x;
             const uint refB=refs.y;

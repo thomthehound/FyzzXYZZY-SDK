@@ -121,7 +121,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         const auto layout=SourceScDeviceIslandLayout::for_counts(
             node_count,static_cast<std::uint32_t>(edges.size()),
             sources.contact_managers,responses,
-            sources.actor_slot_end);
+            sources.actor_slot_end,sources.edge_revision && sources.pcm_capacity.sources?
+                static_cast<std::uint32_t>(touches.size()):0u);
         std::vector<fyzz::native::GpuDyCandidateEdge> joints;
         std::vector<fyzz::native::GpuDyCandidateContact> records;
         std::vector<std::uint32_t> order;
@@ -493,7 +494,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         require(expected.size()==summary.admitted_edges,
                 "Device Sc response count disagrees with source admissions");
         std::vector<std::uint32_t> contact_bits(
-            (std::size_t(result.contact_count)+31u)/32u,0u);
+            (result.first.body_admissions-result.first.contact_admissions)/4u,0u);
         for(std::size_t i=0u;i<expected.size();++i) {
             const auto edge=expected[i].second;
             const auto record=admitted(result,edge);
@@ -515,8 +516,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                     std::to_string(edge) + ", token=" +
                     std::to_string(token));
             if((record.kind&source_sc_device_island_joint_bit)==0u) {
-                contact_bits[record.source_index/32u]|=
-                    1u<<(record.source_index%32u);
+                const auto owner=result.first.edge_contact_admission?record.edge_index:record.source_index;
+                contact_bits[owner/32u]|=1u<<(owner%32u);
             }
         }
         for(std::size_t word=0u;word<contact_bits.size();++word)
@@ -542,11 +543,12 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         if(nodes>3u)std::iter_swap(ids.end()-2,ids.end()-1);
         SourceScDeviceIslandSources sources{};
         sources.contact_managers=2u;
+        sources.pcm_capacity.sources=2u;
         sources.edge_revision=1u;
         sources.actor_ids=ids;
         sources.actor_slot_end=*std::max_element(ids.begin(),ids.end())+1u;
         std::vector<SourceScDeviceIslandEdge> edges{
-            {5u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
+            {65u,201u,57u,0u,0u},{1u,57u,9u,1u,0u}};
         const std::vector<std::uint32_t> flags;
         std::vector<std::uint32_t> words(sources.actor_slot_end,0u);
         for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
@@ -554,7 +556,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             fyzz::native::gpu_dy_candidate_active_bit;
         const auto next=[&](const DeviceResult* previous,bool retained,
                             std::array<std::uint32_t,2> touches) {
-            std::vector<std::uint32_t> history(6u,0u);
+            std::vector<std::uint32_t> history(66u,0u);
             for(std::size_t i=0u;i<edges.size();++i)
                 history[edges[i].edge_index]=touches[i];
             return evaluate(nodes,edges,std::move(history),flags,{},sources,
@@ -567,7 +569,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 task(initial,0u).position_iterations==4u &&
                 task(initial,0u).velocity_iterations==0u &&
                 admitted(initial,0u).source_index==0u &&
-                admitted(initial,0u).edge_index==5u &&
+                admitted(initial,0u).edge_index==65u &&
                 admitted(initial,1u).source_index==1u &&
                 admitted(initial,1u).edge_index==1u &&
                 admitted(initial,1u).node_a==1u &&

@@ -273,8 +273,8 @@ struct SourceScDeviceIslandFixture {
             SourceScOwnedGpuBroadphaseNative& owner) {
         if(!owner.pcm_ || !owner.pcm_->device_island_work_address())
             throw std::runtime_error("Missing resident Sc contact admission");
-        const auto words=std::size_t(
-            (owner.pcm_->device_island_contact_capacity()+31u)/32u);
+        const auto layout=owner.pcm_->device_island_layout();
+        const auto words=(layout.body_admissions-layout.contact_admissions)/4u;
         std::vector<std::uint32_t> admitted(words);
         if(words) {
             owner.stream_.wait_at_fetch();
@@ -1425,8 +1425,9 @@ struct GpuPcmFrictionAnchorFixture {
                             return std::find(scene.solver_active_ids_.begin(),
                                 scene.solver_active_ids_.end(),id)!=scene.solver_active_ids_.end();
                         };
-                        if(candidate/32u>=admitted.size() ||
-                           ((admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u)!=
+                        const auto source=scene.gpu_dy_pcm_reservation_count_?edge.edge_index:candidate;
+                        if(source/32u>=admitted.size() ||
+                           ((admitted[source/32u]&(1u<<(source%32u)))!=0u)!=
                                (manager.connected && responds && (active(a) || active(b))))
                             throw std::runtime_error("Retained PCM response differs from island admission");
                     }
@@ -1878,9 +1879,10 @@ struct GpuPcmFrictionAnchorFixture {
         if(!scene.gpu_broadphase_->gpu_dy_admitted_response_tokens().empty())
             throw std::runtime_error(
                 "Production Sc downloaded redundant response tokens");
-        if(admitted.size()!=(scene.previous_pairs_.size()+31u)/32u)
-            throw std::runtime_error(
-                "Resident Sc contact mask does not cover source candidates");
+        const bool stable=scene.gpu_dy_early_islands_ && scene.gpu_dy_pcm_reservation_count_!=0u;
+        if(stable?admitted.size()<(scene.island_edges_.size()+31u)/32u:
+                  admitted.size()!=(scene.previous_pairs_.size()+31u)/32u)
+            throw std::runtime_error("Resident Sc contact mask does not cover source managers");
         std::size_t selected=0u;
         for(const auto& manager:scene.manifolds_) {
             const auto candidate=manager.candidate_ordinal;
@@ -1890,8 +1892,8 @@ struct GpuPcmFrictionAnchorFixture {
                !(scene.previous_pairs_[candidate]==manager.pair))
                 throw std::runtime_error(
                     "Resident contact manager lost its Sc candidate source");
-            const bool expected=
-                (admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u;
+            const auto source=stable?manager.edge_handle:candidate;
+            const bool expected=(admitted[source/32u]&(1u<<(source%32u)))!=0u;
             selected+=expected;
             if(!expected) {
                 if(manager.contact_offset>scene.normal_impulse_writeback_.size() ||
@@ -2042,7 +2044,8 @@ struct GpuPcmFrictionAnchorFixture {
         }
         const auto admitted=scene.gpu_broadphase_->gpu_dy_admitted_contact_sources();
         for(const auto& m:scene.manifolds_) {
-            const auto candidate=m.candidate_ordinal;
+            const auto candidate=scene.gpu_dy_early_islands_ && scene.gpu_dy_pcm_reservation_count_?
+                m.edge_handle:m.candidate_ordinal;
             if(!admitted.empty() && candidate/32u>=admitted.size())
                 throw std::runtime_error("PCM candidate exceeds device admission");
             const bool responds=admitted.empty() ||
@@ -7420,9 +7423,9 @@ void verify_retained_dormant_contact_admission(
     require(retained!=contacts.end() && refreshed!=contacts.end() &&
             retained->pcm_result_index==0xffffffffu &&
             refreshed->pcm_result_index!=0xffffffffu &&
-            retained->candidate_ordinal/32u<admitted.size() &&
-            (admitted[retained->candidate_ordinal/32u]&
-                (1u<<(retained->candidate_ordinal%32u)))!=0u,
+            retained->edge_handle/32u<admitted.size() &&
+            (admitted[retained->edge_handle/32u]&
+                (1u<<(retained->edge_handle%32u)))!=0u,
         "Physical wake refreshed or omitted the retained numerical response");
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);

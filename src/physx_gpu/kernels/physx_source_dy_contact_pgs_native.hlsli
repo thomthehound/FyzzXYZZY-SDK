@@ -141,7 +141,7 @@ bool sourceDyFrictionStorage(uint4 patch,out uint physical) {
 }
 struct SourceDyContactSpan {
     uint4 manager;
-    uint sourceBegin,normalBegin,publicationBegin;
+    uint sourceBegin,normalBegin,publicationBegin,reportFirst;
     float impulseLimit;
     uint guNormalBase;
     float3 pcmNormal;
@@ -170,8 +170,16 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
     }
     span.sourceBegin=arena.Load(managerAddress+20u);
     span.normalBegin=span.manager.z;
+    const uint prepIndex=arena.Load(managerAddress+16u);
+    if(prepIndex>=p.prepCount) {
+        sourceDyTaskErrorOr(errorAddress,64u);
+        return false;
+    }
+    const uint pair=sourceDyPrepAddress(prepIndex);
+    const uint edge=contactPreps.Load(pair+12u);
+    span.reportFirst=sourceDyPatchReportSlot(span.manager.x,edge);
     span.publicationBegin=sourceDyDeviceAdmission()
-        ?arena.Load(sourceDyPatchReportAddress(span.manager.x)+4u):span.sourceBegin;
+        ?arena.Load(sourceDyPatchReportAddress(span.reportFirst)+4u):span.sourceBegin;
     if(!sourceDyDeviceAdmission() || span.normalBegin==sourceDyLocalNormalRow)
         span.manager.z=span.sourceBegin;
     const uint4 manager=span.manager;
@@ -187,15 +195,9 @@ bool sourceDyLoadContactSpan(uint4 descriptor,uint errorAddress,
         sourceDyTaskErrorOr(errorAddress,64u);
         return false;
     }
-    const uint prepIndex=arena.Load(managerAddress+16u);
-    if(prepIndex>=p.prepCount) {
-        sourceDyTaskErrorOr(errorAddress,64u);
-        return false;
-    }
-    const uint pair=sourceDyPrepAddress(prepIndex);
-    const bool pcm=contactPreps.Load(pair+12u)!=invalidBody;
+    const bool pcm=edge!=invalidBody;
     if(pcm) {
-        const uint pcmIndex=contactPreps.Load(pair+12u);
+        const uint pcmIndex=edge;
         if(pcmIndex>=arena.Load(p.prepBias+36u)) {
             sourceDyTaskErrorOr(errorAddress,64u);
             return false;
@@ -470,7 +472,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         const bool publishAnchors=finalPass &&
             (p.launchControl&0x20000000u)!=0u;
         const uint anchorBegin=publishAnchors
-            ?sourceDyAnchorPublicationBegin(patchIndex,patch.x/2u):0u;
+            ?sourceDyAnchorPublicationBegin(span.reportFirst+patchOrdinal,patch.x/2u):0u;
         precise float3 firstImpulse=0.0f;
         const bool localFriction=dyPointContact || frictionBase==sourceDyLocalFrictionRow;
         const uint frictionAddress=localFriction?0u:p.frictionBias+frictionBase;
@@ -548,7 +550,7 @@ bool solveContactRows(uint4 descriptor,SourceDyContactSpan span,
         if(finalPass) {
             bool gpuGrowth=(patch.w&0x80000000u)!=0u;
             arena.Store(po+12u,broken?1u:0u);
-            uint reportAddress=sourceDyPatchReportAddress(patchIndex);
+            uint reportAddress=sourceDyPatchReportAddress(span.reportFirst+patchOrdinal);
             uint report=(gpuGrowth ||
                 sourceDyDeviceAdmission())
                 ?arena.Load(reportAddress):0u;
@@ -961,7 +963,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
     if(patch.y==0u) {
         frictionHistory.Store2(history,sourceDyHistoryState(0u));
         arena.Store(po+8u,0u);
-        const uint report=sourceDyPatchReportAddress(patchIndex);
+        const uint report=sourceDyPatchReportAddress(sourceDyPatchReportSlot(patchIndex,edge));
         arena.Store(report,arena.Load(report)&
             (sourceDyPcmExtentValid|(7u<<sourceDyPcmExtentShift)|sourceDyPcmCompacted));
         return;
@@ -1260,7 +1262,7 @@ void growPcmFrictionAnchors(uint patchIndex,uint pairIndex,uint2 refs,
         ((changed1?(selected1+1u):0u)<<6u) |
         (normalChanged?0x200u:0u) |
         (retainedOrdinal<<19u);
-    const uint reportAddress=sourceDyPatchReportAddress(patchIndex);
+    const uint reportAddress=sourceDyPatchReportAddress(sourceDyPatchReportSlot(patchIndex,edge));
     report|=arena.Load(reportAddress)&
         (sourceDyPcmExtentValid|(7u<<sourceDyPcmExtentShift)|sourceDyPcmCompacted);
     arena.Store(reportAddress,report);
@@ -1385,7 +1387,8 @@ void prepareFrictionPatch(uint patchIndex,uint pair,uint4 patch,uint orderOffset
             sourceDyTaskErrorOr(errorAddress,16384u);
             return;
         }
-        arena.Store(sourceDyPatchReportAddress(patchIndex)+8u,publicationBegin);
+        arena.Store(sourceDyPatchReportAddress(sourceDyPatchReportSlot(
+            patchIndex,contactPreps.Load(pair+12u)))+8u,publicationBegin);
     }
     for(uint anchor=0u;anchor<patch.z;++anchor) {
         const uint address=anchorBase+anchor*24u;

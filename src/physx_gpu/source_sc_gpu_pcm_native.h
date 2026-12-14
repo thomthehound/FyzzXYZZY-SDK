@@ -1016,7 +1016,8 @@ public:
             response_capacity==island_response_capacity_;
         island_layout_=SourceScDeviceIslandLayout::for_counts(
             node_count,edge_count,sources.contact_managers,response_capacity,
-            sources.actor_slot_end);
+            sources.actor_slot_end,complete_candidates && sources.pcm_capacity.sources
+                ?edge_capacity:0u);
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
