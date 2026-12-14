@@ -48,7 +48,7 @@ public:
         desc.storage_buffer_views.assign(
             desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=face_geometry_?64u:
+        desc.push_constant_bytes=face_geometry_?68u:
             ((step_parameters_ || producer_admission_)?56u:52u);
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
@@ -106,11 +106,11 @@ public:
             pair_count>context_.device_info().max_workgroup_count[0]))
             throw std::out_of_range(
                 "Source GPU PCM dispatch exceeds device capacity");
-        std::array<std::uint32_t,17> params{
+        std::array<std::uint32_t,18> params{
             pair_count,0u,0u,0u,0u,0u,0u,
             shape_capacity,edge_capacity,0u,
             0u,convex_vertex_count,0u,convex_faces_base,
-            convex_indices_base,convex_surface_bytes,0xffffffffu};
+            convex_indices_base,convex_surface_bytes,0xffffffffu,first_pair};
         if(step_parameters_)params[12]=gjk_pass;
         const auto view=[&](CudaDeviceAddressMap::Address address,
                             std::size_t bytes,std::uint32_t slot,
@@ -215,10 +215,9 @@ public:
                 }
             }
         }
-        params[3]=source_pcm_schedule_bias(params[3],edge_capacity,first_pair);
         if(face_geometry_)
             std::move(params.begin()+7,params.end(),params.begin()+6);
-        const auto params_bytes=face_geometry_?16u*sizeof(std::uint32_t):
+        const auto params_bytes=face_geometry_?17u*sizeof(std::uint32_t):
             ((step_parameters_ || producer_admission_)?14u:13u)*sizeof(std::uint32_t);
         dispatch.push_constants.resize(params_bytes);
         std::memcpy(dispatch.push_constants.data(),params.data(),params_bytes);

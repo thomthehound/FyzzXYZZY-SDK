@@ -494,7 +494,7 @@ public:
             const auto prior=resetting && request.previously_touching
                 ? source_pcm_prior_touch_bit:0u;
             const auto host=request.host_generated?source_pcm_host_gu_bit:0u;
-            const auto scheduled=source_pcm_route_offset(edge_capacity,i,request.edge);
+            const auto scheduled=request.edge;
             if(i>=old_schedule_count || pair_schedule_[i]!=scheduled) {
                 pair_schedule_[i]=scheduled;
                 first_schedule_dirty=std::min(first_schedule_dirty,i);
@@ -576,7 +576,7 @@ public:
             if(first_schedule_dirty<last_schedule_dirty) {
                 const auto bytes=std::size_t(last_schedule_dirty-first_schedule_dirty)*4u;
                 uploads.push_back({pairs_.getDevicePtr()+
-                    source_pcm_schedule_bias(0u,edge_capacity,first_schedule_dirty),
+                    source_pcm_schedule_offset(edge_capacity,first_schedule_dirty),
                     pair_schedule_.data()+first_schedule_dirty,bytes});
                 last_pair_upload_bytes_+=bytes;
                 ++last_pair_upload_spans_;

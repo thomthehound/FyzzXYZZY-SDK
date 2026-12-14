@@ -107,8 +107,6 @@ public:
                 phase==Phase::Snapshot || host_touch || compact_gu || clear_epoch
                     ?compute::BufferAccess::Read:compute::BufferAccess::ReadWrite,
                 args[8],max_view_)};
-        if(!initialize && !host_stream && !compact_gu)
-            args[0]=source_pcm_schedule_bias(args[0],edgeCapacity);
         args[3]=static_cast<std::uint32_t>(phase);
         args[5]=words;
         args[6]=edgeCapacity;

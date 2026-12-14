@@ -92,7 +92,7 @@ void verify(Context& context,const char* advance_dxil,
     std::memcpy(data.data()+transforms_offset,transforms.data(),sizeof(transforms));
     std::memcpy(data.data()+geometry_offset,geometry.data(),sizeof(geometry));
     std::memcpy(data.data()+pair_offset,&pair,sizeof(pair));
-    const auto route=source_pcm_route_offset(1u,0u,0u);
+    constexpr std::uint32_t route=0u;
     std::memcpy(data.data()+pair_offset+sizeof(pair),&route,sizeof(route));
     std::memcpy(data.data()+result_offset,&result,sizeof(result));
     std::memcpy(data.data()+edge_offset,&edge,sizeof(edge));

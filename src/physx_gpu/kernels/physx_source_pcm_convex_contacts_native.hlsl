@@ -53,6 +53,7 @@ struct Parameters {
     uint surfaceIndicesBase;
     uint surfaceBytes;
     uint headerBias;
+    uint firstPair;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -69,8 +70,8 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 void main(uint3 thread : SV_DispatchThreadID) {
     const uint i=thread.x;
     if(i>=p.pairCount)return;
-    const uint scheduled=p.pairBias+i*4u;
-    const uint source=scheduled+pairs.Load(scheduled);
+    const uint scheduled=p.pairBias+p.edgeCapacity*20u+(p.firstPair+i)*4u;
+    const uint source=p.pairBias+pairs.Load(scheduled)*20u;
     if((pairs.Load(source+16u)&0x10000000u)!=0u)return;
     const uint result=p.resultBias+i*32u;
     // GJK/EPA transfer publication ownership for regenerated face pairs.

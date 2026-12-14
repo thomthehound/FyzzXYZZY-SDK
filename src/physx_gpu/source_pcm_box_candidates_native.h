@@ -27,25 +27,14 @@ struct SourcePcmBoxPairNative {
     std::uint32_t candidate_capacity;
 };
 static_assert(sizeof(SourcePcmBoxPairNative)==20u);
-// Routing slots precede a compact worklist of relative byte offsets.
+// Routing slots precede a compact worklist of stable slot indices.
 inline std::size_t source_pcm_route_bytes(std::uint32_t capacity) {
     return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative)+4u);
 }
-inline std::uint32_t source_pcm_schedule_bias(std::uint32_t base,
-        std::uint32_t capacity,std::uint32_t first=0u) {
-    const auto offset=std::uint64_t(base)+
-        std::uint64_t(capacity)*sizeof(SourcePcmBoxPairNative)+
-        std::uint64_t(first)*4u;
-    if(offset>std::numeric_limits<std::uint32_t>::max())
-        throw std::overflow_error("PCM schedule offset exceeds native address space");
-    return static_cast<std::uint32_t>(offset);
-}
-inline std::uint32_t source_pcm_route_offset(std::uint32_t capacity,
-        std::uint32_t ordinal,std::uint32_t slot) {
-    if(ordinal>=capacity || slot>=capacity)
-        throw std::out_of_range("PCM route slot exceeds source capacity");
-    return static_cast<std::uint32_t>(std::uint64_t(slot)*sizeof(SourcePcmBoxPairNative))-
-        source_pcm_schedule_bias(0u,capacity,ordinal);
+inline std::size_t source_pcm_schedule_offset(std::uint32_t capacity,
+        std::uint32_t first) {
+    return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative))+
+        std::size_t(first)*sizeof(std::uint32_t);
 }
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
 // Plane descriptors store height and contact distance in their geometry words.
@@ -193,7 +182,6 @@ public:
             if(i!=5u && dispatch.buffers[i].buffer==dispatch.buffers[5].buffer)
                 throw std::invalid_argument(
                     "Source PCM indirect arguments alias Sc data");
-        params[3]=source_pcm_schedule_bias(params[3],edge_capacity);
         if(compact_header) {
             const auto offset=std::uint64_t(params[4])+pair_count*32ull;
             if(offset>std::numeric_limits<std::uint32_t>::max())

@@ -221,8 +221,7 @@ void verify(Context& context,const char* transform_shader,
             const auto slot=edge_capacity-1u-i;
             std::memcpy(routed.data()+std::size_t(slot)*5u,
                         &records[i],sizeof(records[i]));
-            routed[std::size_t(edge_capacity)*5u+i]=
-                source_pcm_route_offset(edge_capacity,i,slot);
+            routed[std::size_t(edge_capacity)*5u+i]=slot;
         }
         context.upload(root,pair_offset,routed.data(),routed.size()*4u);
     };

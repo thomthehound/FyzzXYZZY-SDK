@@ -86,8 +86,8 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         return;
     }
     if(p.phase==3u) {
-        const uint scheduled=p.pairBias+word*4u;
-        const uint source=scheduled+pairInputs.Load(scheduled);
+        const uint scheduled=p.pairBias+p.edgeCapacity*20u+word*4u;
+        const uint source=p.pairBias+pairInputs.Load(scheduled)*20u;
         if((pairInputs.Load(source+16u)&0x10000000u)==0u)return;
         const uint edge=pairInputs.Load(source+8u);
         if(edge>=p.edgeCapacity)return;
@@ -108,8 +108,8 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
             lane==60u?0xffffffffu:0u);
         return;
     }
-    const uint scheduled=p.pairBias+record*4u;
-    const uint source=scheduled+pairInputs.Load(scheduled);
+    const uint scheduled=p.pairBias+p.edgeCapacity*20u+record*4u;
+    const uint source=p.pairBias+pairInputs.Load(scheduled)*20u;
     const uint edge=pairInputs.Load(source+8u);
     if(edge>=p.edgeCapacity)return;
     const uint saved=p.checkpointBias+word*4u;
