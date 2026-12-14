@@ -1016,7 +1016,7 @@ struct GpuPcmFrictionAnchorFixture {
            scene.gpu_dy_pcm_patch_seeds_.size()!=scene.island_edges_.size())
             throw std::runtime_error("Resident PCM numerical records lost their edge extent");
         for(std::size_t i=0u;i<scene.island_edges_.size();++i) {
-            const auto edge=static_cast<EdgeIndex>(i);
+            const auto edge=static_cast<Scene::EdgeIndex>(i);
             const bool reserved=scene.gpu_dy_contact_prep_edge_slot(edge)<resident.pcm_count;
             if((scene.gpu_dy_pcm_preps_[edge].pcm_edge()==edge)!=reserved ||
                (!reserved && scene.gpu_dy_pcm_patch_seeds_[edge].counts!=0u))
