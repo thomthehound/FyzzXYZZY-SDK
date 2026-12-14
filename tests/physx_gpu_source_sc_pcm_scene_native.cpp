@@ -7122,6 +7122,15 @@ void verify_retained_dormant_contact_admission(
     auto* producer=owner.get();
     gpu.set_gpu_broadphase(std::move(owner));
     gpu.set_gpu_dy_device_admission_enabled(true);
+    const Vec3 prefix_half{1.f,0.1f,0.1f};
+    const Vec3 prefix_miss{-22.5f,0.7f,0.f};
+    const Quat prefix_turn{0.f,0.f,-0.382683432f,0.923879533f};
+    const auto prefix_fixed_cpu=cpu.add_static_box(prefix_half,{-24.f,0.f,0.f});
+    const auto prefix_fixed_gpu=gpu.add_static_box(prefix_half,{-24.f,0.f,0.f});
+    const auto prefix_cpu=cpu.add_dynamic_box(prefix_half,prefix_miss,1.f);
+    const auto prefix_gpu=gpu.add_dynamic_box(prefix_half,prefix_miss,1.f);
+    cpu.set_pose(prefix_cpu,prefix_miss,prefix_turn);
+    gpu.set_pose(prefix_gpu,prefix_miss,prefix_turn);
     const auto dormant_fixed_cpu=cpu.create_body({},false);
     const auto dormant_fixed_gpu=gpu.create_body({},false);
     const auto dormant_shape_cpu=cpu.attach_box(dormant_fixed_cpu,{0.5f,0.5f,0.5f},{});
@@ -7155,24 +7164,28 @@ void verify_retained_dormant_contact_admission(
     const auto added_fixed_gpu=gpu.add_static_box(half,{48.f,0.f,0.f});
     RigidBodyDynamics dynamics{};
     dynamics.gravity_enabled=false;
-    for(const auto id:{dormant_cpu,awake_cpu,tail_cpu,empty_cpu})
+    for(const auto id:{prefix_cpu,dormant_cpu,awake_cpu,tail_cpu,empty_cpu})
         cpu.set_dynamics(id,dynamics);
-    for(const auto id:{dormant_gpu,awake_gpu,tail_gpu,empty_gpu})
+    for(const auto id:{prefix_gpu,dormant_gpu,awake_gpu,tail_gpu,empty_gpu})
         gpu.set_dynamics(id,dynamics);
     for(unsigned i=0u;i<12u &&
-        (!cpu.body_is_sleeping(dormant_cpu) ||
+        (!cpu.body_is_sleeping(prefix_cpu) ||
+         !gpu.body_is_sleeping(prefix_gpu) ||
+         !cpu.body_is_sleeping(dormant_cpu) ||
          !gpu.body_is_sleeping(dormant_gpu) ||
          !cpu.body_is_sleeping(tail_cpu) || !gpu.body_is_sleeping(tail_gpu) ||
          !cpu.body_is_sleeping(empty_cpu) || !gpu.body_is_sleeping(empty_gpu));++i) {
         cpu.step(0.5f);
         gpu.step(0.5f);
     }
-    require(cpu.body_is_sleeping(dormant_cpu) &&
+    require(cpu.body_is_sleeping(prefix_cpu) &&
+            gpu.body_is_sleeping(prefix_gpu) &&
+            cpu.body_is_sleeping(dormant_cpu) &&
             gpu.body_is_sleeping(dormant_gpu) &&
             cpu.body_is_sleeping(tail_cpu) && gpu.body_is_sleeping(tail_gpu) &&
             cpu.body_is_sleeping(empty_cpu) && gpu.body_is_sleeping(empty_gpu) &&
             cpu.contacts().size()==2u && gpu.contacts().size()==2u &&
-            cpu.pairs().size()==3u && gpu.pairs().size()==3u,
+            cpu.pairs().size()==4u && gpu.pairs().size()==4u,
         "Sparse PCM fixture requires dormant touching and separated managers");
     // Complete SAP convergence, then step unchanged sleeping geometry.
     cpu.step(0.5f);
@@ -7196,7 +7209,7 @@ void verify_retained_dormant_contact_admission(
     cpu.set_position(awake_cpu,{8.f,0.83f,0.f});
     gpu.set_position(awake_gpu,{8.f,0.83f,0.f});
     std::array<std::uint32_t,2> stable_slots{};
-    for(unsigned frame=0u;frame<8u;++frame) {
+    for(unsigned frame=0u;frame<9u;++frame) {
         if(frame==2u) {
             Material material{};
             material.restitution=0.5f;
@@ -7230,6 +7243,12 @@ void verify_retained_dormant_contact_admission(
             cpu.set_shape_simulation_enabled(empty_cpu,false);
             gpu.set_shape_simulation_enabled(empty_gpu,false);
         }
+        if(frame==8u) {
+            // Retire an unrefreshed prefix manager without changing the
+            // finite element projection or the surviving refresh stream.
+            cpu.set_position(prefix_fixed_cpu,{-48.f,0.f,0.f});
+            gpu.set_position(prefix_fixed_gpu,{-48.f,0.f,0.f});
+        }
         cpu.step(1.f/120.f);
         gpu.step(1.f/120.f);
         const auto stats=producer->dy_launch_stats();
@@ -7259,7 +7278,8 @@ void verify_retained_dormant_contact_admission(
         }
         const auto active=frame>=5u?2u:1u;
         const auto contacts=frame>=6u?2u:3u;
-        const auto pairs=contacts+(frame<7u?1u:0u)+(frame>=4u && frame<7u?1u:0u);
+        const auto pairs=contacts+(frame<7u?1u:0u)+(frame>=4u && frame<7u?1u:0u)+
+            (frame<8u?1u:0u);
         require(native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
                 gpu.contacts().size()==contacts && cpu.contacts().size()==contacts &&
                 gpu.pairs().size()==pairs && cpu.pairs().size()==pairs &&
@@ -7300,6 +7320,13 @@ void verify_retained_dormant_contact_admission(
                         (frame==2u?0u:frame==5u?3u:frame-1u),
                 "Resident PCM refresh revisited unchanged candidate membership");
         native::GpuPcmFrictionAnchorFixture::verify_pcm_recheck_membership(gpu);
+        if(frame==8u)
+            require(gpu.lost_pairs().size()==1u &&
+                    gpu.lost_pairs().front()==native::Pair{prefix_fixed_gpu,prefix_gpu} &&
+                    gpu.found_pairs().empty() &&
+                    physx_gpu::SourceScDeviceIslandFixture::
+                        pcm_native_route_visits(*producer)==0u,
+                "Retiring an omitted PCM manager rebuilt the unchanged refresh stream");
         if(frame==3u || frame==4u) {
             require(native::GpuPcmFrictionAnchorFixture::skipped_pcm_preps(gpu)>=1u,
                 "Sparse reservation edit rebuilt unrelated numerical contacts");

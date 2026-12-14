@@ -4593,15 +4593,12 @@ std::uint32_t Scene::gpu_dy_contact_prep_source(std::size_t slot) const {
     return static_cast<std::uint32_t>(source);
 }
 
-void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
-    if(source>=previous_pairs_.size() ||
-       source>=active_edge_handles_.size() ||
+void Scene::prepare_gpu_dy_contact_prep(EdgeIndex edge,float seconds) {
+    if(edge>=island_edges_.size() ||
        seconds<=0.0f || seconds!=gpu_dy_contact_frame_.seconds)
         throw std::logic_error("Source numerical preparation lacks its candidate");
-    const auto pair=previous_pairs_[source];
-    const auto edge=active_edge_handles_[source];
-    if(edge>=island_edges_.size() ||
-       !(island_edges_[edge].shapes==pair))
+    const auto& owner=island_edges_[edge];
+    if(!owner.live || owner.retiring || owner.type!=IslandEdgeType::ContactManager)
         throw std::logic_error(
             "Source numerical preparation lost its Sc contact identity");
     auto slot=gpu_dy_contact_prep_indices_.at(edge);
@@ -4620,7 +4617,7 @@ void Scene::prepare_gpu_dy_contact_prep(std::size_t source,float seconds) {
         throw std::logic_error("Source numerical sparse slot identity is invalid");
     if(edge>=gpu_dy_candidate_sources_.size())
         throw std::logic_error("Sc numerical source exceeds EdgeIndex extent");
-    prepare_gpu_dy_contact_source(pair,edge,
+    prepare_gpu_dy_contact_source(owner.shapes,edge,
         gpu_dy_contact_prep_pairs_[dense],
         gpu_dy_candidate_sources_[edge]);
 }
@@ -5506,9 +5503,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool refresh_retained_kinds=retain_actor_roster &&
         (!gpu_dy_early_graph_valid_ || may_have_dormant ||
          gpu_pcm_pairs_.size()!=previous_pairs_.size());
-    const auto update_retained_kind=[&](std::size_t source,bool retained) {
+    const auto update_retained_kind=[&](EdgeIndex id,bool retained) {
         if(!refresh_retained_kinds)return;
-        const auto id=active_edge_handles_[source];
         auto& edge=gpu_dy_island_contact_edges_[id];
         const auto kind=(edge.kind&~gpu_dy_island_retained_contact_bit)|
             (retained?gpu_dy_island_retained_contact_bit:0u);
@@ -5752,7 +5748,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 legacy_gu_present=true;
                 gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(i));
                 wake_inputs_pending|=may_have_dormant && !island_edges_[edge].connected;
-                update_retained_kind(i,false);
+                update_retained_kind(edge,false);
                 if(device_pcm_seen && !overlap_legacy_gu &&
                    !dormant_geometry(pair,edge))overlap_legacy_gu=true;
                 continue;
@@ -5768,11 +5764,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                    (gpu_dy_island_contact_edges_[edge].kind&
                     gpu_dy_island_retained_contact_bit)==0u)
                     gpu_dy_pcm_recheck_.push_back(edge);
-                update_retained_kind(i,retained);
+                update_retained_kind(edge,retained);
                 continue;
             }
             check_numerical_membership(edge,true);
-            update_retained_kind(i,false);
+            update_retained_kind(edge,false);
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
                 throw std::overflow_error("Native Gu contact distance overflow");
@@ -5792,17 +5788,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 ?(a.geometry==Geometry::Plane?pair.a:pair.b)
                 :(swapped?pair.b:pair.a);
             const auto second=first==pair.a?pair.b:pair.a;
-            // Finite routing identity survives a geometry-cache reset.
-            // Recheck its numerical history without changing its slot.
+            // Finite routing survives cache resets and candidate-rank edits.
+            // Refresh order, not Sc publication rank, addresses the request.
             const bool retain=!plane &&
                 pcm_count<gpu_pcm_pairs_.size() &&
-                gpu_pcm_pairs_[pcm_count].candidate_ordinal==ordinal &&
                 gpu_pcm_pairs_[pcm_count].edge==edge &&
                 gpu_pcm_pairs_[pcm_count].first==first &&
                 gpu_pcm_pairs_[pcm_count].second==second &&
                 !gpu_pcm_pairs_[pcm_count].plane_pair;
             if(retain) {
                 const bool recheck=refresh_retained_source(pcm_count,previously_touching);
+                gpu_pcm_pairs_[pcm_count].candidate_ordinal=ordinal;
                 gpu_pcm_pairs_[pcm_count].reset_cache=reset_cache;
                 if(reset_cache)reset_ordinals.push_back(static_cast<std::uint32_t>(pcm_count));
                 if(recheck || reset_cache)
@@ -6380,7 +6376,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     "Pre-witness PCM actor source has no numerical material");
             if(gpu_dy_candidate_sources_[edge].material.max_contact_impulse==0.f)
                 continue;
-            const auto slot=gpu_dy_contact_prep_slot(gpu_pcm_pairs_[i].candidate_ordinal);
+            const auto slot=gpu_dy_contact_prep_edge_slot(edge);
             const auto& prep=gpu_dy_contact_prep_pairs_[slot];
             if(prep.solver_ordinal0!=invalid_solver_row)
                 append_gpu_dy_actor_source(prep.source_body0);
@@ -6437,13 +6433,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     };
     if(direct_pcm_publication || split_mixed_publication) {
         // SAP retirement is the only pre-witness PCM touch loss.
-        for(const Pair pair:lost_) {
-            const auto prior=std::lower_bound(manifolds_.begin(),manifolds_.end(),pair,
-                [](const ContactManifold& manager,Pair key) {
-                    return manager.pair<key;
-                });
-            if(prior!=manifolds_.end() && prior->pair==pair)
-                next_lost_contacts_.push_back(pair);
+        for(const auto edge:retired_edge_handles_) {
+            const auto& owner=island_edges_[edge];
+            if(owner.type!=IslandEdgeType::ContactManager ||
+               edge>=manifold_by_edge_.size())continue;
+            const auto& prior=manifold_by_edge_[edge];
+            if(prior.generation==manifold_lookup_generation_) {
+                if(prior.index>=manifolds_.size() ||
+                   manifolds_[prior.index].edge_handle!=edge)
+                    throw std::logic_error("Retired PCM contact lost its manifold");
+                next_lost_contacts_.push_back(owner.shapes);
+            }
         }
         gpu_pcm_index=gpu_pcm_pairs_.size();
         old_cursor=manifolds_.size();
@@ -6835,7 +6835,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // while submitted PCM is still producing its device witnesses.
         if(early_device_materials && step_seconds>0.0f && manifold.count!=0u &&
            !retained_device_contact) {
-            prepare_gpu_dy_contact_prep(candidate_ordinal,step_seconds);
+            prepare_gpu_dy_contact_prep(edge,step_seconds);
             const auto slot=gpu_dy_contact_prep_edge_slot(manifold.edge_handle);
             if(stage_gu_actors && gpu_dy_candidate_sources_[manifold.edge_handle].
                    material.max_contact_impulse!=0.0f) {
@@ -6896,16 +6896,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Only the subsequently appended CPU Gu sources need this join.
         for(std::size_t dense=gpu_dy_pcm_reservation_count_;
             dense<gpu_dy_contact_prep_pairs_.size();++dense) {
-            const auto source=gpu_dy_contact_prep_source(dense);
             const auto owner=gpu_dy_contact_prep_pairs_[dense].manager_edge;
             if(gpu_dy_contact_prep_edge_slot(owner)!=dense)
                 throw std::logic_error(
                     "Early device contact preparation lost its source slot");
-            if(owner!=active_edge_handles_[source])
-                throw std::logic_error(
-                    "Early device contact graph lost its EdgeIndex");
-            const auto& pair=previous_pairs_[source];
-            const bool reversed=island_edges_[owner].gu_order_reversed;
+            const auto& manager=island_edges_[owner];
+            const auto& pair=manager.shapes;
+            const bool reversed=manager.gu_order_reversed;
             auto& prep=gpu_dy_contact_prep_pairs_[dense];
             if(prep.source_body0!=shapes_[reversed?pair.b:pair.a].body ||
                prep.source_body1!=shapes_[reversed?pair.a:pair.b].body)
@@ -10771,7 +10768,7 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     // The admitted candidate addresses its submitted numerical manager.
     if(!gpu_dy_candidate_sources_[edge].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
-    const auto slot=gpu_dy_contact_prep_slot(source);
+    const auto slot=gpu_dy_contact_prep_edge_slot(edge);
     if(slot>=gpu_dy_pcm_reservation_count_ ||
        gpu_dy_contact_prep_pairs_[slot].manager_edge!=edge)
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
@@ -11615,10 +11612,9 @@ void Scene::prepare_constraints(float seconds) {
             begin_gpu_dy_actor_staging();
             for(const auto index:indexed_managers_) {
                 const auto& manifold=manifolds_[index];
-                const auto source=manifold.candidate_ordinal;
                 if(manifold.pcm_result_index==0xffffffffu)
-                    prepare_gpu_dy_contact_prep(source,seconds);
-                const auto slot=gpu_dy_contact_prep_slot(source);
+                    prepare_gpu_dy_contact_prep(manifold.edge_handle,seconds);
+                const auto slot=gpu_dy_contact_prep_edge_slot(manifold.edge_handle);
                 if(slot>=gpu_dy_contact_prep_pairs_.size())
                     throw std::logic_error("Quiet contact lacks a numerical source");
                 if(gpu_dy_candidate_sources_[manifold.edge_handle].material.max_contact_impulse==0.f)
@@ -12396,7 +12392,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
     const auto source=m.candidate_ordinal;
     if(source>=active_edge_handles_.size())
         throw std::logic_error("GPU Dy numerical source exceeds Sc candidates");
-    const auto prep_index=gpu_dy_contact_prep_slot(source);
+    const auto prep_index=gpu_dy_contact_prep_edge_slot(m.edge_handle);
     if(prep_index>=gpu_dy_contact_prep_pairs_.size() ||
        m.edge_handle>=gpu_dy_candidate_sources_.size())
         throw std::logic_error("GPU Dy source lacks its compact numerical preparation");
@@ -12844,7 +12840,7 @@ void Scene::publish_gpu_friction_patch(const ContactManifold& m,
         patch_begin+patch_index-m.friction_patch_offset);
     patch.broken=returned.broken!=0u;
     if(gpu_dy_source_body_order_ && patch_begin>=gpu_dy_pcm_reservation_count_)return;
-    const auto prep_index=gpu_dy_contact_prep_slot(m.candidate_ordinal);
+    const auto prep_index=gpu_dy_contact_prep_edge_slot(m.edge_handle);
     if(prep_index>=gpu_dy_contact_prep_pairs_.size())
         throw std::logic_error("GPU Dy returned a patch without preparation");
     if(gpu_dy_contact_prep_pairs_[prep_index].pcm_source==0xffffffffu)return;
@@ -13374,7 +13370,7 @@ void Scene::prepare_submitted_friction_publication() {
             manager.friction_patch_offset=destination;
             continue;
         }
-        const bool pcm=gpu_dy_contact_prep_slot(manager.candidate_ordinal)<
+        const bool pcm=gpu_dy_contact_prep_edge_slot(manager.edge_handle)<
             gpu_dy_pcm_reservation_count_;
         if(pcm)publish_submitted_pcm_contact(manager,epoch);
         else if(manager.prepared_friction_epoch!=epoch || !manager.friction_patch_count)

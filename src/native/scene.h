@@ -137,7 +137,7 @@ struct GpuPcmBoxPair {
     // general managers in the same batch remain GPU-owned.
     bool candidate_complete=false;
     bool host_generated=false;
-    // Stable source candidate identity precedes Gu contact publication.
+    // Transient Sc publication rank, independent of finite PCM routing.
     std::uint32_t candidate_ordinal=0xffffffffu;
     bool early_host_normal=false;
     // Stable finite manager identity is independent of refresh ordinal.
@@ -2224,7 +2224,7 @@ private:
                                              ShapeId second) const;
     void update_contacts(bool defer_device_points,float step_seconds,
                          bool reuse_submitted_sources,bool retain_actor_roster);
-    void prepare_gpu_dy_contact_prep(std::size_t source,float seconds);
+    void prepare_gpu_dy_contact_prep(EdgeIndex edge,float seconds);
     bool prepare_gpu_dy_contact_source(Pair pair,std::uint32_t edge,
         GpuDyCompactContactPrep& prep,GpuDyCandidateSource& source) const;
     std::size_t gpu_pcm_refresh_index(EdgeIndex edge) const noexcept;
