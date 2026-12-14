@@ -955,6 +955,7 @@ struct GpuDyIslandSources {
     std::span<const std::uint32_t> contact_order{};
     std::span<const std::uint32_t> dirty_contacts{};
     bool rebuild_contacts=false,contact_order_changed=false;
+    bool actor_roster_retained=false;
 };
 
 struct GpuDyPcmPatchSources {

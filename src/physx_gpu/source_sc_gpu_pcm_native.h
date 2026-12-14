@@ -903,6 +903,12 @@ public:
                     edges.size()==island_edge_snapshot_.size() &&
                     (edges.empty() || std::memcmp(edges.data(),
                         island_edge_snapshot_.data(),edges.size_bytes())==0));
+        // Contact membership and response classification do not change
+        // the retained joint and participating-actor input.
+        const bool same_edge_input=same_edges ||
+            (complete_candidates && committed && sources.actor_roster_retained &&
+             island_edge_revision_!=0u && node_count==island_node_count_ &&
+             sources.joint_sources==island_joint_count_);
         island_edges_reused_=same_edges;
         if(sources.pcm_capacity.sources>sources.contact_managers)
             throw std::logic_error("Sc PCM capacity exceeds candidate extent");
@@ -1027,7 +1033,7 @@ public:
         last_island_source_retained_bytes_=0u;
         if(island_edge_input_.direct()) {
             if(edge_bytes) {
-                if(same_edges && island_edge_input_.retain(edge_bytes)) {
+                if(same_edge_input && island_edge_input_.retain(edge_bytes)) {
                     source_edges=island_edge_input_.address();
                     last_island_source_retained_bytes_=edge_bytes;
                 }else {
@@ -1056,7 +1062,7 @@ public:
             if(!node_flags.empty())source_nodes=island_nodes_.getDevicePtr();
             auto& uploads=stream_.upload_scratch();
             if(edge_bytes) {
-                if(same_edges && !replaced)
+                if(same_edge_input && !replaced)
                     last_island_source_retained_bytes_=edge_bytes;
                 else {
                     if(!edges.empty())uploads.push_back({

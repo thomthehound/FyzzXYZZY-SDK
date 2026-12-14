@@ -1297,15 +1297,46 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         actor.dynamics.gravity_enabled!=d.gravity_enabled ||
         actor.dynamics.gyroscopic_forces_enabled!=d.gyroscopic_forces_enabled))
         gpu_broadphase_->invalidate_gpu_dy_actor_metadata(id);
-    if((actor.dynamics.max_contact_impulse==0.f)!=(d.max_contact_impulse==0.f)) {
-        gpu_dy_early_graph_valid_=false;
-        gpu_dy_pcm_sparse_reservation_=false;
+    const bool response_changed=(actor.dynamics.max_contact_impulse==0.f)!=
+        (d.max_contact_impulse==0.f);
+    const bool edit_graph=response_changed && gpu_dy_early_graph_valid_ &&
+        actor.num_counted_interactions!=0u;
+    if(edit_graph) {
+        if(gpu_dy_early_graph_revision_==std::numeric_limits<std::uint64_t>::max())
+            throw std::overflow_error("Sc candidate graph revision exhausted");
+        gpu_dy_island_dirty_contacts_.reserve(
+            gpu_dy_island_dirty_contacts_.size()+actor.num_counted_interactions);
     }
     if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
         gpu_dy_authored_candidate_word(actor,d));
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
         gpu_broadphase_->invalidate_gpu_dy_actor_numerical(id);
     mark_gpu_dy_actor_edit(id);
+    if(response_changed) {
+        gpu_dy_pcm_sparse_reservation_=false;
+        gpu_dy_pcm_schedule_reusable_=false;
+    }
+    if(edit_graph) {
+        auto& dirty=gpu_dy_island_dirty_contacts_;
+        const auto prior=dirty.size();
+        for(auto instance=speculative_node_first_[id];instance!=invalid_instance;) {
+            const auto edge=static_cast<EdgeIndex>(instance/2u);
+            const auto& manager=island_edges_[edge];
+            instance=manager.speculative[instance&1u].next;
+            if(manager.type!=IslandEdgeType::ContactManager || manager.retiring)continue;
+            const auto other=manager.pair.a==id?manager.pair.b:manager.pair.a;
+            const bool responds=d.max_contact_impulse!=0.f &&
+                actors_[other].dynamics.max_contact_impulse!=0.f;
+            auto& contact=gpu_dy_island_contact_edges_[edge];
+            const bool responded=(contact.kind&2u)==0u;
+            if(responds==responded)continue;
+            contact.kind=(contact.kind&~2u)|(responds?0u:2u);
+            if(responds)++gpu_dy_early_graph_response_capacity_;
+            else --gpu_dy_early_graph_response_capacity_;
+            dirty.push_back(edge);
+        }
+        if(dirty.size()!=prior)++gpu_dy_early_graph_revision_;
+    }
     actor.dynamics=d;
 }
 
@@ -3505,7 +3536,7 @@ void Scene::reset_pcm_cache(EdgeIndex edge) {
 
 void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     FYZZ_PROFILE_SCOPE("sc.publish_pairs");
-    gpu_dy_island_dirty_contacts_.clear();
+    if(!gpu_dy_early_graph_valid_)gpu_dy_island_dirty_contacts_.clear();
     // Graph node heads must grow on actor admission even with no BP delta.
     speculative_node_first_.resize(actors_.size(),invalid_instance);
     accurate_node_first_.resize(actors_.size(),invalid_instance);
@@ -5925,6 +5956,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     bool early_speculative_wake=false;
     std::uint32_t speculative_bridge_count=0u,speculative_seed_count=0u;
     const bool early_host_pcm=host_pcm_seen;
+    bool roster_changed=!retain_actor_roster;
     const auto enqueue_candidate_islands=[&] {
         auto& dirty=gpu_dy_island_dirty_contacts_;
         std::sort(dirty.begin(),dirty.end());
@@ -5939,7 +5971,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix().actor_end),
              gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u,
              gpu_dy_island_contact_edges_,active_edge_handles_,dirty,
-             !retain_actor_roster,!found_.empty() || !lost_.empty()});
+             !retain_actor_roster,!found_.empty() || !lost_.empty(),!roster_changed});
+        dirty.clear();
         gpu_dy_early_islands_=true;
     };
     if(early_device_graph) {
@@ -5960,7 +5993,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 actors_[pair.b].motion==Motion::Dynamic;
         };
         FYZZ_PROFILE_COUNTER("sc.early_graph_reused",reuse_graph?1u:0u);
-        bool roster_changed=!retain_actor_roster;
         bool retained_activity_transfer=retain_actor_roster && gpu_dy_activity_reused_;
         [[maybe_unused]] std::size_t new_nodes=0u;
         bool admitted=early_contacts_eligible;

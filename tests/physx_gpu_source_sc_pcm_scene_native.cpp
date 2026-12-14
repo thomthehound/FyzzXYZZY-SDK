@@ -6923,6 +6923,14 @@ void verify_single_pcm_joint_island_admission(
     native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu,2u);
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
+    const auto verify_roster_transfer=[&] {
+        const auto source_bytes=native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(gpu);
+        const auto edited=physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*producer);
+        require(producer->sc_island_source_retained_bytes()==
+                    source_bytes-gpu.pairs().size()*sizeof(std::uint32_t)-edited,
+                "Contact membership edit retransferred the unchanged actor and joint input");
+    };
+    verify_roster_transfer();
     // Retire and readmit the earlier manager, shifting the retained
     // kinematic contact ordinal in both directions.
     for(const bool enabled:{false,true}) {
@@ -6943,6 +6951,7 @@ void verify_single_pcm_joint_island_admission(
             "Isolation threshold transition changed contact ownership");
         require(native::GpuPcmFrictionAnchorFixture::reused_contact_preps(gpu,1.f/120.f)==2u,
             "PCM ordinal shift rebuilt surviving numerical preparation");
+        verify_roster_transfer();
         require(native::GpuPcmFrictionAnchorFixture::pcm_numerical_slot(gpu,surviving)!=prior_slot &&
                 native::GpuPcmFrictionAnchorFixture::retained_compact_prep(gpu,surviving)==prior_prep,
             "PCM reservation relocation changed the surviving preparation");
@@ -6976,6 +6985,7 @@ void verify_single_pcm_joint_island_admission(
             native::GpuPcmFrictionAnchorFixture::staged_integration_order_current(gpu) &&
             native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu),
         "Contact replacement invalidated unchanged node preparation");
+    verify_roster_transfer();
     native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
     native::GpuPcmFrictionAnchorFixture::verify_device_numerical_response_ownership(gpu);
     test::compound_compare_state(
@@ -7037,6 +7047,40 @@ void verify_single_pcm_joint_island_admission(
             test::compound_compare_state(
                 gpu.body_state(joints_gpu[i]),cpu.body_state(joints_cpu[i]),
                 0.03f,"Retained joint island diverged during contact lifecycle changes");
+    }
+    // A response edit changes one live manager without moving the
+    // actor roster or the current contact membership.
+    for(const bool responding:{false,true}) {
+        require(native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu),
+            "Response edit fixture lost its retained graph");
+        RigidBodyDynamics dynamics{};
+        if(!responding)dynamics.max_contact_impulse=0.f;
+        cpu.set_position(contact_cpu,{0.f,0.83f,0.f});
+        gpu.set_position(contact_gpu,{0.f,0.83f,0.f});
+        cpu.set_velocity(contact_cpu,{});
+        gpu.set_velocity(contact_gpu,{});
+        cpu.set_dynamics(contact_cpu,dynamics);
+        gpu.set_dynamics(contact_gpu,dynamics);
+        require(native::GpuPcmFrictionAnchorFixture::early_graph_valid(gpu),
+            "Response-only mutation invalidated the canonical actor roster");
+        cpu.step(1.f/120.f);
+        gpu.step(1.f/120.f);
+        require(gpu.found_pairs().empty() && gpu.lost_pairs().empty() &&
+                gpu.pairs().size()==1u && gpu.contacts().size()==1u &&
+                gpu.contacts().size()==cpu.contacts().size() &&
+                native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
+                physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*producer)==
+                    sizeof(native::GpuDyCandidateContact) &&
+                producer->sc_island_source_retained_bytes()==
+                    native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(gpu)-
+                        sizeof(native::GpuDyCandidateContact),
+            "Response-only mutation retransferred unchanged topology inputs");
+        require(producer->dy_launch_stats().device_admitted_descriptors==
+                    (responding?3u:2u),
+            "Response edit changed the numerical descriptor extent");
+        native::GpuPcmFrictionAnchorFixture::verify_pre_witness_device_admission(gpu);
+        test::compound_compare_state(gpu.body_state(contact_gpu),cpu.body_state(contact_cpu),
+            0.03f,"Response edit diverged from CPU PGS");
     }
 }
 void verify_retained_dormant_contact_admission(
