@@ -127,7 +127,7 @@ public:
                  0u,compute::BufferAccess::Read,1u),
             view(geometry,source_allocation_bytes(shape_capacity,64u),
                  1u,compute::BufferAccess::Read,2u),
-            view(pairs,source_allocation_bytes(edge_capacity,sizeof(SourcePcmBoxPairNative)),
+            view(pairs,source_pcm_route_bytes(edge_capacity),
                  2u,compute::BufferAccess::Read,3u),
             view(results,compact_header_pair_count && publishes_
                     ?source_allocation_bytes(1u,

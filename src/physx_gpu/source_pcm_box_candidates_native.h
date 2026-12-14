@@ -26,14 +26,8 @@ struct SourcePcmBoxPairNative {
     std::uint32_t candidate_capacity;
 };
 static_assert(sizeof(SourcePcmBoxPairNative)==16u);
-// EdgeIndex-addressed routes precede a compact worklist of EdgeIndices.
 inline std::size_t source_pcm_route_bytes(std::uint32_t capacity) {
-    return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative)+4u);
-}
-inline std::size_t source_pcm_schedule_offset(std::uint32_t capacity,
-        std::uint32_t first) {
-    return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative))+
-        std::size_t(first)*sizeof(std::uint32_t);
+    return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative));
 }
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
 // Plane descriptors store height and contact distance in their geometry words.
@@ -106,10 +100,10 @@ public:
         max_view_=device.max_storage_buffer_range;
         compute::ComputePipelineDesc desc{};
         desc.shader=std::move(shader);
-        desc.storage_buffer_binding_count=8u;
+        desc.storage_buffer_binding_count=9u;
         desc.storage_buffer_views.assign(
-            8u,compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=56u;
+            9u,compute::StorageBufferViewKind::RawReadWrite);
+        desc.push_constant_bytes=60u;
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"pcm.candidates");
@@ -127,6 +121,7 @@ public:
                 CudaDeviceAddressMap::Address transforms,
                 CudaDeviceAddressMap::Address geometry,
                 CudaDeviceAddressMap::Address pairs,
+                CudaDeviceAddressMap::Address schedule,
                 CudaDeviceAddressMap::Address results,
                 CudaDeviceAddressMap::Address edge_cache,
                 CudaDeviceAddressMap::Address dispatch_args,
@@ -143,18 +138,16 @@ public:
         const auto groups=(std::uint64_t(pair_count)+63u)/64u;
         if(groups>context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM GPU dispatch exceeds device limit");
-        std::array<std::uint32_t,14> params{
+        std::array<std::uint32_t,15> params{
             pair_count,0u,0u,0u,0u,0u,
             shape_capacity,edge_capacity,0u,0u,0u,
-            vertex_count,0xffffffffu,contact_epoch};
+            vertex_count,0xffffffffu,contact_epoch,0u};
+        constexpr std::array<std::uint32_t,9> bias_indices{1u,2u,3u,4u,5u,8u,9u,10u,14u};
         const auto view=[&](CudaDeviceAddressMap::Address address,
                             std::size_t bytes,std::uint32_t slot,
                             compute::BufferAccess access) {
             return source_native_view(addresses,address,bytes,
-                alignment_,slot,access,
-                slot==5u?params[8]:(slot==6u?params[9]:
-                                      (slot==7u?params[10]:params[slot+1u])),
-                max_view_);
+                alignment_,slot,access,params[bias_indices[slot]],max_view_);
         };
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
@@ -176,8 +169,10 @@ public:
             view(vertex_count?convex_vertices:transforms,
                  vertex_count?source_allocation_bytes(vertex_count,12u):
                               source_allocation_bytes(shape_capacity,32u),
-                 7u,compute::BufferAccess::Read)};
-        for(std::size_t i=0u;i<8u;++i)
+                 7u,compute::BufferAccess::Read),
+            view(schedule,source_allocation_bytes(pair_count,4u),
+                 8u,compute::BufferAccess::Read)};
+        for(std::size_t i=0u;i<dispatch.buffers.size();++i)
             if(i!=5u && dispatch.buffers[i].buffer==dispatch.buffers[5].buffer)
                 throw std::invalid_argument(
                     "Source PCM indirect arguments alias Sc data");
@@ -196,6 +191,7 @@ public:
                 CudaDeviceAddressMap::Address transforms,
                 CudaDeviceAddressMap::Address geometry,
                 CudaDeviceAddressMap::Address pairs,
+                CudaDeviceAddressMap::Address schedule,
                 CudaDeviceAddressMap::Address results,
                 CudaDeviceAddressMap::Address edge_cache,
                 CudaDeviceAddressMap::Address dispatch_args,
@@ -206,7 +202,7 @@ public:
                 std::uint32_t shape_capacity,
                 std::uint32_t edge_capacity,
                 bool compact_header=false,std::uint32_t contact_epoch=0u) const {
-        append(stream.commands(),addresses,transforms,geometry,pairs,
+        append(stream.commands(),addresses,transforms,geometry,pairs,schedule,
                results,edge_cache,dispatch_args,output,
                convex_vertices,vertex_count,pair_count,shape_capacity,
                edge_capacity,compact_header,contact_epoch);

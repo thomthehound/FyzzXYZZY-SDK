@@ -21,10 +21,14 @@ RWByteAddressBuffer checkpoint:register(u2,space0);
 [[vk::binding(3,0)]]
 #endif
 RWByteAddressBuffer witnesses:register(u3,space0);
+#ifdef __spirv__
+[[vk::binding(4,0)]]
+#endif
+RWByteAddressBuffer schedule:register(u4,space0);
 
 struct Parameters {
     uint pairBias,edgeBias,checkpointBias,phase;
-    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias,contactEpoch;
+    uint wordStart,wordCount,edgeCapacity,clearBegin,witnessBias,contactEpoch,scheduleBias;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -91,8 +95,7 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         return;
     }
     if(p.phase==3u) {
-        const uint scheduled=p.pairBias+p.edgeCapacity*16u+word*4u;
-        const uint edge=pairInputs.Load(scheduled);
+        const uint edge=schedule.Load(p.scheduleBias+word*4u);
         if(edge>=p.edgeCapacity)return;
         const uint source=p.pairBias+edge*16u;
         if((pairInputs.Load(source+12u)&0x10000000u)==0u)return;
@@ -117,7 +120,7 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
     const bool snapshot=p.phase==1u;
     uint edge;
     [branch] if(snapshot) {
-        edge=pairInputs.Load(p.pairBias+p.edgeCapacity*16u+record*4u);
+        edge=schedule.Load(p.scheduleBias+record*4u);
         if(lane==0u)checkpoint.Store(entry,edge);
     }else edge=checkpoint.Load(entry);
     if(edge>=p.edgeCapacity)return;

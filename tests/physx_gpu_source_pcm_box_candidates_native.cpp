@@ -209,7 +209,8 @@ void verify(Context& context,const char* transform_shader,
     const std::size_t transform_offset=bounds_offset+capacity*24u+4u;
     const std::size_t geometry_offset=transform_offset+capacity*32u+4u;
     const std::size_t pair_offset=geometry_offset+capacity*64u+4u;
-    const std::size_t result_offset=pair_offset+source_pcm_route_bytes(edge_capacity)+4u;
+    const std::size_t schedule_offset=pair_offset+source_pcm_route_bytes(edge_capacity)+4u;
+    const std::size_t result_offset=schedule_offset+pairs.size()*4u+4u;
     const std::size_t result_bytes=sizeof(results)+pairs.size()*8u;
     const std::size_t edge_offset=result_offset+result_bytes+4u;
     const std::size_t work_offset=
@@ -221,6 +222,7 @@ void verify(Context& context,const char* transform_shader,
     const auto args_buffer=context.create_buffer(16u,MemoryPlacement::DeviceLocal);
     const auto upload_routes=[&](std::span<const PairCase> records) {
         std::vector<std::uint32_t> routed(source_pcm_route_bytes(edge_capacity)/4u);
+        std::vector<std::uint32_t> scheduled(pairs.size());
         for(std::uint32_t i=0;i<records.size();++i) {
             const auto& item=records[i];
             const auto edge=item.edge_handle;
@@ -229,9 +231,10 @@ void verify(Context& context,const char* transform_shader,
                     item.second_element,item.geometry_policy,item.candidate_capacity};
                 std::memcpy(routed.data()+std::size_t(edge)*4u,&route,sizeof(route));
             }
-            routed[std::size_t(edge_capacity)*4u+i]=edge;
+            scheduled[i]=edge;
         }
         context.upload(root,pair_offset,routed.data(),routed.size()*4u);
+        context.upload(root,schedule_offset,scheduled.data(),scheduled.size()*4u);
     };
     context.upload(root,input_offset,boxes.data(),sizeof(boxes));
     upload_routes(pairs);
@@ -243,6 +246,7 @@ void verify(Context& context,const char* transform_shader,
     const auto transforms=addresses.register_slice(root,transform_offset,capacity*32u);
     const auto geometry=addresses.register_slice(root,geometry_offset,capacity*64u);
     const auto pair_data=addresses.register_slice(root,pair_offset,source_pcm_route_bytes(edge_capacity));
+    const auto schedule_data=addresses.register_slice(root,schedule_offset,pairs.size()*4u);
     const auto result_data=addresses.register_slice(root,result_offset,result_bytes);
     const auto edge_data=addresses.register_slice(
         root,edge_offset,edge_caches.size()*sizeof(edge_caches[0]));
@@ -257,6 +261,7 @@ void verify(Context& context,const char* transform_shader,
     addresses.unregister_slice(work_data);
     addresses.unregister_slice(edge_data);
     addresses.unregister_slice(result_data);
+    addresses.unregister_slice(schedule_data);
     addresses.unregister_slice(pair_data);
     addresses.unregister_slice(geometry);
     addresses.unregister_slice(transforms);
@@ -335,7 +340,7 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -757,7 +762,7 @@ void verify(Context& context,const char* transform_shader,
             "Overflow committed an incomplete Sc PCM edge cache");
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -771,7 +776,7 @@ void verify(Context& context,const char* transform_shader,
     upload_routes(pairs);
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -790,7 +795,7 @@ void verify(Context& context,const char* transform_shader,
     // candidate upload, second pipeline, or per-pair CPU collision call.
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -825,7 +830,7 @@ void verify(Context& context,const char* transform_shader,
     const auto submit_filtered=[&] {
         upload_routes(pairs);
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -868,7 +873,7 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -899,7 +904,7 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -1016,7 +1021,7 @@ void verify(Context& context,const char* transform_shader,
     // A quiet refresh publishes the retained EPA witness directly.
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -1125,7 +1130,7 @@ void verify(Context& context,const char* transform_shader,
     upload_routes(pairs);
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -1155,7 +1160,7 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
@@ -1201,7 +1206,7 @@ void verify(Context& context,const char* transform_shader,
         fyzz::native::GpuPcmBoxResult before{},after{};
         context.download(root,output_offset+edge*84u,&before,sizeof(before));
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,1u,capacity,edge_capacity,true);
         stream.wait_at_fetch();
@@ -1282,7 +1287,7 @@ void verify(Context& context,const char* transform_shader,
                 history.append(stream,addresses,
                     SourceScContactHistoryNativeStage::Phase::Snapshot,
                     pair_data,edge_data,journal_data,output_data,
-                    static_cast<std::uint32_t>(n),edge_capacity);
+                    static_cast<std::uint32_t>(n),edge_capacity,0u,0u,schedule_data);
                 // Model the distinct GPU and host witness writes after the snapshot.
                 auto& uploads=stream.upload_scratch();
                 std::array<std::array<std::uint32_t,2>,n> physical{};
@@ -1300,7 +1305,7 @@ void verify(Context& context,const char* transform_shader,
                 mixed?SourceScContactHistoryNativeStage::Phase::PublishHostTouch:
                       SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
                 mixed?pair_data:result_data,edge_data,journal_data,output_data,
-                static_cast<std::uint32_t>(n),edge_capacity);
+                static_cast<std::uint32_t>(n),edge_capacity,0u,0u,mixed?schedule_data:0u);
             stream.wait_at_fetch();
             check(true);
             // Reuse the execution inputs before restoring the rejected epoch.
@@ -1347,7 +1352,7 @@ void verify(Context& context,const char* transform_shader,
             SourceSapDmaNative stream(context,addresses);
             producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                             inputs,0u,2u,capacity);
-            pcm.append(stream,addresses,transforms,geometry,pair_data,
+            pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                        result_data,edge_data,args_data,output_data,
                        transforms,0u,2u,capacity,edge_capacity,true);
             stream.wait_at_fetch();

@@ -6082,6 +6082,27 @@ void verify_sparse_contact_stream(
                               current.points[j].normal.x)<0.002f,
                     "Expanded source GPU PCM stream changed Gu contact geometry");
     }
+    // Growing only the EdgeIndex arena must preserve the compact refresh list.
+    std::vector<native::GpuPcmBoxPair> current_requests(gpu.contacts().size());
+    for(const auto& manager:gpu.contacts())
+        current_requests[manager.pcm_result_index]={
+            manager.pair.a,manager.pair.b,manager.edge_handle,false};
+    std::vector<native::GpuPcmBoxResult> current_results(current_requests.size());
+    producer->enqueue_gpu_pcm_box_contacts(current_requests,current_results);
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
+    const auto prior_edge_capacity=producer->device_pcm_touch_capacity();
+    producer->enqueue_gpu_pcm_box_contacts(current_requests,current_results,prior_edge_capacity+64u);
+    producer->finish_gpu_pcm_box_contacts();
+    producer->commit_gpu_step();
+    require(producer->pcm_pair_upload_bytes()==0u &&
+            producer->device_pcm_touch_capacity()>=prior_edge_capacity+64u,
+        "Growing resident PCM routing retransmitted the unchanged refresh list");
+    for(std::size_t i=0u;i<current_results.size();++i)
+        require(current_results[i].edge==current_requests[i].edge &&
+                current_results[i].count()>0u &&
+                current_results[i].touch_transition()==native::GpuPcmTouchTransition::Persists,
+            "PCM route growth changed surviving refresh identity or touch");
 }
 
 // Sc's dormant contact managers retain their own Gu publication. They

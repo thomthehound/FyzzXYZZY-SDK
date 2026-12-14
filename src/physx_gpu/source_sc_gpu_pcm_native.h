@@ -78,6 +78,7 @@ public:
           island_stage_(context,std::move(device_islands),std::move(compact_islands),
                         std::move(topology_islands),std::move(radix_islands)),
           pairs_(allocator,physx::PxsHeapStats::eNARROWPHASE),
+          schedule_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           results_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
           previous_edges_(allocator,physx::PxsHeapStats::eNARROWPHASE),
@@ -412,7 +413,6 @@ public:
         std::uint32_t first_face_pair=reuse_schedule?prior_plan.first_face:pair_count;
         std::uint32_t face_pair_end=reuse_schedule?prior_plan.face_end:0u;
         bool clean_schedule=!reset_manifolds_;
-        const bool layout_changed=pair_route_capacity_!=edge_capacity;
         // Route slots follow the EdgeIndex lifetime, not refresh demand.
         const bool full_upload=!pair_inputs_valid_ || reset_manifolds_;
         if(has_gpu_requests && !reuse_schedule) {
@@ -423,7 +423,11 @@ public:
                         sizeof(SourcePcmBoxPairNative),stream_,PX_FL);
             if(full_upload)pair_host_.clear();
             pair_host_.resize(edge_capacity);
-            if(full_upload || layout_changed)pair_schedule_.clear();
+            if(full_upload)pair_schedule_.clear();
+            const auto schedule_bytes=source_allocation_bytes(pair_count,4u);
+            if(schedule_bytes>schedule_.getSize())
+                schedule_.allocateCopyPrefixAsync(schedule_bytes,
+                    pair_schedule_.size()*sizeof(std::uint32_t),stream_,PX_FL);
         }
         const auto old_schedule_count=pair_schedule_.size();
         if(has_gpu_requests && !reuse_schedule)pair_schedule_.resize(pair_count);
@@ -575,8 +579,8 @@ public:
             }
             if(first_schedule_dirty<last_schedule_dirty) {
                 const auto bytes=std::size_t(last_schedule_dirty-first_schedule_dirty)*4u;
-                uploads.push_back({pairs_.getDevicePtr()+
-                    source_pcm_schedule_offset(edge_capacity,first_schedule_dirty),
+                uploads.push_back({schedule_.getDevicePtr()+
+                    std::size_t(first_schedule_dirty)*sizeof(std::uint32_t),
                     pair_schedule_.data()+first_schedule_dirty,bytes});
                 last_pair_upload_bytes_+=bytes;
                 ++last_pair_upload_spans_;
@@ -599,12 +603,13 @@ public:
             journal_stage_.append(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Snapshot,
                 pairs_.getDevicePtr(),edges_.getDevicePtr(),
-                journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity);
+                journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity,
+                0u,0u,schedule_.getDevicePtr());
 
         if(has_device_witnesses) {
             candidates_stage_.append(stream_,addresses_,
                 transforms_.getDevicePtr(),geometry_.getDevicePtr(),
-                pairs_.getDevicePtr(),results_.getDevicePtr(),
+                pairs_.getDevicePtr(),schedule_.getDevicePtr(),results_.getDevicePtr(),
                 edges_.getDevicePtr(),
                 indirect_address_,witnesses_.getDevicePtr(),
                 convex_vertices_.getDevicePtr(),convex_vertex_count_,
@@ -788,7 +793,8 @@ public:
                 :SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
             journal_host_only_?results_.getDevicePtr():pairs_.getDevicePtr(),
             edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),journal_pair_count_,
-            journal_edge_capacity_,0u,contact_epoch_);
+            journal_edge_capacity_,0u,contact_epoch_,
+            journal_host_only_?0u:schedule_.getDevicePtr());
         if(journal_host_only_)
             journal_batch_generation_=stream_.command_batch_generation();
         last_host_contact_upload_bytes_=bytes;
@@ -1529,7 +1535,7 @@ public:
         return results_.getSize()+work_.getSize();
     }
     std::size_t pcm_route_storage_capacity() const noexcept {
-        return pairs_.getSize();
+        return pairs_.getSize()+schedule_.getSize();
     }
     std::size_t pcm_transaction_storage_capacity() const noexcept {
         return journal_.getSize();
@@ -1732,7 +1738,7 @@ private:
         primitive_gjk_stage_,gjk_reduce_stage_,gjk_publish_stage_;
     SourceScContactHistoryNativeStage journal_stage_;
     SourceScDeviceIslandsNativeStage island_stage_;
-    physx::PxgCudaBuffer pairs_,results_,edges_,previous_edges_,
+    physx::PxgCudaBuffer pairs_,schedule_,results_,edges_,previous_edges_,
                          work_,witnesses_,previous_witnesses_,journal_;
     FrameWorkingSet result_working_set_,continuation_working_set_;
     FrameWorkingSet journal_working_set_;

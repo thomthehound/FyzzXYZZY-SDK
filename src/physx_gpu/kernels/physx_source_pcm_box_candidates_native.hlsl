@@ -36,6 +36,10 @@ RWByteAddressBuffer streamContacts : register(u6,space0);
 [[vk::binding(7,0)]]
 #endif
 RWByteAddressBuffer hullVertices : register(u7,space0);
+#ifdef __spirv__
+[[vk::binding(8,0)]]
+#endif
+RWByteAddressBuffer schedule : register(u8,space0);
 
 struct Parameters {
     uint pairCount;
@@ -52,6 +56,7 @@ struct Parameters {
     uint hullCount;
     uint headerBias;
     uint contactEpoch;
+    uint scheduleBias;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -424,8 +429,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    const uint scheduled=p.pairBias+p.edgeCapacity*16u+i*4u;
-    const uint edge=pairs.Load(scheduled);
+    const uint edge=schedule.Load(p.scheduleBias+i*4u);
     const uint result=p.resultBias+i*32u;
     if(edge>=p.edgeCapacity) {
         publishPair(result,0u,0u,1u,edge,0u,0u,0u);
