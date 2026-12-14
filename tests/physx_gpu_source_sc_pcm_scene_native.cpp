@@ -5911,7 +5911,6 @@ void verify_sparse_contact_stream(
     check_limit(4u);
     check_limit(16u);
     // Schedule contraction and expansion preserve the existing route slots.
-    for(auto& request:local_limits)request.routing_retained=true;
     std::array<native::GpuPcmBoxPair,2> scheduled{
         local_limits.back(),local_limits.front()};
     std::array<native::GpuPcmBoxResult,2> scheduled_results{};
@@ -5969,6 +5968,20 @@ void verify_sparse_contact_stream(
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_native_route_visits(*producer)==0u,
         "Unchanged PCM routing rebuilt its resident schedule");
+    check_ordinals();
+    // A new distant element changes the broadphase projection but none
+    // of the existing finite contact routes.
+    const auto old_projection=producer->source_handle_projection_count();
+    cpu.add_static_box({0.5f,0.5f,0.5f},{1000.f,1.f,0.f});
+    gpu.add_static_box({0.5f,0.5f,0.5f},{1000.f,1.f,0.f});
+    cpu.advance_collision();
+    gpu.advance_collision();
+    require(producer->source_handle_projection_count()>old_projection &&
+            producer->pcm_pair_upload_bytes()==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_retained_pair_routing(*producer)==12u,
+        "Unrelated ElementSim admission changed existing PCM routes");
+    check_transitions(0u,0u);
     check_ordinals();
     // Physically retire disjoint managers before their BP EdgeIndex
     // handles are reused. The simultaneous lost and later found sets

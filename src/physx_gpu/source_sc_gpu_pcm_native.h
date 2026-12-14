@@ -421,13 +421,9 @@ public:
                 pairs_.allocateCopyPrefixAsync(route_bytes,
                     full_upload?0u:std::size_t(pair_route_capacity_)*
                         sizeof(SourcePcmBoxPairNative),stream_,PX_FL);
-            if(full_upload) {
-                pair_host_.clear();
-                pair_route_projections_.clear();
-            }
+            if(full_upload)pair_host_.clear();
             pair_host_.resize(edge_capacity,
                 SourcePcmBoxPairNative{0u,0u,0xffffffffu,0u,0u});
-            pair_route_projections_.resize(edge_capacity);
             if(full_upload || layout_changed)pair_schedule_.clear();
         }
         const auto old_schedule_count=pair_schedule_.size();
@@ -504,47 +500,36 @@ public:
                 first_schedule_dirty=std::min(first_schedule_dirty,i);
                 last_schedule_dirty=i+1u;
             }
+            // Resolve visited endpoints from the owning ElementSim table.
+            // An unrelated projection edit does not change a retained route.
+            const auto first=request.plane_pair?0u:
+                sc_.source_element_handle(request.first);
+            const auto second=sc_.source_element_handle(request.second);
+            if((!request.plane_pair && first>=shape_capacity) ||
+               second>=shape_capacity)
+                throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
+            const SourcePcmBoxPairNative next=request.plane_pair
+                ? SourcePcmBoxPairNative{
+                    std::bit_cast<std::uint32_t>(request.plane_height),
+                    second,request.edge,
+                    std::bit_cast<std::uint32_t>(request.contact_distance),
+                    source_pcm_plane_bit | reset | prior | host}
+                : SourcePcmBoxPairNative{
+                    first,second,request.edge,expand_faces?1u:0u,
+                    request.candidate_capacity | reset | prior | host};
             auto& packed=pair_host_[request.edge];
-            bool dirty=false;
-            // Sc owns the stable ordered pair; SAP owns the current
-            // ElementSim projection. Both must authorize retained routing.
-            if(!full_upload && request.routing_retained &&
-               pair_route_projections_[request.edge]==projection &&
-               !request.plane_pair && !request.reset_cache &&
+            if(!full_upload && !request.plane_pair && !resetting &&
+               packed.first_element==first && packed.second_element==second &&
                packed.edge_handle==request.edge &&
-               !(packed.candidate_capacity&source_pcm_plane_bit) &&
-               (packed.candidate_capacity&source_pcm_candidate_capacity_mask)==
-                   request.candidate_capacity &&
-               packed.geometry_policy==(expand_faces?1u:0u) &&
-               packed.first_element<shape_capacity &&
-               packed.second_element<shape_capacity) {
-                const auto flags=request.candidate_capacity | reset | prior | host;
-                dirty=packed.candidate_capacity!=flags;
-                if(dirty)packed.candidate_capacity=flags;
+               packed.geometry_policy==next.geometry_policy &&
+               (packed.candidate_capacity&
+                   (source_pcm_plane_bit|source_pcm_candidate_capacity_mask))==
+                   request.candidate_capacity)
                 ++last_retained_pair_routing_;
-            }else {
-                // Infinite planes have no finite AABB element.
-                const auto first=request.plane_pair?0u:
-                    sc_.source_element_handle(request.first);
-                const auto second=sc_.source_element_handle(request.second);
-                if((!request.plane_pair && first>=shape_capacity) ||
-                   second>=shape_capacity)
-                    throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
-                const SourcePcmBoxPairNative next=request.plane_pair
-                    ? SourcePcmBoxPairNative{
-                        std::bit_cast<std::uint32_t>(request.plane_height),
-                        second,request.edge,
-                        std::bit_cast<std::uint32_t>(request.contact_distance),
-                        source_pcm_plane_bit | reset | prior | host}
-                    : SourcePcmBoxPairNative{
-                        first,second,request.edge,expand_faces?1u:0u,
-                        request.candidate_capacity | reset | prior | host};
-                dirty=full_upload ||
-                    std::memcmp(&packed,&next,sizeof(next))!=0;
-                if(dirty)packed=next;
-                pair_route_projections_[request.edge]=projection;
+            if(full_upload || std::memcmp(&packed,&next,sizeof(next))!=0) {
+                packed=next;
+                dirty_slots.push_back(request.edge);
             }
-            if(dirty)dirty_slots.push_back(request.edge);
         }
         if(has_device_witnesses) {
             pair_route_capacity_=edge_capacity;
@@ -1788,8 +1773,6 @@ private:
         bool needs_continuation=false,valid=false;
     };
     RoutePlan retained_route_plan_{};
-    // Dormant routes retain the projection under which they were translated.
-    std::vector<std::uint64_t> pair_route_projections_;
     struct PcmHeader {
         std::uint32_t edge=0u,packed_counts=0u;
     };
