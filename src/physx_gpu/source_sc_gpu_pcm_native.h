@@ -422,8 +422,7 @@ public:
                     full_upload?0u:std::size_t(pair_route_capacity_)*
                         sizeof(SourcePcmBoxPairNative),stream_,PX_FL);
             if(full_upload)pair_host_.clear();
-            pair_host_.resize(edge_capacity,
-                SourcePcmBoxPairNative{0u,0u,0xffffffffu,0u,0u});
+            pair_host_.resize(edge_capacity);
             if(full_upload || layout_changed)pair_schedule_.clear();
         }
         const auto old_schedule_count=pair_schedule_.size();
@@ -511,16 +510,15 @@ public:
             const SourcePcmBoxPairNative next=request.plane_pair
                 ? SourcePcmBoxPairNative{
                     std::bit_cast<std::uint32_t>(request.plane_height),
-                    second,request.edge,
+                    second,
                     std::bit_cast<std::uint32_t>(request.contact_distance),
                     source_pcm_plane_bit | reset | prior | host}
                 : SourcePcmBoxPairNative{
-                    first,second,request.edge,expand_faces?1u:0u,
+                    first,second,expand_faces?1u:0u,
                     request.candidate_capacity | reset | prior | host};
             auto& packed=pair_host_[request.edge];
             if(!full_upload && !request.plane_pair && !resetting &&
                packed.first_element==first && packed.second_element==second &&
-               packed.edge_handle==request.edge &&
                packed.geometry_policy==next.geometry_policy &&
                (packed.candidate_capacity&
                    (source_pcm_plane_bit|source_pcm_candidate_capacity_mask))==
@@ -1547,7 +1545,7 @@ private:
     friend struct SourceScDeviceIslandFixture;
     void invalidate_pair_route(std::uint32_t edge) noexcept {
         retained_route_plan_={};
-        if(edge<pair_host_.size())pair_host_[edge].edge_handle=0xffffffffu;
+        if(edge<pair_host_.size())pair_host_[edge]={};
     }
     bool update_transient(physx::PxgCudaBuffer& buffer,
                           FrameWorkingSet& working_set,std::size_t bytes) {

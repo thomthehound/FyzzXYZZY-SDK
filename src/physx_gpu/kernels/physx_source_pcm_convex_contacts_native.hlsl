@@ -70,18 +70,19 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 void main(uint3 thread : SV_DispatchThreadID) {
     const uint i=thread.x;
     if(i>=p.pairCount)return;
-    const uint scheduled=p.pairBias+p.edgeCapacity*20u+(p.firstPair+i)*4u;
-    const uint source=p.pairBias+pairs.Load(scheduled)*20u;
-    if((pairs.Load(source+16u)&0x10000000u)!=0u)return;
+    const uint scheduled=p.pairBias+p.edgeCapacity*16u+(p.firstPair+i)*4u;
+    const uint edge=pairs.Load(scheduled);
+    if(edge>=p.edgeCapacity)return;
+    const uint source=p.pairBias+edge*16u;
+    if((pairs.Load(source+12u)&0x10000000u)!=0u)return;
     const uint result=p.resultBias+i*32u;
     // GJK/EPA transfer publication ownership for regenerated face pairs.
     if(results.Load(result+16u)!=1u)return;
     const uint a=pairs.Load(source),b=pairs.Load(source+4u);
-    const uint edge=pairs.Load(source+8u);
-    const uint geometryPolicy=pairs.Load(source+12u);
-    const uint limit=pairs.Load(source+16u)&0x0fffffffu;
+    const uint geometryPolicy=pairs.Load(source+8u);
+    const uint limit=pairs.Load(source+12u)&0x0fffffffu;
     if(a>=p.shapeCapacity || b>=p.shapeCapacity ||
-       edge>=p.edgeCapacity || geometryPolicy!=1u || limit>16u)return;
+       geometryPolicy!=1u || limit>16u)return;
     const uint ga=p.geometryBias+a*64u,gb=p.geometryBias+b*64u;
     GjkBoxPair pair=(GjkBoxPair)0;
     pair.kindA=geometry.Load(ga+28u);

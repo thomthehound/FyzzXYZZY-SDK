@@ -97,8 +97,12 @@ void verify(Context& context,const char* transform_shader,
          {2.f,0.45f,0.8f},0.35f},
         {}
     }};
+    struct PairCase {
+        std::uint32_t first_element,second_element,edge_handle;
+        std::uint32_t geometry_policy=0u,candidate_capacity=0u;
+    };
     constexpr std::size_t base_pairs=6u*5u;
-    std::array<SourcePcmBoxPairNative,base_pairs+7u> pairs{};
+    std::array<PairCase,base_pairs+7u> pairs{};
     constexpr std::array<std::uint32_t,6> ids{1u,6u,31u,12u,9u,20u};
     std::size_t index=0u;
     for(const auto a:ids)
@@ -215,13 +219,17 @@ void verify(Context& context,const char* transform_shader,
     const auto root=context.create_buffer(
         output_offset+std::size_t(edge_capacity)*84u+16u);
     const auto args_buffer=context.create_buffer(16u,MemoryPlacement::DeviceLocal);
-    const auto upload_routes=[&](std::span<const SourcePcmBoxPairNative> records) {
+    const auto upload_routes=[&](std::span<const PairCase> records) {
         std::vector<std::uint32_t> routed(source_pcm_route_bytes(edge_capacity)/4u);
         for(std::uint32_t i=0;i<records.size();++i) {
-            const auto slot=edge_capacity-1u-i;
-            std::memcpy(routed.data()+std::size_t(slot)*5u,
-                        &records[i],sizeof(records[i]));
-            routed[std::size_t(edge_capacity)*5u+i]=slot;
+            const auto& item=records[i];
+            const auto edge=item.edge_handle;
+            if(edge<edge_capacity) {
+                const SourcePcmBoxPairNative route{item.first_element,
+                    item.second_element,item.geometry_policy,item.candidate_capacity};
+                std::memcpy(routed.data()+std::size_t(edge)*4u,&route,sizeof(route));
+            }
+            routed[std::size_t(edge_capacity)*4u+i]=edge;
         }
         context.upload(root,pair_offset,routed.data(),routed.size()*4u);
     };
@@ -1234,7 +1242,7 @@ void verify(Context& context,const char* transform_shader,
         };
         const auto run=[&](bool mixed) {
             if(mixed) {
-                std::array<SourcePcmBoxPairNative,n> source{};
+                std::array<PairCase,n> source{};
                 for(std::size_t i=0u;i<n;++i)
                     source[i]={1u,6u,touch_edges[i],0u,
                         (i&1u)?source_pcm_host_gu_bit:1u};
@@ -1292,7 +1300,7 @@ void verify(Context& context,const char* transform_shader,
             capsule.geometry_kind=3u;
             capsule.reserved[2]=std::bit_cast<std::uint32_t>(1.f);
         }
-        std::array<SourcePcmBoxPairNative,2> plane_pairs{{
+        std::array<PairCase,2> plane_pairs{{
             {std::bit_cast<std::uint32_t>(0.f),1u,plane_edges[0],
                 std::bit_cast<std::uint32_t>(0.04f),reset},
             {std::bit_cast<std::uint32_t>(0.f),6u,plane_edges[1],

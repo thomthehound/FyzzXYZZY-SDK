@@ -73,13 +73,14 @@ bool loadEpaPair(uint groupIndex,out uint i,out uint result,
     if(i>=p.pairCount)return false;
     result=p.resultBias+i*32u;
     if(results.Load(result+8u)!=4u)return false;
-    const uint scheduled=p.pairBias+p.edgeCapacity*20u+i*4u;
-    const uint source=p.pairBias+pairs.Load(scheduled)*20u;
+    const uint scheduled=p.pairBias+p.edgeCapacity*16u+i*4u;
+    edge=pairs.Load(scheduled);
+    if(edge>=p.edgeCapacity)return false;
+    const uint source=p.pairBias+edge*16u;
     a=pairs.Load(source); b=pairs.Load(source+4u);
-    edge=pairs.Load(source+8u);
-    geometryPolicy=pairs.Load(source+12u);
-    limit=pairs.Load(source+16u)&0x0fffffffu;
-    if(a>=p.shapeCapacity || b>=p.shapeCapacity || edge>=p.edgeCapacity ||
+    geometryPolicy=pairs.Load(source+8u);
+    limit=pairs.Load(source+12u)&0x0fffffffu;
+    if(a>=p.shapeCapacity || b>=p.shapeCapacity ||
        limit>16u || geometryPolicy>1u)return false;
     uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
     float3 pa=asfloat(transforms.Load3(ta+16u));

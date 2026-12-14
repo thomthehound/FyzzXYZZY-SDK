@@ -69,7 +69,7 @@ void verify(Context& context,const char* advance_dxil,
         {{1.f,1.f,1.f},0.02f},
         {{1.f,1.f,1.f},0.02f}
     }};
-    const SourcePcmBoxPairNative pair{0u,1u,0u,0u,1u};
+    const SourcePcmBoxPairNative pair{0u,1u,0u,1u};
     SourcePcmBoxPairResultNative result{};
     result.edge_handle=0u;
     result.status=3u;

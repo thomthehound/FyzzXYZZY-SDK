@@ -424,27 +424,32 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    const uint scheduled=p.pairBias+p.edgeCapacity*20u+i*4u;
-    const uint source=p.pairBias+pairs.Load(scheduled)*20u;
+    const uint scheduled=p.pairBias+p.edgeCapacity*16u+i*4u;
+    const uint edge=pairs.Load(scheduled);
+    const uint result=p.resultBias+i*32u;
+    if(edge>=p.edgeCapacity) {
+        publishPair(result,0u,0u,1u,edge,0u,0u,0u);
+        publishScContacts(i,0u,0u,edge,result,p.outputBias,p.headerBias,
+            p.transformBias,p.geometryBias,p.edgeCacheBias,
+            p.shapeCapacity,p.edgeCapacity);
+        return;
+    }
+    const uint source=p.pairBias+edge*16u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
-    uint edge=pairs.Load(source+8u);
-    uint geometryPolicy=pairs.Load(source+12u);
-    uint flags=pairs.Load(source+16u);
+    uint geometryPolicy=pairs.Load(source+8u);
+    uint flags=pairs.Load(source+12u);
     uint limit=flags&0x0fffffffu;
-    uint result=p.resultBias+i*32u;
     if((flags&0x10000000u)!=0u) {
         // Sc's bounded Gu witness already occupies this output slot.
         // Leave its contact stream and device witness history untouched.
         results.Store(result+8u,0u);
         return;
     }
-    if(edge<p.edgeCapacity) {
-        uint state=p.edgeCacheBias+edge*240u;
-        uint prior=(flags&0x80000000u)!=0u
-            ? ((flags&0x20000000u)!=0u?1u:0u)
-            : (edgeCaches.Load(state+72u)&1u);
-        edgeCaches.Store(state+76u,(p.contactEpoch<<1u)|prior);
-    }
+    uint state=p.edgeCacheBias+edge*240u;
+    uint prior=(flags&0x80000000u)!=0u
+        ? ((flags&0x20000000u)!=0u?1u:0u)
+        : (edgeCaches.Load(state+72u)&1u);
+    edgeCaches.Store(state+76u,(p.contactEpoch<<1u)|prior);
     if((flags&0x40000000u)!=0u) {
         sourcePcmPlanePair(i,b,edge,result,asfloat(a),asfloat(geometryPolicy),flags);
         return;
@@ -452,7 +457,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint count=0u,overlap=0u,status=0u,regenerated=0u;
     uint4 selection=uint4(0u,1u,2u,3u);
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || a==b ||
-       edge>=p.edgeCapacity || limit>16u || geometryPolicy>1u) {
+       limit>16u || geometryPolicy>1u) {
         status=1u;
     }else {
         uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;

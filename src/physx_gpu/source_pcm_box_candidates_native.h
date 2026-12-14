@@ -19,15 +19,14 @@ namespace fyzz::physx_gpu {
 struct SourcePcmBoxPairNative {
     std::uint32_t first_element;
     std::uint32_t second_element;
-    std::uint32_t edge_handle;
     // Finite pairs request face expansion; plane pairs store contact distance.
     std::uint32_t geometry_policy;
     // The high bit requests an in-kernel reset of this Sc edge's
     // persistent Gu PCM witness cache before any refresh reads.
     std::uint32_t candidate_capacity;
 };
-static_assert(sizeof(SourcePcmBoxPairNative)==20u);
-// Routing slots precede a compact worklist of stable slot indices.
+static_assert(sizeof(SourcePcmBoxPairNative)==16u);
+// EdgeIndex-addressed routes precede a compact worklist of EdgeIndices.
 inline std::size_t source_pcm_route_bytes(std::uint32_t capacity) {
     return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative)+4u);
 }

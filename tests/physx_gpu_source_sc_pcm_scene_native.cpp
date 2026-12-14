@@ -5846,7 +5846,7 @@ void verify_sparse_contact_stream(
     check_ordinals();
     // Reset only a middle Sc manager in a twelve-pair device input.
     // Its original pair ordinal and EdgeIndex stay fixed; the GPU
-    // refresh must transfer only that manager's 20-byte descriptor.
+    // refresh must transfer only that manager's 16-byte descriptor.
     cpu.set_position(moving_cpu[5],{25.02f,1.f,0.f});
     gpu.set_position(moving_gpu[5],{25.02f,1.f,0.f});
     cpu.advance_collision();

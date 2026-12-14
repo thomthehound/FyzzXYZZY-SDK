@@ -86,11 +86,11 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         return;
     }
     if(p.phase==3u) {
-        const uint scheduled=p.pairBias+p.edgeCapacity*20u+word*4u;
-        const uint source=p.pairBias+pairInputs.Load(scheduled)*20u;
-        if((pairInputs.Load(source+16u)&0x10000000u)==0u)return;
-        const uint edge=pairInputs.Load(source+8u);
+        const uint scheduled=p.pairBias+p.edgeCapacity*16u+word*4u;
+        const uint edge=pairInputs.Load(scheduled);
         if(edge>=p.edgeCapacity)return;
+        const uint source=p.pairBias+edge*16u;
+        if((pairInputs.Load(source+12u)&0x10000000u)==0u)return;
         const uint packed=witnesses.Load(p.witnessBias+edge*84u+4u);
         const uint transition=(packed>>13u)&3u;
         const uint emitted=(packed>>10u)&7u;
@@ -108,14 +108,14 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
             lane==60u?0xffffffffu:0u);
         return;
     }
-    const uint scheduled=p.pairBias+p.edgeCapacity*20u+record*4u;
-    const uint source=p.pairBias+pairInputs.Load(scheduled)*20u;
-    const uint edge=pairInputs.Load(source+8u);
+    const uint scheduled=p.pairBias+p.edgeCapacity*16u+record*4u;
+    const uint edge=pairInputs.Load(scheduled);
     if(edge>=p.edgeCapacity)return;
+    const uint source=p.pairBias+edge*16u;
     const uint saved=p.checkpointBias+word*4u;
     if(lane<60u) {
         // Host Gu owns world witnesses and touch, not local PCM geometry.
-        if((pairInputs.Load(source+16u)&0x10000000u)!=0u &&
+        if((pairInputs.Load(source+12u)&0x10000000u)!=0u &&
            lane!=18u && lane!=19u)return;
         const uint cache=p.edgeBias+edge*240u+lane*4u;
         if(p.phase==1u)checkpoint.Store(saved,edgeCaches.Load(cache));
