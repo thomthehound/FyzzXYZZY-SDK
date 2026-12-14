@@ -3548,9 +3548,10 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         physx_gpu::SourceScDeviceIslandFixture::extent(*producer,0u);
     const auto mixed_host_extent=
         physx_gpu::SourceScDeviceIslandFixture::extent(*producer,1u);
-    require((mixed_gpu_extent&0x80000000u)!=0u &&
+    // Both witnesses occupy the resident PCM stream, including the host primitive.
+    require((mixed_gpu_extent&0xa0000000u)==0xa0000000u &&
             (mixed_gpu_extent&7u)>0u &&
-            mixed_host_extent==0xc0000001u &&
+            mixed_host_extent==0xe0000001u &&
             mixed_graph.errors==0u &&
             mixed_graph.runnable_components==2u &&
             mixed_graph.responding_nodes==2u &&
