@@ -1237,10 +1237,11 @@ void verify(Context& context,const char* transform_shader,
                            &old_witness[i],84u);
         }
         context.upload(root,result_offset,gu.data(),sizeof(gu));
+        constexpr auto journal_bytes=n*SourceScContactHistoryNativeStage::pcm_record_bytes;
         const auto journal_buffer=context.create_buffer(
-            n*324u,MemoryPlacement::DeviceLocal);
+            journal_bytes,MemoryPlacement::DeviceLocal);
         const auto journal_data=addresses.register_slice(
-            journal_buffer,0u,n*324u);
+            journal_buffer,0u,journal_bytes);
         SourceScContactHistoryNativeStage history(
             context,shader(journal_shader));
         const auto check=[&](bool touched) {
@@ -1302,10 +1303,16 @@ void verify(Context& context,const char* transform_shader,
                 static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(true);
+            // Reuse the execution inputs before restoring the rejected epoch.
+            if(mixed)upload_routes(std::span<const PairCase>{});
+            else {
+                std::array<fyzz::native::GpuPcmBoxResult,n> discarded{};
+                context.upload(root,result_offset,discarded.data(),sizeof(discarded));
+            }
             history.append(stream,addresses,
                 mixed?SourceScContactHistoryNativeStage::Phase::Restore:
                       SourceScContactHistoryNativeStage::Phase::RestoreHost,
-                mixed?pair_data:result_data,edge_data,journal_data,output_data,
+                0u,edge_data,journal_data,output_data,
                 static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(false);

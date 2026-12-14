@@ -263,7 +263,7 @@ public:
         last_edge_history_copy_bytes_=0u;
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
-            source_allocation_bytes(pair_count,92u));
+            source_allocation_bytes(pair_count,SourceScContactHistoryNativeStage::host_record_bytes));
 
         // The host Gu stream already contains every EdgeIndex and touch
         // transition. Use it for the same device history transaction
@@ -552,7 +552,9 @@ public:
             edge_capacity,240u);
         grow_edge_history(requested_edge_bytes);
         update_transient(journal_,journal_working_set_,
-            source_allocation_bytes(pair_count,has_device_witnesses?324u:92u));
+            source_allocation_bytes(pair_count,has_device_witnesses
+                ?SourceScContactHistoryNativeStage::pcm_record_bytes
+                :SourceScContactHistoryNativeStage::host_record_bytes));
         // Routing slots and refresh membership have independent lifetimes.
         auto& uploads=stream_.upload_scratch();
         if(has_device_witnesses) {
@@ -1699,8 +1701,7 @@ private:
                 journal_host_only_
                     ?SourceScContactHistoryNativeStage::Phase::RestoreHost
                     :SourceScContactHistoryNativeStage::Phase::Restore,
-                journal_host_only_?results_.getDevicePtr():
-                                   pairs_.getDevicePtr(),
+                0u,
                 edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),
                 journal_pair_count_,journal_edge_capacity_);
         // Commit the repair independently of the next speculative batch.

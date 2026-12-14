@@ -15,10 +15,10 @@
 
 namespace fyzz::physx_gpu {
 
-// The journal is indexed by the already-admitted Sc PCM pair sequence;
-// it is not another EdgeIndex allocator or a contact-manifold owner.
+// Sparse frame journal. Each PCM entry owns the EdgeIndex it restores.
 class SourceScContactHistoryNativeStage final {
 public:
+    static constexpr std::uint32_t pcm_record_bytes=332u,host_record_bytes=96u;
     enum class Phase:std::uint32_t {
         Initialize=0u,Snapshot=1u,Restore=2u,
         PublishHostTouch=3u,PublishHostWithSnapshot=4u,RestoreHost=5u,
@@ -82,19 +82,19 @@ public:
         std::array<std::uint32_t,10> args{};
         const auto edgeBytes=source_allocation_bytes(edgeCapacity,240u);
         const auto witnessBytes=source_allocation_bytes(edgeCapacity,84u);
-        const auto pairBytes=initialize?edgeBytes:
+        const bool restore_pcm=phase==Phase::Restore || phase==Phase::RestoreHost;
+        const bool restore=restore_pcm || phase==Phase::RestoreGuTouch;
+        const auto journalBytes=initialize?edgeBytes:
+            source_allocation_bytes(pairCount,
+                compact_gu || host_touch?8u:host_stream?host_record_bytes:pcm_record_bytes);
+        const auto pairBytes=initialize?edgeBytes:restore_pcm?journalBytes:
             compact_gu?source_allocation_bytes(pairCount,8u):
             host_stream?source_allocation_bytes(pairCount,84u):
                 source_pcm_route_bytes(edgeCapacity);
-        const auto journalBytes=initialize?edgeBytes:
-            source_allocation_bytes(pairCount,
-                compact_gu || host_touch?8u:host_stream?92u:324u);
-        const bool restore=phase==Phase::Restore || phase==Phase::RestoreHost ||
-            phase==Phase::RestoreGuTouch;
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
         dispatch.buffers={
-            source_native_view(addresses,initialize?edges:pairs,pairBytes,
+            source_native_view(addresses,initialize?edges:restore_pcm?journal:pairs,pairBytes,
                 alignment_,0u,compute::BufferAccess::Read,args[0],max_view_),
             source_native_view(addresses,edges,edgeBytes,
                 alignment_,1u,compute::BufferAccess::ReadWrite,args[1],max_view_),

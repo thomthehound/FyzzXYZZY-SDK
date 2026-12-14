@@ -61,9 +61,14 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
     if(p.phase==4u || p.phase==5u) {
         const uint record=word/23u,lane=word%23u;
         const uint source=p.pairBias+record*84u;
-        const uint edge=pairInputs.Load(source);
+        const uint entry=p.checkpointBias+record*96u;
+        uint edge;
+        [branch] if(p.phase==4u) {
+            edge=pairInputs.Load(source);
+            if(lane==0u)checkpoint.Store(entry,edge);
+        }else edge=checkpoint.Load(entry);
         if(edge>=p.edgeCapacity)return;
-        const uint saved=p.checkpointBias+word*4u;
+        const uint saved=entry+4u+lane*4u;
         const uint cache=p.edgeBias+edge*240u+72u;
         if(lane<2u) {
             if(p.phase==4u) {
@@ -108,15 +113,25 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
             lane==60u?0xffffffffu:0u);
         return;
     }
-    const uint scheduled=p.pairBias+p.edgeCapacity*16u+record*4u;
-    const uint edge=pairInputs.Load(scheduled);
+    const uint entry=p.checkpointBias+record*332u;
+    const bool snapshot=p.phase==1u;
+    uint edge;
+    [branch] if(snapshot) {
+        edge=pairInputs.Load(p.pairBias+p.edgeCapacity*16u+record*4u);
+        if(lane==0u)checkpoint.Store(entry,edge);
+    }else edge=checkpoint.Load(entry);
     if(edge>=p.edgeCapacity)return;
-    const uint source=p.pairBias+edge*16u;
-    const uint saved=p.checkpointBias+word*4u;
+    const uint saved=entry+8u+lane*4u;
     if(lane<60u) {
+        // Journal the producer ownership alongside identity; rollback does
+        // not borrow the refresh worklist or its mutable route records.
+        uint host;
+        [branch] if(snapshot) {
+            host=pairInputs.Load(p.pairBias+edge*16u+12u)&0x10000000u;
+            if(lane==0u)checkpoint.Store(entry+4u,host);
+        }else host=checkpoint.Load(entry+4u);
         // Host Gu owns world witnesses and touch, not local PCM geometry.
-        if((pairInputs.Load(source+12u)&0x10000000u)!=0u &&
-           lane!=18u && lane!=19u)return;
+        if(host!=0u && lane!=18u && lane!=19u)return;
         const uint cache=p.edgeBias+edge*240u+lane*4u;
         if(p.phase==1u)checkpoint.Store(saved,edgeCaches.Load(cache));
         else edgeCaches.Store(cache,checkpoint.Load(saved));
