@@ -442,7 +442,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     if((flags&0x10000000u)!=0u) {
         // Sc's bounded Gu witness already occupies this output slot.
         // Leave its contact stream and device witness history untouched.
-        results.Store(result+8u,0u);
+        results.Store3(result+8u,uint3(0u,edge,0u));
         return;
     }
     uint state=p.edgeCacheBias+edge*240u;

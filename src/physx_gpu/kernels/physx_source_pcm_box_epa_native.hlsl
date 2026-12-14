@@ -72,9 +72,9 @@ bool loadEpaPair(uint groupIndex,out uint i,out uint result,
     i=work.Load(p.workBias+groupIndex*4u);
     if(i>=p.pairCount)return false;
     result=p.resultBias+i*32u;
-    if(results.Load(result+8u)!=4u)return false;
-    const uint scheduled=p.pairBias+p.edgeCapacity*16u+i*4u;
-    edge=pairs.Load(scheduled);
+    const uint2 admission=results.Load2(result+8u);
+    if(admission.x!=4u)return false;
+    edge=admission.y;
     if(edge>=p.edgeCapacity)return false;
     const uint source=p.pairBias+edge*16u;
     a=pairs.Load(source); b=pairs.Load(source+4u);

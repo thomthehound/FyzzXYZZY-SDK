@@ -1185,6 +1185,34 @@ void verify(Context& context,const char* transform_shader,
                 fyzz::native::GpuPcmTouchTransition::Persists,
             "Reset source Sc edge discarded its previously published touch");
 
+    // A host-owned lane may reuse a previous device continuation slot.
+    // It must retire that admission without touching the resident witness.
+    {
+        auto host_pair=pairs[0];
+        host_pair.candidate_capacity=source_pcm_host_gu_bit;
+        const std::array<PairCase,1> host_pairs{host_pair};
+        upload_routes(host_pairs);
+        SourcePcmBoxPairResultNative stale{};
+        stale.status=3u;
+        stale.edge_handle=0xffffffffu;
+        stale.face_publication_pending=1u;
+        context.upload(root,result_offset,&stale,sizeof(stale));
+        const auto edge=host_pair.edge_handle;
+        fyzz::native::GpuPcmBoxResult before{},after{};
+        context.download(root,output_offset+edge*84u,&before,sizeof(before));
+        SourceSapDmaNative stream(context,addresses);
+        pcm.append(stream,addresses,transforms,geometry,pair_data,
+                   result_data,edge_data,args_data,output_data,
+                   transforms,0u,1u,capacity,edge_capacity,true);
+        stream.wait_at_fetch();
+        context.download(root,result_offset,&stale,sizeof(stale));
+        context.download(root,output_offset+edge*84u,&after,sizeof(after));
+        require(stale.status==0u && stale.edge_handle==edge &&
+                stale.face_publication_pending==0u &&
+                std::memcmp(&before,&after,sizeof(before))==0,
+                "Host Gu lane retained stale device continuation ownership");
+    }
+
     // Host-only and mixed Gu producers publish through one EdgeIndex.
     // Both journal layouts restore every byte of a rejected contact history.
     {
