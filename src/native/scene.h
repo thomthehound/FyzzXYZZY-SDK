@@ -2239,7 +2239,6 @@ private:
     bool gpu_dy_contact_isolated(Pair endpoints) const noexcept;
     struct GpuPcmReservationEdit {
         EdgeIndex edge;
-        std::size_t prior_index;
         bool found;
     };
     void prepare_gpu_dy_candidate_contact_preps(float seconds,
