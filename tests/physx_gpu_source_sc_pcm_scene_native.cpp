@@ -8872,12 +8872,18 @@ void verify_sparse_large_device_response_graph(
     }
     // Retire a middle non-touching manager without contracting EdgeIndex
     // storage. The remaining witnesses must still bound numerical DMA.
+    std::vector<std::pair<native::Pair,native::GpuDyPackedContactPrep>> retained_preps;
+    retained_preps.reserve(gpu.pairs().size());
+    for(const auto pair:gpu.pairs())
+        retained_preps.emplace_back(pair,
+            native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(gpu,pair));
     cpu.set_shape_simulation_enabled(cpu_candidates[inactive/2u],false);
     gpu.set_shape_simulation_enabled(gpu_candidates[inactive/2u],false);
     cpu.step(dt);
     gpu.step(dt);
     const auto sparse=device->dy_launch_stats();
     if(!(gpu.pairs().size()==inactive+1u &&
+         gpu.found_pairs().empty() && gpu.lost_pairs().size()==1u &&
          gpu.contacts().size()==2u &&
          cpu.contacts().size()==gpu.contacts().size() &&
          native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
@@ -8907,6 +8913,13 @@ void verify_sparse_large_device_response_graph(
         test::compound_compare_state(gpu.body_state(gpu_responders[i]),
             cpu.body_state(cpu_responders[i]),0.03f,
             "Sparse EdgeIndex numerical publication changed contact response");
+    for(const auto& [pair,prep]:retained_preps) {
+        if(pair==gpu.lost_pairs().front())continue;
+        require(native::GpuPcmFrictionAnchorFixture::verify_retained_numerical_material(
+                    gpu,pair)==prep,
+            "Middle candidate retirement changed a surviving packed PCM record");
+    }
+    native::GpuPcmFrictionAnchorFixture::verify_pcm_reservation_aggregates(gpu);
     // The static endpoint also owns speculative adjacency. Offset edits
     // must invalidate this manager without invalidating independent materials.
     cpu.set_shape_offsets(cpu_supports[0],0.03f,0.005f);

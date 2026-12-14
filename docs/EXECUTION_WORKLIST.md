@@ -82,9 +82,23 @@ relative source slots and a reserved numerical range separate from graph
 extent; graph capacity growth relocates records without reconstructing
 them. Authored payload uploads do not invalidate retained activity.
 
-The Vulkan integration suite covers these ownership transitions. Final
-cross-backend qualification and retirement of superseded representations
-remain part of tranche closeout.
+The integration regressions check retained packed records across middle
+candidate retirement, sparse material and history edits, exact numerical
+capacity, admission-sized result publication, stable joint inputs and
+independent motion through graph membership changes. They compare physical
+response and integration with CPU execution. The numerical reservation
+order can change without changing the underlying edge-owned records.
+
+The retained CPU candidate graph and refresh routing are collision-topology
+dependencies, not additional numerical owners. Their replacement belongs
+to tranche 2; activity authority and transaction publication remain later
+gates.
+
+Cross-backend wide-island qualification covers the optimized preparation
+shader and changing compact/wide task membership. Closeout also requires
+the physical admission and lifecycle regressions on both backends. The
+full WARP source suite remains subject to its admission-test timeout;
+software adapter timing is not physical qualification.
 
 ### 2. Resident collision topology
 
