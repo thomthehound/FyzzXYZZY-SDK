@@ -2353,7 +2353,7 @@ private:
     void begin_normal_contact_writeback();
     void begin_friction_contact_writeback();
     void publish_gpu_friction_patch(const ContactManifold& manifold,
-        std::size_t patch_index,std::size_t patch_begin);
+        std::size_t patch_index,const GpuDyContactPatch& returned,bool resident_pcm);
     struct ContactPublication {
         std::size_t patches=0u,admitted=0u;
     };

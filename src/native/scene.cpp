@@ -10723,9 +10723,7 @@ void Scene::publish_submitted_pcm_contact(ContactManifold& manifold,
     // The admitted manager owns its submitted numerical windows.
     if(!gpu_dy_candidate_sources_[edge].material.prepared)
         throw std::logic_error("Submitted PCM publication lacks its material");
-    const auto slot=gpu_dy_contact_prep_edge_slot(edge);
-    if(slot>=gpu_dy_pcm_reservation_count_ ||
-       gpu_dy_contact_prep_pairs_[slot].manager_edge!=edge)
+    if(edge>=gpu_dy_pcm_preps_.size() || gpu_dy_pcm_preps_[edge].pcm_edge()!=edge)
         throw std::logic_error("Submitted PCM publication lacks its numerical windows");
     const auto& seed=gpu_dy_pcm_patch_seeds_[edge];
     const auto capacity=seed.counts&255u;
@@ -12382,10 +12380,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
     if(early_device_admission && resident_pcm) {
         if(prep_index>=gpu_dy_pcm_reservation_count_)
             throw std::logic_error("PCM publication lost its numerical reservation");
-        const auto manager=gpu_dy_contact_managers().by_edge(m.edge_handle);
-        if(manager.patch_count!=1u || manager.patch_offset!=prep_index ||
-           manager.prep_index!=prep_index ||
-           manager.source_order_offset!=0u || m.solver_offset!=0u ||
+        if(m.friction_patch_count!=1u || m.solver_offset!=0u ||
            prep.pcm_source!=gpu_dy_reserved_pcm_source ||
            (gpu_dy_pcm_patch_seeds_[m.edge_handle].counts&255u)!=numerical_count)
             throw std::logic_error("PCM publication changed numerical source descriptor");
@@ -12791,16 +12786,16 @@ void Scene::validate_gpu_integration(std::size_t integrated) {
 }
 
 void Scene::publish_gpu_friction_patch(const ContactManifold& m,
-        std::size_t patch_index,std::size_t patch_begin) {
+        std::size_t patch_index,const GpuDyContactPatch& returned,bool resident_pcm) {
     auto& patch=friction_patches_[patch_index];
-    const auto returned=gpu_dy_patch_result(m.edge_handle,
-        patch_begin+patch_index-m.friction_patch_offset);
     patch.broken=returned.broken!=0u;
-    if(gpu_dy_source_body_order_ && patch_begin>=gpu_dy_pcm_reservation_count_)return;
-    const auto prep_index=gpu_dy_contact_prep_edge_slot(m.edge_handle);
-    if(prep_index>=gpu_dy_contact_prep_pairs_.size())
-        throw std::logic_error("GPU Dy returned a patch without preparation");
-    if(gpu_dy_contact_prep_pairs_[prep_index].pcm_source==0xffffffffu)return;
+    if(!resident_pcm) {
+        if(gpu_dy_source_body_order_)return;
+        const auto prep_index=gpu_dy_contact_prep_edge_slot(m.edge_handle);
+        if(prep_index>=gpu_dy_contact_prep_pairs_.size())
+            throw std::logic_error("GPU Dy returned a patch without preparation");
+        if(gpu_dy_contact_prep_pairs_[prep_index].pcm_source==0xffffffffu)return;
+    }
     if(m.edge_handle>=gpu_dy_candidate_sources_.size() ||
        m.edge_handle>=friction_by_edge_.size())
         throw std::logic_error("GPU Dy returned an unowned friction source");
@@ -13328,8 +13323,8 @@ void Scene::prepare_submitted_friction_publication() {
             manager.friction_patch_offset=destination;
             continue;
         }
-        const bool pcm=gpu_dy_contact_prep_edge_slot(manager.edge_handle)<
-            gpu_dy_pcm_reservation_count_;
+        const bool pcm=gpu_dy_pcm_reservation_count_!=0u &&
+            gpu_dy_pcm_preps_[manager.edge_handle].pcm_edge()==manager.edge_handle;
         if(pcm)publish_submitted_pcm_contact(manager,epoch);
         else if(manager.prepared_friction_epoch!=epoch || !manager.friction_patch_count)
             throw std::logic_error("Admitted Gu manager lacks correlated numerical sources");
@@ -13439,16 +13434,37 @@ Scene::ContactPublication Scene::publish_contact_range(
            manifold.count>row_count-manifold.solver_offset)
             throw std::logic_error(
                 "Native Dy contact writeback offset exceeds solver rows");
-        std::size_t patch_begin=0u;
+        bool resident_pcm=false;
+        std::size_t patch_begin=0u,report_begin=0u;
         if(gpu_dy_pose_ready_) {
-            const auto managers=gpu_dy_contact_managers();
-            patch_begin=(managers.resident.source_indices.empty()
-                ?managers.dense[manifold.candidate_ordinal]
-                :managers.by_edge(manifold.edge_handle)).patch_offset;
+            if(edge_admission) {
+                const auto edge=manifold.edge_handle;
+                if(edge>=gpu_dy_pcm_preps_.size())
+                    throw std::logic_error("GPU contact publication lacks its edge source");
+                const auto source=gpu_dy_pcm_preps_[edge].source;
+                resident_pcm=source==edge;
+                if(resident_pcm) {
+                    if(manifold.friction_patch_count!=1u ||
+                       edge>=gpu_dy_pcm_patch_seeds_.size() ||
+                       edge>=gpu_dy_candidate_sources_.size())
+                        throw std::logic_error("PCM contact publication lacks its patch owner");
+                    report_begin=edge;
+                }else {
+                    const auto gu=source&~gpu_dy_gu_manager_bit;
+                    if((source&gpu_dy_gu_manager_bit)==0u || gu>=gpu_dy_gu_managers_.size())
+                        throw std::logic_error("Gu contact publication lacks its numerical source");
+                    const auto& manager=gpu_dy_gu_managers_[gu];
+                    if(manager.patch_count!=manifold.friction_patch_count ||
+                       manager.patch_offset<gpu_dy_pcm_reservation_count_)
+                        throw std::logic_error("Gu contact publication lost its patch range");
+                    patch_begin=manager.patch_offset-gpu_dy_pcm_reservation_count_;
+                    report_begin=gpu_dy_pcm_preps_.size()+patch_begin;
+                }
+            }else {
+                patch_begin=gpu_dy_manifolds_[manifold.candidate_ordinal].patch_offset;
+                report_begin=patch_begin;
+            }
         }
-        const auto report_begin=!edge_admission?patch_begin:
-            patch_begin<gpu_dy_pcm_reservation_count_?manifold.edge_handle:
-            gpu_dy_pcm_preps_.size()+patch_begin-gpu_dy_pcm_reservation_count_;
         const auto normal_results=gpu_dy_pose_ready_
             ?gpu_broadphase_->gpu_dy_normal_results(report_begin,manifold.solver_offset,manifold.count)
             :std::span<const std::uint8_t>{};
@@ -13477,8 +13493,6 @@ Scene::ContactPublication Scene::publish_contact_range(
                 "Native Dy friction writeback exceeds correlated patches");
         const std::size_t friction_rows=gpu_dy_pose_ready_
             ?prepared_friction_rows_:solver_friction_rows_.size();
-        const bool resident_pcm=gpu_dy_pose_ready_ && gpu_dy_source_body_order_ &&
-            patch_begin<gpu_dy_pcm_reservation_count_;
         const Actor* actor0=nullptr;
         if(!gpu_dy_pose_ready_) {
             const auto& owner=island_edges_[manifold.edge_handle];
@@ -13488,7 +13502,13 @@ Scene::ContactPublication Scene::publish_contact_range(
         for (std::size_t p=manifold.friction_patch_offset;
              p<manifold.friction_patch_offset+
                  manifold.friction_patch_count; ++p) {
-            if(gpu_dy_pose_ready_)publish_gpu_friction_patch(manifold,p,patch_begin);
+            if(gpu_dy_pose_ready_) {
+                const auto edge=manifold.edge_handle;
+                const auto returned=resident_pcm
+                    ?gpu_dy_pcm_patch_seeds_[edge].published(gpu_dy_candidate_sources_[edge].pcm_report)
+                    :gpu_dy_patches_[patch_begin+p-manifold.friction_patch_offset];
+                publish_gpu_friction_patch(manifold,p,returned,resident_pcm);
+            }
             const auto& source=friction_patches_[p];
             if (!(source.pair==manifold.pair) || source.anchor_count>2 ||
                 (!resident_pcm && (source.row_offset>friction_rows ||

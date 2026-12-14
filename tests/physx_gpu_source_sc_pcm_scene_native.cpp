@@ -2098,9 +2098,9 @@ struct GpuPcmFrictionAnchorFixture {
                         "GPU Dy PCM capacity disagrees with published Gu contacts");
                 pcm_count+=manager.count;
                 if(scene.gpu_dy_source_body_order_) {
-                    const auto numerical=scene.gpu_dy_contact_managers()[manager.candidate_ordinal];
-                    if(numerical.prep_index!=scene.gpu_dy_contact_prep_slot(manager.candidate_ordinal) ||
-                       numerical.source_order_offset!=0u || manager.solver_offset!=0u ||
+                    const auto edge=manager.edge_handle;
+                    if(scene.gpu_dy_pcm_preps_.at(edge).pcm_edge()!=edge ||
+                       manager.solver_offset!=0u ||
                        capacity>scene.gpu_dy_prewitness_contact_rows_)
                         throw std::runtime_error(
                             "PCM manager acquired a host normal reservation");
@@ -2112,19 +2112,17 @@ struct GpuPcmFrictionAnchorFixture {
                         throw std::runtime_error(
                             "PCM friction acquired a host address or exceeded capacity");
                 }else numerical_end+=manager.count;
-                const auto patchIndex=scene.gpu_dy_contact_managers()[
-                    manager.candidate_ordinal].patch_offset;
-                if(scene.gpu_dy_source_body_order_ &&
-                   patchIndex!=scene.gpu_dy_contact_prep_edge_slot(manager.edge_handle))
-                    throw std::runtime_error(
-                        "PCM numerical patch address depends on public cache order");
-                if(patchIndex>=scene.gpu_dy_patch_count())
-                    throw std::runtime_error(
-                        "Device PCM numerical patch has no result");
-                const auto patch=scene.gpu_dy_patch_result(manager.edge_handle,patchIndex);
+                const auto edge=manager.edge_handle;
+                const auto patch=scene.gpu_dy_source_body_order_
+                    ?scene.gpu_dy_pcm_patch_seeds_.at(edge).published(
+                        scene.gpu_dy_candidate_sources_.at(edge).pcm_report)
+                    :scene.gpu_dy_patches_.at(scene.gpu_dy_manifolds_.at(
+                        manager.candidate_ordinal).patch_offset);
+                const auto& published=scene.friction_patches_.at(manager.friction_patch_offset);
                 const auto extent=patch.reserved;
-                if(scene.gpu_dy_contact_managers()[
-                       manager.candidate_ordinal].contact_count!=0u ||
+                if(published.contact_count!=patch.contact_count ||
+                   published.anchor_count!=patch.anchor_count ||
+                   published.broken!=(patch.broken!=0u) ||
                    patch.contact_count!=manager.count ||
                    (extent&physx_gpu::source_dy_pcm_extent_valid_bit)==0u ||
                    ((extent>>physx_gpu::source_dy_pcm_extent_shift)&
