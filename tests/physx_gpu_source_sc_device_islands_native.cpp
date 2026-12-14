@@ -161,9 +161,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             sizeof(SourceScDeviceIslandDispatch),MemoryPlacement::DeviceLocal);
         const auto actor_buffer=actor_words.empty()?BufferId{}:context.create_buffer(
             actor_words.size()*sizeof(std::uint32_t),MemoryPlacement::DeviceLocal);
-        const auto record_bytes=records.size()*sizeof(records[0]);
+        const auto contact_record_bytes=records.size()*sizeof(records[0]);
         const auto order_bytes=order.size()*sizeof(order[0]);
-        const auto contact_bytes=order.empty()?0u:record_bytes+order_bytes;
+        const auto contact_bytes=order.empty()?0u:contact_record_bytes+order_bytes;
         const auto contact_buffer=contact_bytes?context.create_buffer(
             contact_bytes,MemoryPlacement::DeviceLocal):BufferId{};
         CudaDeviceAddressMap addresses{};
@@ -188,8 +188,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             {node_addr,node_flags.data(),node_flags.size()*sizeof(node_flags[0])}};
         if(actor_addr)uploads.push_back({actor_addr,actor_words.data(),actor_bytes});
         if(contact_addr) {
-            uploads.push_back({contact_addr,records.data(),record_bytes});
-            uploads.push_back({contact_addr+record_bytes,order.data(),order_bytes});
+            uploads.push_back({contact_addr,records.data(),contact_record_bytes});
+            uploads.push_back({contact_addr+contact_record_bytes,order.data(),order_bytes});
         }
         constexpr std::array<std::uint32_t,4> prior{
             0xffffffffu,0xffffffffu,0xffffffffu,0xffffffffu};
