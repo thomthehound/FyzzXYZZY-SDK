@@ -15,7 +15,6 @@
 #include <iterator>
 #include <optional>
 #include <stdexcept>
-#include <string_view>
 #include <span>
 #include <utility>
 #include <variant>
@@ -54,8 +53,7 @@ T load(std::span<const std::byte> bytes,std::size_t offset) {
 }
 
 void verify(Context& context,const char* filename,const char* compact_filename,
-            const char* topology_filename,const char* radix_filename,
-            bool trace_phases) {
+            const char* topology_filename,const char* radix_filename) {
     struct DeviceResult {
         SourceScDeviceIslandLayout first{};
         std::vector<std::byte> second{};
@@ -282,36 +280,6 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             require(dispatch && dispatch->buffers.size()==6u &&
                     dispatch->buffers[2].buffer!=output_buffer,
                     "Nonresponding Sc node input aliases writable task output");
-        }
-        if(trace_phases) {
-            auto& pending=stream.commands();
-            std::vector<BatchCommand> phases(
-                std::make_move_iterator(pending.begin()+upload_commands),
-                std::make_move_iterator(pending.end()));
-            pending.resize(upload_commands);
-            std::cerr<<"  uploads submitting\n";
-            stream.submit();
-            std::cerr<<"  uploads submitted\n";
-            stream.fetch({});
-            std::cerr<<"  uploads completed\n";
-            for(auto& command:phases) {
-                const auto& dispatch=std::get<DispatchCommand>(command);
-                std::uint32_t phase=0u,first=0u;
-                std::memcpy(&phase,dispatch.push_constants.data()+12u*4u,
-                            sizeof(phase));
-                std::memcpy(&first,dispatch.push_constants.data()+13u*4u,
-                            sizeof(first));
-                const auto phase_start=Clock::now();
-                std::cerr<<"  phase "<<phase<<", first "<<first
-                         <<", groups "<<dispatch.groups.x<<" submitting\n";
-                pending.emplace_back(std::move(command));
-                stream.submit();
-                std::cerr<<"  phase "<<phase<<" submitted\n";
-                stream.fetch({});
-                std::cerr<<"  phase "<<phase<<" completed in "
-                         <<std::chrono::duration<double>(Clock::now()-phase_start).count()
-                         <<" s\n";
-            }
         }
         if(!remap.empty()) {
             require(remap.size()==node_count,
@@ -2045,15 +2013,13 @@ void verify(Context& context,const char* filename,const char* compact_filename,
 
 int main(int argc,char** argv) {
     try {
-        const bool trace_phases=argc==6 && std::string_view(argv[5])=="--trace-phases";
-        require(argc==5 || trace_phases,
-                "Expected Sc publication, compact, topology and radix shaders [--trace-phases]");
+        require(argc==5,"Expected Sc publication, compact, topology and radix shaders");
 #ifdef FYZZXYZZY_TEST_D3D12
         Context context(Backend::D3D12);
 #else
         Context context(Backend::Vulkan);
 #endif
-        verify(context,argv[1],argv[2],argv[3],argv[4],trace_phases);
+        verify(context,argv[1],argv[2],argv[3],argv[4]);
         std::cout<<"Source Sc device accurate island admission PASS\n";
         return 0;
     } catch(const std::exception& error) {

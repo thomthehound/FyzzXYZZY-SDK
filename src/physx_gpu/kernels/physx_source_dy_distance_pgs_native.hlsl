@@ -2162,6 +2162,9 @@ SourceDyWorldInertia sourceDyJointInertia(uint ordinal,float mass,SourceDyLaneBo
 float3 sourceDyApplyJointInertia(SourceDyWorldInertia inertia,float3 angular) {
     return inertia.c0*angular.x+inertia.c1*angular.y+inertia.c2*angular.z;
 }
+float sourceDyComponent3(float3 v,uint component) {
+    return component==0u?v.x:component==1u?v.y:v.z;
+}
 bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                                   bool retainSingle,SourceDyLaneBodies owned,
                                   inout SourceDyPreparedJoint prepared) {
@@ -2299,8 +2302,8 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
         }else {
             const uint component=i+(kind==4u?1u:0u)+
                 (kind==3u && i>=3u?1u:0u);
-            error=component<3u?localError[component]:
-                -errorQ[component-3u];
+            error=component<3u?sourceDyComponent3(localError,component):
+                -sourceDyComponent3(errorQ.xyz,component-3u);
             if(component<3u) {
                 const float3 basis=float3(component==0u?1.0f:0.0f,
                     component==1u?1.0f:0.0f,component==2u?1.0f:0.0f);
@@ -2312,7 +2315,7 @@ bool sourceDyPrepareJointGeometry(uint4 desc,uint record,uint endError,
                 const uint k=component-3u;
                 const float3 v=k==0u?float3(d,c.z,-c.y):
                     k==1u?float3(-c.z,d,c.x):float3(c.y,-c.x,d);
-                angA=0.5f*(va*vb[k]+vb*va[k]+v);
+                angA=0.5f*(va*sourceDyComponent3(vb,k)+vb*sourceDyComponent3(va,k)+v);
                 if(overlap==0.0f) {
                     const float3 basis=float3(k==0u?1.0f:0.0f,
                         k==1u?1.0f:0.0f,k==2u?1.0f:0.0f);
@@ -2474,19 +2477,7 @@ void prepareContactConstraint(uint4 desc,uint lane,uint lanes,uint endError,
     normal=(SourceDyPreparedNormal)0;
     friction=(SourceDyPreparedFriction)0;
     if(desc.x>=p.manifoldCount) {
-        if(sourceDyDeviceAdmission())
-            sourceDyTaskErrorOr(endError,0x00200000u);
-        else {
-            uint previous;
-            arena.InterlockedOr(endError,0x00200000u,previous);
-            if((previous&0x00200000u)==0u) {
-                const uint task=(endError-p.taskBias-32u)/36u;
-                const uint capacity=arena.Load(p.integrationBias+24u);
-                const uint record=p.taskBias+capacity*36u+task*24u;
-                arena.Store4(record,desc);
-                arena.Store2(record+16u,uint2(FYZZXYZZY_DY_STAGE,p.manifoldCount));
-            }
-        }
+        sourceDyTaskErrorOr(endError,0x00200000u);
         return;
     }
     uint mo=p.manifoldBias+desc.x*24u;
