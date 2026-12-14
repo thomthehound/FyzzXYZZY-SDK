@@ -634,6 +634,7 @@ static_assert(sizeof(GpuDyIslandEdge)==20u);
 // Complete candidate streams derive typed source indices from stream order.
 // Ordered joint records carry authored constraint slots; contact records
 // are addressed by their stable manager slots.
+inline constexpr std::uint32_t gpu_dy_candidate_response_bit=1u<<17u;
 inline constexpr std::uint32_t gpu_dy_candidate_kinematic_bit=1u<<22u;
 inline constexpr std::uint32_t gpu_dy_candidate_kinematic_awake_bit=1u<<19u;
 inline constexpr std::uint32_t gpu_dy_candidate_active_bit=1u<<20u;
@@ -649,6 +650,7 @@ struct GpuDyCandidateEdge {
 };
 static_assert(sizeof(GpuDyCandidateEdge)==16u);
 // The contact-manager slot is the identity; it is not part of the payload.
+// Response eligibility belongs to the resident actor words.
 struct GpuDyCandidateContact {
     BodyId node_a=0xffffffffu,node_b=0xffffffffu;
     std::uint32_t kind=0u;

@@ -131,7 +131,8 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 if(i<sources.joint_sources)
                     joints.push_back({edge.edge_index,edge.node_a,edge.node_b,edge.kind});
                 else {
-                    records.at(edge.edge_index)={edge.node_a,edge.node_b,edge.kind};
+                    records.at(edge.edge_index)={edge.node_a,edge.node_b,
+                        edge.kind&~source_sc_device_island_no_response_bit};
                     order.push_back(edge.edge_index);
                 }
             }
@@ -546,6 +547,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         const std::vector<std::uint32_t> flags;
         std::vector<std::uint32_t> words(sources.actor_slot_end,0u);
         for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_response_bit|
             fyzz::native::gpu_dy_candidate_active_bit;
         const auto next=[&](const DeviceResult* previous,bool retained,
                             std::array<std::uint32_t,2> touches) {
@@ -571,6 +573,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         // Rebuild a projection with unchanged topology, then retain it
         // across a physical-touch change.
         words[ids[1]]=8u|(3u<<8u)|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_response_bit|
             fyzz::native::gpu_dy_candidate_active_bit;
         const auto projected=next(&initial,false,{0x10101u,0x10101u});
         no_errors(projected);
@@ -1700,11 +1703,13 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             {2u,ids[2],fixed,2u,0u}};
         const std::vector<std::uint32_t> flags;
         std::vector<std::uint32_t> words(fixed+1u,0u);
-        words[fixed]=1u<<18u;
+        words[fixed]=(1u<<18u)|fyzz::native::gpu_dy_candidate_response_bit;
         for(const auto id:ids)words[id]=4u|(1u<<16u)|(1u<<18u)|
+            fyzz::native::gpu_dy_candidate_response_bit|
             fyzz::native::gpu_dy_candidate_sleeping_bit;
         const auto next=[&](const DeviceResult* previous,bool awake) {
-            words[kin]=(1u<<18u)|fyzz::native::gpu_dy_candidate_kinematic_bit|
+            words[kin]=(1u<<18u)|fyzz::native::gpu_dy_candidate_response_bit|
+                fyzz::native::gpu_dy_candidate_kinematic_bit|
                 (awake?fyzz::native::gpu_dy_candidate_kinematic_awake_bit:0u);
             return evaluate(nodes,edges,{1u,1u,1u},flags,{1u,1u,1u},sources,
                 {},std::nullopt,{},0u,previous,previous!=nullptr,words);

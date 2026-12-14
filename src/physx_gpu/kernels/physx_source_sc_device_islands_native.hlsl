@@ -78,7 +78,7 @@ static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
 static const uint orderedCandidates=0x400u;
 static const uint kinematicA=256u,kinematicB=512u;
-static const uint actorDynamic=1u<<16u,actorAlive=1u<<18u;
+static const uint actorDynamic=1u<<16u,actorResponse=1u<<17u,actorAlive=1u<<18u;
 static const uint actorKinematicAwake=1u<<19u,actorKinematic=1u<<22u;
 static const uint actorActive=1u<<20u,actorSleeping=1u<<21u;
 
@@ -126,6 +126,7 @@ uint projectCandidateEndpoint(uint id,uint actorCount,uint kinematicBit,inout ui
     if(id>=actorCount)return p.nodeCount;
     const uint word=actorWords.Load(p.fullDescriptorCount+id*4u);
     if((word&actorAlive)==0u)return p.nodeCount;
+    if((kind&jointEdge)==0u && (word&actorResponse)==0u)kind|=noResponse;
     if((word&actorDynamic)!=0u)return actorOrdinal(id);
     if((word&actorKinematic)!=0u)kind|=kinematicBit;
     return invalid;

@@ -119,13 +119,9 @@ struct SourceScDeviceIslandFixture {
     static void verify_complete_contact_classification(
             const SourceScOwnedGpuBroadphaseNative& owner,
             std::span<const native::GpuDyCandidateContact> records,
-            std::span<const std::uint32_t> order,std::size_t joints,bool singleton) {
+            std::span<const std::uint32_t> order,std::size_t responses,bool singleton) {
         if(!owner.pcm_ || !owner.pcm_->island_exclusive_contacts_.empty())
             throw std::runtime_error("Complete Sc graph duplicated its contact classification");
-        const auto responses=joints+std::count_if(order.begin(),order.end(),
-            [&](const auto edge) {
-                return (records[edge].kind&source_sc_device_island_no_response_bit)==0u;
-            });
         if(owner.pcm_->island_response_capacity_!=responses ||
            owner.pcm_->island_edge_singleton_!=singleton)
             throw std::runtime_error("Device Sc graph extent differs from candidate classification");
@@ -1305,9 +1301,16 @@ struct GpuPcmFrictionAnchorFixture {
         physx_gpu::SourceScDeviceIslandFixture::verify_island_source_extent(
             owner,scene.gpu_dy_early_actor_ids_.size(),
             scene.gpu_dy_island_node_flags_.size());
+        const auto responses=joints+std::count_if(
+            scene.active_edge_handles_.begin(),scene.active_edge_handles_.end(),
+            [&](const auto edge) {
+                const auto pair=scene.island_edges_[edge].pair;
+                return scene.actors_[pair.a].dynamics.max_contact_impulse!=0.f &&
+                       scene.actors_[pair.b].dynamics.max_contact_impulse!=0.f;
+            });
         physx_gpu::SourceScDeviceIslandFixture::verify_complete_contact_classification(
             owner,scene.gpu_dy_island_contact_edges_,scene.active_edge_handles_,
-            joints,scene.gpu_dy_early_graph_non_singleton_count_==0u);
+            responses,scene.gpu_dy_early_graph_non_singleton_count_==0u);
         physx_gpu::SourceScDeviceIslandFixture::verify_motion_readback_released(owner);
         const auto edge_bytes=candidate_source_bytes(scene);
         const auto contact_bytes=scene.active_edge_handles_.empty()?0u:
@@ -1388,9 +1391,8 @@ struct GpuPcmFrictionAnchorFixture {
                 const bool responds=std::min(
                     scene.actors_[a].dynamics.max_contact_impulse,
                     scene.actors_[b].dynamics.max_contact_impulse)!=0.f;
-                const auto expected_kind=(reversed
-                    ?physx_gpu::source_sc_device_island_reverse_contact_bit:0u)|
-                    (responds?0u:physx_gpu::source_sc_device_island_no_response_bit);
+                const auto expected_kind=reversed
+                    ?physx_gpu::source_sc_device_island_reverse_contact_bit:0u;
                 constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
                 if((edge.kind&retained)!=0u) {
                     const auto slot=scene.gpu_dy_contact_prep_slot(candidate);
@@ -7085,11 +7087,10 @@ void verify_single_pcm_joint_island_admission(
                 gpu.pairs().size()==1u && gpu.contacts().size()==1u &&
                 gpu.contacts().size()==cpu.contacts().size() &&
                 native::GpuPcmFrictionAnchorFixture::has_prewitness_solve(gpu) &&
-                physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*producer)==
-                    sizeof(native::GpuDyCandidateContact) &&
+                physx_gpu::SourceScDeviceIslandFixture::contact_topology_upload_bytes(*producer)==0u &&
+                physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*producer)==0u &&
                 producer->sc_island_source_retained_bytes()==
-                    native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(gpu)-
-                        sizeof(native::GpuDyCandidateContact),
+                    native::GpuPcmFrictionAnchorFixture::candidate_source_bytes(gpu),
             "Response-only mutation retransferred unchanged topology inputs");
         require(producer->dy_launch_stats().device_admitted_descriptors==
                     (responding?3u:2u),

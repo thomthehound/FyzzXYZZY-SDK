@@ -1301,12 +1301,9 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         (d.max_contact_impulse==0.f);
     const bool edit_graph=response_changed && gpu_dy_early_graph_valid_ &&
         actor.num_counted_interactions!=0u;
-    if(edit_graph) {
-        if(gpu_dy_early_graph_revision_==std::numeric_limits<std::uint64_t>::max())
-            throw std::overflow_error("Sc candidate graph revision exhausted");
-        gpu_dy_island_dirty_contacts_.reserve(
-            gpu_dy_island_dirty_contacts_.size()+actor.num_counted_interactions);
-    }
+    if(edit_graph &&
+       gpu_dy_early_graph_revision_==std::numeric_limits<std::uint64_t>::max())
+        throw std::overflow_error("Sc candidate graph revision exhausted");
     if(gpu_broadphase_)gpu_broadphase_->set_gpu_dy_candidate_actor(id,
         gpu_dy_authored_candidate_word(actor,d));
     if(gpu_broadphase_ && actor.dynamics.lock_flags!=d.lock_flags)
@@ -1317,25 +1314,21 @@ void Scene::set_dynamics(BodyId id, RigidBodyDynamics d) {
         gpu_dy_pcm_schedule_reusable_=false;
     }
     if(edit_graph) {
-        auto& dirty=gpu_dy_island_dirty_contacts_;
-        const auto prior=dirty.size();
+        // Only numerical capacity is host-reserved. The actor word
+        // supplies response eligibility during device projection.
+        std::uint32_t changed=0u;
         for(auto instance=speculative_node_first_[id];instance!=invalid_instance;) {
-            const auto edge=static_cast<EdgeIndex>(instance/2u);
-            const auto& manager=island_edges_[edge];
+            const auto& manager=island_edges_[instance/2u];
             instance=manager.speculative[instance&1u].next;
             if(manager.type!=IslandEdgeType::ContactManager || manager.retiring)continue;
             const auto other=manager.pair.a==id?manager.pair.b:manager.pair.a;
-            const bool responds=d.max_contact_impulse!=0.f &&
-                actors_[other].dynamics.max_contact_impulse!=0.f;
-            auto& contact=gpu_dy_island_contact_edges_[edge];
-            const bool responded=(contact.kind&2u)==0u;
-            if(responds==responded)continue;
-            contact.kind=(contact.kind&~2u)|(responds?0u:2u);
-            if(responds)++gpu_dy_early_graph_response_capacity_;
-            else --gpu_dy_early_graph_response_capacity_;
-            dirty.push_back(edge);
+            changed+=actors_[other].dynamics.max_contact_impulse!=0.f;
         }
-        if(dirty.size()!=prior)++gpu_dy_early_graph_revision_;
+        if(changed) {
+            if(d.max_contact_impulse!=0.f)gpu_dy_early_graph_response_capacity_+=changed;
+            else gpu_dy_early_graph_response_capacity_-=changed;
+            ++gpu_dy_early_graph_revision_;
+        }
     }
     actor.dynamics=d;
 }
@@ -3609,7 +3602,9 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
                     (candidate.kind&gpu_dy_island_isolated_contact_bit)!=0u);
                 ++gpu_dy_pcm_capacity_visits_;
             }
-            gpu_dy_early_graph_response_capacity_-=(candidate.kind&2u)==0u;
+            gpu_dy_early_graph_response_capacity_-=
+                actors_[candidate.node_a].dynamics.max_contact_impulse!=0.f &&
+                actors_[candidate.node_b].dynamics.max_contact_impulse!=0.f;
             gpu_dy_early_graph_dynamic_link_count_-=a && b;
             gpu_dy_early_graph_non_singleton_count_-=a==b ||
                 (candidate.kind&gpu_dy_island_isolated_contact_bit)==0u;
@@ -6111,10 +6106,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             joints.reserve(joint_count);
             std::size_t response_capacity=retain_actor_roster?
                 gpu_dy_early_graph_response_capacity_:0u;
-            const auto register_graph_edge=[&](const auto& edge) {
+            const auto register_graph_edge=[&](const auto& edge,bool responds) {
                 const bool a=actors_[edge.node_a].motion==Motion::Dynamic;
                 const bool b=actors_[edge.node_b].motion==Motion::Dynamic;
-                response_capacity+=(edge.kind&2u)==0u;
+                response_capacity+=responds;
                 gpu_dy_early_graph_dynamic_link_count_+=a && b;
                 gpu_dy_early_graph_non_singleton_count_+=a==b ||
                     (edge.kind&gpu_dy_island_isolated_contact_bit)==0u;
@@ -6150,7 +6145,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     static_cast<std::uint32_t>(slot),
                     joint.swapped?endpoints.b:endpoints.a,
                     joint.swapped?endpoints.a:endpoints.b,17u};
-                register_graph_edge(candidate);
+                register_graph_edge(candidate,true);
                 joints.push_back(candidate);
             }
             if(admitted && !retain_actor_roster && joints.size()!=joint_count)
@@ -6180,9 +6175,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     std::min(actors_[id0].dynamics.max_contact_impulse,
                              actors_[id1].dynamics.max_contact_impulse)!=0.f;
                 const bool isolated=gpu_dy_contact_isolated(manager.pair);
-                candidate.kind|=(responding?0u:2u)|(manager.gu_order_reversed?4u:0u)|
+                candidate.kind=(manager.gu_order_reversed?4u:0u)|
                     (isolated?gpu_dy_island_isolated_contact_bit:0u);
-                register_graph_edge(candidate);
+                register_graph_edge(candidate,responding);
                 if(retain_actor_roster)gpu_dy_island_dirty_contacts_.push_back(edge);
                 ++prepared_contacts;
             };
@@ -11985,7 +11980,7 @@ std::uint32_t Scene::gpu_dy_authored_candidate_word(
     return (1u<<18u)|(actor.motion==Motion::Dynamic
         ?(1u<<16u)|gpu_dy_candidate_activity_word(actor):0u)|
         (actor.motion==Motion::Kinematic?gpu_dy_candidate_kinematic_bit:0u)|
-        (dynamics.max_contact_impulse!=0.f?(1u<<17u):0u)|
+        (dynamics.max_contact_impulse!=0.f?gpu_dy_candidate_response_bit:0u)|
         dynamics.position_iterations|(std::uint32_t(dynamics.velocity_iterations)<<8u);
 }
 std::uint32_t Scene::gpu_dy_candidate_activity_word(

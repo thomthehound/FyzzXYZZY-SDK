@@ -236,9 +236,7 @@ struct SourceScContactExclusivity {
         if(!order.empty())
             return source<order.size() &&
                 (candidates[order[source]].kind&
-                    (native::gpu_dy_island_isolated_contact_bit|
-                     source_sc_device_island_no_response_bit))==
-                    native::gpu_dy_island_isolated_contact_bit;
+                    native::gpu_dy_island_isolated_contact_bit)!=0u;
         return source<subgraph.size() && subgraph[source]!=0u;
     }
 };
