@@ -810,6 +810,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
             if(!local)expected_prefix+=contacts;
             expected_publication+=contacts;
         }
+        require(load<std::uint32_t>(result.second,result.first.contact_publication_count)==
+                    expected_publication,
+                "Sc terminal normal-publication count differs from its exact prefix");
     }
     // A large candidate graph can have few possible responses, and
     // physical touch can reduce the numerical scan further.
@@ -843,6 +846,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 result.first.contact_admissions-result.first.response_prefixes==
                     ((std::size_t(capacity)*8u+15u)&~std::size_t(15u)),
                 "Sc numerical response storage retained candidate capacity");
+        require(load<std::uint32_t>(result.second,result.first.contact_publication_count)==
+                    expected*2u,
+                "Sc terminal normal-publication count retained dormant responses");
         for(std::uint32_t i=0u;i<expected;++i) {
             require(load<std::uint32_t>(result.second,
                         result.first.response_order+i*4u)==i*127u &&

@@ -334,7 +334,11 @@ uint contactAdmissionWords() {
     return (p.primaryCapacity>>5u)+uint((p.primaryCapacity&31u)!=0u);
 }
 uint admissionWords() {
-    return contactAdmissionWords()+(p.nodeCount>>5u)+uint((p.nodeCount&31u)!=0u);
+    return contactAdmissionWords()+(p.nodeCount>>5u)+uint((p.nodeCount&31u)!=0u)+
+        uint(p.primaryCapacity!=0u);
+}
+uint contactPublicationAddress() {
+    return p.contactAdmissionBias+(admissionWords()-1u)*4u;
 }
 uint unionParentBias() {
     return p.contactAdmissionBias+((admissionWords()*4u+15u)&~15u);
@@ -974,8 +978,12 @@ void admitCompact(uint lane,bool speculativeWake) {
     if(work.Load(p.workBias)!=0u)return;
     const uint responses=work.Load(p.workBias+12u);
     if(responses<=1u) {
-        if(lane==0u && responses!=0u)
+        if(lane==0u && responses!=0u) {
             work.Store2(p.contactPrefixBias,uint2(0u,0u));
+            if(p.primaryCapacity!=0u)
+                work.Store(contactPublicationAddress(),
+                           contactRowCounts(work.Load(p.extentBias)).y);
+        }
         return;
     }
     for(uint index=lane;index<256u;index+=128u) {
@@ -999,6 +1007,8 @@ void admitCompact(uint lane,bool speculativeWake) {
         const uint2 count=contactRowCounts(extent);
         work.Store2(p.contactPrefixBias+index*8u,
                    compactContactScan[index]-count);
+        if(p.primaryCapacity!=0u && index+1u==responses)
+            work.Store(contactPublicationAddress(),compactContactScan[index].y);
     }
 }
 // The large-graph scan uses the discarded radix histogram as its
@@ -1342,10 +1352,12 @@ void main(uint3 thread:SV_DispatchThreadID,
             compactContactScan[lane.x]=amount;
             GroupMemoryBarrierWithGroupSync();
             scanContactBlock(lane.x);
-            if(item<responses)
-                work.Store2(p.contactPrefixBias+item*8u,
-                           contactGroupCarry+
-                           compactContactScan[lane.x]-amount);
+            if(item<responses) {
+                const uint2 inclusive=contactGroupCarry+compactContactScan[lane.x];
+                work.Store2(p.contactPrefixBias+item*8u,inclusive-amount);
+                if(item+1u==responses)
+                    work.Store(contactPublicationAddress(),inclusive.y);
+            }
             GroupMemoryBarrierWithGroupSync();
             if(lane.x==0u)
                 contactGroupCarry+=compactContactScan[127u];
@@ -1370,9 +1382,12 @@ void main(uint3 thread:SV_DispatchThreadID,
             compactContactScan[lane.x]=amount;
             GroupMemoryBarrierWithGroupSync();
             scanContactBlock(lane.x);
-            if(index<responses)
+            if(index<responses) {
                 work.Store2(p.contactPrefixBias+index*8u,
                            compactContactScan[lane.x]-amount);
+                if(p.edgeCount<=128u && index+1u==responses)
+                    work.Store(contactPublicationAddress(),compactContactScan[lane.x].y);
+            }
             if(lane.x==127u)
                 work.Store2(p.histBias+
                     ((p.first>>7u)+group.x)*8u,
@@ -1424,8 +1439,11 @@ void main(uint3 thread:SV_DispatchThreadID,
             const uint2 blockOffset=work.Load2(p.histBias+block*8u);
             const uint2 groupOffset=work.Load2(
                 p.histBias+(capacityBlocks+groupIndex)*8u);
-            work.Store2(p.contactPrefixBias+index*8u,
-                       local+blockOffset+groupOffset);
+            const uint2 prefix=local+blockOffset+groupOffset;
+            work.Store2(p.contactPrefixBias+index*8u,prefix);
+            if(index+1u==responses)
+                work.Store(contactPublicationAddress(),prefix.y+
+                    contactRowCounts(work.Load(p.extentBias+index*4u)).y);
         }
         return;
     }

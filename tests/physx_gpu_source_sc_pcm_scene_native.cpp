@@ -3018,10 +3018,11 @@ void verify(fyzz::compute::Backend backend,const char* sap,
         producer->finish_gpu_pcm_box_contacts();
         const auto after=producer->stream_submission_stats();
         const auto words=physx_gpu::SourceScDeviceIslandFixture::joined_admissions(*producer);
-        require(words.size()==2u && words[0]==expected &&
+        require(words.size()==3u && words[0]==expected &&
+                words[2]==(expected?repeated[0].count():0u) &&
                 after.fetch_batches==before.fetch_batches+1u &&
                 after.fetch_spans==before.fetch_spans+2u &&
-                after.fetch_bytes==before.fetch_bytes+4u*sizeof(std::uint32_t),
+                after.fetch_bytes==before.fetch_bytes+5u*sizeof(std::uint32_t),
             "PCM headers and Sc admission did not share one publication");
         producer->finish_deferred_gpu_pcm_points();
     };

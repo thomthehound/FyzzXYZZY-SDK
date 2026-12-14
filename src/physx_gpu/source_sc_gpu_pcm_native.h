@@ -1284,8 +1284,9 @@ public:
     std::span<std::uint32_t> device_island_admission_words() {
         if(!island_work_ready_)
             throw std::logic_error("Sc admission publication has no device graph");
-        island_admission_words_.resize((std::size_t(island_contact_count_)+31u)/32u+
-                                       (std::size_t(island_node_count_)+31u)/32u);
+        island_admission_words_.resize(
+            (island_layout_.contact_publication_count-island_layout_.contact_admissions)/4u+
+            (island_contact_count_!=0u));
         return island_admission_words_;
     }
     bool device_island_admission_in_witness() const noexcept {
@@ -1326,9 +1327,6 @@ public:
         deferred_point_downloads_.clear();
         deferred_points_in_numerical_=false;
         deferred_points_pending_=false;
-    }
-    std::span<const native::GpuPcmBoxPair> pending_requests() const noexcept {
-        return pending_requests_;
     }
     std::span<const native::GpuPcmBoxResult> finish() {
         if(!result_pending_)

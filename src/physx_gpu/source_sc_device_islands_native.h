@@ -129,7 +129,7 @@ struct SourceScDeviceIslandLayout {
     std::size_t response_order=0u,body_order=0u;
     std::size_t response_tokens=0u,response_extents=0u;
     std::size_t response_prefixes=0u,contact_admissions=0u,body_admissions=0u;
-    std::size_t body_remap=0u,joint_remap=0u;
+    std::size_t contact_publication_count=0u,body_remap=0u,joint_remap=0u;
     bool device_contact_prefix=false;
     std::size_t radix_histogram=0u,bytes=0u;
     std::uint32_t node_count=0u,response_capacity=0u;
@@ -211,8 +211,10 @@ struct SourceScDeviceIslandLayout {
         result.device_contact_prefix=true;
         result.body_admissions=result.contact_admissions+
             ((std::uint64_t(contact_manager_count)+31u)/32u)*4u;
-        bytes=align(std::uint64_t(result.body_admissions)+
-                    ((std::uint64_t(node_count)+31u)/32u)*4u);
+        result.contact_publication_count=result.body_admissions+
+            ((std::uint64_t(node_count)+31u)/32u)*4u;
+        bytes=align(std::uint64_t(result.contact_publication_count)+
+                    (contact_manager_count?4u:0u));
         result.body_remap=static_cast<std::size_t>(bytes);
         result.joint_remap=static_cast<std::size_t>(
             align(bytes+std::uint64_t(node_count)*4u));
@@ -529,7 +531,8 @@ public:
                 retain_roots && !project_endpoints?edge_count:0u),
             static_cast<std::uint32_t>(
                 (std::uint64_t(sources.contact_managers)+31u)/32u+
-                (std::uint64_t(node_count)+31u)/32u)));
+                (std::uint64_t(node_count)+31u)/32u+
+                (sources.contact_managers!=0u))));
         if(sources.speculative_wake)
             launch(45u,edge_count+sources.speculative_bridge_count);
         else launch(1u,edge_count);
@@ -755,6 +758,7 @@ private:
             const bool retained=phase==43u || phase==44u;
             header(retained?A::ReadWrite:A::Write);
             counts(retained?A::ReadWrite:A::Write);contact_bits(A::Write);
+            if(contacts)work(layout.contact_publication_count,4u,A::Write);
             work(layout.body_remap,nodes*4u,A::Write);
             if(projection_slots) {
                 input(0u);
@@ -829,6 +833,8 @@ private:
             const auto contact_blocks=(std::size_t(layout.response_capacity)+127u)/128u;
             const auto contact_groups=(contact_blocks+127u)/128u;
             header(phase==34u || phase==38u?A::ReadWrite:A::Read);
+            if(phase==34u || phase==37u || phase==38u)
+                work(layout.contact_publication_count,4u,A::Write);
             if(phase==34u || phase==38u) {
                 work(layout.response_extents,response_bytes,A::Read);
                 work(layout.response_prefixes,response_bytes*2u,A::Write);
@@ -841,6 +847,7 @@ private:
             }else {
                 work(layout.radix_histogram,(contact_blocks+contact_groups)*8u,A::Read);
                 work(layout.response_prefixes,response_bytes*2u,A::ReadWrite);
+                work(layout.response_extents,response_bytes,A::Read);
             }
         }else if(phase>=8u && phase<20u) {
             const auto pass=(phase-8u)/3u;
