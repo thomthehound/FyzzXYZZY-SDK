@@ -109,8 +109,40 @@ software adapter timing is not physical qualification.
   refresh dependencies. Preserve filtering, contact identity, lost-edge
   handling and application-facing lifecycle publication.
 
+The finite SAP producer already owns overlap membership, including pairs
+that do not qualify for a contact manager. Sc owns contact-manager identity
+and application-facing lifecycle. Neither the raw SAP pair ordinal nor the
+sorted Sc candidate ordinal is a persistent numerical identity.
+
+Implementation order:
+
+1. Resolve device candidate membership to stable contact-manager handles.
+   Apply Sc eligibility and authored refiltering at the membership boundary.
+   Include aggregate remapping and infinite-plane candidates; retain the
+   explicit host boundary for application callbacks and CPU Gu.
+2. Generate admission endpoints and response classification from resident
+   shape, actor, joint and manager records. Replace the host candidate-edge
+   array and participating actor roster as device execution inputs, rather
+   than adding a device copy of either. Derive execution ranges and
+   exclusivity from the same topology; keep conservative allocation bounds
+   where exact counts would require a host join.
+3. Generate PCM refresh membership from resident candidates and actual cache
+   invalidation or activity changes. Retained touch contributes directly to
+   connectivity and numerical admission without scheduling dormant geometry.
+   Preserve pre-loss wake connectivity until the relevant wake decisions
+   are complete.
+4. Retire candidate-ordinal reconciliation, graph reuse proofs and routing
+   metadata that have no remaining lifecycle, publication or explicit
+   hybrid consumer. Commit topology and touch together with the Scene
+   transaction; rejected frames must not publish speculative membership.
+
 **Gate:** Overlap insertion and removal propagate through contact generation,
-admission and solving without mandatory host graph construction.
+admission and solving without mandatory host graph construction. Exercise
+middle-manager retirement, equal-count pair replacement, refilter without a
+geometric crossing, plane and aggregate membership, dormant retained touch,
+mixed Gu/PCM, and rejected-frame recovery. Check physical response and
+surviving stable identities, not merely matching candidate counts. Account
+for host lifecycle work separately from graph preparation and graph uploads.
 
 ### 3. Device activity authority
 
