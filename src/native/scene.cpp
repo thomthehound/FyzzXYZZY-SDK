@@ -4968,15 +4968,13 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             ++refresh;
         }
     };
-    if(!sparse) {
-        pcm_count=0u;
-        visit_membership([&](EdgeIndex,std::size_t) {++pcm_count;});
-    }
+    if(!sparse)pcm_count=0u;
     if(pcm_count>unadmitted_dy_prep)
         throw std::overflow_error("PCM numerical preparation exceeds source range");
     if(collect_immovable)begin_gpu_dy_actor_staging();
-    const bool author_pcm=reserve_pcm_rows && pcm_count!=0u;
-    if(reserve_pcm_rows && (pcm_count || prior_patch_count))
+    const bool pcm_extent=reserve_pcm_rows &&
+        (refresh_count || retained_only_epoch || prior_patch_count);
+    if(pcm_extent)
         resize_gpu_dy_pcm_preps(island_edges_.size());
     else resize_gpu_dy_pcm_preps(0u);
     for(const auto edge:retired_edge_handles_)retire_gpu_dy_pcm_prep(edge);
@@ -4984,7 +4982,6 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
     if(!sparse)gpu_dy_pcm_immovable_refs_.clear();
     std::size_t history_sources=sparse?gpu_dy_pcm_history_sources_:0u;
     bool retained_layout=sparse && !edited;
-    gpu_dy_pcm_reservation_count_=reserve_pcm_rows?pcm_count:0u;
     if(reserve_pcm_rows) {
         // PCM reserves numerical capacity, not compact host records.
         gpu_dy_patches_.clear();
@@ -4996,12 +4993,9 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             throw std::overflow_error("Sc PCM patch sequence exhausted");
         ++gpu_dy_pcm_patch_sequence_;
         gpu_dy_pcm_patch_dirty_slots_.clear();
-        if(pcm_count || !gpu_dy_pcm_patch_seeds_.empty())
+        if(pcm_extent || !gpu_dy_pcm_patch_seeds_.empty())
             gpu_dy_pcm_patch_seeds_.resize(island_edges_.size());
         gpu_dy_gu_managers_.clear();
-        if(!pcm_count)
-            gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
-        else gpu_dy_manifolds_.clear();
     }
     constexpr auto layout_flags=0x80000000u|gpu_dy_pcm_single_anchor;
     const auto author_patch=[&](EdgeIndex edge,const GpuDyPcmPatchSeed& seed) {
@@ -5027,12 +5021,17 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         gpu_dy_skipped_pcm_preps_+=skipped;
     }
     const auto prepare_source=[&](EdgeIndex edge,std::size_t refresh) {
+        if(!sparse) {
+            if(pcm_count==unadmitted_dy_prep)
+                throw std::overflow_error("PCM numerical preparation exceeds source range");
+            ++pcm_count;
+        }
         const auto& owner=island_edges_[edge];
         const auto pair=owner.shapes;
         const bool refreshed=refresh<refresh_count;
         if(!owner.live || owner.retiring || owner.type!=IslandEdgeType::ContactManager)
             throw std::logic_error("PCM numerical source lost its Sc owner");
-        const bool existed=author_pcm && gpu_dy_reserves_pcm(edge);
+        const bool existed=reserve_pcm_rows && gpu_dy_reserves_pcm(edge);
         const bool added=(edited || rebuild_retained) && !existed;
         auto& candidate=gpu_dy_candidate_sources_[edge];
         const bool material_retained=candidate.material.prepared &&
@@ -5046,7 +5045,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
               friction_by_edge_[edge].epoch==friction_cache_epoch_ &&
               friction_by_edge_[edge].count!=0u && !friction_by_edge_[edge].resident_history);
         if(retained)++gpu_dy_reused_contact_preps_;
-        else if(author_pcm)
+        else if(reserve_pcm_rows)
             recomputed+=prepare_gpu_dy_contact_material(pair,edge,candidate);
         else {
             auto& preps=gpu_dy_contact_prep_pairs_;
@@ -5057,10 +5056,10 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
             recomputed+=prepare_gpu_dy_contact_source(pair,edge,prep,candidate);
         }
         const auto& material=candidate.material;
-        const bool response_entered=sparse && author_pcm && !retained &&
+        const bool response_entered=sparse && reserve_pcm_rows && !retained &&
             material.max_contact_impulse!=0.f &&
             gpu_dy_pcm_preps_[edge].body0_source==0xffffffffu;
-        if(author_pcm && (!sparse || !retained))
+        if(reserve_pcm_rows && (!sparse || !retained))
             author_gpu_dy_pcm_prep(edge,edge,0xffffffffu,material,!sparse || added);
         // Only changed ownership, host imports and authored sources enter
         // this loop on a retained reservation. Public patch ordinals are not inputs.
@@ -5140,7 +5139,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                 if(!sparse || response_entered || !gpu_dy_actor_metadata_view_.contains(id))
                     append_gpu_dy_actor_source(id,true);
             };
-            if(author_pcm) {
+            if(reserve_pcm_rows) {
                 const auto& record=gpu_dy_pcm_preps_[edge];
                 for(const auto ref:{record.body0_source,record.body1_source})
                     if(ref!=0xffffffffu && ref!=gpu_dy_pending_contact_body)
@@ -5197,7 +5196,14 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
         }
         gpu_dy_pcm_capacity_visits_+=pcm_count;
     }
-    if(reserve_pcm_rows && !pcm_count)resize_gpu_dy_pcm_preps(0u);
+    gpu_dy_pcm_reservation_count_=reserve_pcm_rows?pcm_count:0u;
+    if(reserve_pcm_rows) {
+        if(pcm_count)gpu_dy_manifolds_.clear();
+        else {
+            resize_gpu_dy_pcm_preps(0u);
+            gpu_dy_manifolds_.assign(previous_pairs_.size(),{});
+        }
+    }
     if(sparse && collect_immovable) {
         // Resolve changed immovable endpoints against current numerical
         // membership, after pair retirement and insertion.
