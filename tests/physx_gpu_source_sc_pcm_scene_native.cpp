@@ -546,7 +546,9 @@ struct GpuPcmFrictionAnchorFixture {
         }
     }
     static std::size_t compact_contact_source_bytes(const Scene& scene) {
-        return scene.gpu_dy_contact_prep_pairs_.size()*
+        const auto pcm=scene.gpu_dy_early_islands_?
+            scene.gpu_dy_pcm_reservation_count_:0u;
+        return (scene.gpu_dy_contact_prep_pairs_.size()-pcm)*
             sizeof(GpuDyCompactContactPrep);
     }
     static void verify_early_normal_contract(Scene& scene) {
@@ -10882,8 +10884,8 @@ void verify_mixed_gu_pcm_gpu_dy_solver(
             const auto actual_count=native::GpuPcmFrictionAnchorFixture::
                 numerical_prep_sizes(gpu)[0];
             const auto stats=producer->dy_launch_stats();
-            const auto expected_bytes=
-                source_count*sizeof(native::GpuDyCompactContactPrep);
+            const auto expected_bytes=native::GpuPcmFrictionAnchorFixture::
+                compact_contact_source_bytes(gpu);
             if(stats.sc_pcm_preps) {
                 require(actual_count<gpu.pairs().size() &&
                         stats.device_manager_storage_bytes==
