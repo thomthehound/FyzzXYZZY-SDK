@@ -1912,8 +1912,8 @@ struct GpuPcmFrictionAnchorFixture {
             std::size_t patches=0u;
             for(const auto index:scene.indexed_managers_) {
                 const auto& manager=scene.manifolds_[index];
-                const auto candidate=manager.candidate_ordinal;
-                const bool responds=(admitted[candidate/32u]&(1u<<(candidate%32u)))!=0u;
+                const auto source=stable?manager.edge_handle:manager.candidate_ordinal;
+                const bool responds=(admitted[source/32u]&(1u<<(source%32u)))!=0u;
                 if((manager.friction_patch_count!=0u)!=responds ||
                    manager.friction_patch_offset!=patches)
                     throw std::runtime_error("Sc public patch order differs from device response admission");
