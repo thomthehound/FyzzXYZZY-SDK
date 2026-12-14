@@ -390,15 +390,18 @@ uint responseRoot(uint edgeIndex) {
 }
 uint responseToken(uint edgeIndex) {
     const uint address=p.admissionBias+edgeIndex*24u;
-    const uint source=work.Load(address);
+    const uint kind=work.Load(address+20u);
+    // Complete Sc graphs name persistent contact managers. Explicit
+    // numerical subgraphs retain their own typed source-table indices.
+    const uint source=(p.radixFlags&orderedCandidates)!=0u && (kind&jointEdge)==0u
+        ?work.Load(address+4u):work.Load(address);
     if(source>=0x40000000u) {
         reject(64u);
         invalidateDispatch();
         return invalid;
     }
-    const uint kind=work.Load(address+20u);
     // Dy token kinds: 0=full 1D descriptor, 2=device joint row,
-    // 3=contact manager. Every source index has a typed table owner.
+    // 3=contact manager.
     const uint tag=(kind&jointEdge)==0u?0xc0000000u:
         ((kind&deviceJoint)!=0u?0x80000000u:0u);
     return tag|source;

@@ -393,6 +393,8 @@ struct SourceScDeviceIslandFixture {
                 previous_body=node;
             }
             std::uint32_t exact_prefix=0u,publication_prefix=0u;
+            const bool stable_contact_tokens=
+                !owner.pcm_->device_island_exclusive_contacts().order.empty();
             for(std::uint32_t i=0u;i<header.admitted_edges;++i) {
                 if(layout.device_contact_prefix) {
                     std::array<std::uint32_t,2> rows{};
@@ -424,10 +426,12 @@ struct SourceScDeviceIslandFixture {
                 const std::uint32_t kind_rank=
                     (record.kind&source_sc_device_island_joint_bit)!=0u
                         ?0u:1u;
+                const auto source=stable_contact_tokens && expected_tag==0xc0000000u
+                    ?record.edge_index:record.source_index;
                 if(record.island_root==0xffffffffu ||
                    (record.kind&source_sc_device_island_no_response_bit)!=0u ||
-                   record.source_index>=0x40000000u ||
-                   token!=(expected_tag|record.source_index) ||
+                   source>=0x40000000u ||
+                   token!=(expected_tag|source) ||
                    (i!=0u && (record.island_root<previous_root ||
                     (record.island_root==previous_root &&
                      (kind_rank<previous_kind ||

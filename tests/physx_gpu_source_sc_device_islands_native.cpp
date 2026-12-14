@@ -58,6 +58,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
         SourceScDeviceIslandLayout first{};
         std::vector<std::byte> second{};
         std::uint32_t node_count=0u,edge_count=0u,contact_count=0u;
+        bool stable_contact_tokens=false;
     };
     using Clock=std::chrono::steady_clock;
     const auto pipeline_start=Clock::now();
@@ -379,7 +380,7 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                  <<" s\n";
         return DeviceResult{layout,std::move(bytes),node_count,
                             static_cast<std::uint32_t>(edges.size()),
-                            sources.contact_managers};
+                            sources.contact_managers,sources.edge_revision!=0u};
     };
     const auto root=[&](const auto& result,std::size_t node) {
         return load<std::uint32_t>(result.second,
@@ -504,7 +505,9 @@ void verify(Context& context,const char* filename,const char* compact_filename,
                 result.second,result.first.response_order+i*4u);
             const auto token=load<std::uint32_t>(
                 result.second,result.first.response_tokens+i*4u);
-            if(observed!=edge || token!=(tag|record.source_index))
+            const auto source=result.stable_contact_tokens && tag==0xc0000000u
+                ?record.edge_index:record.source_index;
+            if(observed!=edge || token!=(tag|source))
                 throw std::runtime_error(
                     "Device Sc response mismatch at " +
                     std::to_string(i) + ": edge=" +

@@ -1094,20 +1094,15 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             ?arena.Load(p.prepBias+20u):0u;
         const uint seeds=p.prepBias+seedOffset;
         const uint candidateCount=seedOffset!=0u?arena.Load(seeds+8u):p.manifoldCount;
-        if(index>=candidateCount) {
-            sourceDyTaskErrorOr(errorAddress,1048576u);
-            return false;
-        }
-        uint managerIndex=index;
-        uint manager=p.manifoldBias+managerIndex*24u;
         const uint admissionWord=sourceDyDeviceAdmission() && p.prepCount!=0u
             ?arena.Load(p.prepBias+60u):0u;
+        const bool edgeToken=(admissionWord&2u)!=0u;
         uint4 identity=uint4(invalidBody,invalidBody,invalidBody,invalidBody);
         uint admission=0u;
         if(admissionWord!=0u) {
             const uint scratch=arena.Load(p.integrationBias+28u);
             const uint orderOffset=arena.Load(scratch+40u);
-            const uint base=admissionWord&~1u;
+            const uint base=admissionWord&~3u;
             if(orderOffset==0u || responseIndex>=arena.Load(p.integrationBias+20u)) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
@@ -1119,23 +1114,31 @@ bool sourceDyExpandDescriptor(uint token,uint extent,uint responseIndex,
             }
             admission=base+edge*24u;
             identity=scIslandWork.Load4(admission);
-            if(identity.x!=index) {
+            if((edgeToken?identity.y:identity.x)!=index) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
         }
+        // Dense and implicit numerical tables still borrow encounter order.
+        const uint candidate=edgeToken?identity.x:index;
+        if(candidate>=candidateCount) {
+            sourceDyTaskErrorOr(errorAddress,1048576u);
+            return false;
+        }
+        uint managerIndex=candidate;
+        uint manager=p.manifoldBias+managerIndex*24u;
         if(seedOffset!=0u) {
             uint2 gu=arena.Load2(seeds);
             const bool implicitPcm=(gu.x&0x80000000u)!=0u;
             gu.x&=0x7fffffffu;
             const uint edgeCount=arena.Load(seeds+12u);
             const uint mapCount=edgeCount!=0u?edgeCount:candidateCount;
-            const uint mapIndex=edgeCount!=0u?identity.y:index;
+            const uint mapIndex=edgeCount!=0u?(edgeToken?index:identity.y):candidate;
             if(edgeCount!=0u && (admission==0u || mapIndex>=edgeCount)) {
                 sourceDyTaskErrorOr(errorAddress,65536u);
                 return false;
             }
-            const uint slot=implicitPcm?index:arena.Load(seeds+16u+mapIndex*4u);
+            const uint slot=implicitPcm?candidate:arena.Load(seeds+16u+mapIndex*4u);
             const uint scheduleIndex=slot&0x7fffffffu;
             const uint prepIndex=(admissionWord&1u)!=0u?identity.y:scheduleIndex;
             // A resident preparation slot owns its working manager.

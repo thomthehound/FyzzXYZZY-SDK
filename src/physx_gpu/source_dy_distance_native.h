@@ -1762,6 +1762,10 @@ public:
         const auto descriptor_capacity=device_admission
             ?std::size_t(device_admission->response_capacity)
             :descriptors.size();
+        const bool edge_contact_tokens=device_admission &&
+            !device_admission->exclusive_contacts.order.empty();
+        if(edge_contact_tokens && !compact_contact_admission)
+            throw std::invalid_argument("Complete Sc graphs require compact contact publication");
         if(compact_contact_admission &&
            (!device_admission ||
             device_admission->contact_manager_capacity!=manifolds.size()))
@@ -2999,8 +3003,8 @@ public:
                 throw std::out_of_range(
                     "Source Sc device admission capacity exceeds its typed stream");
         }
-        const bool resolve_contact_admission=authored_pcm || pending_device_contact_references ||
-            (direct_manager_sources && !implicit_pcm_managers);
+        const bool resolve_contact_admission=edge_contact_tokens || authored_pcm ||
+            pending_device_contact_references || (direct_manager_sources && !implicit_pcm_managers);
         const std::uint64_t partition_input_bytes=device_partitions
             ?partition_header_bytes+
                 std::uint64_t(host_token_count)*4ull+
@@ -3963,10 +3967,11 @@ public:
             compute::BufferAccess::ReadWrite,history_bias,max_view_));
         std::array<std::uint32_t,6> contact_source_biases{
             0u,0u,retained_bias,narrow(retained_source_count),0u,
-            // The aligned admission base carries the EdgeIndex addressing bit.
+            // The aligned admission base carries the preparation and token identity bits.
             resolve_contact_admission
                 ?narrow(std::size_t(resident_task_bias)-device_admission->layout.tasks+
-                    device_admission->layout.admissions)|(authored_pcm?1u:0u):0u};
+                    device_admission->layout.admissions)|(authored_pcm?1u:0u)|
+                    (edge_contact_tokens?2u:0u):0u};
         dispatch.buffers.push_back(source_native_view(addresses_,
             packed_bytes?contact_prep_sources_.getDevicePtr():address,
             packed_bytes?packed_bytes:total,alignment_,11u,compute::BufferAccess::Read,
