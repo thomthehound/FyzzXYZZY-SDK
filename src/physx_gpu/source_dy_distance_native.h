@@ -842,16 +842,18 @@ public:
              pcm_patches.candidates.size()!=pcm_patches.seeds.size())))
             throw std::invalid_argument("Dy PCM patch source extent differs from producer");
         const native::GpuDyContactPatchView patches{dense_patches,pcm_patches};
-        if((!dense_manifolds.empty() && !resident_managers.source_indices.empty()) ||
-           (resident_managers.source_indices.empty() &&
-            (!resident_managers.pcm.empty() || !resident_managers.gu.empty())) ||
-           (!resident_managers.source_indices.empty() &&
-            (resident_managers.candidate_edges.empty() ||
-             resident_managers.source_indices.size()!=pcm_patches.seeds.size() ||
-             resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
+        const bool direct_manager_sources=!resident_managers.candidate_edges.empty();
+        if((!dense_manifolds.empty() && direct_manager_sources) ||
+           (!direct_manager_sources &&
+            (!resident_managers.source_indices.empty() || !resident_managers.pcm.empty() ||
+             !resident_managers.gu.empty() || !resident_managers.preps.empty())) ||
+           (direct_manager_sources &&
+            (resident_managers.pcm.data()!=pcm_patches.seeds.data() ||
              resident_managers.pcm.size()!=pcm_patches.seeds.size() ||
              resident_managers.pcm_count!=pcm_patches.size() ||
-             (edge_contact_admission?!resident_managers.preps.empty():
+             (edge_contact_admission?
+                !resident_managers.preps.empty() || !resident_managers.source_indices.empty():
+                resident_managers.source_indices.size()!=pcm_patches.seeds.size() ||
                 resident_managers.preps.size()!=compact_contact_prep.size() ||
                 resident_managers.preps.data()!=compact_contact_prep.data()))))
             throw std::invalid_argument("Dy has conflicting contact manager sources");
@@ -899,7 +901,7 @@ public:
             throw std::overflow_error("Source Dy contact prep descriptor overflow");
         const bool resident_contact_sources=!pcm_patches.seeds.empty() &&
             contact_prep.empty() && prep_count>=pcm_source_count &&
-            !resident_managers.source_indices.empty() &&
+            direct_manager_sources &&
             device_admission && device_partitions && device_initial_bodies &&
             device_world_motion && integration.source_indexed(bodies.size()) &&
             !device_admission->deferred_body_remap;
@@ -914,7 +916,7 @@ public:
             (!anchor_impulses.empty() || contact_sources.prefix_count==0u) &&
             !pcm_stream.preps.empty();
         if(edge_contact_admission && (!authored_pcm || !compact_contact_admission ||
-           pcm_stream.preps.size()!=resident_managers.source_indices.size()))
+           pcm_stream.preps.size()!=pcm_patches.seeds.size()))
             throw std::logic_error("Stable Sc contact admission requires edge-owned numerical sources");
         if(authored_pcm &&
            (pcm_stream.preps.size()<prep_count || pcm_stream.materials.empty() ||
@@ -936,9 +938,9 @@ public:
         const bool retain_endpoint_tags=reuse_retained_pcm &&
             device_admission && device_partitions && device_initial_bodies &&
             device_world_motion && !device_admission->deferred_body_remap &&
-            !resident_managers.source_indices.empty() && !pcm_patches.seeds.empty();
+            direct_manager_sources && !pcm_patches.seeds.empty();
         if((resident_pcm_sources || authored_pcm) &&
-           resident_managers.source_indices.size()!=
+           pcm_patches.seeds.size()!=
                device_admission->exclusive_contacts.candidates.size())
             throw std::logic_error("Resident PCM endpoints lack their contact manager records");
         if(authored_pcm) {
@@ -2197,7 +2199,6 @@ public:
         // Resident Sc response tokens select the only managers that Dy authors.
         const bool device_manager_sources=source_indexed_integration &&
             source_descriptors && prep_count!=0u && !manifolds.empty();
-        const bool direct_manager_sources=!resident_managers.source_indices.empty();
         const bool device_anchor_publication=direct_manager_sources && compact_friction;
         if(direct_manager_sources &&
            (!device_manager_sources || !device_admission ||
@@ -2347,23 +2348,37 @@ public:
                 end=resident_preparations?prep_count:manifolds.size();i<end;++i) {
             const auto edge=resident_preparations?
                 compact_contact_prep[i-compact_prep_base].manager_edge:invalid;
-            if(resident_preparations &&
-               (edge>=resident_managers.source_indices.size() ||
-                resident_managers.source_indices[edge]==invalid ||
-                (resident_managers.source_indices[edge]&0x7fffffffu)!=i))
-                throw std::logic_error("Resident numerical preparation lost its manager");
-            if(authored_pcm && (edge>=pcm_stream.preps.size() ||
-               compact_contact_prep[i-compact_prep_base].pcm_source!=invalid ||
-               pcm_stream.preps[edge].source!=(resident_managers.source_indices[edge]==i
-                   ?native::gpu_dy_gu_manager_bit|narrow(i-pcm_source_count):invalid)))
-                throw std::logic_error("Sc Gu numerical source lost its manager");
+            const auto manager=[&] {
+                if(edge_contact_admission) {
+                    const auto gu=i-pcm_source_count;
+                    const auto record=gu<resident_managers.gu.size()
+                        ?resident_managers.gu[gu]:native::GpuDyContactManifold{};
+                    if(edge>=pcm_stream.preps.size() ||
+                       compact_contact_prep[gu].pcm_source!=invalid ||
+                       (record.patch_count && record.prep_index!=i) ||
+                       pcm_stream.preps[edge].source!=(record.patch_count
+                           ?native::gpu_dy_gu_manager_bit|narrow(gu):invalid))
+                        throw std::logic_error("Sc Gu numerical source lost its edge owner");
+                    return record;
+                }
+                if(resident_preparations &&
+                   (edge>=resident_managers.source_indices.size() ||
+                    resident_managers.source_indices[edge]==invalid ||
+                    (resident_managers.source_indices[edge]&0x7fffffffu)!=i))
+                    throw std::logic_error("Resident numerical preparation lost its manager");
+                if(authored_pcm && (edge>=pcm_stream.preps.size() ||
+                   compact_contact_prep[i].pcm_source!=invalid ||
+                   pcm_stream.preps[edge].source!=(resident_managers.source_indices[edge]==i
+                       ?native::gpu_dy_gu_manager_bit|narrow(i-pcm_source_count):invalid)))
+                    throw std::logic_error("Sc Gu numerical source lost its manager");
+                return resident_preparations?manifolds.by_edge(edge):manifolds[i];
+            }();
             if(resident_pcm_sources && !authored_pcm) {
                 ++last_schedule_.fused_pcm_source_visits;
                 if(compact_contact_prep[i].pcm_source!=native::gpu_dy_reserved_pcm_source)
                     throw std::logic_error("PCM preparation lost its source manager");
                 if(!reuse_retained_pcm)append_compact_source(i);
             }else ++last_schedule_.manager_source_visits;
-            const auto manager=resident_preparations?manifolds.by_edge(edge):manifolds[i];
             if(!manager.patch_count) {
                 if(device_manager_sources && !direct_manager_sources)
                     manager_seeds_.push_back(invalid);
@@ -4946,7 +4961,7 @@ public:
            (pending.compact_friction || pending.friction_count==0u) &&
            pending.compact_contact_source_count &&
            frame_packed_.size()>=pending.patches.pcm.size() &&
-           !pending.manifolds.resident.source_indices.empty()) {
+           !pending.manifolds.resident.candidate_edges.empty()) {
             const auto& pcm=pending.patches.pcm;
             const auto admitted=admitted_contact_sources();
             const auto whole=deferred_result_downloads_.front();

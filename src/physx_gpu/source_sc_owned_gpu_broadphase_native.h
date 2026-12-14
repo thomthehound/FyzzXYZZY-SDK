@@ -383,6 +383,7 @@ public:
             compact_contact_prep=compact_contact_prep.subspan(pcm_patches.size());
             pcm_patches.preps={};
             resident_managers.preps={};
+            resident_managers.source_indices={};
         }
         dy_distance_->enqueue(bodies,rows,descriptors,partitions,ordinals,tasks,
                             contact_forces,cpu_gu,friction,anchors,patches,manifolds,contact_order,

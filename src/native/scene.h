@@ -1039,15 +1039,17 @@ struct GpuDyContactManagerView {
     GpuDyResidentManagerSources resident{};
 
     std::size_t size() const noexcept {
-        return resident.source_indices.empty()?dense.size():resident.candidate_edges.size();
+        return resident.candidate_edges.empty()?dense.size():resident.candidate_edges.size();
     }
     bool empty() const noexcept {return size()==0u;}
     std::size_t size_bytes() const noexcept {return size()*sizeof(GpuDyContactManifold);}
     GpuDyContactManifold operator[](std::size_t index) const {
-        if(resident.source_indices.empty())return dense[index];
+        if(resident.candidate_edges.empty())return dense[index];
         return by_edge(resident.candidate_edges[index]);
     }
     GpuDyContactManifold by_edge(std::uint32_t edge) const {
+        if(resident.source_indices.empty())
+            throw std::logic_error("Ordinal manager lookup requires compact sources");
         const auto slot=resident.source_indices[edge];
         if(slot==0xffffffffu)return {};
         const auto prep=slot&0x7fffffffu;
