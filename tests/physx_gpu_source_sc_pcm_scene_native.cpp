@@ -859,9 +859,7 @@ struct GpuPcmFrictionAnchorFixture {
             const bool retained_pcm=expected_pcm==0xffffffffu &&
                 scene.gpu_dy_source_body_order_ &&
                 scene.island_edges_[edge].connected &&
-                scene.island_edges_[edge].pcm_cache.device_history &&
-                (scene.gpu_dy_island_contact_edges_[edge].kind&
-                    physx_gpu::source_sc_device_island_retained_contact_bit)!=0u;
+                retains_pcm_pair(scene,pair);
             if(scene.gpu_dy_source_body_order_ && (retained_pcm || expected_pcm!=0xffffffffu)) {
                 if(!scene.gpu_dy_reserves_pcm(edge) || slot!=0xffffffffu)
                     throw std::runtime_error("PCM allocated compact numerical preparation");
@@ -1067,9 +1065,8 @@ struct GpuPcmFrictionAnchorFixture {
         const auto retained=static_cast<std::size_t>(std::count_if(
             scene.active_edge_handles_.begin(),scene.active_edge_handles_.end(),
             [&](const auto edge) {
-                const bool touching=(scene.gpu_dy_island_contact_edges_[edge].kind&
-                            physx_gpu::source_sc_device_island_retained_contact_bit)!=0u &&
-                    scene.island_edges_[edge].connected;
+                const bool touching=scene.island_edges_[edge].connected &&
+                    retains_pcm_pair(scene,scene.island_edges_[edge].shapes);
                 if(touching && !scene.gpu_dy_reserves_pcm(edge))
                     throw std::runtime_error("Retained PCM touch has no numerical reservation");
                 return touching;
@@ -1441,8 +1438,7 @@ struct GpuPcmFrictionAnchorFixture {
                     scene.actors_[b].dynamics.max_contact_impulse)!=0.f;
                 const auto expected_kind=reversed
                     ?physx_gpu::source_sc_device_island_reverse_contact_bit:0u;
-                constexpr auto retained=physx_gpu::source_sc_device_island_retained_contact_bit;
-                if((edge.kind&retained)!=0u) {
+                if(retains_pcm_pair(scene,pair)) {
                     if(manager.connected && scene.gpu_dy_source_body_order_ &&
                        scene.gpu_dy_pcm_reservation_count_!=0u) {
                         if(!scene.gpu_dy_reserves_pcm(edge.edge_index))
@@ -1464,7 +1460,7 @@ struct GpuPcmFrictionAnchorFixture {
                     }
                 }
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
-                   (edge.kind&~(retained|gpu_dy_island_isolated_contact_bit))!=expected_kind)
+                   (edge.kind&~gpu_dy_island_isolated_contact_bit)!=expected_kind)
                     throw std::runtime_error(
                         "Early device Sc graph lost its contact connectivity");
             }
@@ -1761,8 +1757,12 @@ struct GpuPcmFrictionAnchorFixture {
             scene.previous_pairs_.end(),pair);
         if(it==scene.previous_pairs_.end() || !(*it==pair))return false;
         const auto edge=scene.active_edge_handles_[it-scene.previous_pairs_.begin()];
-        return (scene.gpu_dy_island_contact_edges_.at(edge).kind&
-            gpu_dy_island_retained_contact_bit)!=0u;
+        const auto& cache=scene.island_edges_[edge].pcm_cache;
+        const bool plane=scene.shapes_[pair.a].geometry==Scene::Geometry::Plane ||
+                         scene.shapes_[pair.b].geometry==Scene::Geometry::Plane;
+        return cache.initialized && cache.device_history &&
+            (plane?scene.pcm_plane_box_enabled_:scene.pcm_box_box_enabled_) &&
+            scene.gpu_pcm_refresh_index(edge)==scene.gpu_pcm_pairs_.size();
     }
     static std::uint64_t contact_epoch(const Scene& scene) noexcept {
         return scene.contact_epoch_;

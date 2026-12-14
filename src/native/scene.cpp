@@ -5434,17 +5434,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // The current Gu routing owns contact eligibility for early admission.
     bool early_contacts_eligible=true;
     bool legacy_gu_present=!source_gpu_pcm && !previous_pairs_.empty();
-    const bool refresh_retained_kinds=retain_actor_roster &&
-        (!gpu_dy_early_graph_valid_ || may_have_dormant ||
-         gpu_pcm_pairs_.size()!=previous_pairs_.size());
-    const auto update_retained_kind=[&](EdgeIndex id,bool retained) {
-        if(!refresh_retained_kinds)return;
-        auto& edge=gpu_dy_island_contact_edges_[id];
-        const auto kind=(edge.kind&~gpu_dy_island_retained_contact_bit)|
-            (retained?gpu_dy_island_retained_contact_bit:0u);
-        // Retained refresh classification serves host publication only.
-        edge.kind=kind;
-    };
     const auto prior_pcm_count=gpu_pcm_pairs_.size();
     const bool edit_reservations=source_gpu_pcm && device_wake_sources &&
         retain_actor_roster && reuse_submitted_sources && gpu_dy_materials_valid_ &&
@@ -5667,7 +5656,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 legacy_gu_present=true;
                 gpu_dy_gu_candidate_ordinals_.push_back(static_cast<std::uint32_t>(i));
                 wake_inputs_pending|=may_have_dormant && !island_edges_[edge].connected;
-                update_retained_kind(edge,false);
                 if(device_pcm_seen && !overlap_legacy_gu &&
                    !dormant_geometry(pair,edge))overlap_legacy_gu=true;
                 continue;
@@ -5679,15 +5667,20 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 const bool touching=island_edges_[edge].connected;
                 retained_touch_seen|=may_have_dormant && retained && touching;
                 check_numerical_membership(edge,retained && touching);
-                if((retained_numerical_membership || edit_reservations) && retained && touching &&
-                   (gpu_dy_island_contact_edges_[edge].kind&
-                    gpu_dy_island_retained_contact_bit)==0u)
-                    gpu_dy_pcm_recheck_.push_back(edge);
-                update_retained_kind(edge,retained);
+                if((retained_numerical_membership || edit_reservations) && retained && touching) {
+                    // The previous public manifold identifies whether this
+                    // touching manager is leaving the refresh stream.
+                    const auto& lookup=manifold_by_edge_[edge];
+                    if(lookup.generation!=manifold_lookup_generation_ ||
+                       lookup.index>=manifolds_.size() ||
+                       manifolds_[lookup.index].edge_handle!=edge)
+                        throw std::logic_error("Dormant PCM touch lost its manifold");
+                    if(manifolds_[lookup.index].pcm_result_index!=0xffffffffu)
+                        gpu_dy_pcm_recheck_.push_back(edge);
+                }
                 continue;
             }
             check_numerical_membership(edge,true);
-            update_retained_kind(edge,false);
             const float contact_distance=a.contact_offset+b.contact_offset;
             if(!std::isfinite(contact_distance))
                 throw std::overflow_error("Native Gu contact distance overflow");
@@ -6088,29 +6081,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     if(!admitted)break;
                 }
             }else if(admitted) {
-                std::size_t refresh=0u;
                 for(std::size_t i=0u;i<previous_pairs_.size();++i) {
                     const auto pair=previous_pairs_[i];
                     const auto edge=active_edge_handles_[i];
-                    const bool refreshed=refresh<gpu_pcm_pairs_.size() &&
-                        gpu_pcm_pairs_[refresh].candidate_ordinal==i;
-                    if(refreshed && gpu_pcm_pairs_[refresh++].edge!=edge)
-                        throw std::logic_error("Early Sc graph lost its refreshed source");
                     if(edge>=island_edges_.size() || island_edges_[edge].shapes!=pair) {
                         admitted=false;
                         break;
                     }
                     prepare_contact(edge);
                     if(!admitted)break;
-                    if(!refreshed && source_gpu_pcm &&
-                       island_edges_[edge].pcm_cache.device_history &&
-                       ((shapes_[pair.a].geometry==Geometry::Plane ||
-                         shapes_[pair.b].geometry==Geometry::Plane)
-                           ?pcm_plane_box_enabled_:pcm_box_box_enabled_))
-                        contacts[edge].kind|=gpu_dy_island_retained_contact_bit;
                 }
-                if(admitted && refresh!=gpu_pcm_pairs_.size())
-                    throw std::logic_error("Early Sc graph omitted PCM refresh sources");
             }
             FYZZ_PROFILE_COUNTER("sc.early_contact_graph_prepared",prepared_contacts);
             if(admitted) {
@@ -6383,10 +6363,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 prior=&manifolds_[old_cursor];
         }
         const bool previously_touching=prior!=nullptr;
-        const bool retained_device_contact=
-            (gpu_dy_early_islands_ || early_device_graph_awaits_gu) &&
-            (gpu_dy_island_contact_edges_[edge].kind&
-                gpu_dy_island_retained_contact_bit)!=0u;
 
         // The submitted PCM stream owns admission and witness capacity.
         if(gpu_pcm_index<gpu_pcm_pairs_.size() &&
@@ -6419,6 +6395,12 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // Gu box/box uses the source-oriented Sc contact manager.
         const bool plane_pair=a.geometry==Geometry::Plane ||
                               b.geometry==Geometry::Plane;
+        // A device-owned PCM manager omitted from the submitted refresh
+        // stream retains its committed witness, not a new CPU Gu source.
+        const bool retained_device_contact=
+            (gpu_dy_early_islands_ || early_device_graph_awaits_gu) &&
+            source_gpu_pcm && (plane_pair?pcm_plane_box_enabled_:pcm_box_box_enabled_) &&
+            island_edges_[edge].pcm_cache.device_history;
         const bool reversed=!plane_pair &&
             island_edges_[edge].gu_order_reversed;
         const Shape& first=plane_pair
@@ -7025,7 +7007,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 if(source>=previous_pairs_.size())
                     throw std::logic_error("Retained PCM manifold lost its candidate");
                 if(active_edge_handles_[source]!=edge ||
-                   (gpu_dy_island_contact_edges_[edge].kind&gpu_dy_island_retained_contact_bit)==0u ||
                    !manager.pcm_cache.initialized || !manager.pcm_cache.device_history ||
                    !manager.connected || !prior.count || prior.points.size()!=prior.count)
                     throw std::logic_error("Retained PCM publication has invalid ownership");
