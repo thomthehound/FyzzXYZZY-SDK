@@ -750,7 +750,7 @@ if(FYZZXYZZY_BUILD_D3D12)
         "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}")
     set_tests_properties(fyzzxyzzy_source_pcm_refresh_d3d12
       fyzzxyzzy_source_pcm_refresh_geometry_d3d12 PROPERTIES
-      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1")
+      ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1" TIMEOUT 180)
     fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_pcm_box_candidates_d3d12
       SOURCES tests/physx_gpu_source_pcm_box_candidates_native.cpp src/native/GuPCMContactBoxBox.cpp src/native/GuPCMGjkEpa.cpp
       DEFINITIONS FYZZXYZZY_TEST_D3D12=1
