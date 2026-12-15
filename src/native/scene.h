@@ -2490,6 +2490,10 @@ private:
         // static rule puts the dynamic participant first. Canonical
         // BodyId ordering remains solely the edge/event lookup key.
         bool gu_order_reversed=false;
+        // Geometry classification follows the contact manager lifetime.
+        std::uint8_t pcm_candidate_capacity=0u;
+        bool pcm_plane_pair=false;
+        bool pcm_candidate_complete=false;
         // ScConstraintSim owns authored 1D data; this edge stores
         // only the typed graph-to-constraint index.
         EdgeIndex constraint_id=invalid_edge;

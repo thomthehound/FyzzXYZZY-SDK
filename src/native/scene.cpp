@@ -3635,10 +3635,22 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         const Motion b=shapes_[pair.b].motion;
         const bool a_static=!rigid_node(a);
         const bool both_rigid=rigid_node(a) && rigid_node(b);
-        island_edges_[id].gu_order_reversed =
+        auto& manager=island_edges_[id];
+        manager.gu_order_reversed =
             a_static ||
             (both_rigid && (a==Motion::Kinematic ||
                 (shapes_[pair.a].body<shapes_[pair.b].body && b==Motion::Dynamic)));
+        const auto ga=shapes_[pair.a].geometry,gb=shapes_[pair.b].geometry;
+        const bool single=pcm_normal_capacity(ga,gb)==1u;
+        const bool capsule=ga==Geometry::Capsule || gb==Geometry::Capsule;
+        const bool support=capsule || ga==Geometry::Convex || gb==Geometry::Convex;
+        const bool rounded_a=ga==Geometry::Sphere || ga==Geometry::Capsule;
+        const bool rounded_b=gb==Geometry::Sphere || gb==Geometry::Capsule;
+        manager.pcm_plane_pair=ga==Geometry::Plane || gb==Geometry::Plane;
+        manager.pcm_candidate_capacity=single?1u:
+            (!manager.pcm_plane_pair && support?4u:16u);
+        manager.pcm_candidate_complete=manager.pcm_plane_pair ||
+            (capsule?rounded_a && rounded_b:single);
         link_contact_edge(id,false);
         next_edge_handles_.push_back(id);
         next_found_.push_back(pair);
@@ -4952,9 +4964,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                !owner.pcm_cache.initialized || !owner.pcm_cache.device_history)
                 continue;
             const auto pair=manifold.pair;
-            const bool plane=shapes_[pair.a].geometry==Geometry::Plane ||
-                             shapes_[pair.b].geometry==Geometry::Plane;
-            if(plane?!pcm_plane_box_enabled_:!pcm_box_box_enabled_)continue;
+            if(owner.pcm_plane_pair?!pcm_plane_box_enabled_:!pcm_box_box_enabled_)continue;
             while(refresh<refresh_count &&
                   island_edges_[gpu_pcm_pairs_[refresh].edge].shapes<pair) {
                 visit(gpu_pcm_pairs_[refresh].edge,refresh);
@@ -5095,8 +5105,7 @@ void Scene::prepare_gpu_dy_candidate_contact_preps(
                     ++gpu_dy_reused_pcm_seed_pairs_;
                 else author_patch(edge,{});
             }else {
-                const auto capacity=pcm_normal_capacity(
-                    shapes_[pair.a].geometry,shapes_[pair.b].geometry);
+                const auto capacity=owner.pcm_candidate_capacity==1u?1u:4u;
                 const auto friction_capacity=pcm_friction_row_capacity(capacity,material);
                 const bool grow=!material.disable_friction;
                 const bool resident=grow && candidate.resident_history;
@@ -5645,8 +5654,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const Pair pair=manager.shapes;
             const Shape& a=shapes_[pair.a];
             const Shape& b=shapes_[pair.b];
-            const bool plane=a.geometry==Geometry::Plane ||
-                b.geometry==Geometry::Plane;
+            const bool plane=manager.pcm_plane_pair;
             if((plane && !pcm_plane_box_enabled_) ||
                (!plane && !pcm_box_box_enabled_)) {
                 check_numerical_membership(edge,false);
@@ -5712,30 +5720,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     gpu_dy_pcm_recheck_.push_back(edge);
                 ++retained_descriptors;
             }else {
-                const bool single=pcm_normal_capacity(a.geometry,b.geometry)==1u;
-                const bool convex=a.geometry==Geometry::Convex ||
-                    b.geometry==Geometry::Convex;
-                const bool capsule=a.geometry==Geometry::Capsule ||
-                    b.geometry==Geometry::Capsule;
-                const bool rounded_a=a.geometry==Geometry::Sphere ||
-                    a.geometry==Geometry::Capsule;
-                const bool rounded_b=b.geometry==Geometry::Sphere ||
-                    b.geometry==Geometry::Capsule;
-                GpuPcmBoxPair request{};
+                GpuPcmBoxPair request{first,second,edge,reset_cache,
+                    manager.pcm_candidate_capacity,plane,0.f,0.f,
+                    previously_touching,manager.pcm_candidate_complete};
                 if(plane) {
-                    const Shape& floor=a.geometry==Geometry::Plane?a:b;
-                    const Shape& box=a.geometry==Geometry::Plane?b:a;
+                    const Shape& floor=shapes_[first];
+                    const Shape& box=shapes_[second];
                     if(box.motion!=Motion::Dynamic)
                         throw std::logic_error(
                             "PCM plane-box requires the admitted dynamic box");
-                    request={first,second,edge,reset_cache,
-                        single?1u:16u,true,floor.position.y,
-                        contact_distance,previously_touching,true};
-                }else {
-                    const bool complete=capsule?rounded_a && rounded_b:single;
-                    const auto capacity=single?1u:(capsule || convex?4u:16u);
-                    request={first,second,edge,reset_cache,
-                        capacity,false,0.f,0.f,previously_touching,complete};
+                    request.plane_height=floor.position.y;
+                    request.contact_distance=contact_distance;
                 }
                 request.routing_retained=!plane && !reset_cache;
                 if(pcm_count<gpu_pcm_pairs_.size())
@@ -6387,8 +6382,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         // PxcNpBatch::discreteNarrowPhase sorts geometry types (plane
         // before box) independently of ScShapeInteraction actor order.
         // Gu box/box uses the source-oriented Sc contact manager.
-        const bool plane_pair=a.geometry==Geometry::Plane ||
-                              b.geometry==Geometry::Plane;
+        const bool plane_pair=island_edges_[edge].pcm_plane_pair;
         // A device-owned PCM manager omitted from the submitted refresh
         // stream retains its committed witness, not a new CPU Gu source.
         const bool retained_device_contact=
@@ -12288,8 +12282,7 @@ void Scene::pack_gpu_dy_contact_descriptor(
             "GPU Dy contact source differs from Sc candidate identity");
     if(early_device_admission && gpu_dy_reserves_pcm(m.edge_handle)) {
         const auto edge=m.edge_handle;
-        const auto capacity=pcm_normal_capacity(
-            shapes_[m.pair.a].geometry,shapes_[m.pair.b].geometry);
+        const auto capacity=island_edges_[edge].pcm_candidate_capacity==1u?1u:4u;
         if(edge>=gpu_dy_pcm_patch_seeds_.size() ||
            m.friction_patch_count!=1u || m.solver_offset!=0u ||
            m.count>capacity || capacity>prepared_contact_rows_ ||
@@ -12305,8 +12298,8 @@ void Scene::pack_gpu_dy_contact_descriptor(
     const bool resident_pcm=prep.pcm_source!=0xffffffffu;
     if(prep.manager_edge!=m.edge_handle)
         throw std::logic_error("GPU Dy contact source changed after preparation");
-    const auto pcm_capacity=resident_pcm?pcm_normal_capacity(
-        shapes_[m.pair.a].geometry,shapes_[m.pair.b].geometry):0u;
+    const auto pcm_capacity=resident_pcm
+        ?(island_edges_[m.edge_handle].pcm_candidate_capacity==1u?1u:4u):0u;
     const std::size_t numerical_count=m.count;
     if(m.solver_offset>prepared_contact_rows_ ||
        numerical_count>prepared_contact_rows_-m.solver_offset)

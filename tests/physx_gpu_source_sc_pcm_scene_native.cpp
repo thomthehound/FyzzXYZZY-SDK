@@ -6103,6 +6103,30 @@ void verify_sparse_contact_stream(
                 current_results[i].count()>0u &&
                 current_results[i].touch_transition()==native::GpuPcmTouchTransition::Persists,
             "PCM route growth changed surviving refresh identity or touch");
+
+    // Recycle a four-witness box manager as a single-witness sphere manager.
+    cpu.set_position(moving_cpu.back(),{57.5f,1.f,0.f});
+    gpu.set_position(moving_gpu.back(),{57.5f,1.f,0.f});
+    cpu.advance_collision();
+    gpu.advance_collision();
+    check_transitions(0u,1u);
+    const auto sphere_cpu=cpu.add_dynamic_sphere(0.5f,{55.f,1.f,0.f},1.f);
+    const auto sphere_gpu=gpu.add_dynamic_sphere(0.5f,{55.f,1.f,0.f},1.f);
+    cpu.advance_collision();
+    gpu.advance_collision();
+    check_transitions(1u,0u);
+    check_ordinals();
+    require(gpu.contact_edge_index({fixed_gpu.back(),sphere_gpu})==retained_edge,
+        "Sphere admission did not recycle the retired box manager");
+    const auto sphere_pair=std::find_if(gpu.contacts().begin(),gpu.contacts().end(),
+        [&](const auto& contact){return contact.edge_handle==retained_edge;});
+    const auto cpu_pair=std::find_if(cpu.contacts().begin(),cpu.contacts().end(),
+        [&](const auto& contact){return contact.pair==Pair{fixed_cpu.back(),sphere_cpu};});
+    require(sphere_pair!=gpu.contacts().end() && cpu_pair!=cpu.contacts().end() &&
+            sphere_pair->count==1u && cpu_pair->count==1u &&
+            std::fabs(sphere_pair->points[0].separation-
+                      cpu_pair->points[0].separation)<0.002f,
+        "Recycled PCM manager retained the previous geometry classification");
 }
 
 // Sc's dormant contact managers retain their own Gu publication. They
