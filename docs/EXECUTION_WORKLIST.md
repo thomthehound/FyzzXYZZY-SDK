@@ -154,7 +154,11 @@ Implementation order:
    lifecycle-owned routes maintain continuation and face eligibility
    without a per-epoch host route traversal. The producer interface accepts
    a candidate domain and output reservation and returns the selected
-   witness span. Scene still needs to retire its CPU refresh roster.
+   witness span. Partial GPU-only Scene epochs execute counted refreshes;
+   complete awake epochs borrow the canonical order directly. Sc verifies
+   the selected membership against the still-host-prepared Dy reservation
+   domain before committing the frame. Retire that preparation dependency
+   before removing Sc's refresh roster.
    Plane manager routes own authored height and combined contact distance;
    refresh submission no longer rewrites those fields.
    Retained touch contributes directly to

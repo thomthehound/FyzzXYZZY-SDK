@@ -5877,7 +5877,17 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // PCM borrows resident geometry and candidate topology.
     // Numerical materials and retained friction are CPU work concurrent
     // with the executing GPU contact producer.
-    if(gpu_results_pending || gu_only_device_epoch ||
+    // Complete awake PCM borrows canonical manager order directly.
+    // Partial GPU-owned epochs select their refresh stream on the device.
+    const bool counted_pcm=gpu_results_pending && candidate_topology.enabled &&
+        !legacy_gu_present && !host_pcm_seen &&
+        gpu_pcm_pairs_.size()<candidate_topology.handles.size();
+    if(counted_pcm) {
+        gpu_pcm_results_.resize(candidate_topology.handles.size());
+        gpu_broadphase_->enqueue_gpu_pcm_counted_contacts(
+            gpu_pcm_results_,static_cast<std::uint32_t>(island_edges_.size()),
+            early_device_graph,candidate_topology);
+    }else if(gpu_results_pending || gu_only_device_epoch ||
        joint_only_device_admission ||
        (source_gpu_pcm && gpu_pcm_pairs_.empty()))
         gpu_broadphase_->enqueue_gpu_pcm_box_contacts(
@@ -6972,7 +6982,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         FYZZ_PROFILE_SCOPE("sc.pcm_witness_join");
         if(gpu_results_pending) {
             FYZZ_PROFILE_SCOPE("sc.pcm_witness_wait");
-            gpu_broadphase_->finish_gpu_pcm_box_contacts();
+            const auto published=gpu_broadphase_->finish_gpu_pcm_box_contacts();
+            if(counted_pcm) {
+                // Dy still reserves from the prepared Sc membership.
+                // A disagreement rejects the whole speculative frame.
+                if(published.size()!=gpu_pcm_pairs_.size())
+                    throw std::logic_error("Counted PCM extent differs from prepared Sc membership");
+                gpu_pcm_results_.resize(published.size());
+            }
         }
         FYZZ_PROFILE_SCOPE("sc.pcm_witness_publish");
         const auto cpu_found=next_found_contacts_.size();

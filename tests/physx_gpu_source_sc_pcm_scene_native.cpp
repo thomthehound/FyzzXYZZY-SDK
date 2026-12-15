@@ -302,8 +302,11 @@ struct SourceScDeviceIslandFixture {
     static void verify_partial_pcm_order(const SourceScOwnedGpuBroadphaseNative& owner,
             std::size_t refresh_count) {
         const auto& pcm=*owner.pcm_;
-        if(!pcm.schedule_.getSize() || pcm.pair_schedule_.size()!=refresh_count)
-            throw std::runtime_error("Partial PCM refresh lost its distinct membership");
+        if(!pcm.schedule_.getSize() || !pcm.pair_schedule_.empty() ||
+           pcm.device_contact_pair_count()!=refresh_count ||
+           pcm.last_route_source_visits()!=0u ||
+           pcm.last_header_join_bytes()!=4u+pcm.island_contact_order_count_*8u)
+            throw std::runtime_error("Partial PCM refresh lost device-selected membership");
     }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
