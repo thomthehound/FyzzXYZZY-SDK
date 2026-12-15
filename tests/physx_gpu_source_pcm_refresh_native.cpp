@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -25,9 +26,11 @@ void require(bool ok,const char* message) {
 }
 
 void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
-            ShaderBinary candidate_shader) {
-    constexpr std::uint32_t count=128u*129u+17u;
-    constexpr std::uint32_t edge_capacity=count*3u;
+            std::optional<ShaderBinary> candidate_shader) {
+    constexpr std::uint32_t geometry_capacity=137u;
+    const bool geometry_only=candidate_shader.has_value();
+    const std::uint32_t count=geometry_only?geometry_capacity:128u*129u+17u;
+    const std::uint32_t edge_capacity=count*3u;
     constexpr std::uint32_t dynamic=1u<<16u;
     constexpr std::uint32_t sleeping=native::gpu_dy_candidate_sleeping_bit;
     constexpr std::uint32_t kinematic=native::gpu_dy_candidate_kinematic_bit;
@@ -86,7 +89,6 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
     }
     const auto pose_buffer=context.create_buffer(sizeof(poses));
     const auto geometry_buffer=context.create_buffer(sizeof(geometry));
-    constexpr std::uint32_t geometry_capacity=137u;
     const auto result_buffer=context.create_buffer(geometry_capacity*40u);
     const auto continuation_buffer=context.create_buffer(12u,MemoryPlacement::DeviceLocal);
     context.upload(pose_buffer,0u,poses.data(),sizeof(poses));
@@ -109,7 +111,12 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
     const auto journal_args=args_address+SourcePcmRefreshNativeStage::journal_args_offset;
     SourcePcmRefreshNativeStage stage(context,std::move(shader));
     SourceScContactHistoryNativeStage history(context,std::move(journal_shader));
-    SourcePcmBoxCandidatesNativeStage candidates_stage(context,std::move(candidate_shader));
+    std::optional<SourcePcmBoxCandidatesNativeStage> candidates_stage;
+    if(candidate_shader) {
+        std::clog<<"PCM counted geometry: creating numerical pipeline\n"<<std::flush;
+        candidates_stage.emplace(context,std::move(*candidate_shader));
+    }
+    std::clog<<"PCM counted fixture: pipelines initialized\n"<<std::flush;
     using Phase=SourceScContactHistoryNativeStage::Phase;
     context.upload(contact_buffer,0u,contacts.data(),contact_bytes);
     const auto run=[&](std::uint32_t candidates,bool verify_journal=false,
@@ -160,7 +167,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
                 edge_address,journal_address,witness_address,candidates,edge_capacity,
                 0u,0u,journal_args);
         if(verify_geometry)
-            candidates_stage.append(stream,addresses,pose_address,geometry_address,
+            candidates_stage->append(stream,addresses,pose_address,geometry_address,
                 route_address,schedule_address,result_address,edge_address,
                 continuation_address,witness_address,0u,0u,candidates,
                 static_cast<std::uint32_t>(poses.size()),edge_capacity,true,7u,args_address);
@@ -169,14 +176,24 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         context.download(args_buffer,0u,args.data(),sizeof(args));
         context.download(schedule_buffer,0u,actual.data(),schedule_bytes);
         const auto selected=actual[0];
-        const auto groups=(selected*81u+127u)/128u;
         const auto x=SourceScContactHistoryNativeStage::selected_groups_x(
             context.device_info(),candidates);
-        require(selected==expected.size() &&
-                args==std::array<std::uint32_t,12>{(selected+63u)/64u,1u,1u,
-                    std::min(groups,x),std::max(1u,(groups+x-1u)/x),1u,
-                    (selected+31u)/32u,1u,1u,(selected+127u)/128u,1u,1u},
-            "Device PCM refresh extent or dispatch dimensions differ from membership");
+        const auto expected_count=static_cast<std::uint32_t>(expected.size());
+        const auto expected_groups=(expected_count*81u+127u)/128u;
+        const std::array<std::uint32_t,12> expected_args{
+            (expected_count+63u)/64u,1u,1u,
+            std::min(expected_groups,x),std::max(1u,(expected_groups+x-1u)/x),1u,
+            (expected_count+31u)/32u,1u,1u,(expected_count+127u)/128u,1u,1u};
+        if(selected!=expected_count || args!=expected_args) {
+            std::cerr<<"PCM refresh domain="<<candidates<<" journal="<<verify_journal
+                <<" geometry="<<verify_geometry<<" selected="<<selected
+                <<" expected="<<expected_count<<" indirect:";
+            for(const auto word:args)std::cerr<<' '<<word;
+            std::cerr<<" expected:";
+            for(const auto word:expected_args)std::cerr<<' '<<word;
+            std::cerr<<'\n';
+            throw std::runtime_error("Device PCM refresh extent or dispatch dimensions differ from membership");
+        }
         require(std::equal(expected.begin(),expected.end(),actual.begin()+1u) &&
                 std::all_of(actual.begin()+1u+expected.size(),actual.end(),
                     [](auto edge){return edge==0xffffffffu;}),
@@ -276,51 +293,53 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         }
         return selected;
     };
-    const auto first=run(count,true);
-    require(first>0u && first<count,"Mixed activity did not select a sparse refresh");
-    // Activity changes and order edits do not require authored refresh ranks.
-    actors[0]=live|dynamic|active;
-    actors[2]=live|dynamic|sleeping;
-    std::rotate(order.begin(),order.begin()+117u,order.end());
-    require(run(count-19u)!=0u,"Authored wake lost its device refresh");
-    // Every dynamic sleeps, including the actor released from kinematic mode.
-    for(auto& word:actors)
-        if(word&dynamic)word=live|dynamic|sleeping;
-    actors[4]=live|dynamic|sleeping;
-    for(auto& route:routes)route.candidate_capacity&=~(
-        source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
-    require(run(count,true)==0u,"Dormant epoch retained stale indirect work");
-    const auto reset_edge=order[0];
-    routes[reset_edge].candidate_capacity|=source_pcm_reset_cache_bit;
-    require(run(count)==1u && run(1u,true)==1u,
-        "A manager-local invalidation did not refresh dormant geometry");
-    routes[reset_edge].candidate_capacity&=~source_pcm_reset_cache_bit;
-    for(auto& word:actors)
-        if(word&dynamic)word=live|dynamic|active;
-    require(run(count)==count,"Awake epoch omitted candidate managers");
-
-    // Drive the actual numerical producer from selection and snapshot in
-    // one ordered queue, with a partial final 64-lane group.
-    actors[0]=live|dynamic|sleeping;
-    actors[2]=live|dynamic|active;
-    for(std::uint32_t i=0u;i<geometry_capacity;++i) {
-        const auto edge=order[i];
-        contacts[edge]={i%3u==0u?0u:2u,1u,0u};
-        routes[edge]={0u,i%2u,0u,source_pcm_plane_bit};
+    if(!geometry_only) {
+        const auto first=run(count,true);
+        require(first>0u && first<count,"Mixed activity did not select a sparse refresh");
+        // Activity changes and order edits do not require authored refresh ranks.
+        actors[0]=live|dynamic|active;
+        actors[2]=live|dynamic|sleeping;
+        std::rotate(order.begin(),order.begin()+117u,order.end());
+        require(run(count-19u)!=0u,"Authored wake lost its device refresh");
+        // Every dynamic sleeps, including the actor released from kinematic mode.
+        for(auto& word:actors)
+            if(word&dynamic)word=live|dynamic|sleeping;
+        actors[4]=live|dynamic|sleeping;
+        for(auto& route:routes)route.candidate_capacity&=~(
+            source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
+        require(run(count,true)==0u,"Dormant epoch retained stale indirect work");
+        const auto reset_edge=order[0];
+        routes[reset_edge].candidate_capacity|=source_pcm_reset_cache_bit;
+        require(run(count)==1u && run(1u,true)==1u,
+            "A manager-local invalidation did not refresh dormant geometry");
+        routes[reset_edge].candidate_capacity&=~source_pcm_reset_cache_bit;
+        for(auto& word:actors)
+            if(word&dynamic)word=live|dynamic|active;
+        require(run(count)==count,"Awake epoch omitted candidate managers");
+    }else {
+        // Drive the actual numerical producer from selection and snapshot in
+        // one ordered queue, with a partial final 64-lane group.
+        actors[0]=live|dynamic|sleeping;
+        actors[2]=live|dynamic|active;
+        for(std::uint32_t i=0u;i<geometry_capacity;++i) {
+            const auto edge=order[i];
+            contacts[edge]={i%3u==0u?0u:2u,1u,0u};
+            routes[edge]={0u,i%2u,0u,source_pcm_plane_bit};
+        }
+        const auto finite_edge=order[0];
+        contacts[finite_edge]={2u,0u,0u};
+        routes[finite_edge]={0u,1u,0u,1u|source_pcm_reset_cache_bit};
+        context.upload(contact_buffer,0u,contacts.data(),contact_bytes);
+        require(run(geometry_capacity,true,true)==92u,
+            "Mixed activity did not execute the expected compact geometry domain");
+        actors[2]=live|dynamic|sleeping;
+        routes[finite_edge].candidate_capacity&=~source_pcm_reset_cache_bit;
+        require(run(geometry_capacity,true,true)==0u,
+            "Dormant geometry dispatched stale work");
+        routes[finite_edge].candidate_capacity|=source_pcm_reset_cache_bit;
+        require(run(geometry_capacity,true,true)==1u,
+            "Dormant invalidation did not execute its finite geometry");
     }
-    const auto finite_edge=order[0];
-    contacts[finite_edge]={2u,0u,0u};
-    routes[finite_edge]={0u,1u,0u,1u|source_pcm_reset_cache_bit};
-    context.upload(contact_buffer,0u,contacts.data(),contact_bytes);
-    require(run(geometry_capacity,true,true)==92u,
-        "Mixed activity did not execute the expected compact geometry domain");
-    actors[2]=live|dynamic|sleeping;
-    routes[finite_edge].candidate_capacity&=~source_pcm_reset_cache_bit;
-    require(run(geometry_capacity,true,true)==0u,
-        "Dormant geometry dispatched stale work");
-    routes[finite_edge].candidate_capacity|=source_pcm_reset_cache_bit;
-    require(run(geometry_capacity,true,true)==1u,
-        "Dormant invalidation did not execute its finite geometry");
     for(const auto address:{order_address,contact_address,actor_address,route_address,
             prefix_address,schedule_address,args_address,edge_address,witness_address,
             journal_address,pose_address,geometry_address,result_address,
@@ -334,7 +353,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
 
 int main(int argc,char** argv) {
     try {
-        require(argc==4,"Expected source PCM refresh, history and candidate shaders");
+        require(argc==3 || argc==4,"Expected refresh/history shaders and optional candidate shader");
         const auto load=[](const char* path) {
             std::ifstream file(path,std::ios::binary);
             require(bool(file),"Missing source PCM shader");
@@ -353,7 +372,8 @@ int main(int argc,char** argv) {
 #else
         Context context(Backend::Vulkan);
 #endif
-        verify(context,load(argv[1]),load(argv[2]),load(argv[3]));
+        verify(context,load(argv[1]),load(argv[2]),
+            argc==4?std::optional<ShaderBinary>{load(argv[3])}:std::nullopt);
         std::cout<<"Source PCM device refresh selection PASS\n";
         return 0;
     }catch(const std::exception& error) {

@@ -288,8 +288,10 @@ public:
         return pcm_->resets_all_caches();
     }
     bool publish_gpu_pcm_manager_route(std::uint32_t edge,native::Pair shapes,
-            std::uint32_t capacity,bool plane,bool complete) override {
-        pcm_->publish_manager_route(edge,shapes,capacity,plane,complete,aabb_->capacity());
+            std::uint32_t capacity,bool plane,bool complete,
+            float plane_height,float contact_distance) override {
+        pcm_->publish_manager_route(edge,shapes,capacity,plane,complete,
+            plane_height,contact_distance,aabb_->capacity());
         return true;
     }
     void reset_gpu_pcm_manager_cache(std::uint32_t edge,bool prior_touch) override {

@@ -141,21 +141,28 @@ public:
         return true;
     }
     void publish_manager_route(std::uint32_t edge,native::Pair shapes,
-            std::uint32_t capacity,bool plane,bool complete,std::uint32_t shape_capacity) {
+            std::uint32_t capacity,bool plane,bool complete,
+            float plane_height,float contact_distance,std::uint32_t shape_capacity) {
         if(edge>source_pcm_refresh_edge_mask)
             throw std::out_of_range("Source Sc PCM refresh EdgeIndex overflow");
         const auto first=plane?0u:sc_.source_element_handle(shapes.a);
         const auto second=sc_.source_element_handle(shapes.b);
         if((!plane && first>=shape_capacity) || second>=shape_capacity)
             throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
-        // Plane height and offset are authored with the refresh; its finite
-        // endpoint is stable just like the two endpoints of a finite pair.
-        if(plane && edge<pair_host_.size() &&
-           (pair_host_[edge].candidate_capacity&
-               ~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit))==source_pcm_plane_bit &&
-           pair_host_[edge].second_element==second)return;
-        write_pair_route(edge,{first,second,(!plane && capacity==4u && !complete)?1u:0u,
-            plane?source_pcm_plane_bit:capacity});
+        if(plane) {
+            if(!std::isfinite(plane_height) || !std::isfinite(contact_distance) ||
+               contact_distance<0.f)
+                throw std::invalid_argument("Sc PCM plane descriptor is invalid");
+            // Authored edits may update the same manager repeatedly before
+            // its next refresh. Preserve its pending reset nomination.
+            const auto pending=edge<pair_host_.size()
+                ?pair_host_[edge].candidate_capacity&
+                    (source_pcm_reset_cache_bit|source_pcm_prior_touch_bit):0u;
+            write_pair_route(edge,{std::bit_cast<std::uint32_t>(plane_height),
+                second,std::bit_cast<std::uint32_t>(contact_distance),
+                source_pcm_plane_bit|pending});
+        }else
+            write_pair_route(edge,{first,second,(capacity==4u && !complete)?1u:0u,capacity});
     }
 
     void reset_manager_cache(std::uint32_t edge,bool prior_touch) {
@@ -524,7 +531,7 @@ public:
                     throw std::invalid_argument(
                         "GPU PCM candidate count must match its geometry");
             }
-            if(request.plane_pair &&
+            if(!request.manager_route && request.plane_pair &&
                (!std::isfinite(request.plane_height) ||
                 !std::isfinite(request.contact_distance) ||
                 request.contact_distance<0.0f))
@@ -544,14 +551,7 @@ public:
                 schedule_dirty.push_back(i);
             }
             if(request.manager_route) {
-                if(!request.plane_pair) {
-                    if(!full_upload)++last_retained_pair_routing_;
-                }else {
-                    auto route=pair_host_[request.edge];
-                    route.first_element=std::bit_cast<std::uint32_t>(request.plane_height);
-                    route.geometry_policy=std::bit_cast<std::uint32_t>(request.contact_distance);
-                    write_pair_route(request.edge,route);
-                }
+                if(!full_upload)++last_retained_pair_routing_;
             }else {
                 // Direct producer requests explicitly author their own routes.
                 manager_routes_need_replay_=true;

@@ -705,6 +705,20 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         actor.sleeping=false;
         publish_gpu_dy_candidate_activity(id);
     }
+    if(changing_pose) {
+        if(actor.motion!=Motion::Dynamic &&
+           (gpu_dy_pcm_sparse_reservation_ ||
+            (actor.motion==Motion::Kinematic && actor.joint_count && gpu_dy_joint_geometry_valid_)))
+            gpu_dy_immovable_pose_edits_.push_back(id);
+        if(!rigid_node(actor.motion))invalidate_gpu_dy_joint_static_pose(id);
+        // Authored transforms are discontinuities: retained strong-friction
+        // anchors must not bridge either a translation or an orientation edit.
+        erase_body_friction_history(id);
+        actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_pose;
+        actor.position=position;
+        actor.orientation=normalized;
+        invalidate_body_shapes(id);
+    }
     // ScRigidSim::notifyShapesOfTransformChange calls
     // ShapeInteraction::resetManagerCachedState for every existing
     // overlap interaction. That invalidates PxsContactManager's PCM
@@ -728,18 +742,6 @@ void Scene::set_pose(BodyId id, Vec3 position, Quat orientation) {
         if(invalidated)dirty_=true;
     }
     if(!changing_pose)return;
-    if(actor.motion!=Motion::Dynamic &&
-       (gpu_dy_pcm_sparse_reservation_ ||
-        (actor.motion==Motion::Kinematic && actor.joint_count && gpu_dy_joint_geometry_valid_)))
-        gpu_dy_immovable_pose_edits_.push_back(id);
-    if(!rigid_node(actor.motion))invalidate_gpu_dy_joint_static_pose(id);
-    // Authored transforms are discontinuities: retained strong-friction
-    // anchors must not bridge either a translation or an orientation edit.
-    erase_body_friction_history(id);
-    actor.gpu_dy_motion_dirty|=gpu_dy_reuse_actor_pose;
-    actor.position=position;
-    actor.orientation=normalized;
-    invalidate_body_shapes(id);
     // Preserve the established source contact-manager wake handoff:
     // relocating or rotating either endpoint wakes old touching peers
     // before their previous Gu managers can be retired.
@@ -1231,10 +1233,10 @@ void Scene::set_attached_shape_offsets(ShapeId id, float contact_offset,
         gpu_broadphase_->mark_shape_bounds_changed(id,contact_offset);
     // A changed contact distance requires fresh PCM witnesses, and
     // authored shape offsets invalidate friction correlation.
-    invalidate_shape_contact_history(id);
     if(actor.rest_offset!=rest_offset)invalidate_gpu_dy_contact_materials(id,false);
     actor.contact_offset=contact_offset;
     actor.rest_offset=rest_offset;
+    invalidate_shape_contact_history(id);
     actor.cached_bounds_current=false;
     if(actor.geometry!=Geometry::Plane)
         gpu_broadphase_snapshot_current_=false;
@@ -3523,9 +3525,11 @@ void Scene::reset_pcm_cache(EdgeIndex edge) {
     if(gpu_dy_pcm_refresh_membership_valid_)
         gpu_dy_pcm_refresh_edits_.push_back(edge);
     auto& manager=island_edges_[edge];
-    if(manager.pcm_manager_route && gpu_broadphase_)
-        gpu_broadphase_->reset_gpu_pcm_manager_cache(edge,manager.connected);
     manager.pcm_cache={};
+    if(manager.pcm_manager_route && gpu_broadphase_) {
+        if(manager.pcm_plane_pair)publish_pcm_manager_route(edge);
+        else gpu_broadphase_->reset_gpu_pcm_manager_cache(edge,manager.connected);
+    }
 }
 
 void Scene::publish_pcm_manager_route(EdgeIndex edge) {
@@ -3535,9 +3539,13 @@ void Scene::publish_pcm_manager_route(EdgeIndex edge) {
     const auto pair=manager.shapes;
     const bool reverse=manager.pcm_plane_pair
         ?shapes_[pair.a].geometry!=Geometry::Plane:manager.gu_order_reversed;
+    const Pair ordered=reverse?Pair{pair.b,pair.a}:pair;
+    const float plane_height=manager.pcm_plane_pair?shapes_[ordered.a].position.y:0.f;
+    const float plane_distance=manager.pcm_plane_pair
+        ?shapes_[ordered.a].contact_offset+shapes_[ordered.b].contact_offset:0.f;
     manager.pcm_manager_route=gpu_broadphase_->publish_gpu_pcm_manager_route(
-        edge,reverse?Pair{pair.b,pair.a}:pair,manager.pcm_candidate_capacity,
-        manager.pcm_plane_pair,manager.pcm_candidate_complete);
+        edge,ordered,manager.pcm_candidate_capacity,manager.pcm_plane_pair,
+        manager.pcm_candidate_complete,plane_height,plane_distance);
     if(manager.pcm_manager_route &&
        (!manager.pcm_cache.initialized || !manager.pcm_cache.device_history))
         gpu_broadphase_->reset_gpu_pcm_manager_cache(edge,manager.connected);
@@ -5752,13 +5760,13 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     manager.pcm_candidate_complete};
                 request.manager_route=manager.pcm_manager_route;
                 if(plane) {
-                    const Shape& floor=shapes_[first];
-                    const Shape& box=shapes_[second];
-                    if(box.motion!=Motion::Dynamic)
+                    if(shapes_[second].motion!=Motion::Dynamic)
                         throw std::logic_error(
                             "PCM plane-box requires the admitted dynamic box");
-                    request.plane_height=floor.position.y;
-                    request.contact_distance=contact_distance;
+                    if(!request.manager_route) {
+                        request.plane_height=shapes_[first].position.y;
+                        request.contact_distance=contact_distance;
+                    }
                 }
                 request.routing_retained=!plane && !reset_cache;
                 if(pcm_count<gpu_pcm_pairs_.size())

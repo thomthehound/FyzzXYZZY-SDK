@@ -258,6 +258,26 @@ struct SourceScDeviceIslandFixture {
                 (source_pcm_reset_cache_bit|source_pcm_prior_touch_bit))
             throw std::runtime_error("Authored Sc cache reset did not nominate its manager");
     }
+    static void verify_plane_route(SourceScOwnedGpuBroadphaseNative& owner,
+            std::uint32_t edge,float height,float distance,bool pending) {
+        const auto& pcm=*owner.pcm_;
+        const auto& route=pcm.pair_host_.at(edge);
+        const auto expected_flags=source_pcm_plane_bit|
+            (pending?source_pcm_reset_cache_bit|source_pcm_prior_touch_bit:0u);
+        if(route.first_element!=std::bit_cast<std::uint32_t>(height) ||
+           route.geometry_policy!=std::bit_cast<std::uint32_t>(distance) ||
+           route.candidate_capacity!=expected_flags)
+            throw std::runtime_error("Sc plane manager route differs from authored geometry");
+        if(!pending) {
+            SourcePcmBoxPairNative resident{};
+            const auto mapped=owner.addresses_.resolve(pcm.pairs_.getDevicePtr()+
+                std::size_t(edge)*sizeof(resident),sizeof(resident));
+            owner.context_.download(
+                mapped.buffer,mapped.offset,&resident,sizeof(resident));
+            if(std::memcmp(&route,&resident,sizeof(route))!=0)
+                throw std::runtime_error("Resident plane route differs from Sc manager");
+        }
+    }
     static bool software_adapter(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.context_.device_info().software_adapter;
     }
@@ -10448,8 +10468,8 @@ void verify_plane_pcm_without_finite_pcm(
         load_native_gpu_pcm_shaders(backend,pcm),std::move(shader));
     auto* source=producer.get();
     gpu.set_gpu_broadphase(std::move(producer));
-    cpu.add_static_floor(0.f);
-    gpu.add_static_floor(0.f);
+    const auto floor_cpu=cpu.add_static_floor(0.f);
+    const auto floor_gpu=gpu.add_static_floor(0.f);
     cpu.add_static_box({0.5f,0.5f,0.5f},{5.f,2.f,0.f});
     const auto box_support=gpu.add_static_box(
         {0.5f,0.5f,0.5f},{5.f,2.f,0.f});
@@ -10470,6 +10490,27 @@ void verify_plane_pcm_without_finite_pcm(
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     native::GpuPcmFrictionAnchorFixture::verify_pcm_contact_arena(gpu);
+    const auto plane_edge=native::GpuPcmFrictionAnchorFixture::
+        contact_manager_edge(gpu,{floor_gpu,g[0]});
+    // Move the plane and edit both contact offsets before a Gu refresh.
+    // The existing manager owns the new route immediately, not its refresh rank.
+    cpu.set_position(floor_cpu,{0.f,0.03f,0.f});
+    gpu.set_position(floor_gpu,{0.f,0.03f,0.f});
+    cpu.set_shape_offsets(floor_cpu,0.06f,0.f);
+    gpu.set_shape_offsets(floor_gpu,0.06f,0.f);
+    cpu.set_shape_offsets(c[0],0.04f,0.f);
+    gpu.set_shape_offsets(g[0],0.04f,0.f);
+    physx_gpu::SourceScDeviceIslandFixture::verify_plane_route(
+        *source,plane_edge,0.03f,0.06f+0.04f,true);
+    cpu.advance_collision(true);
+    gpu.advance_collision(true);
+    require(native::GpuPcmFrictionAnchorFixture::
+                contact_manager_edge(gpu,{floor_gpu,g[0]})==plane_edge,
+            "Authored plane geometry replaced its contact manager");
+    physx_gpu::SourceScDeviceIslandFixture::verify_plane_route(
+        *source,plane_edge,0.03f,0.06f+0.04f,false);
+    require(cpu.contacts().size()==gpu.contacts().size(),
+        "Authored plane route changed contact membership");
     const auto box_edge=native::GpuPcmFrictionAnchorFixture::
         contact_manager_edge(gpu,{box_support,g[1]});
     const auto sphere_edge=native::GpuPcmFrictionAnchorFixture::
@@ -10490,9 +10531,9 @@ void verify_plane_pcm_without_finite_pcm(
     require(box_edge!=std::numeric_limits<std::uint32_t>::max() &&
             sphere_edge!=std::numeric_limits<std::uint32_t>::max() &&
             physx_gpu::SourceScDeviceIslandFixture::touch(
-                *source,box_edge)==expected_gu_touch(box_edge,0u) &&
+                *source,box_edge)==expected_gu_touch(box_edge,1u) &&
             physx_gpu::SourceScDeviceIslandFixture::touch(
-                *source,sphere_edge)==expected_gu_touch(sphere_edge,0u),
+                *source,sphere_edge)==expected_gu_touch(sphere_edge,1u),
         "Collision-only Scene did not publish finite Gu touch to device history");
     cpu.advance_collision(true);
     gpu.advance_collision(true);

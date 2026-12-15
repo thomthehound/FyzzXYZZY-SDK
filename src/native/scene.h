@@ -1151,7 +1151,7 @@ public:
     virtual bool begin_gpu_pcm_route_publication() noexcept {return false;}
     virtual bool gpu_pcm_resets_all_caches() const noexcept {return false;}
     virtual bool publish_gpu_pcm_manager_route(std::uint32_t,Pair,
-        std::uint32_t,bool,bool) {return false;}
+        std::uint32_t,bool,bool,float,float) {return false;}
     virtual void reset_gpu_pcm_manager_cache(std::uint32_t,bool) {}
     virtual void retire_gpu_pcm_manager_route(std::uint32_t) noexcept {}
     // The existing scene stream submits GPU PCM without waiting for Sc.

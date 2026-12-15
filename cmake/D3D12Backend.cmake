@@ -743,8 +743,13 @@ if(FYZZXYZZY_BUILD_D3D12)
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
       LIBRARIES FyzzXYZZY::ComputeD3D12 fyzzxyzzy_source_gpu_primitives_d3d12
       DEPENDS fyzzxyzzy_source_pcm_refresh_shader_d3d12 fyzzxyzzy_source_sc_contact_history_shader_d3d12 fyzzxyzzy_source_pcm_box_candidates_shader_d3d12
-      ARGS "${FYZZXYZZY_SOURCE_PCM_REFRESH_DXIL}" "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL}" "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}")
-    set_tests_properties(fyzzxyzzy_source_pcm_refresh_d3d12 PROPERTIES
+      ARGS "${FYZZXYZZY_SOURCE_PCM_REFRESH_DXIL}" "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL}")
+    add_test(NAME fyzzxyzzy_source_pcm_refresh_geometry_d3d12
+      COMMAND $<TARGET_FILE:fyzzxyzzy_source_pcm_refresh_d3d12>
+        "${FYZZXYZZY_SOURCE_PCM_REFRESH_DXIL}" "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_DXIL}"
+        "${FYZZXYZZY_SOURCE_PCM_BOX_DXIL}")
+    set_tests_properties(fyzzxyzzy_source_pcm_refresh_d3d12
+      fyzzxyzzy_source_pcm_refresh_geometry_d3d12 PROPERTIES
       ENVIRONMENT "FYZZXYZZY_D3D12_DEBUG=1")
     fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_pcm_box_candidates_d3d12
       SOURCES tests/physx_gpu_source_pcm_box_candidates_native.cpp src/native/GuPCMContactBoxBox.cpp src/native/GuPCMGjkEpa.cpp

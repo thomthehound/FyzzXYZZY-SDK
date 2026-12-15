@@ -144,6 +144,8 @@ Implementation order:
    extent and indirect launch dimensions; staged GJK/EPA compaction reads
    only the selected result prefix. Scene publication and production
    transaction ownership must adopt this path before Sc retires its refresh roster.
+   Plane manager routes own authored height and combined contact distance;
+   refresh submission no longer rewrites those fields.
    Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions
