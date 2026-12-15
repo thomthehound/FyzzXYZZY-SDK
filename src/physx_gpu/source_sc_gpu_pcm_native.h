@@ -135,6 +135,28 @@ public:
         if(indirect_buffer_)context_.retire_buffer(indirect_buffer_);
     }
 
+    bool begin_manager_route_publication() noexcept {
+        if(!std::exchange(manager_routes_need_replay_,false))return false;
+        retained_route_plan_={};
+        return true;
+    }
+    void publish_manager_route(std::uint32_t edge,native::Pair shapes,
+            std::uint32_t capacity,bool plane,bool complete,std::uint32_t shape_capacity) {
+        if(edge>source_pcm_refresh_edge_mask)
+            throw std::out_of_range("Source Sc PCM refresh EdgeIndex overflow");
+        const auto first=plane?0u:sc_.source_element_handle(shapes.a);
+        const auto second=sc_.source_element_handle(shapes.b);
+        if((!plane && first>=shape_capacity) || second>=shape_capacity)
+            throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
+        // Plane height and offset are authored with the refresh; its finite
+        // endpoint is stable just like the two endpoints of a finite pair.
+        if(plane && edge<pair_host_.size() &&
+           pair_host_[edge].candidate_capacity==source_pcm_plane_bit &&
+           pair_host_[edge].second_element==second)return;
+        write_pair_route(edge,{first,second,(!plane && capacity==4u && !complete)?1u:0u,
+            plane?source_pcm_plane_bit:capacity});
+    }
+
     void invalidate_after_rollback() noexcept {
         if(edge_relocation_pending_) {
             if(stream_.command_batch_generation()==edge_relocation_generation_) {
@@ -164,6 +186,9 @@ public:
         deferred_point_downloads_.clear();
         published_pair_count_=0u;
         pair_inputs_valid_=false;
+        pair_host_.clear();
+        pair_dirty_slots_.clear();
+        manager_routes_need_replay_=true;
         retained_route_plan_={};
         rebuild_required_=true;
         if(pcm_transaction_pending_) {
@@ -389,14 +414,13 @@ public:
            requests.size()>std::numeric_limits<std::uint32_t>::max())
             throw std::out_of_range("Source GPU PCM pair capacity overflow");
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
-        auto edge_capacity=std::max(minimum_edge_capacity,pair_route_capacity_);
-        const auto projection=sc_.source_handle_projection_count();
+        auto edge_capacity=std::max({minimum_edge_capacity,pair_route_capacity_,
+            static_cast<std::uint32_t>(pair_host_.size())});
         const auto prior_plan=std::exchange(retained_route_plan_,RoutePlan{});
         // Sc certifies unchanged membership and finite geometry in schedule order.
         const bool reuse_schedule=retained_schedule && prior_plan.valid &&
             pair_inputs_valid_ && !reset_manifolds_ &&
-            edge_capacity==pair_route_capacity_ && pair_schedule_.size()==pair_count &&
-            prior_plan.projection==projection && prior_plan.shape_capacity==shape_capacity;
+            edge_capacity==pair_route_capacity_ && pair_schedule_.size()==pair_count;
         bool has_gpu_requests=reuse_schedule;
         if(!reuse_schedule)for(const auto& request:requests) {
             ++last_route_source_visits_;
@@ -421,7 +445,6 @@ public:
                 pairs_.allocateCopyPrefixAsync(route_bytes,
                     full_upload?0u:std::size_t(pair_route_capacity_)*
                         sizeof(SourcePcmBoxPairNative),stream_,PX_FL);
-            if(full_upload)pair_host_.clear();
             pair_host_.resize(edge_capacity);
             if(full_upload)pair_schedule_.clear();
             const auto schedule_bytes=source_allocation_bytes(pair_count,4u);
@@ -432,7 +455,6 @@ public:
         const auto old_schedule_count=pair_schedule_.size();
         if(has_gpu_requests && !reuse_schedule)pair_schedule_.resize(pair_count);
         auto& dirty_slots=pair_dirty_slots_;
-        dirty_slots.clear();
         auto& schedule_dirty=schedule_dirty_ordinals_;
         schedule_dirty.clear();
         if(reuse_schedule) {
@@ -470,24 +492,25 @@ public:
                 first_face_pair=std::min(first_face_pair,i);
                 face_pair_end=i+1u;
             }
-            if(request.candidate_complete && !request.plane_pair &&
-               request.candidate_capacity!=1u && request.candidate_capacity!=4u)
-                throw std::invalid_argument(
-                    "Candidate-complete finite PCM requires bounded rounded geometry");
-            if(request.first==request.second)
-                throw std::invalid_argument("Sc PCM pair references one actor twice");
+            if(!request.manager_route) {
+                if(request.candidate_complete && !request.plane_pair &&
+                   request.candidate_capacity!=1u && request.candidate_capacity!=4u)
+                    throw std::invalid_argument(
+                        "Candidate-complete finite PCM requires bounded rounded geometry");
+                if(request.first==request.second)
+                    throw std::invalid_argument("Sc PCM pair references one actor twice");
+                if(request.candidate_capacity!=1u &&
+                   request.candidate_capacity!=4u && request.candidate_capacity!=16u)
+                    throw std::invalid_argument(
+                        "GPU PCM candidate count must match its geometry");
+            }
             if(request.plane_pair &&
                (!std::isfinite(request.plane_height) ||
                 !std::isfinite(request.contact_distance) ||
                 request.contact_distance<0.0f))
                 throw std::invalid_argument("Sc PCM plane descriptor is invalid");
-            if(request.candidate_capacity!=1u &&
-               request.candidate_capacity!=4u &&
-               request.candidate_capacity!=16u)
-                throw std::invalid_argument(
-                    "GPU PCM candidate count must match its geometry");
             if(!has_gpu_requests) {
-                invalidate_pair_route(request.edge);
+                if(!request.manager_route)invalidate_pair_route(request.edge);
                 continue;
             }
             const auto resetting=request.reset_cache || reset_manifolds_;
@@ -501,44 +524,40 @@ public:
                 pair_schedule_[i]=scheduled;
                 schedule_dirty.push_back(i);
             }
-            // Sc managers already carry their lifetime-owned ElementSim handles.
-            // Direct ShapeId requests resolve against the same native owner.
-            const auto first=request.plane_pair?0u:request.element_route
-                ?request.element_route->a:sc_.source_element_handle(request.first);
-            const auto second=request.element_route
-                ?request.element_route->b:sc_.source_element_handle(request.second);
-            if((!request.plane_pair && first>=shape_capacity) ||
-               second>=shape_capacity)
+            if(request.manager_route) {
+                if(!request.plane_pair) {
+                    if(!full_upload)++last_retained_pair_routing_;
+                    continue;
+                }
+                auto route=pair_host_[request.edge];
+                route.first_element=std::bit_cast<std::uint32_t>(request.plane_height);
+                route.geometry_policy=std::bit_cast<std::uint32_t>(request.contact_distance);
+                write_pair_route(request.edge,route);
+                continue;
+            }
+            // Direct producer requests explicitly author their own routes.
+            manager_routes_need_replay_=true;
+            const auto first=request.plane_pair?0u:sc_.source_element_handle(request.first);
+            const auto second=sc_.source_element_handle(request.second);
+            if((!request.plane_pair && first>=shape_capacity) || second>=shape_capacity)
                 throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
             const SourcePcmBoxPairNative next=request.plane_pair
                 ? SourcePcmBoxPairNative{
-                    std::bit_cast<std::uint32_t>(request.plane_height),
-                    second,
-                    std::bit_cast<std::uint32_t>(request.contact_distance),
-                    source_pcm_plane_bit}
+                    std::bit_cast<std::uint32_t>(request.plane_height),second,
+                    std::bit_cast<std::uint32_t>(request.contact_distance),source_pcm_plane_bit}
                 : SourcePcmBoxPairNative{
-                    first,second,expand_faces?1u:0u,
-                    request.candidate_capacity};
-            auto& packed=pair_host_[request.edge];
+                    first,second,expand_faces?1u:0u,request.candidate_capacity};
             if(!full_upload && !request.plane_pair &&
-               packed.first_element==first && packed.second_element==second &&
-               packed.geometry_policy==next.geometry_policy &&
-               (packed.candidate_capacity&
-                   (source_pcm_plane_bit|source_pcm_candidate_capacity_mask))==
-                   request.candidate_capacity)
+               std::memcmp(&pair_host_[request.edge],&next,sizeof(next))==0)
                 ++last_retained_pair_routing_;
-            if(full_upload || std::memcmp(&packed,&next,sizeof(next))!=0) {
-                packed=next;
-                dirty_slots.push_back(request.edge);
-            }
+            write_pair_route(request.edge,next);
         }
         if(has_device_witnesses) {
             pair_route_capacity_=edge_capacity;
             pair_inputs_valid_=true;
         }
         if(clean_schedule && has_device_witnesses)
-            retained_route_plan_={projection,shape_capacity,first_face_pair,
-                                  face_pair_end,needs_continuation,true};
+            retained_route_plan_={first_face_pair,face_pair_end,needs_continuation,true};
         FYZZ_PROFILE_COUNTER("pcm.native_route_source_visits",last_route_source_visits_);
         FYZZ_PROFILE_COUNTER("pcm.retained_native_pair_routing",last_retained_pair_routing_);
         update_pcm_scratch(
@@ -584,6 +603,7 @@ public:
             }
             upload_dirty(dirty_slots,pair_host_,pairs_.getDevicePtr());
             upload_dirty(schedule_dirty,pair_schedule_,schedule_.getDevicePtr());
+            dirty_slots.clear();
         }
         if(!uploads.empty())stream_.queue_uploads(uploads);
         reset_manifolds_=false;
@@ -1548,8 +1568,16 @@ public:
     }
 private:
     friend struct SourceScDeviceIslandFixture;
+    void write_pair_route(std::uint32_t edge,const SourcePcmBoxPairNative& route) {
+        if(edge>=pair_host_.size())pair_host_.resize(std::size_t(edge)+1u);
+        auto& packed=pair_host_[edge];
+        if(std::memcmp(&packed,&route,sizeof(route))==0)return;
+        pair_dirty_slots_.push_back(edge);
+        packed=route;
+    }
     void invalidate_pair_route(std::uint32_t edge) noexcept {
         retained_route_plan_={};
+        manager_routes_need_replay_=true;
         if(edge<pair_host_.size())pair_host_[edge]={};
     }
     bool update_transient(physx::PxgCudaBuffer& buffer,
@@ -1769,10 +1797,9 @@ private:
     std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,
         pair_reset_ordinals_,schedule_dirty_ordinals_;
     std::uint32_t pair_route_capacity_=0u;
-    bool pair_inputs_valid_=false;
+    bool pair_inputs_valid_=false,manager_routes_need_replay_=false;
     struct RoutePlan {
-        std::uint64_t projection=0u;
-        std::uint32_t shape_capacity=0u,first_face=0u,face_end=0u;
+        std::uint32_t first_face=0u,face_end=0u;
         bool needs_continuation=false,valid=false;
     };
     RoutePlan retained_route_plan_{};

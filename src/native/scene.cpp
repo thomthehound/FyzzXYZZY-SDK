@@ -3525,6 +3525,18 @@ void Scene::reset_pcm_cache(EdgeIndex edge) {
     island_edges_[edge].pcm_cache={};
 }
 
+void Scene::publish_pcm_manager_route(EdgeIndex edge) {
+    auto& manager=island_edges_[edge];
+    if(!gpu_broadphase_ || !gpu_broadphase_->has_gpu_pcm_box() ||
+       !(manager.pcm_plane_pair?pcm_plane_box_enabled_:pcm_box_box_enabled_))return;
+    const auto pair=manager.shapes;
+    const bool reverse=manager.pcm_plane_pair
+        ?shapes_[pair.a].geometry!=Geometry::Plane:manager.gu_order_reversed;
+    manager.pcm_manager_route=gpu_broadphase_->publish_gpu_pcm_manager_route(
+        edge,reverse?Pair{pair.b,pair.a}:pair,manager.pcm_candidate_capacity,
+        manager.pcm_plane_pair,manager.pcm_candidate_complete);
+}
+
 void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
     FYZZ_PROFILE_SCOPE("sc.publish_pairs");
     if(!gpu_dy_early_graph_valid_)gpu_dy_island_dirty_contacts_.clear();
@@ -3651,13 +3663,7 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
             (!manager.pcm_plane_pair && support?4u:16u);
         manager.pcm_candidate_complete=manager.pcm_plane_pair ||
             (capsule?rounded_a && rounded_b:single);
-        if(gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
-           (manager.pcm_plane_pair?pcm_plane_box_enabled_:pcm_box_box_enabled_)) {
-            const bool reverse_pcm=manager.pcm_plane_pair
-                ?ga!=Geometry::Plane:manager.gu_order_reversed;
-            manager.pcm_element_route=gpu_broadphase_->gpu_pcm_element_route(
-                reverse_pcm?Pair{pair.b,pair.a}:pair);
-        }
+        publish_pcm_manager_route(id);
         link_contact_edge(id,false);
         next_edge_handles_.push_back(id);
         next_found_.push_back(pair);
@@ -5410,6 +5416,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool source_gpu_pcm =
         gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
         (pcm_box_box_enabled_ || pcm_plane_box_enabled_);
+    if(source_gpu_pcm && gpu_broadphase_->begin_gpu_pcm_route_publication())
+        for(const auto edge:active_edge_handles_)publish_pcm_manager_route(edge);
     const auto& speculative=speculative_islands_;
     bool wake_inputs_pending=false;
     const auto sap_wake_seed=[&](Pair shapes) {
@@ -5730,7 +5738,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 GpuPcmBoxPair request{first,second,edge,reset_cache,
                     manager.pcm_candidate_capacity,plane,0.f,0.f,
                     previously_touching,manager.pcm_candidate_complete};
-                request.element_route=manager.pcm_element_route;
+                request.manager_route=manager.pcm_manager_route;
                 if(plane) {
                     const Shape& floor=shapes_[first];
                     const Shape& box=shapes_[second];

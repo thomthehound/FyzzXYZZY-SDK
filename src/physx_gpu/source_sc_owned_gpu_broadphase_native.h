@@ -281,9 +281,13 @@ public:
             live,force_update,geometry_dirty,independent_sc_work,refilter_finite_membership);
     }
     bool has_gpu_pcm_box() const noexcept override { return bool(pcm_); }
-    std::optional<native::Pair> gpu_pcm_element_route(native::Pair shapes) const override {
-        return native::Pair{producer_->source_element_handle(shapes.a),
-                            producer_->source_element_handle(shapes.b)};
+    bool begin_gpu_pcm_route_publication() noexcept override {
+        return pcm_->begin_manager_route_publication();
+    }
+    bool publish_gpu_pcm_manager_route(std::uint32_t edge,native::Pair shapes,
+            std::uint32_t capacity,bool plane,bool complete) override {
+        pcm_->publish_manager_route(edge,shapes,capacity,plane,complete,aabb_->capacity());
+        return true;
     }
     bool has_gpu_dy_distance() const noexcept override {
         return bool(dy_distance_);

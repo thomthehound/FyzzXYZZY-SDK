@@ -49,6 +49,11 @@ struct SourceScDeviceIslandFixture {
             throw std::runtime_error("Independent integration record has no numerical owner");
         return dy.integration_record_slot(ordinal);
     }
+    static native::Pair pcm_element_route(const SourceScOwnedGpuBroadphaseNative& owner,
+            native::Pair shapes) {
+        return {owner.producer_->source_element_handle(shapes.a),
+                owner.producer_->source_element_handle(shapes.b)};
+    }
     static bool finite_membership_contains(const SourceScOwnedGpuBroadphaseNative& owner,
                                            native::Pair shapes) {
         const auto membership=owner.finite_pairs_->membership();
@@ -5890,8 +5895,8 @@ void verify_sparse_contact_stream(
             manager.pair.a,manager.pair.b,manager.edge_handle,false};
     }
     std::array<native::GpuPcmBoxResult,12> limit_results{};
-    const auto check_limit=[&](std::uint32_t limit) {
-        local_limits.front().candidate_capacity=limit;
+    {
+        local_limits.front().candidate_capacity=4u;
         producer->enqueue_gpu_pcm_box_contacts(local_limits,limit_results);
         producer->finish_gpu_pcm_box_contacts();
         producer->commit_gpu_step();
@@ -5907,9 +5912,16 @@ void verify_sparse_contact_stream(
                     limit_results[i].touch_transition()==
                         native::GpuPcmTouchTransition::Persists,
                 "Changing a local clip limit changed a retained contact");
-    };
-    check_limit(4u);
-    check_limit(16u);
+    }
+    // Returning to Sc execution restores the manager's authored route,
+    // independently of the last direct producer request.
+    cpu.advance_collision(true);
+    gpu.advance_collision(true);
+    require(producer->pcm_pair_upload_bytes()==sizeof(physx_gpu::SourcePcmBoxPairNative) &&
+            gpu.contacts().size()==cpu.contacts().size() &&
+            gpu.contacts().front().count==cpu.contacts().front().count,
+        "Sc PCM manager did not restore its lifecycle-owned clip policy");
+    local_limits.front().candidate_capacity=16u;
     // Schedule contraction and expansion preserve the existing route slots.
     std::array<native::GpuPcmBoxPair,2> scheduled{
         local_limits.back(),local_limits.front()};
@@ -5979,7 +5991,9 @@ void verify_sparse_contact_stream(
     require(producer->source_handle_projection_count()>old_projection &&
             producer->pcm_pair_upload_bytes()==0u &&
             physx_gpu::SourceScDeviceIslandFixture::
-                pcm_retained_pair_routing(*producer)==12u,
+                pcm_retained_pair_routing(*producer)==12u &&
+            physx_gpu::SourceScDeviceIslandFixture::
+                pcm_native_route_visits(*producer)==0u,
         "Unrelated ElementSim admission changed existing PCM routes");
     check_transitions(0u,0u);
     check_ordinals();
@@ -6072,9 +6086,9 @@ void verify_sparse_contact_stream(
     for(std::size_t i=0;i<cpu.contacts().size();++i) {
         const auto& prior=cpu.contacts()[i];
         const auto& current=gpu.contacts()[i];
-        const auto route=producer->gpu_pcm_element_route(current.pair);
-        require(route.has_value(),"Native PCM manager has no ElementSim route");
-        recycled_element|=*route!=current.pair;
+        const auto route=physx_gpu::SourceScDeviceIslandFixture::pcm_element_route(
+            *producer,current.pair);
+        recycled_element|=route!=current.pair;
         require(prior.pair==current.pair &&
                 prior.count==current.count &&
                 current.count>0u,

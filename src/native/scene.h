@@ -140,8 +140,8 @@ struct GpuPcmBoxPair {
     bool early_host_normal=false;
     // Stable finite manager identity is independent of refresh ordinal.
     bool routing_retained=false;
-    // A manager's resolved ElementSim route; direct requests use ShapeIds.
-    std::optional<Pair> element_route{};
+    // The producer has already authored this manager's native route.
+    bool manager_route=false;
 };
 enum class GpuPcmTouchTransition : std::uint32_t {
     None=0,Found=1,Persists=2,Lost=3
@@ -1141,11 +1141,11 @@ public:
     // GPU PCM is explicit; source SAP-only worlds retain their existing
     // CPU narrowphase. An enabled producer must never fall back to CPU Gu.
     virtual bool has_gpu_pcm_box() const noexcept { return false; }
-    // Producers with a distinct ElementSim namespace resolve manager endpoints
-    // at admission. ShapeId-native producers need no translation.
-    virtual std::optional<Pair> gpu_pcm_element_route(Pair) const {
-        return std::nullopt;
-    }
+    // Native route mirrors are authored at manager admission. A rejected
+    // epoch or direct producer operation can require replay of live owners.
+    virtual bool begin_gpu_pcm_route_publication() noexcept {return false;}
+    virtual bool publish_gpu_pcm_manager_route(std::uint32_t,Pair,
+        std::uint32_t,bool,bool) {return false;}
     // The existing scene stream submits GPU PCM without waiting for Sc.
     // Sc joins at its first GPU-owned contact consumer; input and result
     // spans remain alive until that join. The producer overwrites GPU
@@ -2231,6 +2231,7 @@ private:
     std::span<const GpuPairEdit> update_gpu_pairs(
         bool force_update,const std::function<void()>& independent_sc_work);
     void publish_pairs(std::span<const GpuPairEdit> edits);
+    void publish_pcm_manager_route(EdgeIndex edge);
     std::size_t remap_retained_candidate(Pair pair,std::size_t ordinal) const noexcept;
     void reset_pcm_cache(std::uint32_t edge);
     void invalidate_gpu_dy_contact_materials(std::uint32_t id,bool body_scope);
@@ -2501,7 +2502,7 @@ private:
         std::uint8_t pcm_candidate_capacity=0u;
         bool pcm_plane_pair=false;
         bool pcm_candidate_complete=false;
-        std::optional<Pair> pcm_element_route{};
+        bool pcm_manager_route=false;
         // ScConstraintSim owns authored 1D data; this edge stores
         // only the typed graph-to-constraint index.
         EdgeIndex constraint_id=invalid_edge;
