@@ -102,8 +102,26 @@ public:
         for(std::size_t i=0u;i<6u;++i)
             if(dispatch.buffers[i].buffer==dispatch.buffers[6].buffer)
                 throw std::invalid_argument("Source PCM refresh indirect arguments alias Sc data");
+        using Access=compute::BufferAccess;
+        const auto schedule_extent=dispatch.buffers[5].accessed_extent();
+        const auto declare=[&](std::uint32_t slot,Access access) {
+            dispatch.accesses.push_back({slot,dispatch.buffers[slot].accessed_extent(),access});
+        };
         dispatch.push_constants.resize(sizeof(params));
         for(std::uint32_t phase=0u;phase<3u;++phase) {
+            dispatch.accesses.clear();
+            if(phase!=1u)
+                for(std::uint32_t slot=0u;slot<4u;++slot)declare(slot,Access::Read);
+            declare(4u,phase==0u?Access::Write:phase==1u?Access::ReadWrite:Access::Read);
+            // Prefix publication owns the count and arguments; scatter
+            // writes only the manager identities after the count.
+            if(phase==1u) {
+                dispatch.accesses.push_back({5u,{schedule_extent.offset,4u},Access::Write});
+                declare(6u,Access::Write);
+            }else if(phase==2u) {
+                dispatch.accesses.push_back({5u,{schedule_extent.offset+4u,
+                    schedule_extent.bytes-4u},Access::Write});
+            }
             params[2]=phase;
             dispatch.groups={phase==1u?1u:blocks,1u,1u};
             std::memcpy(dispatch.push_constants.data(),params.data(),sizeof(params));

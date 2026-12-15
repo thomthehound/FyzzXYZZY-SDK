@@ -138,6 +138,14 @@ public:
         dispatch.push_constants.resize(sizeof(args));
         if(selected) {
             args[4]=selected_groups_x(context_.device_info(),pairCount);
+            using Access=compute::BufferAccess;
+            const auto schedule_extent=dispatch.buffers[0].accessed_extent();
+            // Rollback needs the retained count, not the refresh identities.
+            dispatch.accesses={
+                {0u,{schedule_extent.offset,restore_pcm?4u:schedule_extent.bytes},Access::Read},
+                {1u,dispatch.buffers[1].accessed_extent(),restore_pcm?Access::Write:Access::Read},
+                {2u,dispatch.buffers[2].accessed_extent(),restore_pcm?Access::Read:Access::Write},
+                {3u,dispatch.buffers[3].accessed_extent(),restore_pcm?Access::Write:Access::Read}};
             const auto indirect=addresses.resolve(selected_dispatch,12u);
             for(const auto& binding:dispatch.buffers)
                 if(binding.buffer==indirect.buffer)

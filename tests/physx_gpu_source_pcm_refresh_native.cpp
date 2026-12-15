@@ -72,12 +72,14 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
     const auto contact_buffer=context.create_buffer(contact_bytes);
     const auto actor_buffer=context.create_buffer(sizeof(actors));
     const auto route_buffer=context.create_buffer(route_bytes);
-    const auto prefix_buffer=context.create_buffer(work_bytes);
-    const auto schedule_buffer=context.create_buffer(schedule_bytes);
+    // Selector and journal suballocations share an arena, as in Sc.
+    const std::size_t prefix_offset=4u;
+    const auto schedule_offset=prefix_offset+work_bytes+4u;
+    const auto journal_offset=schedule_offset+schedule_bytes+4u;
+    const auto selector_buffer=context.create_buffer(journal_offset+journal_bytes);
     const auto args_buffer=context.create_buffer(indirect_bytes,MemoryPlacement::DeviceLocal);
     const auto edge_buffer=context.create_buffer(edge_bytes);
     const auto witness_buffer=context.create_buffer(witness_bytes);
-    const auto journal_buffer=context.create_buffer(journal_bytes);
     // Two sphere transforms, one touching and one separated from the plane.
     const std::array<std::array<float,8>,2> poses{{
         {0.f,0.f,0.f,1.f,0.f,0.75f,0.f,0.f},
@@ -98,12 +100,12 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
     const auto contact_address=addresses.register_slice(contact_buffer,0u,contact_bytes);
     const auto actor_address=addresses.register_slice(actor_buffer,0u,sizeof(actors));
     const auto route_address=addresses.register_slice(route_buffer,0u,route_bytes);
-    const auto prefix_address=addresses.register_slice(prefix_buffer,0u,work_bytes);
-    const auto schedule_address=addresses.register_slice(schedule_buffer,0u,schedule_bytes);
+    const auto prefix_address=addresses.register_slice(selector_buffer,prefix_offset,work_bytes);
+    const auto schedule_address=addresses.register_slice(selector_buffer,schedule_offset,schedule_bytes);
     const auto args_address=addresses.register_slice(args_buffer,0u,indirect_bytes);
     const auto edge_address=addresses.register_slice(edge_buffer,0u,edge_bytes);
     const auto witness_address=addresses.register_slice(witness_buffer,0u,witness_bytes);
-    const auto journal_address=addresses.register_slice(journal_buffer,0u,journal_bytes);
+    const auto journal_address=addresses.register_slice(selector_buffer,journal_offset,journal_bytes);
     const auto pose_address=addresses.register_slice(pose_buffer,0u,sizeof(poses));
     const auto geometry_address=addresses.register_slice(geometry_buffer,0u,sizeof(geometry));
     const auto result_address=addresses.register_slice(result_buffer,0u,geometry_capacity*40u);
@@ -136,7 +138,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         context.upload(actor_buffer,0u,actors.data(),sizeof(actors));
         context.upload(route_buffer,0u,routes.data(),route_bytes);
         std::vector<std::uint32_t> actual(std::size_t(count)+1u,0xffffffffu);
-        context.upload(schedule_buffer,0u,actual.data(),schedule_bytes);
+        context.upload(selector_buffer,schedule_offset,actual.data(),schedule_bytes);
         std::vector<std::uint32_t> original_edges,original_witnesses;
         if(verify_journal) {
             original_edges.resize(edge_bytes/4u);
@@ -174,7 +176,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         stream.wait_at_fetch();
         std::array<std::uint32_t,12> args{};
         context.download(args_buffer,0u,args.data(),sizeof(args));
-        context.download(schedule_buffer,0u,actual.data(),schedule_bytes);
+        context.download(selector_buffer,schedule_offset,actual.data(),schedule_bytes);
         const auto selected=actual[0];
         const auto x=SourceScContactHistoryNativeStage::selected_groups_x(
             context.device_info(),candidates);
@@ -261,7 +263,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
             // Restore uses journal identities, not the now-invalid refresh
             // ranks. Reject either actual geometry or a poisoned history.
             std::fill(actual.begin()+1u,actual.end(),0xffffffffu);
-            context.upload(schedule_buffer,4u,actual.data()+1u,order_bytes);
+            context.upload(selector_buffer,schedule_offset+4u,actual.data()+1u,order_bytes);
             constexpr std::uint32_t changed=0xabcdef01u;
             std::vector<std::uint32_t> restored_edges(original_edges.size(),changed);
             std::vector<std::uint32_t> restored_witnesses(original_witnesses.size(),changed);
@@ -345,8 +347,8 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
             journal_address,pose_address,geometry_address,result_address,
             continuation_address})addresses.unregister_slice(address);
     for(const auto buffer:{order_buffer,contact_buffer,actor_buffer,route_buffer,
-            prefix_buffer,schedule_buffer,args_buffer,edge_buffer,witness_buffer,
-            journal_buffer,pose_buffer,geometry_buffer,result_buffer,
+            selector_buffer,args_buffer,edge_buffer,witness_buffer,
+            pose_buffer,geometry_buffer,result_buffer,
             continuation_buffer})context.destroy_buffer(buffer);
 }
 }
