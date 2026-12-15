@@ -139,9 +139,9 @@ Implementation order:
    indirect dimensions from these resident inputs. Manager records identify
    GPU PCM ownership independently of activity or route invalidation; CPU Gu
    managers remain in the shared topology without entering the PCM selector.
-   The journal consumes the
-   counted schedule for snapshot and rollback, retaining its count and
-   launch arguments until transaction retirement. Candidate geometry consumes
+   Journal extent is independent of Sc witness publication. The counted
+   journal retains its selection count and launch arguments until
+   transaction retirement. Candidate geometry consumes
    the selected count through indirect dispatch, with capacity-defined
    result/header offsets. Dense GJK and face expansion borrow the selected
    extent and indirect launch dimensions; staged GJK/EPA compaction reads

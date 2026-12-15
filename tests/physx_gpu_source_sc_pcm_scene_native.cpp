@@ -3779,8 +3779,9 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 source_submissions(*producer)==before_host_only_tokens &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_candidate_dispatches(*producer)==0u &&
-            producer->pcm_pair_upload_bytes()==0u,
-        "CPU-origin PCM queued unnecessary candidate input or submission");
+            producer->pcm_pair_upload_bytes()==0u &&
+            producer->device_pcm_contact_count()==0u,
+        "CPU-origin PCM published or submitted before its witness upload");
     // An unsubmitted source snapshot cannot be restored from the device
     // journal. Reject it, then admit the same epoch without a stale copy.
     producer->invalidate_after_rollback();
@@ -3791,12 +3792,14 @@ void verify(fyzz::compute::Backend backend,const char* sap,
     const auto accepted_host_only_tokens=
         physx_gpu::SourceScDeviceIslandFixture::source_submissions(*producer);
     require(accepted_host_only_batches==before_host_only_batches &&
-            accepted_host_only_tokens==before_host_only_tokens,
-        "CPU-origin PCM submitted before a device consumer");
+            accepted_host_only_tokens==before_host_only_tokens &&
+            producer->device_pcm_contact_count()==host_only.size(),
+        "CPU-origin PCM lost its queued witness or submitted before a device consumer");
     producer->finish_gpu_pcm_box_contacts();
     require(physx_gpu::SourceScDeviceIslandFixture::
                 source_submissions(*producer)==accepted_host_only_tokens &&
             producer->pcm_contact_readback_bytes()==0u &&
+            producer->device_pcm_contact_count()==host_only.size() &&
             producer->pcm_host_contact_upload_bytes()==
                 sizeof(physx_gpu::SourcePcmGpuContactStreamNative) &&
             host_only_results[0].edge==sphere_edge &&
