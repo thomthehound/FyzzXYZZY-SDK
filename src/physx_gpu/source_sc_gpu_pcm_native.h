@@ -463,8 +463,7 @@ public:
             }
         }
         if(shared_schedule) {
-            // The shared order carries transient reset bits until PCM consumes
-            // them. Only sparse reset words need host staging.
+            // Complete GPU refreshes need no separate membership allocation.
             pair_schedule_.clear();
             if(schedule_.getSize())schedule_.deallocateDeferred();
         }
@@ -476,16 +475,19 @@ public:
         auto& dirty_slots=pair_dirty_slots_;
         auto& schedule_dirty=schedule_dirty_ordinals_;
         schedule_dirty.clear();
+        std::vector<std::uint32_t> reset_edges;
+        const auto reset_route=[&](const native::GpuPcmBoxPair& request) {
+            pair_host_[request.edge].candidate_capacity|=
+                source_pcm_reset_cache_bit|
+                (request.previously_touching?source_pcm_prior_touch_bit:0u);
+            reset_edges.push_back(request.edge);
+        };
         if(reuse_schedule) {
             last_retained_pair_routing_=pair_count;
             for(const auto ordinal:reset_ordinals) {
                 ++last_route_source_visits_;
                 const auto& request=requests[ordinal];
-                const auto word=request.edge|source_pcm_reset_cache_bit|
-                    (request.previously_touching?source_pcm_prior_touch_bit:0u);
-                if(shared_schedule)pair_schedule_.push_back(word);
-                else pair_schedule_[ordinal]=word;
-                schedule_dirty.push_back(ordinal);
+                reset_route(request);
             }
         }
         if(!reuse_schedule)for(std::uint32_t i=0u;i<pair_count;++i) {
@@ -528,18 +530,11 @@ public:
                 continue;
             }
             const auto resetting=request.reset_cache || reset_manifolds_;
-            const auto reset=resetting?source_pcm_reset_cache_bit:0u;
-            const auto prior=resetting && request.previously_touching
-                ? source_pcm_prior_touch_bit:0u;
             const auto host=request.host_generated?source_pcm_host_gu_bit:0u;
-            const auto scheduled=request.edge|reset|prior|host;
+            const auto scheduled=request.edge|host;
             if(shared_schedule) {
                 if(candidate_order.handles[i]!=request.edge)
                     throw std::logic_error("Complete PCM refresh differs from Sc manager order");
-                if(resetting) {
-                    pair_schedule_.push_back(scheduled);
-                    schedule_dirty.push_back(i);
-                }
             }else if(i>=old_schedule_count || pair_schedule_[i]!=scheduled) {
                 pair_schedule_[i]=scheduled;
                 schedule_dirty.push_back(i);
@@ -547,30 +542,31 @@ public:
             if(request.manager_route) {
                 if(!request.plane_pair) {
                     if(!full_upload)++last_retained_pair_routing_;
-                    continue;
+                }else {
+                    auto route=pair_host_[request.edge];
+                    route.first_element=std::bit_cast<std::uint32_t>(request.plane_height);
+                    route.geometry_policy=std::bit_cast<std::uint32_t>(request.contact_distance);
+                    write_pair_route(request.edge,route);
                 }
-                auto route=pair_host_[request.edge];
-                route.first_element=std::bit_cast<std::uint32_t>(request.plane_height);
-                route.geometry_policy=std::bit_cast<std::uint32_t>(request.contact_distance);
-                write_pair_route(request.edge,route);
-                continue;
+            }else {
+                // Direct producer requests explicitly author their own routes.
+                manager_routes_need_replay_=true;
+                const auto first=request.plane_pair?0u:sc_.source_element_handle(request.first);
+                const auto second=sc_.source_element_handle(request.second);
+                if((!request.plane_pair && first>=shape_capacity) || second>=shape_capacity)
+                    throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
+                const SourcePcmBoxPairNative next=request.plane_pair
+                    ? SourcePcmBoxPairNative{
+                        std::bit_cast<std::uint32_t>(request.plane_height),second,
+                        std::bit_cast<std::uint32_t>(request.contact_distance),source_pcm_plane_bit}
+                    : SourcePcmBoxPairNative{
+                        first,second,expand_faces?1u:0u,request.candidate_capacity};
+                if(!full_upload && !request.plane_pair &&
+                   std::memcmp(&pair_host_[request.edge],&next,sizeof(next))==0)
+                    ++last_retained_pair_routing_;
+                write_pair_route(request.edge,next);
             }
-            // Direct producer requests explicitly author their own routes.
-            manager_routes_need_replay_=true;
-            const auto first=request.plane_pair?0u:sc_.source_element_handle(request.first);
-            const auto second=sc_.source_element_handle(request.second);
-            if((!request.plane_pair && first>=shape_capacity) || second>=shape_capacity)
-                throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
-            const SourcePcmBoxPairNative next=request.plane_pair
-                ? SourcePcmBoxPairNative{
-                    std::bit_cast<std::uint32_t>(request.plane_height),second,
-                    std::bit_cast<std::uint32_t>(request.contact_distance),source_pcm_plane_bit}
-                : SourcePcmBoxPairNative{
-                    first,second,expand_faces?1u:0u,request.candidate_capacity};
-            if(!full_upload && !request.plane_pair &&
-               std::memcmp(&pair_host_[request.edge],&next,sizeof(next))==0)
-                ++last_retained_pair_routing_;
-            write_pair_route(request.edge,next);
+            if(resetting && !request.host_generated)reset_route(request);
         }
         if(has_device_witnesses) {
             pair_route_capacity_=edge_capacity;
@@ -601,10 +597,8 @@ public:
         // Routing slots and refresh membership have independent lifetimes.
         auto& uploads=stream_.upload_scratch();
         if(has_device_witnesses) {
-            const auto upload_dirty=[&](auto& dirty,const auto& records,auto address,
-                                       bool packed=false) {
+            const auto upload_dirty=[&](auto& dirty,const auto& records,auto address) {
                 for(std::size_t cursor=0;cursor<dirty.size();) {
-                    const auto index=cursor;
                     const auto first=dirty[cursor++];
                     auto end=first+1u;
                     while(cursor<dirty.size() && dirty[cursor]==end) {
@@ -613,27 +607,32 @@ public:
                     }
                     const auto bytes=std::size_t(end-first)*sizeof(records[0]);
                     uploads.push_back({address+std::size_t(first)*sizeof(records[0]),
-                        records.data()+(packed?index:first),bytes});
+                        records.data()+first,bytes});
                     last_pair_upload_bytes_+=bytes;
                     ++last_pair_upload_spans_;
                 }
             };
             std::sort(dirty_slots.begin(),dirty_slots.end());
             dirty_slots.erase(std::unique(dirty_slots.begin(),dirty_slots.end()),dirty_slots.end());
-            if(reuse_schedule && !shared_schedule) {
-                std::sort(schedule_dirty.begin(),schedule_dirty.end());
-                schedule_dirty.erase(std::unique(schedule_dirty.begin(),schedule_dirty.end()),schedule_dirty.end());
-            }
             upload_dirty(dirty_slots,pair_host_,pairs_.getDevicePtr());
-            upload_dirty(schedule_dirty,pair_schedule_,schedule_address,shared_schedule);
+            upload_dirty(schedule_dirty,pair_schedule_,schedule_address);
+            // Full route writes already carry their reset word. Stable
+            // routes submit only the changed four-byte flag field.
+            for(const auto edge:reset_edges) {
+                if(std::binary_search(dirty_slots.begin(),dirty_slots.end(),edge))continue;
+                const auto& route=pair_host_[edge];
+                uploads.push_back({pairs_.getDevicePtr()+
+                    std::size_t(edge)*sizeof(route)+offsetof(SourcePcmBoxPairNative,candidate_capacity),
+                    &route.candidate_capacity,sizeof(route.candidate_capacity)});
+                last_pair_upload_bytes_+=sizeof(route.candidate_capacity);
+                ++last_pair_upload_spans_;
+            }
             dirty_slots.clear();
         }
         if(!uploads.empty())stream_.queue_uploads(uploads);
-        // Candidate execution consumes reset bits before island admission.
-        // The shared order has no PCM membership mirror.
-        if(shared_schedule)pair_schedule_.clear();
-        else for(const auto ordinal:schedule_dirty)
-            pair_schedule_[ordinal]&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
+        // The upload owns the reset request until the device consumes it.
+        for(const auto edge:reset_edges)
+            pair_host_[edge].candidate_capacity&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
         reset_manifolds_=false;
         // The source EdgeIndex pool is allowed to grow beyond previously
         // committed history. Initialize only newly admitted records;

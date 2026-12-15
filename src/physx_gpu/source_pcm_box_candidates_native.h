@@ -28,7 +28,8 @@ static_assert(sizeof(SourcePcmBoxPairNative)==16u);
 inline std::size_t source_pcm_route_bytes(std::uint32_t capacity) {
     return source_allocation_bytes(capacity,sizeof(SourcePcmBoxPairNative));
 }
-// Refresh words pack the EdgeIndex with transient reset and producer bits.
+// Refresh words pack EdgeIndex with producer ownership. Reset flags
+// belong to the manager's route, independently of refresh membership.
 // The 240-byte cache's 32-bit byte addressing bounds EdgeIndex below 2^28.
 constexpr std::uint32_t source_pcm_refresh_edge_mask=0x0fffffffu;
 constexpr std::uint32_t source_pcm_reset_cache_bit=0x80000000u;
@@ -160,7 +161,7 @@ public:
             view(geometry,source_allocation_bytes(shape_capacity,64u),
                  1u,compute::BufferAccess::Read),
             view(pairs,source_pcm_route_bytes(edge_capacity),
-                 2u,compute::BufferAccess::Read),
+                 2u,compute::BufferAccess::ReadWrite),
             view(results,source_allocation_bytes(pair_count,compact_header?40u:32u),
                  3u,compute::BufferAccess::ReadWrite),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
@@ -173,7 +174,7 @@ public:
                               source_allocation_bytes(shape_capacity,32u),
                  7u,compute::BufferAccess::Read),
             view(schedule,source_allocation_bytes(pair_count,4u),
-                 8u,compute::BufferAccess::ReadWrite)};
+                 8u,compute::BufferAccess::Read)};
         for(std::size_t i=0u;i<dispatch.buffers.size();++i)
             if(i!=5u && dispatch.buffers[i].buffer==dispatch.buffers[5].buffer)
                 throw std::invalid_argument(

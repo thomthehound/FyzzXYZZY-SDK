@@ -228,10 +228,10 @@ void verify(Context& context,const char* transform_shader,
             const auto edge=item.edge_handle;
             if(edge<edge_capacity) {
                 const SourcePcmBoxPairNative route{item.first_element,
-                    item.second_element,item.geometry_policy,item.candidate_capacity&0x4fffffffu};
+                    item.second_element,item.geometry_policy,item.candidate_capacity&~source_pcm_host_gu_bit};
                 std::memcpy(routed.data()+std::size_t(edge)*4u,&route,sizeof(route));
             }
-            scheduled[i]=edge|(item.candidate_capacity&0xb0000000u);
+            scheduled[i]=edge|(item.candidate_capacity&source_pcm_host_gu_bit);
         }
         context.upload(root,pair_offset,routed.data(),routed.size()*4u);
         context.upload(root,schedule_offset,scheduled.data(),scheduled.size()*4u);
@@ -1128,6 +1128,11 @@ void verify(Context& context,const char* transform_shader,
                    &stale,sizeof(stale));
     pairs[separated_pair].candidate_capacity|=source_pcm_reset_cache_bit;
     upload_routes(pairs);
+    // Change only execution order after authoring the manager reset.
+    const std::size_t moved=separated_pair==0u?1u:0u;
+    const auto other_edge=pairs[moved].edge_handle;
+    context.upload(root,schedule_offset+moved*4u,&far_edge,sizeof(far_edge));
+    context.upload(root,schedule_offset+separated_pair*4u,&other_edge,sizeof(other_edge));
     {
         SourceSapDmaNative stream(context,addresses);
         pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
@@ -1140,9 +1145,10 @@ void verify(Context& context,const char* transform_shader,
     context.download(root,result_offset,results.data(),sizeof(results));
     context.download(root,edge_offset+far_edge*sizeof(stale),
                      &far_cache,sizeof(far_cache));
-    require(results[separated_pair].status==0u &&
-            results[separated_pair].regenerated==1u &&
-            results[separated_pair].candidate_count==0u &&
+    require(results[moved].edge_handle==far_edge &&
+            results[moved].status==0u &&
+            results[moved].regenerated==1u &&
+            results[moved].candidate_count==0u &&
             far_cache.initialized==1u && far_cache.count==0u &&
             far_cache.needs_gjk==0u &&
             std::memcmp(far_cache.contacts,stale.contacts,
@@ -1191,8 +1197,12 @@ void verify(Context& context,const char* transform_shader,
             "Reset source Sc edge discarded its previously published touch");
     std::uint32_t consumed_refresh=0u;
     context.download(root,schedule_offset,&consumed_refresh,sizeof(consumed_refresh));
-    require(consumed_refresh==pairs[0].edge_handle,
-        "PCM candidate did not consume its transient reset and prior-touch bits");
+    std::uint32_t consumed_route=0u;
+    context.download(root,pair_offset+std::size_t(pairs[0].edge_handle)*16u+12u,
+                     &consumed_route,sizeof(consumed_route));
+    require(consumed_refresh==pairs[0].edge_handle &&
+            consumed_route==(pairs[0].candidate_capacity&0x4fffffffu),
+        "PCM candidate did not consume its manager-local reset and prior-touch bits");
 
     // A host-owned lane may reuse a previous device continuation slot.
     // It must retire that admission without touching the resident witness.
@@ -1218,8 +1228,10 @@ void verify(Context& context,const char* transform_shader,
         context.download(root,result_offset,&stale,sizeof(stale));
         context.download(root,output_offset+edge*84u,&after,sizeof(after));
         context.download(root,schedule_offset,&consumed_refresh,sizeof(consumed_refresh));
+        context.download(root,pair_offset+std::size_t(edge)*16u+12u,
+                         &consumed_route,sizeof(consumed_route));
         require(consumed_refresh==(edge|source_pcm_host_gu_bit) &&
-                stale.status==0u && stale.edge_handle==edge &&
+                consumed_route==0u && stale.status==0u && stale.edge_handle==edge &&
                 stale.face_publication_pending==0u &&
                 std::memcmp(&before,&after,sizeof(before))==0,
                 "Host Gu lane retained stale device continuation ownership");
