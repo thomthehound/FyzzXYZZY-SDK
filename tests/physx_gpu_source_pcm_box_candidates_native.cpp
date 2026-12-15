@@ -220,6 +220,8 @@ void verify(Context& context,const char* transform_shader,
     const auto root=context.create_buffer(
         output_offset+std::size_t(edge_capacity)*84u+16u);
     const auto args_buffer=context.create_buffer(16u,MemoryPlacement::DeviceLocal);
+    const auto selected_buffer=context.create_buffer(4u);
+    const auto selected_args_buffer=context.create_buffer(24u,MemoryPlacement::DeviceLocal);
     const auto upload_routes=[&](std::span<const PairCase> records) {
         std::vector<std::uint32_t> routed(source_pcm_route_bytes(edge_capacity)/4u);
         std::vector<std::uint32_t> scheduled(pairs.size());
@@ -255,7 +257,11 @@ void verify(Context& context,const char* transform_shader,
     const auto output_data=addresses.register_slice(
         root,output_offset,std::size_t(edge_capacity)*84u);
     const auto args_data=addresses.register_slice(args_buffer,0u,12u);
+    const auto selected_count=addresses.register_slice(selected_buffer,0u,4u);
+    const auto selected_args=addresses.register_slice(selected_args_buffer,0u,24u);
     const auto release_allocations=[&] {
+    addresses.unregister_slice(selected_args);
+    addresses.unregister_slice(selected_count);
     addresses.unregister_slice(args_data);
     addresses.unregister_slice(output_data);
     addresses.unregister_slice(work_data);
@@ -269,6 +275,8 @@ void verify(Context& context,const char* transform_shader,
     addresses.unregister_slice(inputs);
     require(addresses.live_allocations()==0u,
             "Source PCM GPU candidate fixture leaked address mappings");
+    context.destroy_buffer(selected_args_buffer);
+    context.destroy_buffer(selected_buffer);
     context.destroy_buffer(args_buffer);
     context.destroy_buffer(root);
     };
@@ -316,15 +324,17 @@ void verify(Context& context,const char* transform_shader,
     SourcePcmEpaNativeStage epa(context,shader(epa_shader));
     const auto append_gjk_stage=[&](SourceSapDmaNative& stream,
                                     const SourcePcmEpaNativeStage& stage,
-                                    std::uint32_t pass) {
+                                    std::uint32_t pass,bool selected=false) {
         stage.append(stream,addresses,transforms,geometry,pair_data,result_data,
             edge_data,work_data,args_data,output_data,
             transforms,0u,
             static_cast<std::uint32_t>(pairs.size()),capacity,
             edge_capacity,
-            0u,0u,0u,0u,pass,static_cast<std::uint32_t>(pairs.size()));
+            0u,0u,0u,0u,pass,static_cast<std::uint32_t>(pairs.size()),0u,
+            selected && !staged_gjk?selected_count:0u,
+            selected && !staged_gjk?selected_args:0u);
     };
-    const auto append_gjk=[&](SourceSapDmaNative& stream) {
+    const auto append_gjk=[&](SourceSapDmaNative& stream,bool selected=false) {
         if(staged_gjk) {
             for(std::uint32_t pass=0u;pass<32u;++pass) {
                 append_gjk_stage(stream,gjk,pass);
@@ -332,7 +342,7 @@ void verify(Context& context,const char* transform_shader,
             }
             append_gjk_stage(stream,gjk,32u);
             append_gjk_stage(stream,*gjk_publish,32u);
-        }else append_gjk_stage(stream,gjk,0u);
+        }else append_gjk_stage(stream,gjk,0u,selected);
     };
     std::clog<<"PCM fixture: pipelines initialized\n"<<std::flush;
     {
@@ -946,7 +956,16 @@ void verify(Context& context,const char* transform_shader,
     admitted.candidate_count=0u;
     admitted.selected_count=0u;
     admitted.selected_indices=0u;
+    const auto extent=static_cast<std::uint32_t>(penetration_pair+1u);
+    // An unselected status-3 tail must not enter continuation even when
+    // it falls in the final partially populated workgroup.
+    require(extent<epa_results.size(),"Counted EPA fixture needs a stale tail");
+    for(std::size_t i=extent;i<epa_results.size();++i)epa_results[i].status=3u;
     context.upload(root,result_offset,epa_results.data(),sizeof(epa_results));
+    context.upload(selected_buffer,0u,&extent,4u);
+    const std::array<std::uint32_t,6> selected_dimensions{
+        (extent+31u)/32u,1u,1u,(extent+127u)/128u,1u,1u};
+    context.upload(selected_args_buffer,0u,selected_dimensions.data(),24u);
     const auto edge=pairs[penetration_pair].edge_handle;
     SourcePcmScEdgeCacheNative pending_cache{};
     context.download(root,edge_offset+edge*sizeof(pending_cache),
@@ -956,22 +975,29 @@ void verify(Context& context,const char* transform_shader,
     pending_cache.needs_gjk=1u;
     context.upload(root,edge_offset+edge*sizeof(pending_cache),
                    &pending_cache,sizeof(pending_cache));
-    {
-        seed_compaction();
-        SourceSapDmaNative stream(context,addresses);
+    const auto append_selected_continuation=[&](SourceSapDmaNative& stream) {
         if(staged_gjk)
             sparse.append(stream,addresses,result_data,work_data,args_data,
-                          static_cast<std::uint32_t>(pairs.size()));
-        append_gjk(stream);
+                          static_cast<std::uint32_t>(pairs.size()),selected_count,selected_args+12u);
+        else
+            epa_pending.append(stream,addresses,result_data,work_data,args_data,
+                static_cast<std::uint32_t>(pairs.size()),0u,0u,
+                SourcePcmSparseEpaNativeStage::Operation::Reset);
+        append_gjk(stream,true);
         if(staged_gjk)
             epa_pending.append(stream,addresses,result_data,work_data,
-                               args_data,static_cast<std::uint32_t>(pairs.size()));
+                               args_data,static_cast<std::uint32_t>(pairs.size()),
+                               selected_count,selected_args+12u);
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
                    edge_capacity,0u,0u,0u,0u,0u,
                    static_cast<std::uint32_t>(pairs.size()));
+    };
+    {
+        SourceSapDmaNative stream(context,addresses);
+        append_selected_continuation(stream);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source EPA continuation split the native GPU command batch");
@@ -982,6 +1008,9 @@ void verify(Context& context,const char* transform_shader,
     context.download(args_buffer,0u,indirect.data(),sizeof(indirect));
     require(indirect==std::array<std::uint32_t,3>{1u,1u,1u},
             "GPU EPA continuation did not consume one sparse work item");
+    require(std::memcmp(results.data()+extent,epa_results.data()+extent,
+                        (results.size()-extent)*sizeof(results[0]))==0,
+            "Counted continuation modified unselected result slots");
     download_publication(pairs.size());
     const auto& epa_published=published[penetration_pair];
     if(!(epa_published.edge==edge && epa_published.status()==0u &&
@@ -1018,6 +1047,24 @@ void verify(Context& context,const char* transform_shader,
             near(witness.normal_b[2],expected_epa.normal_b.z),
             "GPU EPA contact differs from native source penetration witness");
     std::clog<<"PCM fixture: sparse EPA published\n"<<std::flush;
+    // Retain the previous nonzero EPA dimensions and stale status-3 tail.
+    // The next counted empty epoch must reset the queue without executing
+    // any numerical lane, even though no candidate group initialized it.
+    {
+        const std::uint32_t zero=0u;
+        const std::array<std::uint32_t,6> empty_dimensions{0u,1u,1u,0u,1u,1u};
+        context.upload(selected_buffer,0u,&zero,4u);
+        context.upload(selected_args_buffer,0u,empty_dimensions.data(),24u);
+        SourceSapDmaNative stream(context,addresses);
+        append_selected_continuation(stream);
+        stream.wait_at_fetch();
+        context.download(args_buffer,0u,indirect.data(),sizeof(indirect));
+        auto untouched=results;
+        context.download(root,result_offset,untouched.data(),sizeof(untouched));
+        require(indirect==empty_indirect &&
+                std::memcmp(untouched.data(),results.data(),sizeof(results))==0,
+            "Empty selected continuation reused stale numerical work");
+    }
     // A quiet refresh publishes the retained EPA witness directly.
     {
         SourceSapDmaNative stream(context,addresses);

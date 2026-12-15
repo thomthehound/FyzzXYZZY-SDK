@@ -102,6 +102,8 @@ void main(uint3 thread:SV_DispatchThreadID,uint3 group:SV_GroupID,
             const uint selected=rank+total;
             schedule.Store(p.scheduleBias,selected);
             dispatchArgs.Store3(p.argsBias,uint3((selected+63u)/64u,1u,1u));
+            dispatchArgs.Store3(p.argsBias+24u,uint3((selected+31u)/32u,1u,1u));
+            dispatchArgs.Store3(p.argsBias+36u,uint3((selected+127u)/128u,1u,1u));
             const uint words=selected*81u;
             const uint groups=words/128u+uint(words%128u!=0u);
             const uint rows=groups/p.journalGroupsX+uint(groups%p.journalGroupsX!=0u);

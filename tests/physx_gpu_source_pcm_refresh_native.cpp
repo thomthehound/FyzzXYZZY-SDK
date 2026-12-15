@@ -165,7 +165,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
                 continuation_address,witness_address,0u,0u,candidates,
                 static_cast<std::uint32_t>(poses.size()),edge_capacity,true,7u,args_address);
         stream.wait_at_fetch();
-        std::array<std::uint32_t,6> args{};
+        std::array<std::uint32_t,12> args{};
         context.download(args_buffer,0u,args.data(),sizeof(args));
         context.download(schedule_buffer,0u,actual.data(),schedule_bytes);
         const auto selected=actual[0];
@@ -173,8 +173,9 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         const auto x=SourceScContactHistoryNativeStage::selected_groups_x(
             context.device_info(),candidates);
         require(selected==expected.size() &&
-                args==std::array<std::uint32_t,6>{(selected+63u)/64u,1u,1u,
-                    std::min(groups,x),std::max(1u,(groups+x-1u)/x),1u},
+                args==std::array<std::uint32_t,12>{(selected+63u)/64u,1u,1u,
+                    std::min(groups,x),std::max(1u,(groups+x-1u)/x),1u,
+                    (selected+31u)/32u,1u,1u,(selected+127u)/128u,1u,1u},
             "Device PCM refresh extent or dispatch dimensions differ from membership");
         require(std::equal(expected.begin(),expected.end(),actual.begin()+1u) &&
                 std::all_of(actual.begin()+1u+expected.size(),actual.end(),

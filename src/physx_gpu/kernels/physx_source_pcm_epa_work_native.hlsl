@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 thomthehound
 // SPDX-License-Identifier: Apache-2.0
 
-// Compact source Sc EPA continuation work after the candidate-owned
-// indirect argument initialization. The Sc pair results own admission.
+// Compact continuation work from the Sc result status. The reset pass
+// initializes its own output even when the selected domain is empty.
 #ifdef __spirv__
 [[vk::binding(0,0)]]
 #endif
@@ -15,6 +15,10 @@ RWByteAddressBuffer work : register(u1,space0);
 [[vk::binding(2,0)]]
 #endif
 RWByteAddressBuffer dispatchArgs : register(u2,space0);
+#ifdef __spirv__
+[[vk::binding(3,0)]]
+#endif
+RWByteAddressBuffer selectedSchedule : register(u3,space0);
 
 struct Parameters {
     uint pairCount;
@@ -22,6 +26,7 @@ struct Parameters {
     uint workBias;
     uint argsBias;
     uint requiredStatus;
+    uint selectedBias;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters params;
@@ -32,6 +37,8 @@ ConstantBuffer<Parameters> params : register(b0,space0);
 void compact(uint3 thread : SV_DispatchThreadID) {
     uint i=thread.x;
     if(i>=params.pairCount)return;
+    if(params.selectedBias!=0xffffffffu &&
+       i>=selectedSchedule.Load(params.selectedBias))return;
     // Select the GPU result state required by this worklist.
     if(results.Load(params.resultBias+i*32u+8u)!=params.requiredStatus)return;
     uint destination;

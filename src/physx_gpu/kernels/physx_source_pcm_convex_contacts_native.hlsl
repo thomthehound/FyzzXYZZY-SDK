@@ -35,6 +35,10 @@ RWByteAddressBuffer hullVertices : register(u6,space0);
 [[vk::binding(7,0)]]
 #endif
 RWByteAddressBuffer hullSurfaces : register(u7,space0);
+#ifdef __spirv__
+[[vk::binding(8,0)]]
+#endif
+RWByteAddressBuffer selectedSchedule : register(u8,space0);
 
 struct Parameters {
     uint pairCount;
@@ -53,6 +57,7 @@ struct Parameters {
     uint surfaceIndicesBase;
     uint surfaceBytes;
     uint headerBias;
+    uint selectedBias;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -69,6 +74,7 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 void main(uint3 thread : SV_DispatchThreadID) {
     const uint i=thread.x;
     if(i>=p.pairCount)return;
+    if(p.selectedBias!=0xffffffffu && i>=selectedSchedule.Load(p.selectedBias))return;
     const uint result=p.resultBias+i*32u;
     // GJK/EPA transfer publication ownership for regenerated face pairs.
     const uint2 admission=results.Load2(result+12u);

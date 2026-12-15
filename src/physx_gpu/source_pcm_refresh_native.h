@@ -53,7 +53,8 @@ public:
     static std::size_t schedule_bytes(std::uint32_t candidates) noexcept {
         return (std::size_t(candidates)+1u)*4u;
     }
-    static constexpr std::size_t journal_args_offset=12u,indirect_bytes=24u;
+    static constexpr std::size_t journal_args_offset=12u,gjk_args_offset=24u,
+        compact_args_offset=36u,indirect_bytes=48u;
 
     // A nonempty candidate domain may select zero refreshes. Neither the
     // source topology nor the route's pending reset flags are mutated.
@@ -69,7 +70,7 @@ public:
                 std::uint32_t actor_capacity) const {
         if(!candidate_count || candidate_count>edge_capacity || !actor_capacity)
             throw std::invalid_argument("Invalid source PCM refresh domain");
-        if((std::uint64_t(candidate_count)+63u)/64u>
+        if((std::uint64_t(candidate_count)+31u)/32u>
                 context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM refresh exceeds indirect dispatch capacity");
         const auto blocks=block_count(candidate_count);

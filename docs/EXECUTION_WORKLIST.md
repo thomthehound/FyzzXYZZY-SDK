@@ -140,8 +140,10 @@ Implementation order:
    counted schedule for snapshot and rollback, retaining its count and
    launch arguments until transaction retirement. Candidate geometry consumes
    the selected count through indirect dispatch, with capacity-defined
-   result/header offsets. Continuation and scene publication must adopt
-   this output before Sc can retire its refresh roster.
+   result/header offsets. Dense GJK and face expansion borrow the selected
+   extent and indirect launch dimensions; staged GJK/EPA compaction reads
+   only the selected result prefix. Scene publication and production
+   transaction ownership must adopt this path before Sc retires its refresh roster.
    Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions

@@ -40,6 +40,10 @@ RWByteAddressBuffer hullVertices : register(u7,space0);
 [[vk::binding(8,0)]]
 #endif
 RWByteAddressBuffer dispatchArgs : register(u8,space0);
+#ifdef __spirv__
+[[vk::binding(9,0)]]
+#endif
+RWByteAddressBuffer selectedSchedule : register(u9,space0);
 #endif
 struct Parameters {
     uint pairCount;
@@ -60,6 +64,7 @@ struct Parameters {
     uint headerBias;
 #ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
     uint argsBias;
+    uint selectedBias;
 #endif
 };
 #ifdef __spirv__
@@ -85,6 +90,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     const uint i=work.Load(p.workBias+(thread.x+1u)*4u);
 #else
     const uint i=thread.x;
+    if(p.selectedBias!=0xffffffffu && i>=selectedSchedule.Load(p.selectedBias))return;
 #endif
     if(i>=p.pairCount)return;
     uint result=p.resultBias+i*32u;
