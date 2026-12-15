@@ -1171,11 +1171,11 @@ public:
         (void)candidate_topology;
         throw std::logic_error("Source GPU PCM stages are not installed");
     }
-    // Counted PCM borrows output capacity equal to the candidate domain.
-    // The witness join returns the selected prefix; no request roster is needed.
-    virtual void enqueue_gpu_pcm_counted_contacts(
-        std::span<GpuPcmBoxResult>,std::uint32_t,bool,GpuDyContactTopologySource) {
-        throw std::logic_error("Counted GPU PCM is unavailable");
+    // Resident PCM borrows the canonical manager domain and output capacity.
+    // Selection is necessary only for a partial refresh; the join returns its prefix.
+    virtual void enqueue_gpu_pcm_resident_contacts(
+        std::span<GpuPcmBoxResult>,std::uint32_t,bool,GpuDyContactTopologySource,bool) {
+        throw std::logic_error("Resident GPU PCM is unavailable");
     }
     virtual std::span<const GpuPcmBoxResult> finish_gpu_pcm_box_contacts() {
         throw std::logic_error("Source GPU PCM publication is unavailable");

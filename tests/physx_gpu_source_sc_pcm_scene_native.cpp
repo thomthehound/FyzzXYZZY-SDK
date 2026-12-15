@@ -60,7 +60,8 @@ struct SourceScDeviceIslandFixture {
         const auto run=[&](std::size_t expected_count) {
             owner.context_.upload(buffer,0u,actors.data(),sizeof(actors));
             pcm.enqueue({},output,owner.aabb_->capacity(),capacity,
-                true,false,false,topology,{address,sizeof(actors)},true);
+                true,false,false,topology,{address,sizeof(actors)},
+                SourceScGpuPcmNative::RefreshMembership::Counted);
             if(!pcm.pair_schedule_.empty() || !pcm.journal_snapshot_.selected_count ||
                pcm.last_route_source_visits()!=0u ||
                pcm.last_continuation_commands()==0u)
@@ -127,7 +128,8 @@ struct SourceScDeviceIslandFixture {
             remaining,{},records,{},true,true};
         std::array<native::GpuPcmBoxResult,1> primitive{};
         pcm.enqueue({},primitive,owner.aabb_->capacity(),capacity,
-            true,false,false,primitive_topology,{address,sizeof(actors)},true);
+            true,false,false,primitive_topology,{address,sizeof(actors)},
+            SourceScGpuPcmNative::RefreshMembership::Counted);
         if(pcm.last_continuation_commands()!=0u || pcm.last_route_source_visits()!=0u)
             throw std::runtime_error("Candidate-complete counted domain queued continuation");
         const auto published=owner.finish_gpu_pcm_box_contacts();
@@ -4204,8 +4206,8 @@ void verify_device_sc_dy_task_admission(
     const native::GpuDyContactTopologySource counted_topology{
         counted_order,{},counted_records,{},true,true};
     std::array<native::GpuPcmBoxResult,2> counted_results{};
-    producer->enqueue_gpu_pcm_counted_contacts(counted_results,counted_capacity,
-        false,counted_topology);
+    producer->enqueue_gpu_pcm_resident_contacts(counted_results,counted_capacity,
+        false,counted_topology,true);
     const auto counted_witnesses=producer->finish_gpu_pcm_box_contacts();
     producer->finish_deferred_gpu_pcm_points();
     require(counted_witnesses.data()==counted_results.data() &&

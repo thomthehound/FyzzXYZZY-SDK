@@ -37,6 +37,8 @@ namespace fyzz::physx_gpu {
 // physical mirrors for the source PCM kernels, never a pair registry.
 class SourceScGpuPcmNative final {
 public:
+    enum class RefreshMembership { Explicit, Canonical, Counted };
+
     SourceScGpuPcmNative(
         compute::Context& context,CudaDeviceAddressMap& addresses,
         SourceSapDmaNative& stream,physx::PxgHeapMemoryAllocator& allocator,
@@ -206,6 +208,7 @@ public:
         island_body_remap_={};
         pending_host_inputs_=false;
         pending_requests_={};
+        pending_canonical_order_={};
         pending_output_={};
         deferred_points_pending_=false;
         deferred_points_in_numerical_=false;
@@ -376,17 +379,19 @@ public:
                   bool join_island_admission=false,
                   native::GpuDyContactTopologySource candidate_topology={},
                   std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={},
-                  bool counted=false) {
-        // Counted execution borrows an output reservation and resident routes.
-        if(!counted && requests.size()!=output.size())
+                  RefreshMembership membership=RefreshMembership::Explicit) {
+        const bool canonical=membership==RefreshMembership::Canonical;
+        const bool counted=membership==RefreshMembership::Counted;
+        const bool resident=canonical || counted;
+        if(!resident && requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
-        if(counted && (!defer_points || candidate_topology.handles.empty() || !candidate_topology.enabled ||
+        if(resident && (!defer_points || candidate_topology.handles.empty() || !candidate_topology.enabled ||
            output.size()!=candidate_topology.handles.size() ||
            !requests.empty() ||
            candidate_topology.handles.size()>std::numeric_limits<std::uint32_t>::max() ||
            !actor_words.first || !actor_words.second || actor_words.second%4u ||
            actor_words.second/4u>std::numeric_limits<std::uint32_t>::max()))
-            throw std::invalid_argument("Counted PCM requires resident routes and a reserved output span");
+            throw std::invalid_argument("Resident PCM requires manager routes and a reserved output span");
         if(pcm_transaction_pending_)
             throw std::logic_error("Sc PCM frame advanced before its prior epoch committed");
         restore_rejected_epoch();
@@ -424,7 +429,7 @@ public:
         last_island_dispatches_=0u;
         last_remap_dispatches_=0u;
         FYZZ_PROFILE_COUNTER("pcm.gjk_staged",staged_gjk_?1u:0u);
-        if(requests.empty() && !counted) {
+        if(requests.empty() && !resident) {
             retained_route_plan_={};
             update_pcm_scratch(0u,0u);
             update_transient(journal_,journal_working_set_,0u);
@@ -456,20 +461,20 @@ public:
         if(!shape_capacity ||
            requests.size()>std::numeric_limits<std::uint32_t>::max())
             throw std::out_of_range("Source GPU PCM pair capacity overflow");
-        const auto pair_count=static_cast<std::uint32_t>(requests.size());
+        const auto pair_count=static_cast<std::uint32_t>(
+            canonical?candidate_topology.handles.size():requests.size());
         auto edge_capacity=std::max({minimum_edge_capacity,pair_route_capacity_,
             static_cast<std::uint32_t>(pair_host_.size())});
         const auto prior_plan=std::exchange(retained_route_plan_,RoutePlan{});
-        // Explicit complete refreshes borrow resident manager order;
-        // counted execution selects directly from that domain.
+        // Complete resident refreshes use the canonical order without selection.
         const auto execution_capacity=counted
             ?static_cast<std::uint32_t>(candidate_topology.handles.size()):pair_count;
         bool shared_schedule=!counted && candidate_topology.handles.size()==pair_count;
-        const bool reuse_schedule=!counted && retained_schedule && prior_plan.valid &&
+        const bool reuse_schedule=!resident && retained_schedule && prior_plan.valid &&
             pair_inputs_valid_ && !reset_manifolds_ &&
             edge_capacity==pair_route_capacity_ && prior_plan.pair_count==pair_count &&
             (!prior_plan.shared_order || shared_schedule);
-        bool has_gpu_requests=counted || reuse_schedule;
+        bool has_gpu_requests=resident || reuse_schedule;
         if(!reuse_schedule)for(const auto& request:requests) {
             ++last_route_source_visits_;
             if(request.edge>source_pcm_refresh_edge_mask)
@@ -482,15 +487,15 @@ public:
             throw std::logic_error("PCM refresh exceeds source routing capacity");
         publish_contact_records(candidate_topology,std::max<std::size_t>(
             edge_capacity,published_edge_span_bytes_/240u));
-        bool needs_continuation=counted?continuation_routes_!=0u:
+        bool needs_continuation=resident?continuation_routes_!=0u:
             reuse_schedule && prior_plan.needs_continuation;
-        bool has_device_witnesses=counted || reuse_schedule,has_host_witnesses=false;
+        bool has_device_witnesses=resident || reuse_schedule,has_host_witnesses=false;
         bool has_early_normals=false;
-        std::uint32_t first_face_pair=counted?0u:
+        std::uint32_t first_face_pair=resident?0u:
             reuse_schedule?prior_plan.first_face:pair_count;
-        std::uint32_t face_pair_end=counted?(face_routes_?execution_capacity:0u):
+        std::uint32_t face_pair_end=resident?(face_routes_?execution_capacity:0u):
             reuse_schedule?prior_plan.face_end:0u;
-        bool clean_schedule=!counted && !reset_manifolds_;
+        bool clean_schedule=!resident && !reset_manifolds_;
         // Route slots follow the EdgeIndex lifetime, not refresh demand.
         const bool full_upload=!pair_inputs_valid_ || reset_manifolds_;
         if(has_gpu_requests && !reuse_schedule) {
@@ -540,8 +545,8 @@ public:
         auto& dirty_slots=pair_dirty_slots_;
         auto& schedule_dirty=schedule_dirty_ordinals_;
         schedule_dirty.clear();
-        if(reuse_schedule)last_retained_pair_routing_=pair_count;
-        if(!reuse_schedule)for(std::uint32_t i=0u;i<pair_count;++i) {
+        if(reuse_schedule || (canonical && !full_upload))last_retained_pair_routing_=pair_count;
+        if(!reuse_schedule && !resident)for(std::uint32_t i=0u;i<pair_count;++i) {
             ++last_route_source_visits_;
             const auto& request=requests[i];
             clean_schedule&=!request.plane_pair &&
@@ -777,8 +782,8 @@ public:
                 convex_surface_.getDevicePtr(),convex_surface_bytes_,
                 convex_faces_base_,convex_indices_base_,0u,
                 defer_points?execution_capacity:0u);
-            // Explicit schedules expose a face interval. Counted execution
-            // has device-defined ranks and expands the selected prefix.
+            // Explicit schedules expose a face interval. Resident schedules
+            // use lifecycle-owned face eligibility and device result ranks.
             if(first_face_pair<face_pair_end) {
                 const auto span=face_pair_end-first_face_pair;
                 last_face_pair_scan_count_=span;
@@ -851,6 +856,7 @@ public:
         pcm_transaction_pending_=true;
         result_pending_=true;
         pending_requests_=requests;
+        pending_canonical_order_=canonical?candidate_topology.handles:std::span<const std::uint32_t>{};
         pending_output_=output;
         deferred_points_pending_=defer_points && !gpu_downloads_.empty();
         epoch_edge_capacity_=edge_capacity;
@@ -1354,7 +1360,10 @@ public:
             throw std::logic_error("Source PCM join has no queued epoch");
         const auto requests=pending_requests_;
         const bool counted=journal_snapshot_.selected_count!=0u;
-        auto pair_count=static_cast<std::uint32_t>(requests.size());
+        const bool canonical=!pending_canonical_order_.empty();
+        const bool resident=counted || canonical;
+        auto pair_count=static_cast<std::uint32_t>(
+            canonical?pending_canonical_order_.size():requests.size());
         // General GPU PCM and host Gu occupy disjoint source ordinals.
         // Sc needs the GPU witnesses now, not the CPU Gu device upload.
         // The independent CPU Gu upload was already queued after the
@@ -1397,7 +1406,7 @@ public:
             std::size_t(epoch_edge_capacity_)*stride):CudaDeviceAddressMap::Resolved{};
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==pair_count)return;
-            const auto touch_bytes=!counted && requests[run_begin].early_host_normal
+            const auto touch_bytes=!resident && requests[run_begin].early_host_normal
                 ?offsetof(native::GpuPcmBoxResult,points)
                 :offsetof(native::GpuPcmBoxResult,normal);
             const auto tail=offsetof(native::GpuPcmBoxResult,points)+
@@ -1413,8 +1422,8 @@ public:
         };
         for(std::uint32_t i=0u;i<pair_count;++i) {
             auto& stored=output[i];
-            const bool host_generated=!counted && requests[i].host_generated;
-            const bool early_host_normal=!counted && requests[i].early_host_normal;
+            const bool host_generated=!resident && requests[i].host_generated;
+            const bool early_host_normal=!resident && requests[i].early_host_normal;
             if(defer && !host_generated) {
                 if(header_bytes.empty()) {
                     while(header_span<gpu_downloads_.size() &&
@@ -1434,7 +1443,9 @@ public:
                 stored.selected_and_regenerated()&0x7fffffffu;
             const bool regenerated=
                 (stored.selected_and_regenerated()&0x80000000u)!=0u;
-            if((counted?stored.edge>=epoch_edge_capacity_:stored.edge!=requests[i].edge) ||
+            const auto expected_edge=counted?epoch_edge_capacity_:
+                canonical?pending_canonical_order_[i]:requests[i].edge;
+            if((counted?stored.edge>=expected_edge:stored.edge!=expected_edge) ||
                stored.status()!=0u ||
                selected_count>4u || stored.cached_count()>4u ||
                selected_count>stored.cached_count() ||
@@ -1448,7 +1459,7 @@ public:
                     " pair=" + std::to_string(i) +
                     " edge=" + std::to_string(stored.edge) +
                     (counted?" edge_capacity=":" expected=") +
-                    std::to_string(counted?epoch_edge_capacity_:requests[i].edge) +
+                    std::to_string(expected_edge) +
                     " status=" + std::to_string(stored.status()) +
                     " count=" + std::to_string(stored.count()) +
                     " cached=" + std::to_string(stored.cached_count()) +
@@ -1463,7 +1474,7 @@ public:
                     finish_run(i);
                 else {
                     if(run_begin!=pair_count &&
-                       ((!counted && requests[run_begin].early_host_normal!=early_host_normal) ||
+                       ((!resident && requests[run_begin].early_host_normal!=early_host_normal) ||
                         stored.edge!=output[i-1u].edge+1u))
                         finish_run(i);
                     if(run_begin==pair_count)run_begin=i;
@@ -1485,6 +1496,7 @@ public:
         result_pending_=false;
         pending_host_inputs_=false;
         pending_requests_={};
+        pending_canonical_order_={};
         pending_output_={};
         rebuild_required_=false;
         return output;
@@ -1503,7 +1515,7 @@ public:
         // Before a counted join, only the reserved extent is known.
         // EdgeIndex-addressed device consumers use resident history.
         return result_pending_?(journal_snapshot_.selected_count
-            ?journal_snapshot_.records:static_cast<std::uint32_t>(pending_requests_.size())):
+            ?journal_snapshot_.records:static_cast<std::uint32_t>(pending_output_.size())):
             published_pair_count_;
     }
     CudaDeviceAddressMap::Address device_contact_stream_address() const noexcept {
@@ -1990,6 +2002,7 @@ private:
     // Borrowed Sc views survive until finish() or rollback; GPU output
     // is written directly into the enqueued Sc result arena at the join.
     std::span<const native::GpuPcmBoxPair> pending_requests_{};
+    std::span<const std::uint32_t> pending_canonical_order_{};
     std::span<native::GpuPcmBoxResult> pending_output_{};
     std::uint32_t contact_epoch_=0u;
     SourceScContactHistoryNativeStage::Snapshot journal_snapshot_{};

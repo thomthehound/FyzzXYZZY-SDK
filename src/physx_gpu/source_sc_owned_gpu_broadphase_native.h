@@ -767,15 +767,17 @@ public:
                       defer_points,retained_schedule,join_island_admission,
                       candidate_topology,actor_words);
     }
-    void enqueue_gpu_pcm_counted_contacts(
+    void enqueue_gpu_pcm_resident_contacts(
             std::span<native::GpuPcmBoxResult> results,std::uint32_t edge_capacity,
             bool join_island_admission,
-            native::GpuDyContactTopologySource candidate_topology) override {
+            native::GpuDyContactTopologySource candidate_topology,bool select_refresh) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
         const auto actor_words=finite_pairs_->publish_candidate_actors(stream_);
+        using Membership=SourceScGpuPcmNative::RefreshMembership;
         pcm_->enqueue({},results,aabb_->capacity(),edge_capacity,true,false,
-                      join_island_admission,candidate_topology,actor_words,true);
+                      join_island_admission,candidate_topology,actor_words,
+                      select_refresh?Membership::Counted:Membership::Canonical);
     }
     std::span<const native::GpuPcmBoxResult> finish_gpu_pcm_box_contacts() override {
         if(!pcm_)

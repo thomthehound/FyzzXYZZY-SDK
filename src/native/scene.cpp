@@ -5879,14 +5879,16 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     // with the executing GPU contact producer.
     // Complete awake PCM borrows canonical manager order directly.
     // Partial GPU-owned epochs select their refresh stream on the device.
-    const bool counted_pcm=gpu_results_pending && candidate_topology.enabled &&
-        !legacy_gu_present && !host_pcm_seen &&
-        gpu_pcm_pairs_.size()<candidate_topology.handles.size();
-    if(counted_pcm) {
+    const bool resident_pcm=gpu_results_pending && candidate_topology.enabled &&
+        !legacy_gu_present && !host_pcm_seen;
+    if(resident_pcm) {
+        if(gpu_pcm_pairs_.size()>candidate_topology.handles.size())
+            throw std::logic_error("Prepared PCM extent exceeds the resident manager domain");
+        const bool select_refresh=gpu_pcm_pairs_.size()<candidate_topology.handles.size();
         gpu_pcm_results_.resize(candidate_topology.handles.size());
-        gpu_broadphase_->enqueue_gpu_pcm_counted_contacts(
+        gpu_broadphase_->enqueue_gpu_pcm_resident_contacts(
             gpu_pcm_results_,static_cast<std::uint32_t>(island_edges_.size()),
-            early_device_graph,candidate_topology);
+            early_device_graph,candidate_topology,select_refresh);
     }else if(gpu_results_pending || gu_only_device_epoch ||
        joint_only_device_admission ||
        (source_gpu_pcm && gpu_pcm_pairs_.empty()))
@@ -6983,11 +6985,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         if(gpu_results_pending) {
             FYZZ_PROFILE_SCOPE("sc.pcm_witness_wait");
             const auto published=gpu_broadphase_->finish_gpu_pcm_box_contacts();
-            if(counted_pcm) {
+            if(resident_pcm) {
                 // Dy still reserves from the prepared Sc membership.
                 // A disagreement rejects the whole speculative frame.
                 if(published.size()!=gpu_pcm_pairs_.size())
-                    throw std::logic_error("Counted PCM extent differs from prepared Sc membership");
+                    throw std::logic_error("Resident PCM extent differs from prepared Sc membership");
                 gpu_pcm_results_.resize(published.size());
             }
         }
