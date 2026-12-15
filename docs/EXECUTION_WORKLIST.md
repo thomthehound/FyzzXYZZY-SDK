@@ -138,8 +138,10 @@ Implementation order:
    generates a stable compact manager order, exact count and PCM/journal
    indirect dimensions from these resident inputs. The journal consumes the
    counted schedule for snapshot and rollback, retaining its count and
-   launch arguments until transaction retirement. Geometry and scene
-   publication must adopt this output before Sc can retire its refresh roster.
+   launch arguments until transaction retirement. Candidate geometry consumes
+   the selected count through indirect dispatch, with capacity-defined
+   result/header offsets. Continuation and scene publication must adopt
+   this output before Sc can retire its refresh roster.
    Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions

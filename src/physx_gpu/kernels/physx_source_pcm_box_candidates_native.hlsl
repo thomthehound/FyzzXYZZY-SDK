@@ -57,6 +57,7 @@ struct Parameters {
     uint headerBias;
     uint contactEpoch;
     uint scheduleBias;
+    uint selectedSchedule;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -426,10 +427,13 @@ uint4 selectBatch(uint lane,uint count,Frame f,float3x3 B,
 [numthreads(64,1,1)]
 void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint i=thread.x;
-    // The completed candidate dispatch precedes EPA work compaction.
-    if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
+    // The counted path leaves continuation initialization to its producer,
+    // which must also run when selection emits zero candidate groups.
+    if(p.selectedSchedule==0u && i==0u)
+        dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    const uint refresh=schedule.Load(p.scheduleBias+i*4u);
+    if(p.selectedSchedule!=0u && i>=schedule.Load(p.scheduleBias))return;
+    const uint refresh=schedule.Load(p.scheduleBias+(i+p.selectedSchedule)*4u);
     const uint edge=refresh&0x0fffffffu;
     const uint result=p.resultBias+i*32u;
     if(edge>=p.edgeCapacity) {
