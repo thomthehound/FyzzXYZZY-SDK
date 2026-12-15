@@ -150,7 +150,10 @@ Implementation order:
    path publishes the device-selected count and EdgeIndices into a reserved
    output span at the existing witness join. One readback reserves the
    bounded header extent; only the selected prefix is published. Scene must
-   consume that span and remove its refresh roster and route traversal.
+   consume that span. Counted submission requires no refresh requests:
+   lifecycle-owned routes maintain continuation and face eligibility
+   without a per-epoch host route traversal. Scene still needs to retire
+   its CPU refresh roster.
    Plane manager routes own authored height and combined contact distance;
    refresh submission no longer rewrites those fields.
    Retained touch contributes directly to

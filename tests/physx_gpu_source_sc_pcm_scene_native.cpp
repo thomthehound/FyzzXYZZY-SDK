@@ -51,16 +51,20 @@ struct SourceScDeviceIslandFixture {
             live|dynamic|active,live,live|dynamic|sleeping,live};
         const auto buffer=owner.context_.create_buffer(sizeof(actors));
         const auto address=owner.addresses_.register_slice(buffer,0u,sizeof(actors));
-        const std::array<native::GpuPcmBoxPair,1> requests{request};
+        pcm.begin_manager_route_publication();
+        pcm.publish_manager_route(edge,{request.first,request.second},
+            request.candidate_capacity,false,false,0.f,0.f,owner.aabb_->capacity());
+        pcm.publish_manager_route(dormant_edge,dormant_shapes,1u,false,true,
+            0.f,0.f,owner.aabb_->capacity());
         std::array<native::GpuPcmBoxResult,2> output{};
         const auto run=[&](std::size_t expected_count) {
             owner.context_.upload(buffer,0u,actors.data(),sizeof(actors));
-            pcm.publish_manager_route(dormant_edge,dormant_shapes,1u,false,true,
-                0.f,0.f,owner.aabb_->capacity());
-            pcm.enqueue(requests,output,owner.aabb_->capacity(),capacity,
+            pcm.enqueue({},output,owner.aabb_->capacity(),capacity,
                 true,false,false,topology,{address,sizeof(actors)},true);
-            if(!pcm.pair_schedule_.empty() || !pcm.journal_snapshot_.selected_count)
-                throw std::runtime_error("Counted owner retained explicit refresh membership");
+            if(!pcm.pair_schedule_.empty() || !pcm.journal_snapshot_.selected_count ||
+               pcm.last_route_source_visits()!=0u ||
+               pcm.last_continuation_commands()==0u)
+                throw std::runtime_error("Counted owner lost resident routing or continuation");
             const auto published=pcm.finish();
             owner.finish_deferred_gpu_pcm_points();
             if(published.size()!=expected_count ||
@@ -81,16 +85,20 @@ struct SourceScDeviceIslandFixture {
         // A nonempty resident domain can select no numerical work.
         actors[0]=live|dynamic|sleeping;
         run(0u);
+        if(owner.pcm_pair_upload_bytes()!=0u)
+            throw std::runtime_error("Dormant counted epoch republished resident routes");
         owner.commit_gpu_step();
         if(touch(owner,edge)!=committed || touch(owner,dormant_edge)!=dormant_before)
             throw std::runtime_error("Empty counted epoch modified committed history");
-        // Select a manager absent from the submitted request span as well
-        // as a speculative touch loss. The device owns both count and order.
+        // Wake both managers without submitting any new route or refresh
+        // descriptors. Reject the resulting speculative touch loss.
         actors[0]=live|dynamic|active;
         actors[2]=live|dynamic|active;
         const auto x=resident_position_x(owner,request.second);
         write_resident_position_x(owner,request.second,x+10.f);
         run(2u);
+        if(owner.pcm_pair_upload_bytes()!=0u)
+            throw std::runtime_error("Counted wake republished resident routes");
         if(output[0].edge!=dormant_edge || !output[0].count() ||
            output[1].edge!=edge || output[1].count()!=0u ||
            output[1].touch_transition()!=native::GpuPcmTouchTransition::Lost)
@@ -104,6 +112,29 @@ struct SourceScDeviceIslandFixture {
            std::memcmp(&restored_witness,&committed_witness,sizeof(committed_witness))!=0 ||
            std::memcmp(&restored_dormant,&dormant_witness,sizeof(dormant_witness))!=0)
             throw std::runtime_error("Counted owner did not restore committed witness history");
+        owner.commit_gpu_step();
+
+        // Replay after rollback, then retire the last continuation route.
+        // The surviving primitive epoch needs no continuation dispatch.
+        pcm.begin_manager_route_publication();
+        pcm.publish_manager_route(edge,{request.first,request.second},
+            request.candidate_capacity,false,false,0.f,0.f,owner.aabb_->capacity());
+        pcm.publish_manager_route(dormant_edge,dormant_shapes,1u,false,true,
+            0.f,0.f,owner.aabb_->capacity());
+        pcm.retire_manager_route(edge);
+        const std::array<std::uint32_t,1> remaining{dormant_edge};
+        const native::GpuDyContactTopologySource primitive_topology{
+            remaining,{},records,{},true,true};
+        std::array<native::GpuPcmBoxResult,1> primitive{};
+        pcm.enqueue({},primitive,owner.aabb_->capacity(),capacity,
+            true,false,false,primitive_topology,{address,sizeof(actors)},true);
+        if(pcm.last_continuation_commands()!=0u || pcm.last_route_source_visits()!=0u)
+            throw std::runtime_error("Candidate-complete counted domain queued continuation");
+        const auto published=pcm.finish();
+        owner.finish_deferred_gpu_pcm_points();
+        if(published.size()!=1u || primitive[0].edge!=dormant_edge ||
+           !primitive[0].count() || primitive[0].status())
+            throw std::runtime_error("Candidate-complete counted publication lost its witness");
         owner.commit_gpu_step();
         owner.addresses_.unregister_slice(address);
         owner.context_.destroy_buffer(buffer);

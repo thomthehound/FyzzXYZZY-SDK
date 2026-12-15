@@ -176,8 +176,12 @@ public:
         stage_cache_reset(edge,prior_touch);
     }
     void retire_manager_route(std::uint32_t edge) noexcept {
-        if(edge<pair_host_.size())
-            pair_host_[edge].candidate_capacity&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
+        if(edge>=pair_host_.size())return;
+        auto& route=pair_host_[edge];
+        continuation_routes_-=route_needs_continuation(route);
+        face_routes_-=route_needs_faces(route);
+        // Retired slots are absent from the resident manager order.
+        route={};
     }
 
     void invalidate_after_rollback() noexcept {
@@ -209,6 +213,7 @@ public:
         published_pair_count_=0u;
         pair_inputs_valid_=false;
         pair_host_.clear();
+        continuation_routes_=face_routes_=0u;
         pair_dirty_slots_.clear();
         reset_edges_.clear();
         manager_routes_need_replay_=true;
@@ -372,16 +377,16 @@ public:
                   native::GpuDyContactTopologySource candidate_topology={},
                   std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={},
                   bool counted=false) {
-        // Counted publication borrows an output reservation, not an expected refresh extent.
+        // Counted execution borrows an output reservation and resident routes.
         if(!counted && requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(counted && (!defer_points || candidate_topology.handles.empty() || !candidate_topology.enabled ||
            output.size()!=candidate_topology.handles.size() ||
-           candidate_topology.handles.size()<requests.size() ||
+           !requests.empty() ||
            candidate_topology.handles.size()>std::numeric_limits<std::uint32_t>::max() ||
            !actor_words.first || !actor_words.second || actor_words.second%4u ||
            actor_words.second/4u>std::numeric_limits<std::uint32_t>::max()))
-            throw std::invalid_argument("Counted PCM requires resident topology and compact publication");
+            throw std::invalid_argument("Counted PCM requires resident routes and a reserved output span");
         if(pcm_transaction_pending_)
             throw std::logic_error("Sc PCM frame advanced before its prior epoch committed");
         restore_rejected_epoch();
@@ -477,11 +482,14 @@ public:
             throw std::logic_error("PCM refresh exceeds source routing capacity");
         publish_contact_records(candidate_topology,std::max<std::size_t>(
             edge_capacity,published_edge_span_bytes_/240u));
-        bool needs_continuation=reuse_schedule && prior_plan.needs_continuation;
+        bool needs_continuation=counted?continuation_routes_!=0u:
+            reuse_schedule && prior_plan.needs_continuation;
         bool has_device_witnesses=counted || reuse_schedule,has_host_witnesses=false;
         bool has_early_normals=false;
-        std::uint32_t first_face_pair=reuse_schedule?prior_plan.first_face:pair_count;
-        std::uint32_t face_pair_end=reuse_schedule?prior_plan.face_end:0u;
+        std::uint32_t first_face_pair=counted?0u:
+            reuse_schedule?prior_plan.first_face:pair_count;
+        std::uint32_t face_pair_end=counted?(face_routes_?execution_capacity:0u):
+            reuse_schedule?prior_plan.face_end:0u;
         bool clean_schedule=!counted && !reset_manifolds_;
         // Route slots follow the EdgeIndex lifetime, not refresh demand.
         const bool full_upload=!pair_inputs_valid_ || reset_manifolds_;
@@ -542,8 +550,6 @@ public:
             has_device_witnesses|=!request.host_generated;
             has_host_witnesses|=request.host_generated;
             has_early_normals|=!request.host_generated && request.early_host_normal;
-            if(counted && (request.host_generated || request.early_host_normal))
-                throw std::logic_error("Counted PCM publication requires GPU-owned witnesses");
             if(request.host_generated && !request.candidate_complete)
                 throw std::logic_error(
                     "CPU source Gu cannot own GPU continuation pair");
@@ -580,7 +586,7 @@ public:
             if(shared_schedule) {
                 if(candidate_topology.handles[i]!=request.edge)
                     throw std::logic_error("Complete PCM refresh differs from Sc manager order");
-            }else if(!counted && (i>=old_schedule_count || pair_schedule_[i]!=scheduled)) {
+            }else if(i>=old_schedule_count || pair_schedule_[i]!=scheduled) {
                 pair_schedule_[i]=scheduled;
                 schedule_dirty.push_back(i);
             }
@@ -774,7 +780,6 @@ public:
             // Explicit schedules expose a face interval. Counted execution
             // has device-defined ranks and expands the selected prefix.
             if(first_face_pair<face_pair_end) {
-                if(counted) {first_face_pair=0u;face_pair_end=execution_capacity;}
                 const auto span=face_pair_end-first_face_pair;
                 last_face_pair_scan_count_=span;
                 face_stage_.append(stream_,addresses_,
@@ -1597,17 +1602,32 @@ private:
         flags=(flags&~source_pcm_prior_touch_bit)|source_pcm_reset_cache_bit|
             (prior_touch?source_pcm_prior_touch_bit:0u);
     }
+    // The authored finite route already encodes the continuation class:
+    // clipping (16), general support (policy 1), or bounded primitives.
+    static bool route_needs_faces(const SourcePcmBoxPairNative& route) noexcept {
+        return !(route.candidate_capacity&source_pcm_plane_bit) &&
+            route.geometry_policy==1u;
+    }
+    static bool route_needs_continuation(const SourcePcmBoxPairNative& route) noexcept {
+        return route_needs_faces(route) ||
+            (!(route.candidate_capacity&source_pcm_plane_bit) &&
+             (route.candidate_capacity&source_pcm_candidate_capacity_mask)==16u);
+    }
     void write_pair_route(std::uint32_t edge,const SourcePcmBoxPairNative& route) {
         if(edge>=pair_host_.size())pair_host_.resize(std::size_t(edge)+1u);
         auto& packed=pair_host_[edge];
         if(std::memcmp(&packed,&route,sizeof(route))==0)return;
         pair_dirty_slots_.push_back(edge);
+        continuation_routes_-=route_needs_continuation(packed);
+        face_routes_-=route_needs_faces(packed);
+        continuation_routes_+=route_needs_continuation(route);
+        face_routes_+=route_needs_faces(route);
         packed=route;
     }
     void invalidate_pair_route(std::uint32_t edge) noexcept {
         retained_route_plan_={};
         manager_routes_need_replay_=true;
-        if(edge<pair_host_.size())pair_host_[edge]={};
+        retire_manager_route(edge);
     }
     bool update_transient(physx::PxgCudaBuffer& buffer,
                           FrameWorkingSet& working_set,std::size_t bytes) {
@@ -1942,6 +1962,7 @@ private:
     std::vector<SourcePcmBoxPairNative> pair_host_;
     std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,schedule_dirty_ordinals_,reset_edges_;
     std::uint32_t pair_route_capacity_=0u;
+    std::uint32_t continuation_routes_=0u,face_routes_=0u;
     bool pair_inputs_valid_=false,manager_routes_need_replay_=false;
     struct RoutePlan {
         std::uint32_t first_face=0u,face_end=0u,pair_count=0u;
