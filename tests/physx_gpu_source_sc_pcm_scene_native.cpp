@@ -1519,8 +1519,9 @@ struct GpuPcmFrictionAnchorFixture {
                 const bool responds=std::min(
                     scene.actors_[a].dynamics.max_contact_impulse,
                     scene.actors_[b].dynamics.max_contact_impulse)!=0.f;
-                const auto expected_kind=reversed
-                    ?physx_gpu::source_sc_device_island_reverse_contact_bit:0u;
+                const auto expected_kind=
+                    (reversed?physx_gpu::source_sc_device_island_reverse_contact_bit:0u)|
+                    (manager.pcm_manager_route?gpu_dy_candidate_pcm_bit:0u);
                 if(retains_pcm_pair(scene,pair)) {
                     if(manager.connected && scene.gpu_dy_source_body_order_ &&
                        scene.gpu_dy_pcm_reservation_count_!=0u) {
@@ -1545,7 +1546,7 @@ struct GpuPcmFrictionAnchorFixture {
                 if(edge.edge_index!=scene.active_edge_handles_[candidate] ||
                    (edge.kind&~gpu_dy_island_isolated_contact_bit)!=expected_kind)
                     throw std::runtime_error(
-                        "Early device Sc graph lost its contact connectivity");
+                        "Early device Sc graph lost its contact identity or producer classification");
             }
             for(const auto node:{responding(edge.node_a),responding(edge.node_b)}) {
                 if(node==0xffffffffu)continue;
