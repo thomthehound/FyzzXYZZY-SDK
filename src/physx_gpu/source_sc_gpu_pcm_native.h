@@ -151,10 +151,21 @@ public:
         // Plane height and offset are authored with the refresh; its finite
         // endpoint is stable just like the two endpoints of a finite pair.
         if(plane && edge<pair_host_.size() &&
-           pair_host_[edge].candidate_capacity==source_pcm_plane_bit &&
+           (pair_host_[edge].candidate_capacity&
+               ~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit))==source_pcm_plane_bit &&
            pair_host_[edge].second_element==second)return;
         write_pair_route(edge,{first,second,(!plane && capacity==4u && !complete)?1u:0u,
             plane?source_pcm_plane_bit:capacity});
+    }
+
+    void reset_manager_cache(std::uint32_t edge,bool prior_touch) {
+        // Replay reconstructs invalidated routes from Sc's committed cache state.
+        if(manager_routes_need_replay_)return;
+        stage_cache_reset(edge,prior_touch);
+    }
+    void retire_manager_route(std::uint32_t edge) noexcept {
+        if(edge<pair_host_.size())
+            pair_host_[edge].candidate_capacity&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
     }
 
     void invalidate_after_rollback() noexcept {
@@ -189,6 +200,7 @@ public:
         pair_inputs_valid_=false;
         pair_host_.clear();
         pair_dirty_slots_.clear();
+        reset_edges_.clear();
         manager_routes_need_replay_=true;
         retained_route_plan_={};
         rebuild_required_=true;
@@ -347,7 +359,6 @@ public:
                   std::uint32_t minimum_edge_capacity=0u,
                   bool defer_points=false,bool retained_schedule=false,
                   bool join_island_admission=false,
-                  std::span<const std::uint32_t> reset_ordinals={},
                   native::GpuDyContactOrderSource candidate_order={}) {
         if(requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
@@ -475,21 +486,7 @@ public:
         auto& dirty_slots=pair_dirty_slots_;
         auto& schedule_dirty=schedule_dirty_ordinals_;
         schedule_dirty.clear();
-        std::vector<std::uint32_t> reset_edges;
-        const auto reset_route=[&](const native::GpuPcmBoxPair& request) {
-            pair_host_[request.edge].candidate_capacity|=
-                source_pcm_reset_cache_bit|
-                (request.previously_touching?source_pcm_prior_touch_bit:0u);
-            reset_edges.push_back(request.edge);
-        };
-        if(reuse_schedule) {
-            last_retained_pair_routing_=pair_count;
-            for(const auto ordinal:reset_ordinals) {
-                ++last_route_source_visits_;
-                const auto& request=requests[ordinal];
-                reset_route(request);
-            }
-        }
+        if(reuse_schedule)last_retained_pair_routing_=pair_count;
         if(!reuse_schedule)for(std::uint32_t i=0u;i<pair_count;++i) {
             ++last_route_source_visits_;
             const auto& request=requests[i];
@@ -566,7 +563,8 @@ public:
                     ++last_retained_pair_routing_;
                 write_pair_route(request.edge,next);
             }
-            if(resetting && !request.host_generated)reset_route(request);
+            if(resetting && !request.host_generated)
+                stage_cache_reset(request.edge,request.previously_touching);
         }
         if(has_device_witnesses) {
             pair_route_capacity_=edge_capacity;
@@ -618,9 +616,12 @@ public:
             upload_dirty(schedule_dirty,pair_schedule_,schedule_address);
             // Full route writes already carry their reset word. Stable
             // routes submit only the changed four-byte flag field.
-            for(const auto edge:reset_edges) {
-                if(std::binary_search(dirty_slots.begin(),dirty_slots.end(),edge))continue;
+            std::sort(reset_edges_.begin(),reset_edges_.end());
+            reset_edges_.erase(std::unique(reset_edges_.begin(),reset_edges_.end()),reset_edges_.end());
+            for(const auto edge:reset_edges_) {
                 const auto& route=pair_host_[edge];
+                if((route.candidate_capacity&source_pcm_reset_cache_bit)==0u ||
+                   std::binary_search(dirty_slots.begin(),dirty_slots.end(),edge))continue;
                 uploads.push_back({pairs_.getDevicePtr()+
                     std::size_t(edge)*sizeof(route)+offsetof(SourcePcmBoxPairNative,candidate_capacity),
                     &route.candidate_capacity,sizeof(route.candidate_capacity)});
@@ -631,8 +632,11 @@ public:
         }
         if(!uploads.empty())stream_.queue_uploads(uploads);
         // The upload owns the reset request until the device consumes it.
-        for(const auto edge:reset_edges)
-            pair_host_[edge].candidate_capacity&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
+        if(has_device_witnesses) {
+            for(const auto edge:reset_edges_)
+                pair_host_[edge].candidate_capacity&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
+            reset_edges_.clear();
+        }
         reset_manifolds_=false;
         // The source EdgeIndex pool is allowed to grow beyond previously
         // committed history. Initialize only newly admitted records;
@@ -1539,6 +1543,12 @@ public:
     }
 private:
     friend struct SourceScDeviceIslandFixture;
+    void stage_cache_reset(std::uint32_t edge,bool prior_touch) {
+        auto& flags=pair_host_[edge].candidate_capacity;
+        if((flags&source_pcm_reset_cache_bit)==0u)reset_edges_.push_back(edge);
+        flags=(flags&~source_pcm_prior_touch_bit)|source_pcm_reset_cache_bit|
+            (prior_touch?source_pcm_prior_touch_bit:0u);
+    }
     void write_pair_route(std::uint32_t edge,const SourcePcmBoxPairNative& route) {
         if(edge>=pair_host_.size())pair_host_.resize(std::size_t(edge)+1u);
         auto& packed=pair_host_[edge];
@@ -1841,7 +1851,7 @@ private:
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;
-    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,schedule_dirty_ordinals_;
+    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,schedule_dirty_ordinals_,reset_edges_;
     std::uint32_t pair_route_capacity_=0u;
     bool pair_inputs_valid_=false,manager_routes_need_replay_=false;
     struct RoutePlan {

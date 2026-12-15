@@ -224,6 +224,15 @@ struct SourceScDeviceIslandFixture {
             const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ ? owner.pcm_->last_route_source_visits() : 0u;
     }
+    static void verify_pending_manager_reset(const SourceScOwnedGpuBroadphaseNative& owner,
+            std::uint32_t edge) {
+        const auto& pcm=*owner.pcm_;
+        if(pcm.reset_edges_.size()!=1u || pcm.reset_edges_.front()!=edge ||
+           (pcm.pair_host_[edge].candidate_capacity&
+                (source_pcm_reset_cache_bit|source_pcm_prior_touch_bit))!=
+                (source_pcm_reset_cache_bit|source_pcm_prior_touch_bit))
+            throw std::runtime_error("Authored Sc cache reset did not nominate its manager");
+    }
     static bool software_adapter(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.context_.device_info().software_adapter;
     }
@@ -5872,11 +5881,15 @@ void verify_sparse_contact_stream(
         "Initial PCM reset requests required host retirement");
     check_transitions(0u,0u);
     check_ordinals();
-    // Reset only a middle Sc manager in a twelve-pair device input.
-    // Its original pair ordinal and EdgeIndex stay fixed; the GPU
-    // refresh must transfer only that manager's four-byte refresh word.
-    cpu.set_position(moving_cpu[5],{25.02f,1.f,0.f});
-    gpu.set_position(moving_gpu[5],{25.02f,1.f,0.f});
+    // Repeated authored resets nominate one manager before refresh selection.
+    // The retained refresh transfers only its four-byte route flag field.
+    const auto reset_edge=gpu.contacts()[5].edge_handle;
+    for(unsigned repeat=0u;repeat<2u;++repeat) {
+        cpu.set_position(moving_cpu[5],{25.02f,1.f,0.f});
+        gpu.set_position(moving_gpu[5],{25.02f,1.f,0.f});
+        physx_gpu::SourceScDeviceIslandFixture::verify_pending_manager_reset(
+            *producer,reset_edge);
+    }
     cpu.advance_collision();
     gpu.advance_collision();
     require(cpu.contacts().size()==12u && gpu.contacts().size()==12u &&
@@ -5885,8 +5898,8 @@ void verify_sparse_contact_stream(
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_retained_pair_routing(*producer)==12u &&
             physx_gpu::SourceScDeviceIslandFixture::
-                pcm_native_route_visits(*producer)==1u,
-        "One Sc PCM cache reset rebuilt unrelated pair routing");
+                pcm_native_route_visits(*producer)==0u,
+        "One Sc PCM cache reset revisited the retained refresh roster");
     check_transitions(0u,0u);
     check_ordinals();
     // The device consumed the reset; no CPU retirement submission is needed.

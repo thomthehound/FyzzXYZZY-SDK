@@ -3522,7 +3522,10 @@ void Scene::remove_constraint_edge(EdgeIndex id) {
 void Scene::reset_pcm_cache(EdgeIndex edge) {
     if(gpu_dy_pcm_refresh_membership_valid_)
         gpu_dy_pcm_refresh_edits_.push_back(edge);
-    island_edges_[edge].pcm_cache={};
+    auto& manager=island_edges_[edge];
+    if(manager.pcm_manager_route && gpu_broadphase_)
+        gpu_broadphase_->reset_gpu_pcm_manager_cache(edge,manager.connected);
+    manager.pcm_cache={};
 }
 
 void Scene::publish_pcm_manager_route(EdgeIndex edge) {
@@ -3535,6 +3538,9 @@ void Scene::publish_pcm_manager_route(EdgeIndex edge) {
     manager.pcm_manager_route=gpu_broadphase_->publish_gpu_pcm_manager_route(
         edge,reverse?Pair{pair.b,pair.a}:pair,manager.pcm_candidate_capacity,
         manager.pcm_plane_pair,manager.pcm_candidate_complete);
+    if(manager.pcm_manager_route &&
+       (!manager.pcm_cache.initialized || !manager.pcm_cache.device_history))
+        gpu_broadphase_->reset_gpu_pcm_manager_cache(edge,manager.connected);
 }
 
 void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
@@ -3623,6 +3629,8 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
         change_counted_interactions(island_edges_[id].pair,false);
         refresh_isolation(island_edges_[id].pair,false);
         step_checkpoint_.save_edge(*this,id);
+        if(island_edges_[id].pcm_manager_route && gpu_broadphase_)
+            gpu_broadphase_->retire_gpu_pcm_manager_route(id);
         island_edges_[id].retiring=true;
         island_edges_[id].connected=false;
         retired_edge_handles_.push_back(id);
@@ -5842,7 +5850,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_broadphase_->has_gpu_dy_distance() &&
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
-            defer_device_points,retained_pcm_schedule,early_device_graph,reset_ordinals,
+            defer_device_points,retained_pcm_schedule,early_device_graph,
             early_device_graph && early_contacts_eligible
                 ?GpuDyContactOrderSource{active_edge_handles_,
                     gpu_dy_island_contact_order_edits_,!retain_actor_roster}

@@ -292,6 +292,12 @@ public:
         pcm_->publish_manager_route(edge,shapes,capacity,plane,complete,aabb_->capacity());
         return true;
     }
+    void reset_gpu_pcm_manager_cache(std::uint32_t edge,bool prior_touch) override {
+        pcm_->reset_manager_cache(edge,prior_touch);
+    }
+    void retire_gpu_pcm_manager_route(std::uint32_t edge) noexcept override {
+        pcm_->retire_manager_route(edge);
+    }
     bool has_gpu_dy_distance() const noexcept override {
         return bool(dy_distance_);
     }
@@ -749,13 +755,11 @@ public:
             std::uint32_t edge_capacity=0u,
             bool defer_points=false,bool retained_schedule=false,
             bool join_island_admission=false,
-            std::span<const std::uint32_t> reset_ordinals={},
             native::GpuDyContactOrderSource candidate_order={}) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
         pcm_->enqueue(requests,results,aabb_->capacity(),edge_capacity,
-                      defer_points,retained_schedule,join_island_admission,reset_ordinals,
-                      candidate_order);
+                      defer_points,retained_schedule,join_island_admission,candidate_order);
     }
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)

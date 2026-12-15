@@ -130,8 +130,10 @@ Implementation order:
 3. Generate PCM refresh membership from resident candidates and actual cache
    invalidation or activity changes. Complete GPU PCM refreshes consume the
    resident manager order directly. Cache reset words reside in the
-   manager route independently of refresh ordinals. Partial and hybrid
-   refreshes still require an explicit schedule. Retained touch contributes directly to
+   manager route independently of refresh ordinals. Authored invalidation
+   and manager admission stage cache resets without consulting the refresh
+   roster. Partial and hybrid refreshes still require an explicit schedule.
+   Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions
    are complete.

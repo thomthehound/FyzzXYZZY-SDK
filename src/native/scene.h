@@ -1152,6 +1152,8 @@ public:
     virtual bool gpu_pcm_resets_all_caches() const noexcept {return false;}
     virtual bool publish_gpu_pcm_manager_route(std::uint32_t,Pair,
         std::uint32_t,bool,bool) {return false;}
+    virtual void reset_gpu_pcm_manager_cache(std::uint32_t,bool) {}
+    virtual void retire_gpu_pcm_manager_route(std::uint32_t) noexcept {}
     // The existing scene stream submits GPU PCM without waiting for Sc.
     // Sc joins at its first GPU-owned contact consumer; input and result
     // spans remain alive until that join. The producer overwrites GPU
@@ -1161,11 +1163,9 @@ public:
         std::span<GpuPcmBoxResult>,
         std::uint32_t=0u,bool=false,bool retained_schedule=false,
         bool join_island_admission=false,
-        std::span<const std::uint32_t> reset_ordinals={},
         GpuDyContactOrderSource candidate_order={}) {
         (void)retained_schedule;
         (void)join_island_admission;
-        (void)reset_ordinals;
         (void)candidate_order;
         throw std::logic_error("Source GPU PCM stages are not installed");
     }
