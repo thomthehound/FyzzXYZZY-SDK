@@ -128,9 +128,10 @@ Implementation order:
    exclusivity from the same topology; keep conservative allocation bounds
    where exact counts would require a host join.
 3. Generate PCM refresh membership from resident candidates and actual cache
-   invalidation or activity changes. The resident ordered manager handles
-   are published before PCM and borrowed by island admission; the refresh
-   schedule still requires its own host-authored membership. Retained touch contributes directly to
+   invalidation or activity changes. Complete GPU PCM refreshes consume the
+   resident manager order directly, including transient cache reset words
+   consumed before island admission. Partial and hybrid refreshes still
+   require an explicit schedule. Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions
    are complete.

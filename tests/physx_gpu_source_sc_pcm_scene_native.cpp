@@ -148,10 +148,12 @@ struct SourceScDeviceIslandFixture {
     static std::size_t contact_order_copy_bytes(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_->last_island_contact_order_copy_bytes_;
     }
-    static void verify_resident_contact_order(SourceScOwnedGpuBroadphaseNative& owner,
+    static void verify_shared_pcm_order(SourceScOwnedGpuBroadphaseNative& owner,
             const native::Scene& scene) {
         const auto pairs=scene.pairs();
         const auto& pcm=*owner.pcm_;
+        if(pcm.schedule_.getSize() || !pcm.pair_schedule_.empty())
+            throw std::runtime_error("Complete PCM refresh retained a duplicate manager order");
         if(pcm.island_contact_order_count_!=pairs.size())
             throw std::runtime_error("Resident contact order has the wrong extent");
         if(pairs.empty())return;
@@ -163,6 +165,12 @@ struct SourceScDeviceIslandFixture {
         for(std::size_t i=0u;i<handles.size();++i)
             if(handles[i]!=scene.contact_edge_index(pairs[i]))
                 throw std::runtime_error("Resident contact order differs from Sc manager identity");
+    }
+    static void verify_partial_pcm_order(const SourceScOwnedGpuBroadphaseNative& owner,
+            std::size_t refresh_count) {
+        const auto& pcm=*owner.pcm_;
+        if(!pcm.schedule_.getSize() || pcm.pair_schedule_.size()!=refresh_count)
+            throw std::runtime_error("Partial PCM refresh lost its distinct membership");
     }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
@@ -7030,6 +7038,7 @@ void verify_single_pcm_joint_island_admission(
                 " expected="+std::to_string(expected_retained));
         graph_revision=revision;
         wake_revision=current_wake_revision;
+        physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu);
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&
                 stats.device_island_indirect_dispatches==1u &&
@@ -7096,7 +7105,7 @@ void verify_single_pcm_joint_island_admission(
         require(physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*producer)==inserted &&
                 producer->sc_island_source_retained_bytes()==source_bytes-inserted-edited,
                 "Contact membership edit retransferred retained source inputs");
-        physx_gpu::SourceScDeviceIslandFixture::verify_resident_contact_order(*producer,gpu);
+        physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu);
     };
     verify_roster_transfer();
     // Sparse retirement and full membership readmission preserve surviving edge owners.
@@ -7473,6 +7482,11 @@ void verify_retained_dormant_contact_admission(
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu)==
                     active+(frame==3u || frame==4u?1u:0u),
             "Dormant miss refresh nomination did not follow cache invalidation");
+        if(frame==8u)
+            physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu);
+        else
+            physx_gpu::SourceScDeviceIslandFixture::verify_partial_pcm_order(*producer,
+                native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu));
         if(frame>=2u && frame<=5u)
             require(native::GpuPcmFrictionAnchorFixture::pcm_route_visits(gpu)==
                         (frame==2u?0u:frame==5u?3u:frame-1u),
