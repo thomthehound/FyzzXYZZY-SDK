@@ -135,9 +135,11 @@ Implementation order:
    roster. Resident actor words and stable manager endpoint records are
    published before PCM and borrowed by island admission. Partial and hybrid
    refreshes still require an explicit schedule. The device refresh selector
-   generates a stable compact manager order, exact count and PCM indirect
-   dimensions from these resident inputs; journal and geometry consumers
-   must adopt this output before Sc can retire its refresh roster.
+   generates a stable compact manager order, exact count and PCM/journal
+   indirect dimensions from these resident inputs. The journal consumes the
+   counted schedule for snapshot and rollback, retaining its count and
+   launch arguments until transaction retirement. Geometry and scene
+   publication must adopt this output before Sc can retire its refresh roster.
    Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions

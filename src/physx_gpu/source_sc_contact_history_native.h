@@ -22,7 +22,8 @@ public:
     enum class Phase:std::uint32_t {
         Initialize=0u,Snapshot=1u,Restore=2u,
         PublishHostTouch=3u,PublishHostWithSnapshot=4u,RestoreHost=5u,
-        PublishGuTouch=6u,RestoreGuTouch=7u,ClearProducerEpoch=8u
+        PublishGuTouch=6u,RestoreGuTouch=7u,ClearProducerEpoch=8u,
+        SnapshotSelected=9u,RestoreSelected=10u
     };
     SourceScContactHistoryNativeStage(
         compute::Context& context,compute::ShaderBinary shader)
@@ -53,6 +54,21 @@ public:
         if(pipeline_)context_.destroy_compute_pipeline(pipeline_);
     }
 
+    // The selector and journal agree on a row width for the 81-word
+    // records. Two-dimensional indirect dispatch preserves the contiguous
+    // word mapping beyond the native X dimension limit.
+    static std::uint32_t selected_groups_x(const compute::DeviceInfo& info,
+                                          std::uint32_t capacity) {
+        const auto words=std::uint64_t(capacity)*81u;
+        if(!capacity || words>std::numeric_limits<std::uint32_t>::max())
+            throw std::out_of_range("Selected PCM journal word capacity overflow");
+        const auto groups=(words+127u)/128u;
+        const auto x=std::min<std::uint64_t>(groups,info.max_workgroup_count[0]);
+        if(!x || (groups+x-1u)/x>info.max_workgroup_count[1])
+            throw std::out_of_range("Selected PCM journal exceeds indirect dispatch capacity");
+        return static_cast<std::uint32_t>(x);
+    }
+
     void append(SourceSapDmaNative& stream,const CudaDeviceAddressMap& addresses,
                 Phase phase,CudaDeviceAddressMap::Address pairs,
                 CudaDeviceAddressMap::Address edges,
@@ -60,11 +76,15 @@ public:
                 CudaDeviceAddressMap::Address witnesses,
                 std::uint32_t pairCount,std::uint32_t edgeCapacity,
                 std::uint32_t clearBegin=0u,
-                std::uint32_t contact_epoch=0u) const {
+                std::uint32_t contact_epoch=0u,
+                CudaDeviceAddressMap::Address selected_dispatch=0u) const {
         if(clearBegin>edgeCapacity)
             throw std::out_of_range("Sc contact journal clear exceeds EdgeIndex capacity");
         const bool clear_epoch=phase==Phase::ClearProducerEpoch;
         const bool initialize=phase==Phase::Initialize || clear_epoch;
+        const bool selected=phase==Phase::SnapshotSelected || phase==Phase::RestoreSelected;
+        if(selected!=bool(selected_dispatch))
+            throw std::invalid_argument("Selected PCM journal requires its indirect dimensions");
         const auto records=initialize?edgeCapacity-clearBegin:pairCount;
         if(!records)return;
         const bool compact_gu=phase==Phase::PublishGuTouch ||
@@ -82,19 +102,21 @@ public:
         std::array<std::uint32_t,10> args{};
         const auto edgeBytes=source_allocation_bytes(edgeCapacity,240u);
         const auto witnessBytes=source_allocation_bytes(edgeCapacity,84u);
-        const bool restore_pcm=phase==Phase::Restore || phase==Phase::RestoreHost;
+        const bool restore_pcm=phase==Phase::Restore || phase==Phase::RestoreHost ||
+            phase==Phase::RestoreSelected;
         const bool restore=restore_pcm || phase==Phase::RestoreGuTouch;
         const auto journalBytes=initialize?edgeBytes:
             source_allocation_bytes(pairCount,
                 compact_gu || host_touch?8u:host_stream?host_record_bytes:pcm_record_bytes);
-        const auto pairBytes=initialize?edgeBytes:restore_pcm?journalBytes:
+        const auto pairBytes=selected?source_allocation_bytes(std::uint64_t(pairCount)+1u,4u):
+            initialize?edgeBytes:restore_pcm?journalBytes:
             compact_gu?source_allocation_bytes(pairCount,8u):
             host_stream?source_allocation_bytes(pairCount,84u):
                 source_allocation_bytes(pairCount,4u);
         compute::DispatchCommand dispatch{};
         dispatch.pipeline=pipeline_;
         dispatch.buffers={
-            source_native_view(addresses,initialize?edges:restore_pcm?journal:pairs,pairBytes,
+            source_native_view(addresses,initialize?edges:restore_pcm && !selected?journal:pairs,pairBytes,
                 alignment_,0u,compute::BufferAccess::Read,args[0],max_view_),
             source_native_view(addresses,edges,edgeBytes,
                 alignment_,1u,compute::BufferAccess::ReadWrite,args[1],max_view_),
@@ -104,7 +126,8 @@ public:
                 args[2],max_view_),
             source_native_view(addresses,compact_gu?edges:witnesses,
                 compact_gu?edgeBytes:witnessBytes,alignment_,3u,
-                phase==Phase::Snapshot || host_touch || compact_gu || clear_epoch
+                phase==Phase::Snapshot || phase==Phase::SnapshotSelected ||
+                    host_touch || compact_gu || clear_epoch
                     ?compute::BufferAccess::Read:compute::BufferAccess::ReadWrite,
                 args[8],max_view_)};
         args[3]=static_cast<std::uint32_t>(phase);
@@ -113,6 +136,17 @@ public:
         args[7]=clearBegin;
         args[9]=contact_epoch;
         dispatch.push_constants.resize(sizeof(args));
+        if(selected) {
+            args[4]=selected_groups_x(context_.device_info(),pairCount);
+            const auto indirect=addresses.resolve(selected_dispatch,12u);
+            for(const auto& binding:dispatch.buffers)
+                if(binding.buffer==indirect.buffer)
+                    throw std::invalid_argument("Selected PCM journal arguments alias contact data");
+            dispatch.indirect=compute::DispatchIndirectArgs{indirect.buffer,indirect.offset};
+            std::memcpy(dispatch.push_constants.data(),args.data(),sizeof(args));
+            stream.commands().emplace_back(std::move(dispatch));
+            return;
+        }
         const auto maxGroups=context_.device_info().max_workgroup_count[0];
         for(std::uint32_t first=0u;first<words;) {
             const auto groups=std::min<std::uint64_t>(

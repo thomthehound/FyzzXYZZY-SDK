@@ -615,8 +615,8 @@ if(FYZZXYZZY_BUILD_VULKAN)
       SOURCES tests/physx_gpu_source_pcm_refresh_native.cpp
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"
       LIBRARIES FyzzXYZZY::Compute fyzzxyzzy_source_gpu_primitives
-      DEPENDS fyzzxyzzy_source_pcm_refresh_shader
-      ARGS "${FYZZXYZZY_SOURCE_PCM_REFRESH_SPV}")
+      DEPENDS fyzzxyzzy_source_pcm_refresh_shader fyzzxyzzy_source_sc_contact_history_shader
+      ARGS "${FYZZXYZZY_SOURCE_PCM_REFRESH_SPV}" "${FYZZXYZZY_SOURCE_SC_CONTACT_JOURNAL_SPV}")
     fyzzxyzzy_add_gpu_test(fyzzxyzzy_source_pcm_box_candidates
       SOURCES tests/physx_gpu_source_pcm_box_candidates_native.cpp src/native/GuPCMContactBoxBox.cpp src/native/GuPCMGjkEpa.cpp
       INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/src"

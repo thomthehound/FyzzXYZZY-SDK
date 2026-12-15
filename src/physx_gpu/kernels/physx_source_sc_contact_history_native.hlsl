@@ -33,9 +33,12 @@ ConstantBuffer<Parameters> p:register(b0,space0);
 #endif
 
 [numthreads(128,1,1)]
-void main(uint3 dispatch:SV_DispatchThreadID) {
-    const uint word=p.wordStart+dispatch.x;
+void main(uint3 dispatch:SV_DispatchThreadID,uint3 group:SV_GroupID) {
+    const bool selected=p.phase==9u || p.phase==10u;
+    const uint word=selected?group.y*p.wordStart*128u+dispatch.x:
+        p.wordStart+dispatch.x;
     if(word>=p.wordCount)return;
+    if(selected && word/81u>=pairInputs.Load(p.pairBias))return;
     const uint epoch=p.contactEpoch<<1u;
     if(p.phase==8u) {
         const uint prior=p.edgeBias+(p.clearBegin+word)*240u+76u;
@@ -112,10 +115,10 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         return;
     }
     const uint entry=p.checkpointBias+record*328u;
-    const bool snapshot=p.phase==1u;
+    const bool snapshot=p.phase==1u || p.phase==9u;
     uint refresh;
     [branch] if(snapshot) {
-        refresh=pairInputs.Load(p.pairBias+record*4u);
+        refresh=pairInputs.Load(p.pairBias+(record+uint(selected))*4u);
         if(lane==0u)checkpoint.Store(entry,refresh);
     }else refresh=checkpoint.Load(entry);
     const uint edge=refresh&0x0fffffffu;
@@ -125,11 +128,11 @@ void main(uint3 dispatch:SV_DispatchThreadID) {
         // Host Gu owns world witnesses and touch, not local PCM geometry.
         if((refresh&0x10000000u)!=0u && lane!=18u && lane!=19u)return;
         const uint cache=p.edgeBias+edge*240u+lane*4u;
-        if(p.phase==1u)checkpoint.Store(saved,edgeCaches.Load(cache));
+        if(snapshot)checkpoint.Store(saved,edgeCaches.Load(cache));
         else edgeCaches.Store(cache,checkpoint.Load(saved));
     }else {
         const uint dst=p.witnessBias+edge*84u+(lane-60u)*4u;
-        if(p.phase==1u)checkpoint.Store(saved,witnesses.Load(dst));
+        if(snapshot)checkpoint.Store(saved,witnesses.Load(dst));
         else witnesses.Store(dst,checkpoint.Load(saved));
     }
 }

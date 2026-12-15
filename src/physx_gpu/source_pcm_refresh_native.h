@@ -3,7 +3,7 @@
 #pragma once
 
 #include "native/scene.h"
-#include "physx_gpu/source_pcm_box_candidates_native.h"
+#include "physx_gpu/source_sc_contact_history_native.h"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +15,8 @@
 namespace fyzz::physx_gpu {
 
 // Select the GPU-owned PCM subset of Sc's resident manager order. The
-// output schedule is compact and stable; the last prefix word is its
-// exact extent. The separate indirect resource describes 64-lane PCM.
+// output schedule begins with its exact extent, followed by stable handles.
+// The indirect resource holds PCM and contact journal launch dimensions.
 class SourcePcmRefreshNativeStage final {
 public:
     SourcePcmRefreshNativeStage(compute::Context& context,compute::ShaderBinary shader)
@@ -32,7 +32,7 @@ public:
         desc.shader=std::move(shader);
         desc.storage_buffer_binding_count=7u;
         desc.storage_buffer_views.assign(7u,compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=40u;
+        desc.push_constant_bytes=44u;
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,"pcm.refresh_select");
@@ -48,8 +48,12 @@ public:
         return candidates/128u+std::uint32_t(candidates%128u!=0u);
     }
     static std::size_t prefix_bytes(std::uint32_t candidates) noexcept {
-        return (std::size_t(block_count(candidates))+1u)*4u;
+        return std::size_t(block_count(candidates))*4u;
     }
+    static std::size_t schedule_bytes(std::uint32_t candidates) noexcept {
+        return (std::size_t(candidates)+1u)*4u;
+    }
+    static constexpr std::size_t journal_args_offset=12u,indirect_bytes=24u;
 
     // A nonempty candidate domain may select zero refreshes. Neither the
     // source topology nor the route's pending reset flags are mutated.
@@ -69,7 +73,10 @@ public:
                 context_.device_info().max_workgroup_count[0])
             throw std::out_of_range("Source PCM refresh exceeds indirect dispatch capacity");
         const auto blocks=block_count(candidate_count);
-        std::array<std::uint32_t,10> params{candidate_count,blocks,0u};
+        const auto journal_x=SourceScContactHistoryNativeStage::selected_groups_x(
+            context_.device_info(),candidate_count);
+        std::array<std::uint32_t,11> params{candidate_count,blocks,0u};
+        params[10]=journal_x;
         const auto view=[&](CudaDeviceAddressMap::Address address,std::size_t bytes,
                             std::uint32_t slot,compute::BufferAccess access) {
             return source_native_view(addresses,address,bytes,alignment_,slot,
@@ -88,9 +95,9 @@ public:
                  3u,compute::BufferAccess::Read),
             view(prefix,prefix_bytes(candidate_count),
                  4u,compute::BufferAccess::ReadWrite),
-            view(schedule,source_allocation_bytes(candidate_count,4u),
+            view(schedule,schedule_bytes(candidate_count),
                  5u,compute::BufferAccess::Write),
-            view(dispatch_args,12u,6u,compute::BufferAccess::Write)};
+            view(dispatch_args,indirect_bytes,6u,compute::BufferAccess::Write)};
         for(std::size_t i=0u;i<6u;++i)
             if(dispatch.buffers[i].buffer==dispatch.buffers[6].buffer)
                 throw std::invalid_argument("Source PCM refresh indirect arguments alias Sc data");

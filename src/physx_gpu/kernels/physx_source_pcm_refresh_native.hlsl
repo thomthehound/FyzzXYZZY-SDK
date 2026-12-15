@@ -33,6 +33,7 @@ RWByteAddressBuffer dispatchArgs : register(u6,space0);
 struct Parameters {
     uint count,blocks,phase;
     uint orderBias,contactBias,actorBias,routeBias,prefixBias,scheduleBias,argsBias;
+    uint journalGroupsX;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -99,8 +100,13 @@ void main(uint3 thread:SV_DispatchThreadID,uint3 group:SV_GroupID,
         uint rank=exclusiveRank(lane);
         if(lane==127u) {
             const uint selected=rank+total;
-            prefix.Store(p.prefixBias+p.blocks*4u,selected);
+            schedule.Store(p.scheduleBias,selected);
             dispatchArgs.Store3(p.argsBias,uint3((selected+63u)/64u,1u,1u));
+            const uint words=selected*81u;
+            const uint groups=words/128u+uint(words%128u!=0u);
+            const uint rows=groups/p.journalGroupsX+uint(groups%p.journalGroupsX!=0u);
+            dispatchArgs.Store3(p.argsBias+12u,uint3(min(groups,p.journalGroupsX),
+                max(rows,1u),1u));
         }
         for(uint i=first;i<end;++i) {
             const uint address=p.prefixBias+i*4u;
@@ -123,6 +129,6 @@ void main(uint3 thread:SV_DispatchThreadID,uint3 group:SV_GroupID,
     const uint rank=exclusiveRank(lane);
     if(selected) {
         const uint base=prefix.Load(p.prefixBias+group.x*4u);
-        schedule.Store(p.scheduleBias+(base+rank)*4u,edge);
+        schedule.Store(p.scheduleBias+(base+rank+1u)*4u,edge);
     }
 }
