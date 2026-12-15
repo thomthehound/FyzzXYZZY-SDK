@@ -6121,7 +6121,7 @@ void verify_sparse_contact_stream(
     const auto sphere_pair=std::find_if(gpu.contacts().begin(),gpu.contacts().end(),
         [&](const auto& contact){return contact.edge_handle==retained_edge;});
     const auto cpu_pair=std::find_if(cpu.contacts().begin(),cpu.contacts().end(),
-        [&](const auto& contact){return contact.pair==Pair{fixed_cpu.back(),sphere_cpu};});
+        [&](const auto& contact){return contact.pair==native::Pair{fixed_cpu.back(),sphere_cpu};});
     require(sphere_pair!=gpu.contacts().end() && cpu_pair!=cpu.contacts().end() &&
             sphere_pair->count==1u && cpu_pair->count==1u &&
             std::fabs(sphere_pair->points[0].separation-
