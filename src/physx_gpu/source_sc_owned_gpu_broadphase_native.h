@@ -749,11 +749,13 @@ public:
             std::uint32_t edge_capacity=0u,
             bool defer_points=false,bool retained_schedule=false,
             bool join_island_admission=false,
-            std::span<const std::uint32_t> reset_ordinals={}) override {
+            std::span<const std::uint32_t> reset_ordinals={},
+            native::GpuDyContactOrderSource candidate_order={}) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
         pcm_->enqueue(requests,results,aabb_->capacity(),edge_capacity,
-                      defer_points,retained_schedule,join_island_admission,reset_ordinals);
+                      defer_points,retained_schedule,join_island_admission,reset_ordinals,
+                      candidate_order);
     }
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)

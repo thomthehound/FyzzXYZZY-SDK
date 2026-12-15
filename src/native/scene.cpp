@@ -5842,7 +5842,11 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_broadphase_->has_gpu_dy_distance() &&
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
-            defer_device_points,retained_pcm_schedule,early_device_graph,reset_ordinals);
+            defer_device_points,retained_pcm_schedule,early_device_graph,reset_ordinals,
+            early_device_graph && early_contacts_eligible
+                ?GpuDyContactOrderSource{active_edge_handles_,
+                    gpu_dy_island_contact_order_edits_,!retain_actor_roster}
+                :GpuDyContactOrderSource{});
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {
@@ -5886,7 +5890,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix().actor_end),
              gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u,
              gpu_dy_island_contact_edges_,active_edge_handles_,dirty,
-             !retain_actor_roster,!roster_changed,gpu_dy_island_contact_order_edits_});
+             !retain_actor_roster,!roster_changed});
         gpu_dy_island_contact_order_edits_.clear();
         dirty.clear();
         gpu_dy_early_islands_=true;

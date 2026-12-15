@@ -148,6 +148,22 @@ struct SourceScDeviceIslandFixture {
     static std::size_t contact_order_copy_bytes(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_->last_island_contact_order_copy_bytes_;
     }
+    static void verify_resident_contact_order(SourceScOwnedGpuBroadphaseNative& owner,
+            const native::Scene& scene) {
+        const auto pairs=scene.pairs();
+        const auto& pcm=*owner.pcm_;
+        if(pcm.island_contact_order_count_!=pairs.size())
+            throw std::runtime_error("Resident contact order has the wrong extent");
+        if(pairs.empty())return;
+        std::vector<std::uint32_t> handles(pairs.size());
+        const auto bytes=handles.size()*sizeof(handles[0]);
+        const auto view=owner.addresses_.resolve(
+            pcm.island_contact_order_.getDevicePtr(),bytes);
+        owner.context_.download(view.buffer,view.offset,handles.data(),bytes);
+        for(std::size_t i=0u;i<handles.size();++i)
+            if(handles[i]!=scene.contact_edge_index(pairs[i]))
+                throw std::runtime_error("Resident contact order differs from Sc manager identity");
+    }
     static bool pcm_ready(const SourceScOwnedGpuBroadphaseNative& owner) {
         return owner.pcm_ && owner.pcm_->device_contact_ready();
     }
@@ -7080,6 +7096,7 @@ void verify_single_pcm_joint_island_admission(
         require(physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*producer)==inserted &&
                 producer->sc_island_source_retained_bytes()==source_bytes-inserted-edited,
                 "Contact membership edit retransferred retained source inputs");
+        physx_gpu::SourceScDeviceIslandFixture::verify_resident_contact_order(*producer,gpu);
     };
     verify_roster_transfer();
     // Sparse retirement and full membership readmission preserve surviving edge owners.

@@ -661,6 +661,11 @@ struct GpuDyContactOrderEdit {
     std::size_t prior_index=0u;
     std::uint32_t inserted_manager=0xffffffffu;
 };
+struct GpuDyContactOrderSource {
+    std::span<const std::uint32_t> handles{};
+    std::span<const GpuDyContactOrderEdit> edits{};
+    bool rebuild=false;
+};
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
 // Complete candidate contact edges carry the lifecycle-owned isolation
@@ -967,7 +972,6 @@ struct GpuDyIslandSources {
     std::span<const std::uint32_t> dirty_contacts{};
     bool rebuild_contacts=false;
     bool actor_roster_retained=false;
-    std::span<const GpuDyContactOrderEdit> contact_order_edits{};
 };
 
 struct GpuDyPcmPatchSources {
@@ -1157,10 +1161,12 @@ public:
         std::span<GpuPcmBoxResult>,
         std::uint32_t=0u,bool=false,bool retained_schedule=false,
         bool join_island_admission=false,
-        std::span<const std::uint32_t> reset_ordinals={}) {
+        std::span<const std::uint32_t> reset_ordinals={},
+        GpuDyContactOrderSource candidate_order={}) {
         (void)retained_schedule;
         (void)join_island_admission;
         (void)reset_ordinals;
+        (void)candidate_order;
         throw std::logic_error("Source GPU PCM stages are not installed");
     }
     virtual void finish_gpu_pcm_box_contacts() {

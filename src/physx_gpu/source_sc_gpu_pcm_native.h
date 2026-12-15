@@ -175,6 +175,7 @@ public:
         island_work_ready_=false;
         island_candidate_contacts_={};
         island_roots_committed_=false;
+        island_contact_order_count_=0u;
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
@@ -346,13 +347,15 @@ public:
                   std::uint32_t minimum_edge_capacity=0u,
                   bool defer_points=false,bool retained_schedule=false,
                   bool join_island_admission=false,
-                  std::span<const std::uint32_t> reset_ordinals={}) {
+                  std::span<const std::uint32_t> reset_ordinals={},
+                  native::GpuDyContactOrderSource candidate_order={}) {
         if(requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(pcm_transaction_pending_)
             throw std::logic_error("Sc PCM frame advanced before its prior epoch committed");
         restore_rejected_epoch();
         advance_contact_epoch();
+        publish_contact_order(candidate_order);
         witness_awaits_islands_=false;
         island_admission_in_witness_=false;
         // The contact result extent is independent of retained routing.
@@ -899,7 +902,6 @@ public:
         if(complete_candidates && sources.contact_managers &&
            (sources.contact_records.empty() || sources.contact_records.size()>edge_capacity))
             throw std::invalid_argument("Sc contact records exceed the resident EdgeIndex extent");
-        const auto prior_order_count=island_contact_count_;
         constexpr std::uint32_t invalid=0xffffffffu;
         const bool committed=island_roots_committed_;
         island_roots_committed_=false;
@@ -1100,8 +1102,10 @@ public:
         // independent allocation and publication lifetimes.
         std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words{},order_words{};
         last_island_contact_record_upload_bytes_=0u;
-        last_island_contact_order_upload_bytes_=0u;
-        last_island_contact_order_copy_bytes_=0u;
+        if constexpr(!complete_candidates) {
+            last_island_contact_order_upload_bytes_=0u;
+            last_island_contact_order_copy_bytes_=0u;
+        }
         if constexpr(complete_candidates) {
             if(sources.contact_managers) {
                 constexpr auto stride=sizeof(native::GpuDyCandidateContact);
@@ -1140,65 +1144,8 @@ public:
                         upload_records(first,end);
                     }
                 }
-                const auto order=sources.contact_order;
-                if(!preserve) {
-                    island_contact_order_.allocateCopyPrefixAsync(order_bytes,0u,stream_,PX_FL);
-                    uploads.push_back({island_contact_order_.getDevicePtr(),order.data(),order_bytes});
-                    last_island_contact_order_upload_bytes_=order_bytes;
-                }else if(sources.contact_order_edits.empty()) {
-                    if(prior_order_count!=order.size())
-                        throw std::logic_error("Sc contact order changed without lifecycle edits");
-                }else {
-                    // Lifecycle edits address the previous committed order.
-                    // Preserve unmoved ranges in place; moved ranges copy
-                    // directly between resident allocations.
-                    const auto walk_edits=[&](auto retain,auto insert) {
-                        std::size_t read=0u,write=0u;
-                        for(const auto& edit:sources.contact_order_edits) {
-                            if(edit.prior_index<read || edit.prior_index>prior_order_count)
-                                throw std::logic_error("Sc contact order edit exceeds committed order");
-                            const auto count=edit.prior_index-read;
-                            retain(read,write,count);
-                            read+=count;
-                            write+=count;
-                            if(edit.inserted_manager!=invalid) {
-                                if(write>=order.size())
-                                    throw std::logic_error("Sc contact order insertion exceeds current order");
-                                insert(write++,edit.inserted_manager);
-                            }else {
-                                if(read>=prior_order_count)
-                                    throw std::logic_error("Sc contact order retirement exceeds committed order");
-                                ++read;
-                            }
-                        }
-                        const auto tail=prior_order_count-read;
-                        if(write+tail!=order.size())
-                            throw std::logic_error("Sc contact order edits do not cover current membership");
-                        retain(read,write,tail);
-                    };
-                    bool shifted=false;
-                    walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
-                        shifted|=count!=0u && read!=write;
-                    },[](std::size_t,std::uint32_t){});
-                    auto& target=shifted?island_next_contact_order_:island_contact_order_;
-                    const auto prefix=shifted?0u:
-                        std::min<std::size_t>(prior_order_count,order.size())*4u;
-                    if(order_bytes>target.getSize())
-                        last_island_contact_order_copy_bytes_+=prefix;
-                    target.allocateCopyPrefixAsync(order_bytes,prefix,stream_,PX_FL);
-                    const auto old=island_contact_order_.getDevicePtr();
-                    const auto destination=target.getDevicePtr();
-                    walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
-                        if(!shifted || !count)return;
-                        stream_.queue_device_copy(destination+write*4u,old+read*4u,count*4u);
-                        last_island_contact_order_copy_bytes_+=count*4u;
-                    },[&](std::size_t write,const std::uint32_t& manager) {
-                        uploads.push_back({destination+write*4u,&manager,4u});
-                        last_island_contact_order_upload_bytes_+=4u;
-                    });
-                    if(shifted)physx::PxgCudaBuffer::swapBuffer(
-                        island_contact_order_,island_next_contact_order_);
-                }
+                if(island_contact_order_count_!=sources.contact_order.size())
+                    throw std::logic_error("Sc candidate order was not published before PCM");
                 order_words={island_contact_order_.getDevicePtr(),order_bytes};
                 if(!uploads.empty())stream_.queue_uploads(uploads);
                 last_island_source_upload_bytes_+=last_island_contact_record_upload_bytes_+
@@ -1602,8 +1549,84 @@ private:
         update_transient(work_,continuation_working_set_,work_bytes);
     }
 
+    void publish_contact_order(native::GpuDyContactOrderSource source) {
+        last_island_contact_order_upload_bytes_=0u;
+        last_island_contact_order_copy_bytes_=0u;
+        const auto order=source.handles;
+        const auto prior_order_count=island_contact_order_count_;
+        island_contact_order_count_=order.size();
+        if(order.empty())return;
+        const auto order_bytes=order.size_bytes();
+        const bool preserve=island_roots_committed_ && prior_order_count!=0u &&
+            !source.rebuild;
+        if(preserve && source.edits.empty()) {
+            if(prior_order_count!=order.size())
+                throw std::logic_error("Sc contact order changed without lifecycle edits");
+            return;
+        }
+        constexpr std::uint32_t invalid=0xffffffffu;
+        auto& uploads=stream_.upload_scratch();
+        if(!preserve) {
+            island_contact_order_.allocateCopyPrefixAsync(order_bytes,0u,stream_,PX_FL);
+            uploads.push_back({island_contact_order_.getDevicePtr(),order.data(),order_bytes});
+            last_island_contact_order_upload_bytes_=order_bytes;
+        }else {
+            // Lifecycle edits address the previous committed order.
+            // Preserve unmoved ranges in place; moved ranges copy
+            // directly between resident allocations.
+            const auto walk_edits=[&](auto retain,auto insert) {
+                std::size_t read=0u,write=0u;
+                for(const auto& edit:source.edits) {
+                    if(edit.prior_index<read || edit.prior_index>prior_order_count)
+                        throw std::logic_error("Sc contact order edit exceeds committed order");
+                    const auto count=edit.prior_index-read;
+                    retain(read,write,count);
+                    read+=count;
+                    write+=count;
+                    if(edit.inserted_manager!=invalid) {
+                        if(write>=order.size())
+                            throw std::logic_error("Sc contact order insertion exceeds current order");
+                        insert(write++,edit.inserted_manager);
+                    }else {
+                        if(read>=prior_order_count)
+                            throw std::logic_error("Sc contact order retirement exceeds committed order");
+                        ++read;
+                    }
+                }
+                const auto tail=prior_order_count-read;
+                if(write+tail!=order.size())
+                    throw std::logic_error("Sc contact order edits do not cover current membership");
+                retain(read,write,tail);
+            };
+            bool shifted=false;
+            walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
+                shifted|=count!=0u && read!=write;
+            },[](std::size_t,std::uint32_t){});
+            auto& target=shifted?island_next_contact_order_:island_contact_order_;
+            const auto prefix=shifted?0u:
+                std::min<std::size_t>(prior_order_count,order.size())*4u;
+            if(order_bytes>target.getSize())
+                last_island_contact_order_copy_bytes_+=prefix;
+            target.allocateCopyPrefixAsync(order_bytes,prefix,stream_,PX_FL);
+            const auto old=island_contact_order_.getDevicePtr();
+            const auto destination=target.getDevicePtr();
+            walk_edits([&](std::size_t read,std::size_t write,std::size_t count) {
+                if(!shifted || !count)return;
+                stream_.queue_device_copy(destination+write*4u,old+read*4u,count*4u);
+                last_island_contact_order_copy_bytes_+=count*4u;
+            },[&](std::size_t write,const std::uint32_t& manager) {
+                uploads.push_back({destination+write*4u,&manager,4u});
+                last_island_contact_order_upload_bytes_+=4u;
+            });
+            if(shifted)physx::PxgCudaBuffer::swapBuffer(
+                island_contact_order_,island_next_contact_order_);
+        }
+        if(!uploads.empty())stream_.queue_uploads(uploads);
+    }
+
     void retire_contact_topology() {
         island_contact_record_count_=0u;
+        island_contact_order_count_=0u;
         update_transient(island_contact_records_,island_contacts_working_set_,0u);
         update_transient(island_contact_order_,island_order_working_set_,0u);
         update_transient(island_next_contact_order_,island_next_order_working_set_,0u);
@@ -1784,7 +1807,7 @@ private:
     bool island_edges_reused_=false;
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
     SourceScContactExclusivity island_candidate_contacts_{};
-    std::size_t island_contact_record_count_=0u;
+    std::size_t island_contact_record_count_=0u,island_contact_order_count_=0u;
     native::GpuDyPcmNumericalCapacity island_pcm_capacity_{};
     std::vector<std::uint32_t> island_admission_words_;
     bool witness_awaits_islands_=false,island_admission_in_witness_=false;
