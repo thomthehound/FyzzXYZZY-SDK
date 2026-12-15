@@ -3,6 +3,7 @@
 #include "physx_gpu/source_sap_scene_frame_native.h"
 #include "physx_gpu/source_aggregate_post_sap_member_history_native.h"
 #include "physx_gpu/source_sc_scene_elements_native.h"
+#include "physx_gpu/source_sap_finite_pairs_native.h"
 #include "physx_port/gpubroadphase/PxgAabbSourceMembersNative.h"
 #include "physx_port/gpubroadphase/PxgSapSourceMembersNative.h"
 #include "hardware_profile.h"
@@ -11,6 +12,7 @@
 #include <functional>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace fyzz::physx_gpu {
@@ -197,7 +199,11 @@ SourceSapSceneFrameNativeResult fetch_source_sap_scene_frame_native(
     }
     {
         FYZZ_PROFILE_SCOPE("sap.descriptor_fetch_enqueue");
-        stream.begin_fetch({&readback,1u});
+        std::array<compute::DownloadSpan,4> readbacks{readback};
+        const auto count=members.finite_pairs
+            ?members.finite_pairs->append_readbacks(addresses,readbacks)
+            :1u;
+        stream.begin_fetch({readbacks.data(),count});
     }
     // Stage the existing source bitmap retirement before joining the
     // descriptor readback. The prepared commands enter the source stream
@@ -252,7 +258,9 @@ SourceSapSceneFrameNativeResult fetch_source_sap_scene_frame_native(
         [&](const SourceSapFetchedCounts& counts) {
             if(counts.overflow)
                 throw std::overflow_error(
-                    "Original GPU SAP found/lost report capacity overflow");
+                    "Original GPU SAP found/lost report capacity overflow: required "+
+                    std::to_string(counts.pairs_needed)+", capacity "+
+                    std::to_string(members.dma.broadphase_descriptor.max_found_lost_pairs));
             const std::span<const physx::PxgBroadPhasePair> source_found{
                 members.found_pairs.data,counts.found_actors};
             const std::span<const physx::PxgBroadPhasePair> source_lost{
@@ -289,6 +297,8 @@ SourceSapSceneFrameNativeResult fetch_source_sap_scene_frame_native(
             lower_source_sap_and_aggregate_reports_to_sc(
                 source_found,source_lost,aggregate_found,aggregate_lost,
                 members.volume_to_actor,members.found,members.lost);
+            if(members.finite_pairs)
+                members.finite_pairs->complete_fetch(members.volume_to_actor);
         },
         aggregate_snapshot ? &aggregate_snapshot->broadphase
                            : &descriptor_snapshot,
@@ -408,10 +418,23 @@ SourceSapSceneFrameNativeResult advance_source_sap_owned_scene_frame_native(
         aggregate?&aggregate->report_copy:nullptr,
         aggregate?&aggregate->pair_admission:nullptr,
         aggregate?&aggregate->pair_collisions:nullptr,
-        aggregate?&aggregate->pair_retirement:nullptr
+        aggregate?&aggregate->pair_retirement:nullptr,
+        inputs.finite_pairs
     };
     const auto admission=queue_source_sap_scene_frame_native(
         members,stream,sap.force_update(),stages,addresses);
+    if(inputs.finite_pairs) {
+        const auto aggregate_reports=pre_update.has_aggregates
+            ?aabb.aggregate_report_copy_gpu_buffers(inputs.mapped_reports)
+            :SourceAggregateReportCopyNativeBuffers{};
+        inputs.finite_pairs->append(stream,addresses,
+            sap.descriptor(),members.dma.descriptor_gpu_buffers.broadphase.getDevicePtr(),
+            pre_update.volume_data_device.getDevicePtr(),update.getCapacity(),
+            aggregate_reports,update.getNumRemovedHandles()!=0u ||
+                aabb.has_removed_aggregate_members(),
+            inputs.refilter_finite_membership,
+            admission.execute_gpu_stages);
+    }
     auto result=fetch_source_sap_scene_frame_native(
         members,admission,stream,addresses,context,inputs.independent_sc_work);
     result.device_cached_box_count=cached_poses.reused_records;

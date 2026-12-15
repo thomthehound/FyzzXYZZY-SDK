@@ -32,17 +32,18 @@ void publishScContacts(uint i,uint first,uint second,uint edge,uint result,
     uint regenerated=results.Load(result+28u);
     // Sc observes identity and touch first; numerical consumers read
     // normals and world witnesses from the resident 84-byte stream.
-    uint dst=outputBias+i*84u;
+    uint dst=outputBias+edge*84u;
     uint selectedBits=min(selected,7u)<<6u;
     uint regenBit=(regenerated!=0u ? 1u : 0u)<<9u;
     if(edge>=edgeCapacity || second>=shapeCapacity) {
         if(edge<edgeCapacity)
             sourceScTouchTransition(edge,0u,1u,edgeBias,edgeCapacity);
         uint invalidCounts=7u | (1u<<3u) | selectedBits | regenBit;
-        streamContacts.Store2(dst,uint2(resultEdge,invalidCounts));
+        if(edge<edgeCapacity)
+            streamContacts.Store2(dst,uint2(resultEdge,invalidCounts));
         if(headerBias!=0xffffffffu) {
             uint header=headerBias+i*8u;
-            streamContacts.Store2(header,uint2(resultEdge,invalidCounts));
+            results.Store2(header,uint2(resultEdge,invalidCounts));
         }
         return;
     }
@@ -123,6 +124,6 @@ void publishScContacts(uint i,uint first,uint second,uint edge,uint result,
     streamContacts.Store3(dst+8u,asuint(normal));
     if(headerBias!=0xffffffffu) {
         uint header=headerBias+i*8u;
-        streamContacts.Store2(header,uint2(resultEdge,packed));
+        results.Store2(header,uint2(resultEdge,packed));
     }
 }

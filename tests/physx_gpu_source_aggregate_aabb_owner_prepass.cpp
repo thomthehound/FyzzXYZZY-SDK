@@ -120,11 +120,11 @@ void verify(Backend backend,ShaderBinary bounds_shader,ShaderBinary mark_shader,
                 3u,physx::Bp::getFilterGroup_Statics(),elements.data(),3u,
                 PX_INVALID_U32,1u);
             aabb.admit_aggregate_member(
-                id,4u,14u,0.25f,
+                id,4u,14u,44u,0.25f,
                 physx::Bp::getFilterGroup_Dynamics(14u,false),
                 elements.data());
             aabb.admit_aggregate_member(
-                id,5u,15u,0.5f,
+                id,5u,15u,45u,0.5f,
                 physx::Bp::getFilterGroup_Dynamics(15u,false),
                 elements.data());
 
@@ -140,7 +140,7 @@ void verify(Backend backend,ShaderBinary bounds_shader,ShaderBinary mark_shader,
             // Same-frame admission and removal cancel rather than creating
             // a spurious history-invalidating removed member.
             aabb.admit_aggregate_member(
-                id,6u,16u,0.1f,
+                id,6u,16u,46u,0.1f,
                 physx::Bp::getFilterGroup_Dynamics(16u,false),
                 elements.data());
             aabb.remove_aggregate_member(6u);
@@ -282,6 +282,18 @@ void verify(Backend backend,ShaderBinary bounds_shader,ShaderBinary mark_shader,
                 const auto copied=aabb.aggregate_report_copy_gpu_buffers(mapped);
                 copy_stage.append(stream,addresses,copied);
                 stream.wait_at_fetch();
+                const auto volume_view=addresses.resolve(manager.volume_data_device.getDevicePtr(),
+                    aabb.capacity()*sizeof(physx::Bp::VolumeData));
+                std::vector<std::uint32_t> volume_words(aabb.capacity()*4u);
+                context.download(volume_view.buffer,volume_view.offset,
+                    volume_words.data(),volume_words.size()*sizeof(std::uint32_t));
+                for(physx::PxU32 handle:{3u,4u,5u,6u}) {
+                    const auto live=manager.volume_data[handle].getUserData()!=nullptr;
+                    const auto expected=live && (handle==4u || handle==5u)
+                        ?handle+40u:PX_INVALID_U32;
+                    require(volume_words[handle*4u+3u]==expected,
+                        "Aggregate device volume lost native rigid body identity");
+                }
                 std::vector<std::uint32_t> new_values(integer_words);
                 std::vector<std::uint32_t> old_values(integer_words);
                 const auto read_integer=[&](const physx::PxgCudaBuffer& device,
@@ -536,7 +548,7 @@ void verify(Backend backend,ShaderBinary bounds_shader,ShaderBinary mark_shader,
             bool rejected_readmission=false;
             try {
                 aabb.admit_aggregate_member(
-                    id,5u,16u,0.75f,
+                    id,5u,16u,46u,0.75f,
                     physx::Bp::getFilterGroup_Dynamics(16u,false),
                     elements.data());
             } catch(const std::logic_error&) {
@@ -545,7 +557,7 @@ void verify(Backend backend,ShaderBinary bounds_shader,ShaderBinary mark_shader,
             require(rejected_readmission,
                     "Original pending aggregate member ID was stolen by another Sc actor");
             aabb.admit_aggregate_member(
-                id,5u,15u,0.75f,
+                id,5u,15u,45u,0.75f,
                 physx::Bp::getFilterGroup_Dynamics(15u,false),
                 elements.data());
             require(aabb.actor_lifetime().volume_to_actor[5u]==15u &&

@@ -70,7 +70,9 @@ void main(uint3 thread : SV_DispatchThreadID) {
             upper=max(upper,position);
         }
     }else {
-        const float3 extents=kind==1u?e:sourceBoxHalfBounds(q,e);
+        const float3 extents=kind==1u?e:kind==3u?
+            sourceCapsuleHalfBounds(q,e.y,asfloat(shapes.Load(base+92u))):
+            sourceBoxHalfBounds(q,e);
         lower=center-extents;
         upper=center+extents;
     }

@@ -62,6 +62,10 @@ float3 gjkShapeSupport(uint kind,float3 half,float3 direction,
                        uint first,uint count,out uint index) {
     index=0u;
     if(kind==1u)return float3(0.f,0.f,0.f);
+    if(kind==3u) {
+        index=direction.x>0.f?1u:0u;
+        return float3(index!=0u?half.x:-half.x,0.f,0.f);
+    }
 #ifndef FYZZXYZZY_GJK_PRIMITIVE_ONLY
     if(kind==2u) {
         float3 bestVertex=asfloat(hullVertices.Load3(
@@ -103,6 +107,7 @@ GjkSupportPoint gjkSupport(GjkBoxPair pair,float3 direction) {
 }
 float3 gjkVertex(uint kind,float3 half,uint first,uint index) {
     if(kind==1u)return float3(0.f,0.f,0.f);
+    if(kind==3u)return float3(index!=0u?half.x:-half.x,0.f,0.f);
 #ifndef FYZZXYZZY_GJK_PRIMITIVE_ONLY
     if(kind==2u)
         return asfloat(hullVertices.Load3(p.hullBias+(first+index)*12u));

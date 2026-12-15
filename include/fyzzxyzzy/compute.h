@@ -190,6 +190,9 @@ struct DownloadSpan {
     void* data = nullptr;
     std::size_t bytes = 0;
     bool mapped_view = false;
+    // Readable bytes immediately before this span, available for coalescing.
+    // Padding is never published to a destination.
+    std::size_t source_merge_prefix = 0;
 };
 
 struct CopyCommand {

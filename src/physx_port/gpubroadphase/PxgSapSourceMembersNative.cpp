@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "physx_port/gpubroadphase/PxgSapSourceMembersNative.h"
 #include "physx_port/gpucommon/include/PxgRadixSortKernelIndices.h"
+#include <limits>
 #include <stdexcept>
 
 namespace fyzz::physx_gpu {
@@ -67,8 +68,11 @@ PxgSapSourceMembersNative::PxgSapSourceMembersNative(
     broadphaseDescriptorBuffer_(allocators.deviceAlloc,physx::PxsHeapStats::eBROADPHASE),
     radixDescriptorBuffer_(allocators.deviceAlloc,physx::PxsHeapStats::eBROADPHASE),
     radixWithoutRanksBuffer_(allocators.deviceAlloc,physx::PxsHeapStats::eBROADPHASE) {
-    if(!maxPairs_ || !maxAggregatePairs_)
-        throw std::invalid_argument("Original SAP report capacities must be nonzero");
+    constexpr auto maxReportPairs=std::numeric_limits<physx::PxU32>::max()/
+        sizeof(physx::PxgBroadPhasePair);
+    if(!maxPairs_ || !maxAggregatePairs_ ||
+       maxPairs_>maxReportPairs || maxAggregatePairs_>maxReportPairs)
+        throw std::invalid_argument("SAP report capacities exceed device addressing limits or are zero");
     if(!pinnedDescriptor_.isValid())
         throw std::bad_alloc();
     // PxgCudaBroadPhaseSap constructor allocates only these permanent

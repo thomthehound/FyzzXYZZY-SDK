@@ -4,7 +4,7 @@
 #pragma once
 
 #include "physx_gpu/source_sap_dma_native.h"
-#include "physx_gpu/source_native_view.h"
+#include "physx_gpu/source_pcm_box_candidates_native.h"
 
 #include <algorithm>
 #include <array>
@@ -44,12 +44,12 @@ public:
         max_view_=device.max_storage_buffer_range;
         compute::ComputePipelineDesc desc{};
         desc.shader=std::move(shader);
-        desc.storage_buffer_binding_count=producer_admission_?9u:8u;
+        desc.storage_buffer_binding_count=producer_admission_?10u:(face_geometry_?9u:8u);
         desc.storage_buffer_views.assign(
             desc.storage_buffer_binding_count,
             compute::StorageBufferViewKind::RawReadWrite);
-        desc.push_constant_bytes=face_geometry_?64u:
-            ((step_parameters_ || producer_admission_)?56u:52u);
+        desc.push_constant_bytes=face_geometry_?68u:
+            (producer_admission_?60u:(step_parameters_?56u:52u));
         pipeline_=context_.create_compute_pipeline(desc);
 #if defined(FYZZXYZZY_PROFILE_GPU)
         context_.set_pipeline_profile_label(pipeline_,face_geometry_?"pcm.face_contacts":
@@ -87,8 +87,15 @@ public:
                 std::uint32_t convex_indices_base=0u,
                 std::uint32_t gjk_pass=0u,
                 std::uint32_t compact_header_pair_count=0u,
-                std::uint32_t first_pair=0u) const {
+                std::uint32_t first_pair=0u,
+                CudaDeviceAddressMap::Address selected_schedule=0u,
+                CudaDeviceAddressMap::Address selected_dispatch=0u) const {
+        if(bool(selected_schedule)!=bool(selected_dispatch) ||
+           (selected_schedule && ((!face_geometry_ && !producer_admission_) || first_pair)))
+            throw std::invalid_argument("Selected dense continuation requires its whole refresh domain");
         if(!pair_count)return;
+        if(first_pair>edge_capacity || pair_count>edge_capacity-first_pair)
+            throw std::invalid_argument("Source PCM continuation exceeds route capacity");
         if(compact_header_pair_count &&
            (first_pair>compact_header_pair_count ||
             pair_count>compact_header_pair_count-first_pair))
@@ -104,11 +111,11 @@ public:
             pair_count>context_.device_info().max_workgroup_count[0]))
             throw std::out_of_range(
                 "Source GPU PCM dispatch exceeds device capacity");
-        std::array<std::uint32_t,17> params{
+        std::array<std::uint32_t,18> params{
             pair_count,0u,0u,0u,0u,0u,0u,
             shape_capacity,edge_capacity,0u,
             0u,convex_vertex_count,0u,convex_faces_base,
-            convex_indices_base,convex_surface_bytes,0xffffffffu};
+            convex_indices_base,convex_surface_bytes,0xffffffffu,0xffffffffu};
         if(step_parameters_)params[12]=gjk_pass;
         const auto view=[&](CudaDeviceAddressMap::Address address,
                             std::size_t bytes,std::uint32_t slot,
@@ -125,9 +132,13 @@ public:
                  0u,compute::BufferAccess::Read,1u),
             view(geometry,source_allocation_bytes(shape_capacity,64u),
                  1u,compute::BufferAccess::Read,2u),
-            view(pairs,source_allocation_bytes(pair_count,20u),
+            view(pairs,source_pcm_route_bytes(edge_capacity),
                  2u,compute::BufferAccess::Read,3u),
-            view(results,source_allocation_bytes(pair_count,32u),
+            view(results,compact_header_pair_count && publishes_
+                    ?source_allocation_bytes(1u,
+                        (std::size_t(compact_header_pair_count)-first_pair)*32u+
+                        (std::size_t(first_pair)+pair_count)*8u)
+                    :source_allocation_bytes(pair_count,32u),
                  3u,publishes_?compute::BufferAccess::ReadWrite:
                                compute::BufferAccess::Read,4u),
             view(edge_cache,source_allocation_bytes(edge_capacity,240u),
@@ -140,11 +151,7 @@ public:
                                             compute::BufferAccess::Read,6u));
         const auto output_slot=face_geometry_?5u:6u;
         dispatch.buffers.push_back(
-            view(output,source_allocation_bytes(1u,
-                     compact_header_pair_count
-                         ? (std::size_t(compact_header_pair_count)-first_pair)*84u+
-                           (std::size_t(first_pair)+pair_count)*8u
-                         : std::size_t(pair_count)*84u),
+            view(output,source_allocation_bytes(edge_capacity,84u),
                  output_slot,compute::BufferAccess::Write,9u));
         dispatch.buffers.push_back(
             view(convex_vertex_count?convex_vertices:transforms,
@@ -153,10 +160,12 @@ public:
                      :source_allocation_bytes(shape_capacity,32u),
                  output_slot+1u,compute::BufferAccess::Read,10u));
         if(face_geometry_) {
-            if(!convex_surface || !convex_surface_bytes || !convex_vertex_count)
+            if(convex_vertex_count && (!convex_surface || !convex_surface_bytes))
                 throw std::invalid_argument("Convex face expansion requires cooked hull surfaces");
             dispatch.buffers.push_back(
-                view(convex_surface,convex_surface_bytes,7u,
+                view(convex_surface_bytes?convex_surface:transforms,
+                     convex_surface_bytes?convex_surface_bytes:
+                         source_allocation_bytes(shape_capacity,32u),7u,
                      compute::BufferAccess::Read,12u));
         }
         if(producer_admission_) {
@@ -168,13 +177,17 @@ public:
                         "Source PCM indirect arguments alias Sc data");
             dispatch.buffers.push_back(arguments);
         }
-        if(face_geometry_ || (direct_gjk_ && !compact_staged_gjk_)) {
-            // Non-staged GuGJK and convex face contacts use the dense
-            // source pair extent; the other stages consume GPU worklists.
-            dispatch.groups={
-                static_cast<std::uint32_t>(group_count),1u,1u};
+        if(face_geometry_ || producer_admission_) {
+            const auto count_index=face_geometry_?17u:14u;
+            dispatch.buffers.push_back(view(selected_schedule?selected_schedule:transforms,
+                4u,face_geometry_?8u:9u,compute::BufferAccess::Read,count_index));
+            if(!selected_schedule)params[count_index]=0xffffffffu;
+        }
+        if((face_geometry_ || (direct_gjk_ && !compact_staged_gjk_)) && !selected_dispatch) {
+            dispatch.groups={static_cast<std::uint32_t>(group_count),1u,1u};
         }else {
-            const auto arguments=addresses.resolve(dispatch_args,12u);
+            const auto arguments=addresses.resolve(
+                selected_dispatch?selected_dispatch:dispatch_args,12u);
             if(arguments.offset%4u)
                 throw std::invalid_argument("Source PCM indirect arguments misaligned");
             for(const auto& binding:dispatch.buffers)
@@ -186,9 +199,9 @@ public:
         }
         const auto header_index=face_geometry_?16u:
             (step_parameters_?13u:12u);
-        if(compact_header_pair_count) {
-            const auto offset=std::uint64_t(params[9])+
-                (std::uint64_t(compact_header_pair_count)-first_pair)*84u+
+        if(compact_header_pair_count && publishes_) {
+            const auto offset=std::uint64_t(params[4])+
+                (std::uint64_t(compact_header_pair_count)-first_pair)*32u+
                 std::uint64_t(first_pair)*8u;
             if(offset>std::numeric_limits<std::uint32_t>::max())
                 throw std::overflow_error(
@@ -197,12 +210,12 @@ public:
         }else params[header_index]=0xffffffffu;
         if(!publishes_ || (face_geometry_ && compact_header_pair_count)) {
             for(const auto& binding:dispatch.buffers) {
-                if(binding.slot==output_slot) {
-                    if(!publishes_)continue;
-                    dispatch.accesses.push_back({output_slot,
-                        {params[9],std::size_t(pair_count)*84u},
-                        compute::BufferAccess::Write});
-                    dispatch.accesses.push_back({output_slot,
+                if(binding.slot==output_slot && !publishes_)continue;
+                if(binding.slot==3u && face_geometry_ && compact_header_pair_count) {
+                    dispatch.accesses.push_back({3u,
+                        {params[4],std::size_t(pair_count)*32u},
+                        compute::BufferAccess::ReadWrite});
+                    dispatch.accesses.push_back({3u,
                         {params[header_index],std::size_t(pair_count)*8u},
                         compute::BufferAccess::Write});
                 }else {
@@ -213,8 +226,8 @@ public:
         }
         if(face_geometry_)
             std::move(params.begin()+7,params.end(),params.begin()+6);
-        const auto params_bytes=face_geometry_?16u*sizeof(std::uint32_t):
-            ((step_parameters_ || producer_admission_)?14u:13u)*sizeof(std::uint32_t);
+        const auto params_bytes=(face_geometry_?17u:
+            (producer_admission_?15u:(step_parameters_?14u:13u)))*sizeof(std::uint32_t);
         dispatch.push_constants.resize(params_bytes);
         std::memcpy(dispatch.push_constants.data(),params.data(),params_bytes);
         commands.emplace_back(std::move(dispatch));
@@ -239,14 +252,16 @@ public:
                 std::uint32_t convex_indices_base=0u,
                 std::uint32_t gjk_pass=0u,
                 std::uint32_t compact_header_pair_count=0u,
-                std::uint32_t first_pair=0u) const {
+                std::uint32_t first_pair=0u,
+                CudaDeviceAddressMap::Address selected_schedule=0u,
+                CudaDeviceAddressMap::Address selected_dispatch=0u) const {
         append(stream.commands(),addresses,transforms,geometry,pairs,
                results,edge_cache,work,dispatch_args,output,
                convex_vertices,convex_vertex_count,
                pair_count,shape_capacity,edge_capacity,
                convex_surface,convex_surface_bytes,
                convex_faces_base,convex_indices_base,gjk_pass,
-               compact_header_pair_count,first_pair);
+               compact_header_pair_count,first_pair,selected_schedule,selected_dispatch);
     }
 private:
     compute::Context& context_;

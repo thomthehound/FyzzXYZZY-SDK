@@ -160,10 +160,10 @@ void execute(Context& context, ShaderBinary translateShader,
                     !aggregateAabb.source_added().boundedTest(3u) &&
                     aggregateAabb.dirty_aggregate_indices().size()==1u,
                     "Original aggregate creation admitted empty root to SAP");
-            aggregateAabb.admit_aggregate_member(root,4u,40u,0.125f,
+            aggregateAabb.admit_aggregate_member(root,4u,40u,40u,0.125f,
                 physx::Bp::getFilterGroup_Dynamics(40u,false),
                 sourceElements.data());
-            aggregateAabb.admit_aggregate_member(root,5u,41u,0.25f,
+            aggregateAabb.admit_aggregate_member(root,5u,41u,41u,0.25f,
                 physx::Bp::getFilterGroup_Dynamics(41u,false),
                 sourceElements.data());
             // The public single-actor scene bridge cannot expand
@@ -264,7 +264,7 @@ void execute(Context& context, ShaderBinary translateShader,
             require(next!=root &&
                     aggregateAabb.dirty_aggregate_indices().size()==2u,
                     "Original aggregate ID was reused before deferred cleanup");
-            aggregateAabb.admit_aggregate_member(next,8u,42u,0.125f,
+            aggregateAabb.admit_aggregate_member(next,8u,42u,42u,0.125f,
                 physx::Bp::getFilterGroup_Dynamics(42u,false),
                 sourceElements.data());
             aggregateAabb.queue_aggregate_gpu_dma_up(stream);
@@ -383,7 +383,7 @@ void execute(Context& context, ShaderBinary translateShader,
             physx::Sc::ObjectIDTracker elementIds;
             for(std::uint32_t i=0u;i<3u;++i) {
                 const auto admittedHandle=SourceScElementLifecycleNative::admit(
-                    elementIds,aabb,actorIds[i],i,distances[i],
+                    elementIds,aabb,actorIds[i],actorIds[i],i,distances[i],
                     fyzz::native::GpuBroadphaseBox::Motion::Dynamic,
                     &sourceElements[i]);
                 require(admittedHandle==created[i],
@@ -1128,6 +1128,11 @@ void execute(Context& context, ShaderBinary translateShader,
             const auto resident_volumes=read_words(
                 nextPre.volume_data_device.getDevicePtr(),
                 moved.getCapacity()*volume_words);
+            require(volume_words==4u &&
+                    resident_volumes[3u]==17u &&
+                    resident_volumes[volume_words+3u]==3u &&
+                    resident_volumes[2u*volume_words+3u]==9u,
+                    "Resident SAP volumes lost native rigid body identities");
             require(std::memcmp(resident_volumes.data(),
                         nextPre.volume_data.data(),
                         moved.getCapacity()*sizeof(physx::Bp::VolumeData))==0,
@@ -1283,6 +1288,10 @@ void execute(Context& context, ShaderBinary translateShader,
             const auto retired_volumes=read_words(
                 retirePre.volume_data_device.getDevicePtr(),
                 retirement.getCapacity()*volume_words);
+            require(retired_volumes[volume_words+3u]==PX_INVALID_U32 &&
+                    retired_volumes[3u]==17u &&
+                    retired_volumes[2u*volume_words+3u]==9u,
+                    "Retired SAP volume retained a live rigid body identity");
             require(std::memcmp(retired_volumes.data(),
                         retirePre.volume_data.data(),
                         retirement.getCapacity()*sizeof(physx::Bp::VolumeData))==0,
@@ -1321,7 +1330,7 @@ void execute(Context& context, ShaderBinary translateShader,
             require(!elementIds.isDeletedID(1u),
                     "Source Sc post-report cleanup retained deleted shape identity");
             const auto readmittedHandle=SourceScElementLifecycleNative::admit(
-                elementIds,aabb,27u,1u,distances[1],
+                elementIds,aabb,27u,27u,1u,distances[1],
                 fyzz::native::GpuBroadphaseBox::Motion::Dynamic,
                 &sourceElements[1]);
             require(readmittedHandle==1u && scActors[readmittedHandle]==27u,

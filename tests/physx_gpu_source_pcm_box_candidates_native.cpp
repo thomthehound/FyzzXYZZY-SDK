@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -96,8 +97,12 @@ void verify(Context& context,const char* transform_shader,
          {2.f,0.45f,0.8f},0.35f},
         {}
     }};
+    struct PairCase {
+        std::uint32_t first_element,second_element,edge_handle;
+        std::uint32_t geometry_policy=0u,candidate_capacity=0u;
+    };
     constexpr std::size_t base_pairs=6u*5u;
-    std::array<SourcePcmBoxPairNative,base_pairs+7u> pairs{};
+    std::array<PairCase,base_pairs+7u> pairs{};
     constexpr std::array<std::uint32_t,6> ids{1u,6u,31u,12u,9u,20u};
     std::size_t index=0u;
     for(const auto a:ids)
@@ -188,7 +193,7 @@ void verify(Context& context,const char* transform_shader,
     pairs[index++]={4u,5u,507u};
     pairs[index++]={7u,8u,508u};
     pairs[index++]={31u,31u,505u};
-    pairs[index++]={1u,6u,0xffffffffu};
+    pairs[index++]={1u,6u,source_pcm_refresh_edge_mask};
     pairs[index++]={1u,6u,710u};
     require(index==pairs.size(),"Source PCM pair fixture size mismatch");
     constexpr std::uint32_t per_pair=16u;
@@ -204,17 +209,37 @@ void verify(Context& context,const char* transform_shader,
     const std::size_t transform_offset=bounds_offset+capacity*24u+4u;
     const std::size_t geometry_offset=transform_offset+capacity*32u+4u;
     const std::size_t pair_offset=geometry_offset+capacity*64u+4u;
-    const std::size_t result_offset=pair_offset+sizeof(pairs)+4u;
-    const std::size_t edge_offset=result_offset+sizeof(results)+4u;
+    const std::size_t schedule_offset=pair_offset+source_pcm_route_bytes(edge_capacity)+4u;
+    const std::size_t result_offset=schedule_offset+pairs.size()*4u+4u;
+    const std::size_t result_bytes=sizeof(results)+pairs.size()*8u;
+    const std::size_t edge_offset=result_offset+result_bytes+4u;
     const std::size_t work_offset=
         edge_offset+edge_caches.size()*sizeof(edge_caches[0])+16u;
     const std::size_t output_offset=work_offset+(pairs.size()+1u)*4u+16u;
     std::vector<fyzz::native::GpuPcmBoxResult> published(pairs.size());
     const auto root=context.create_buffer(
-        output_offset+published.size()*sizeof(published[0])+16u);
+        output_offset+std::size_t(edge_capacity)*84u+16u);
     const auto args_buffer=context.create_buffer(16u,MemoryPlacement::DeviceLocal);
+    const auto selected_buffer=context.create_buffer(4u);
+    const auto selected_args_buffer=context.create_buffer(24u,MemoryPlacement::DeviceLocal);
+    const auto upload_routes=[&](std::span<const PairCase> records) {
+        std::vector<std::uint32_t> routed(source_pcm_route_bytes(edge_capacity)/4u);
+        std::vector<std::uint32_t> scheduled(pairs.size());
+        for(std::uint32_t i=0;i<records.size();++i) {
+            const auto& item=records[i];
+            const auto edge=item.edge_handle;
+            if(edge<edge_capacity) {
+                const SourcePcmBoxPairNative route{item.first_element,
+                    item.second_element,item.geometry_policy,item.candidate_capacity&~source_pcm_host_gu_bit};
+                std::memcpy(routed.data()+std::size_t(edge)*4u,&route,sizeof(route));
+            }
+            scheduled[i]=edge|(item.candidate_capacity&source_pcm_host_gu_bit);
+        }
+        context.upload(root,pair_offset,routed.data(),routed.size()*4u);
+        context.upload(root,schedule_offset,scheduled.data(),scheduled.size()*4u);
+    };
     context.upload(root,input_offset,boxes.data(),sizeof(boxes));
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     context.upload(root,edge_offset,edge_caches.data(),
                    edge_caches.size()*sizeof(edge_caches[0]));
     CudaDeviceAddressMap addresses;
@@ -222,21 +247,27 @@ void verify(Context& context,const char* transform_shader,
     const auto bounds=addresses.register_slice(root,bounds_offset,capacity*24u);
     const auto transforms=addresses.register_slice(root,transform_offset,capacity*32u);
     const auto geometry=addresses.register_slice(root,geometry_offset,capacity*64u);
-    const auto pair_data=addresses.register_slice(root,pair_offset,sizeof(pairs));
-    const auto result_data=addresses.register_slice(root,result_offset,sizeof(results));
+    const auto pair_data=addresses.register_slice(root,pair_offset,source_pcm_route_bytes(edge_capacity));
+    const auto schedule_data=addresses.register_slice(root,schedule_offset,pairs.size()*4u);
+    const auto result_data=addresses.register_slice(root,result_offset,result_bytes);
     const auto edge_data=addresses.register_slice(
         root,edge_offset,edge_caches.size()*sizeof(edge_caches[0]));
     const auto work_data=addresses.register_slice(
         root,work_offset,(pairs.size()+1u)*4u);
     const auto output_data=addresses.register_slice(
-        root,output_offset,published.size()*sizeof(published[0]));
+        root,output_offset,std::size_t(edge_capacity)*84u);
     const auto args_data=addresses.register_slice(args_buffer,0u,12u);
+    const auto selected_count=addresses.register_slice(selected_buffer,0u,4u);
+    const auto selected_args=addresses.register_slice(selected_args_buffer,0u,24u);
     const auto release_allocations=[&] {
+    addresses.unregister_slice(selected_args);
+    addresses.unregister_slice(selected_count);
     addresses.unregister_slice(args_data);
     addresses.unregister_slice(output_data);
     addresses.unregister_slice(work_data);
     addresses.unregister_slice(edge_data);
     addresses.unregister_slice(result_data);
+    addresses.unregister_slice(schedule_data);
     addresses.unregister_slice(pair_data);
     addresses.unregister_slice(geometry);
     addresses.unregister_slice(transforms);
@@ -244,12 +275,29 @@ void verify(Context& context,const char* transform_shader,
     addresses.unregister_slice(inputs);
     require(addresses.live_allocations()==0u,
             "Source PCM GPU candidate fixture leaked address mappings");
+    context.destroy_buffer(selected_args_buffer);
+    context.destroy_buffer(selected_buffer);
     context.destroy_buffer(args_buffer);
     context.destroy_buffer(root);
     };
-    const auto download_publication=[&] {
-        context.download(root,output_offset,published.data(),
-                         published.size()*sizeof(published[0]));
+    const auto download_publication=[&](std::size_t count) {
+        std::vector<std::array<std::uint32_t,2>> headers(count);
+        context.download(root,result_offset+count*sizeof(results[0]),
+                         headers.data(),count*sizeof(headers[0]));
+        for(std::size_t i=0u;i<count;++i) {
+            const auto edge=headers[i][0];
+            if(edge<edge_capacity) {
+                context.download(root,output_offset+std::size_t(edge)*84u,
+                                 &published[i],sizeof(published[i]));
+                require(headers[i][0]==published[i].edge &&
+                        headers[i][1]==published[i].packed_counts,
+                        "Compact PCM classification disagrees with its world witness");
+            }else {
+                published[i]={};
+                published[i].edge=edge;
+                published[i].packed_counts=headers[i][1];
+            }
+        }
     };
     require(sizeof(published[0])==84u &&
             sizeof(published[0])==sizeof(SourcePcmGpuContactStreamNative),
@@ -276,15 +324,17 @@ void verify(Context& context,const char* transform_shader,
     SourcePcmEpaNativeStage epa(context,shader(epa_shader));
     const auto append_gjk_stage=[&](SourceSapDmaNative& stream,
                                     const SourcePcmEpaNativeStage& stage,
-                                    std::uint32_t pass) {
+                                    std::uint32_t pass,bool selected=false) {
         stage.append(stream,addresses,transforms,geometry,pair_data,result_data,
             edge_data,work_data,args_data,output_data,
             transforms,0u,
             static_cast<std::uint32_t>(pairs.size()),capacity,
             edge_capacity,
-            0u,0u,0u,0u,pass);
+            0u,0u,0u,0u,pass,static_cast<std::uint32_t>(pairs.size()),0u,
+            selected && !staged_gjk?selected_count:0u,
+            selected && !staged_gjk?selected_args:0u);
     };
-    const auto append_gjk=[&](SourceSapDmaNative& stream) {
+    const auto append_gjk=[&](SourceSapDmaNative& stream,bool selected=false) {
         if(staged_gjk) {
             for(std::uint32_t pass=0u;pass<32u;++pass) {
                 append_gjk_stage(stream,gjk,pass);
@@ -292,7 +342,7 @@ void verify(Context& context,const char* transform_shader,
             }
             append_gjk_stage(stream,gjk,32u);
             append_gjk_stage(stream,*gjk_publish,32u);
-        }else append_gjk_stage(stream,gjk,0u);
+        }else append_gjk_stage(stream,gjk,0u,selected);
     };
     std::clog<<"PCM fixture: pipelines initialized\n"<<std::flush;
     {
@@ -300,11 +350,11 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         sparse.append(stream,addresses,result_data,work_data,args_data,
                       static_cast<std::uint32_t>(pairs.size()));
         stream.wait_at_fetch();
@@ -315,7 +365,7 @@ void verify(Context& context,const char* transform_shader,
     context.download(root,result_offset,results.data(),sizeof(results));
     context.download(root,edge_offset,edge_caches.data(),
                      edge_caches.size()*sizeof(edge_caches[0]));
-    download_publication();
+    download_publication(pairs.size());
     for(std::size_t i=0;i<pairs.size();++i) {
         require(published[i].edge==results[i].edge_handle &&
                 published[i].status()==results[i].status,
@@ -501,7 +551,8 @@ void verify(Context& context,const char* transform_shader,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,0u,0u,0u,0u,0u,
+                   static_cast<std::uint32_t>(pairs.size()));
         stream.wait_at_fetch();
     }
     std::clog<<"PCM fixture: initial sparse EPA complete\n"<<std::flush;
@@ -518,7 +569,7 @@ void verify(Context& context,const char* transform_shader,
     context.download(root,result_offset,results.data(),sizeof(results));
     context.download(root,edge_offset,edge_caches.data(),
                      edge_caches.size()*sizeof(edge_caches[0]));
-    download_publication();
+    download_publication(pairs.size());
 
     std::uint32_t generated=0u,reduced_batches=0u;
     for(std::size_t i=0;i<pairs.size();++i) {
@@ -526,7 +577,7 @@ void verify(Context& context,const char* transform_shader,
                 results[i].face_publication_pending==0u,
                 "Source PCM GPU candidate lost original Sc edge identity");
         if(pairs[i].first_element==pairs[i].second_element ||
-           pairs[i].edge_handle==0xffffffffu) {
+           pairs[i].edge_handle==source_pcm_refresh_edge_mask) {
             require(results[i].status==1u,
                     "Source PCM GPU admitted a retired/invalid pair");
             continue;
@@ -721,25 +772,25 @@ void verify(Context& context,const char* transform_shader,
             "Overflow committed an incomplete Sc PCM edge cache");
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
     require(results.back().status==2u && results.back().regenerated==1u,
             "Same-pose overflow incorrectly used the empty Sc PCM cache");
     pairs.back().candidate_capacity=per_pair;
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -754,11 +805,11 @@ void verify(Context& context,const char* transform_shader,
     // candidate upload, second pipeline, or per-pair CPU collision call.
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source PCM refresh split the native device stream");
@@ -766,7 +817,7 @@ void verify(Context& context,const char* transform_shader,
     context.download(root,result_offset,results.data(),sizeof(results));
     for(std::size_t i=0;i<pairs.size();++i) {
         if(pairs[i].first_element==pairs[i].second_element ||
-           pairs[i].edge_handle==0xffffffffu)continue;
+           pairs[i].edge_handle==source_pcm_refresh_edge_mask)continue;
         require(results[i].regenerated==0u && results[i].status!=2u,
                 "Unchanged Sc PCM edge unnecessarily regenerated");
         require(results[i].candidate_count<=4u,
@@ -787,13 +838,13 @@ void verify(Context& context,const char* transform_shader,
         static_cast<std::size_t>(filtered_edge)*sizeof(filtered),
         &filtered,sizeof(filtered));
     const auto submit_filtered=[&] {
-        context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+        upload_routes(pairs);
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
         context.download(root,result_offset,results.data(),sizeof(results));
     };
@@ -818,7 +869,7 @@ void verify(Context& context,const char* transform_shader,
             results[filtered_index].candidate_count==3u,
             "Quiet PCM failed to recover after enlarging its output window");
     pairs[filtered_index].candidate_capacity=per_pair;
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
     // Refresh moves the cached witness in the second box's local frame.
     // A small pose change must update separation without invoking SAT.
     const auto prior=edge_caches[pairs[0].edge_handle];
@@ -832,11 +883,11 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Sc PCM pose refresh split the native device stream");
@@ -863,11 +914,11 @@ void verify(Context& context,const char* transform_shader,
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -905,7 +956,16 @@ void verify(Context& context,const char* transform_shader,
     admitted.candidate_count=0u;
     admitted.selected_count=0u;
     admitted.selected_indices=0u;
+    const auto extent=static_cast<std::uint32_t>(penetration_pair+1u);
+    // An unselected status-3 tail must not enter continuation even when
+    // it falls in the final partially populated workgroup.
+    require(extent<epa_results.size(),"Counted EPA fixture needs a stale tail");
+    for(std::size_t i=extent;i<epa_results.size();++i)epa_results[i].status=3u;
     context.upload(root,result_offset,epa_results.data(),sizeof(epa_results));
+    context.upload(selected_buffer,0u,&extent,4u);
+    const std::array<std::uint32_t,6> selected_dimensions{
+        (extent+31u)/32u,1u,1u,(extent+127u)/128u,1u,1u};
+    context.upload(selected_args_buffer,0u,selected_dimensions.data(),24u);
     const auto edge=pairs[penetration_pair].edge_handle;
     SourcePcmScEdgeCacheNative pending_cache{};
     context.download(root,edge_offset+edge*sizeof(pending_cache),
@@ -915,21 +975,29 @@ void verify(Context& context,const char* transform_shader,
     pending_cache.needs_gjk=1u;
     context.upload(root,edge_offset+edge*sizeof(pending_cache),
                    &pending_cache,sizeof(pending_cache));
-    {
-        seed_compaction();
-        SourceSapDmaNative stream(context,addresses);
+    const auto append_selected_continuation=[&](SourceSapDmaNative& stream) {
         if(staged_gjk)
             sparse.append(stream,addresses,result_data,work_data,args_data,
-                          static_cast<std::uint32_t>(pairs.size()));
-        append_gjk(stream);
+                          static_cast<std::uint32_t>(pairs.size()),selected_count,selected_args+12u);
+        else
+            epa_pending.append(stream,addresses,result_data,work_data,args_data,
+                static_cast<std::uint32_t>(pairs.size()),0u,0u,
+                SourcePcmSparseEpaNativeStage::Operation::Reset);
+        append_gjk(stream,true);
         if(staged_gjk)
             epa_pending.append(stream,addresses,result_data,work_data,
-                               args_data,static_cast<std::uint32_t>(pairs.size()));
+                               args_data,static_cast<std::uint32_t>(pairs.size()),
+                               selected_count,selected_args+12u);
         epa.append(stream,addresses,transforms,geometry,pair_data,result_data,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,0u,0u,0u,0u,0u,
+                   static_cast<std::uint32_t>(pairs.size()));
+    };
+    {
+        SourceSapDmaNative stream(context,addresses);
+        append_selected_continuation(stream);
         stream.wait_at_fetch();
         require(stream.submission_stats().command_batches==1u,
                 "Source EPA continuation split the native GPU command batch");
@@ -940,7 +1008,10 @@ void verify(Context& context,const char* transform_shader,
     context.download(args_buffer,0u,indirect.data(),sizeof(indirect));
     require(indirect==std::array<std::uint32_t,3>{1u,1u,1u},
             "GPU EPA continuation did not consume one sparse work item");
-    download_publication();
+    require(std::memcmp(results.data()+extent,epa_results.data()+extent,
+                        (results.size()-extent)*sizeof(results[0]))==0,
+            "Counted continuation modified unselected result slots");
+    download_publication(pairs.size());
     const auto& epa_published=published[penetration_pair];
     if(!(epa_published.edge==edge && epa_published.status()==0u &&
          epa_published.cached_count()==1u && epa_published.count()==1u &&
@@ -976,18 +1047,36 @@ void verify(Context& context,const char* transform_shader,
             near(witness.normal_b[2],expected_epa.normal_b.z),
             "GPU EPA contact differs from native source penetration witness");
     std::clog<<"PCM fixture: sparse EPA published\n"<<std::flush;
+    // Retain the previous nonzero EPA dimensions and stale status-3 tail.
+    // The next counted empty epoch must reset the queue without executing
+    // any numerical lane, even though no candidate group initialized it.
+    {
+        const std::uint32_t zero=0u;
+        const std::array<std::uint32_t,6> empty_dimensions{0u,1u,1u,0u,1u,1u};
+        context.upload(selected_buffer,0u,&zero,4u);
+        context.upload(selected_args_buffer,0u,empty_dimensions.data(),24u);
+        SourceSapDmaNative stream(context,addresses);
+        append_selected_continuation(stream);
+        stream.wait_at_fetch();
+        context.download(args_buffer,0u,indirect.data(),sizeof(indirect));
+        auto untouched=results;
+        context.download(root,result_offset,untouched.data(),sizeof(untouched));
+        require(indirect==empty_indirect &&
+                std::memcmp(untouched.data(),results.data(),sizeof(results))==0,
+            "Empty selected continuation reused stale numerical work");
+    }
     // A quiet refresh publishes the retained EPA witness directly.
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
-    download_publication();
+    download_publication(pairs.size());
     const auto& quiet_published=published[penetration_pair];
     require(quiet_published.edge==edge && quiet_published.status()==0u &&
             quiet_published.cached_count()==1u &&
@@ -1055,7 +1144,8 @@ void verify(Context& context,const char* transform_shader,
                    edge_data,work_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,0u,0u,0u,0u,0u,
+                   static_cast<std::uint32_t>(pairs.size()));
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
@@ -1084,22 +1174,28 @@ void verify(Context& context,const char* transform_shader,
     context.upload(root,edge_offset+far_edge*sizeof(stale),
                    &stale,sizeof(stale));
     pairs[separated_pair].candidate_capacity|=source_pcm_reset_cache_bit;
-    context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+    upload_routes(pairs);
+    // Change only execution order after authoring the manager reset.
+    const std::size_t moved=separated_pair==0u?1u:0u;
+    const auto other_edge=pairs[moved].edge_handle;
+    context.upload(root,schedule_offset+moved*4u,&far_edge,sizeof(far_edge));
+    context.upload(root,schedule_offset+separated_pair*4u,&other_edge,sizeof(other_edge));
     {
         SourceSapDmaNative stream(context,addresses);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
     }
     context.download(root,result_offset,results.data(),sizeof(results));
     context.download(root,edge_offset+far_edge*sizeof(stale),
                      &far_cache,sizeof(far_cache));
-    require(results[separated_pair].status==0u &&
-            results[separated_pair].regenerated==1u &&
-            results[separated_pair].candidate_count==0u &&
+    require(results[moved].edge_handle==far_edge &&
+            results[moved].status==0u &&
+            results[moved].regenerated==1u &&
+            results[moved].candidate_count==0u &&
             far_cache.initialized==1u && far_cache.count==0u &&
             far_cache.needs_gjk==0u &&
             std::memcmp(far_cache.contacts,stale.contacts,
@@ -1112,18 +1208,18 @@ void verify(Context& context,const char* transform_shader,
     const auto original_x=boxes[0].position[0];
     const auto advance_touch=[&] {
         context.upload(root,input_offset,boxes.data(),sizeof(boxes));
-        context.upload(root,pair_offset,pairs.data(),sizeof(pairs));
+        upload_routes(pairs);
         SourceSapDmaNative stream(context,addresses);
         producer.append(stream,addresses,inputs,bounds,transforms,geometry,
                         inputs,0u,
                         static_cast<std::uint32_t>(boxes.size()),capacity);
-        pcm.append(stream,addresses,transforms,geometry,pair_data,
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
                    result_data,edge_data,args_data,output_data,
                    transforms,0u,
                    static_cast<std::uint32_t>(pairs.size()),capacity,
-                   edge_capacity);
+                   edge_capacity,true);
         stream.wait_at_fetch();
-        download_publication();
+        download_publication(pairs.size());
         require(published[0].status()==0u,
                 "Source device Sc touch publication failed");
     };
@@ -1146,6 +1242,47 @@ void verify(Context& context,const char* transform_shader,
             published[0].touch_transition()==
                 fyzz::native::GpuPcmTouchTransition::Persists,
             "Reset source Sc edge discarded its previously published touch");
+    std::uint32_t consumed_refresh=0u;
+    context.download(root,schedule_offset,&consumed_refresh,sizeof(consumed_refresh));
+    std::uint32_t consumed_route=0u;
+    context.download(root,pair_offset+std::size_t(pairs[0].edge_handle)*16u+12u,
+                     &consumed_route,sizeof(consumed_route));
+    require(consumed_refresh==pairs[0].edge_handle &&
+            consumed_route==(pairs[0].candidate_capacity&0x4fffffffu),
+        "PCM candidate did not consume its manager-local reset and prior-touch bits");
+
+    // A host-owned lane may reuse a previous device continuation slot.
+    // It must retire that admission without touching the resident witness.
+    {
+        auto host_pair=pairs[0];
+        host_pair.candidate_capacity=source_pcm_host_gu_bit|
+            source_pcm_reset_cache_bit|source_pcm_prior_touch_bit;
+        const std::array<PairCase,1> host_pairs{host_pair};
+        upload_routes(host_pairs);
+        SourcePcmBoxPairResultNative stale{};
+        stale.status=3u;
+        stale.edge_handle=0xffffffffu;
+        stale.face_publication_pending=1u;
+        context.upload(root,result_offset,&stale,sizeof(stale));
+        const auto edge=host_pair.edge_handle;
+        fyzz::native::GpuPcmBoxResult before{},after{};
+        context.download(root,output_offset+edge*84u,&before,sizeof(before));
+        SourceSapDmaNative stream(context,addresses);
+        pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
+                   result_data,edge_data,args_data,output_data,
+                   transforms,0u,1u,capacity,edge_capacity,true);
+        stream.wait_at_fetch();
+        context.download(root,result_offset,&stale,sizeof(stale));
+        context.download(root,output_offset+edge*84u,&after,sizeof(after));
+        context.download(root,schedule_offset,&consumed_refresh,sizeof(consumed_refresh));
+        context.download(root,pair_offset+std::size_t(edge)*16u+12u,
+                         &consumed_route,sizeof(consumed_route));
+        require(consumed_refresh==(edge|source_pcm_host_gu_bit) &&
+                consumed_route==0u && stale.status==0u && stale.edge_handle==edge &&
+                stale.face_publication_pending==0u &&
+                std::memcmp(&before,&after,sizeof(before))==0,
+                "Host Gu lane retained stale device continuation ownership");
+    }
 
     // Host-only and mixed Gu producers publish through one EdgeIndex.
     // Both journal layouts restore every byte of a rejected contact history.
@@ -1155,6 +1292,7 @@ void verify(Context& context,const char* transform_shader,
             17u,30u,43u,56u};
         std::array<fyzz::native::GpuPcmBoxResult,n> gu{};
         std::array<std::array<std::uint32_t,60>,n> before{};
+        std::array<fyzz::native::GpuPcmBoxResult,n> old_witness{};
         for(std::size_t i=0u;i<n;++i) {
             gu[i].edge=touch_edges[i];
             gu[i].set_primitive(i<2u?1u:0u,i==1u || i==2u);
@@ -1163,12 +1301,18 @@ void verify(Context& context,const char* transform_shader,
             before[i][19]=11u+static_cast<std::uint32_t>(i);
             context.upload(root,edge_offset+touch_edges[i]*240u,
                            before[i].data(),240u);
+            old_witness[i].edge=touch_edges[i];
+            old_witness[i].set_primitive(1u,true);
+            old_witness[i].normal={0.f,1.f,0.f};
+            context.upload(root,output_offset+touch_edges[i]*84u,
+                           &old_witness[i],84u);
         }
-        context.upload(root,output_offset,gu.data(),sizeof(gu));
+        context.upload(root,result_offset,gu.data(),sizeof(gu));
+        constexpr auto journal_bytes=n*SourceScContactHistoryNativeStage::pcm_record_bytes;
         const auto journal_buffer=context.create_buffer(
-            n*240u,MemoryPlacement::DeviceLocal);
+            journal_bytes,MemoryPlacement::DeviceLocal);
         const auto journal_data=addresses.register_slice(
-            journal_buffer,0u,n*240u);
+            journal_buffer,0u,journal_bytes);
         SourceScContactHistoryNativeStage history(
             context,shader(journal_shader));
         const auto check=[&](bool touched) {
@@ -1176,6 +1320,10 @@ void verify(Context& context,const char* transform_shader,
                 std::array<std::uint32_t,60> actual{};
                 context.download(root,edge_offset+touch_edges[i]*240u,
                                  actual.data(),240u);
+                fyzz::native::GpuPcmBoxResult world{};
+                context.download(root,output_offset+touch_edges[i]*84u,&world,84u);
+                require(std::memcmp(&world,touched?&gu[i]:&old_witness[i],84u)==0,
+                    "Sc transaction lost persistent world witness");
                 if(!touched) {
                     require(actual==before[i],
                         "Rejected Sc Gu epoch did not restore EdgeIndex history");
@@ -1194,29 +1342,48 @@ void verify(Context& context,const char* transform_shader,
         };
         const auto run=[&](bool mixed) {
             if(mixed) {
-                std::array<SourcePcmBoxPairNative,n> source{};
+                std::array<PairCase,n> source{};
                 for(std::size_t i=0u;i<n;++i)
                     source[i]={1u,6u,touch_edges[i],0u,
                         (i&1u)?source_pcm_host_gu_bit:1u};
-                context.upload(root,pair_offset,source.data(),sizeof(source));
+                upload_routes(source);
             }
             SourceSapDmaNative stream(context,addresses);
-            if(mixed)
+            if(mixed) {
                 history.append(stream,addresses,
                     SourceScContactHistoryNativeStage::Phase::Snapshot,
-                    pair_data,edge_data,journal_data,
+                    schedule_data,edge_data,journal_data,output_data,
                     static_cast<std::uint32_t>(n),edge_capacity);
+                // Model the distinct GPU and host witness writes after the snapshot.
+                auto& uploads=stream.upload_scratch();
+                std::array<std::array<std::uint32_t,2>,n> physical{};
+                for(std::size_t i=0u;i<n;++i) {
+                    uploads.push_back({output_data+touch_edges[i]*84u,&gu[i],84u});
+                    if((i&1u)==0u) {
+                        physical[i]={0x10000u|(i<2u?0x101u:0u),std::uint32_t(i==2u)};
+                        uploads.push_back({edge_data+touch_edges[i]*240u+72u,
+                                           physical[i].data(),8u});
+                    }
+                }
+                stream.queue_uploads(uploads);
+            }
             history.append(stream,addresses,
                 mixed?SourceScContactHistoryNativeStage::Phase::PublishHostTouch:
                       SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
-                output_data,edge_data,journal_data,
+                mixed?schedule_data:result_data,edge_data,journal_data,output_data,
                 static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(true);
+            // Reuse the execution inputs before restoring the rejected epoch.
+            if(mixed)upload_routes(std::span<const PairCase>{});
+            else {
+                std::array<fyzz::native::GpuPcmBoxResult,n> discarded{};
+                context.upload(root,result_offset,discarded.data(),sizeof(discarded));
+            }
             history.append(stream,addresses,
                 mixed?SourceScContactHistoryNativeStage::Phase::Restore:
                       SourceScContactHistoryNativeStage::Phase::RestoreHost,
-                mixed?pair_data:output_data,edge_data,journal_data,
+                0u,edge_data,journal_data,output_data,
                 static_cast<std::uint32_t>(n),edge_capacity);
             stream.wait_at_fetch();
             check(false);
@@ -1227,6 +1394,71 @@ void verify(Context& context,const char* transform_shader,
         context.destroy_buffer(journal_buffer);
     }
 
+    {
+        constexpr float c=0.7071067811865476f;
+        constexpr std::uint32_t plane_edges[2]={750u,751u};
+        constexpr auto reset=source_pcm_plane_bit|source_pcm_reset_cache_bit|16u;
+        std::array<SourceScBoxTransformInputNative,2> capsules{{
+            {1u,{0.f,0.49f,0.f},{0.f,0.f,0.f,1.f},{1.5f,0.5f,0.5f},0.02f},
+            {6u,{4.f,1.4f,0.f},{0.f,0.f,c,c},{1.5f,0.5f,0.5f},0.02f}
+        }};
+        for(auto& capsule:capsules) {
+            capsule.geometry_kind=3u;
+            capsule.reserved[2]=std::bit_cast<std::uint32_t>(1.f);
+        }
+        std::array<PairCase,2> plane_pairs{{
+            {std::bit_cast<std::uint32_t>(0.f),1u,plane_edges[0],
+                std::bit_cast<std::uint32_t>(0.04f),reset},
+            {std::bit_cast<std::uint32_t>(0.f),6u,plane_edges[1],
+                std::bit_cast<std::uint32_t>(0.04f),reset}
+        }};
+        const auto execute=[&] {
+            context.upload(root,input_offset,capsules.data(),sizeof(capsules));
+            upload_routes(plane_pairs);
+            SourceSapDmaNative stream(context,addresses);
+            producer.append(stream,addresses,inputs,bounds,transforms,geometry,
+                            inputs,0u,2u,capacity);
+            pcm.append(stream,addresses,transforms,geometry,pair_data,schedule_data,
+                       result_data,edge_data,args_data,output_data,
+                       transforms,0u,2u,capacity,edge_capacity,true);
+            stream.wait_at_fetch();
+            require(stream.submission_stats().command_batches==1u,
+                    "Capsule plane introduced an extra GPU submission");
+            download_publication(2u);
+            for(unsigned i=0u;i<2u;++i)
+                require(published[i].status()==0u &&
+                        published[i].edge==plane_edges[i],
+                        "Capsule plane lost Sc manager identity");
+        };
+        execute();
+        require(published[0].count()==2u && published[1].count()==1u &&
+                published[0].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found &&
+                published[1].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found,
+                "Capsule plane witness count or touch admission");
+        require(near(published[0].points[0].separation,-0.01f) &&
+                near(published[0].points[1].separation,-0.01f) &&
+                near(published[0].points[0].position.x,-1.f) &&
+                near(published[0].points[1].position.x,1.f) &&
+                near(published[1].points[0].separation,-0.1f) &&
+                near(published[1].points[0].position.x,4.f) &&
+                near(published[0].normal.y,1.f) && near(published[1].normal.y,1.f),
+                "Capsule plane surface witnesses differ from analytic geometry");
+        for(auto& pair:plane_pairs)pair.candidate_capacity&=~source_pcm_reset_cache_bit;
+        capsules[0].position[1]=2.f;
+        capsules[1].position[1]=3.f;
+        execute();
+        require(published[0].count()==0u && published[1].count()==0u &&
+                published[0].touch_transition()==fyzz::native::GpuPcmTouchTransition::Lost &&
+                published[1].touch_transition()==fyzz::native::GpuPcmTouchTransition::Lost,
+                "Capsule plane retained a separated contact");
+        capsules[0].position[1]=0.49f;
+        capsules[1].position[1]=1.4f;
+        execute();
+        require(published[0].count()==2u && published[1].count()==1u &&
+                published[0].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found &&
+                published[1].touch_transition()==fyzz::native::GpuPcmTouchTransition::Found,
+                "Capsule plane lost returning contacts");
+    }
     release_allocations();
 }
 }

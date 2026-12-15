@@ -35,7 +35,11 @@ namespace physx
 												{
 													mAggregate = PX_INVALID_U32;
 													mUserData = NULL;
+													mNativeBodyId = PX_INVALID_U32;
 												}
+
+			PX_CUDA_INLINE void setNativeBodyId(PxU32 body) { mNativeBodyId = body; }
+			PX_CUDA_INLINE PxU32 getNativeBodyId() const { return mNativeBodyId; }
 
 			PX_CUDA_INLINE	void				setSingleActor()		{ mAggregate = PX_INVALID_U32;			}
 			PX_CUDA_INLINE	bool				isSingleActor()	const	{ return mAggregate == PX_INVALID_U32;	}
@@ -91,6 +95,8 @@ namespace physx
 			// aggregate == PX_INVALID_U32 => single actor
 			// aggregate != PX_INVALID_U32 => aggregate index<<1|LSB. LSB==1 for aggregates, LSB==0 for aggregated actors.
 							AggregateHandle		mAggregate;
+			// Stable native rigid-body identity in the existing device volume record.
+			PxU32 mNativeBodyId = PX_INVALID_U32;
 		};
 
 	}

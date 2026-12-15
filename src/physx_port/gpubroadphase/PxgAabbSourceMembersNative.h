@@ -191,7 +191,7 @@ public:
             {groups_.begin(),groups_.size()}};
     }
 
-    void admit(physx::Bp::ShapeHandle handle,BodyId actor,
+    void admit(physx::Bp::ShapeHandle handle,ShapeId shape,BodyId body,
                physx::PxReal contact_distance,
                physx::Bp::FilterGroup::Enum group,void* user_data) {
         if(!user_data)
@@ -201,7 +201,7 @@ public:
         reserve_shapes(handle+1u);
         add_source_sap_single_volume_actor_native(
             single_volumes(),actor_lifetime(),handle,
-            contact_distance,group,user_data,actor);
+            contact_distance,group,user_data,shape,body);
     }
     // PxgAABBManager::createAggregate. An empty aggregate has no BP
     // endpoint; its root enters SAP only when its first member arrives.
@@ -318,13 +318,15 @@ public:
     // independent SAP boxes: the first member registers the root only.
     void admit_aggregate_member(
         physx::Bp::AggregateHandle id,
-        physx::Bp::ShapeHandle handle,BodyId actor,
+        physx::Bp::ShapeHandle handle,ShapeId shape,BodyId body,
         physx::PxReal contact_distance,
         physx::Bp::FilterGroup::Enum group,void* user_data) {
         auto& aggregate=checked_aggregate(id);
         if(!user_data || (reinterpret_cast<std::uintptr_t>(user_data)&3u) ||
            group==physx::Bp::FilterGroup::eINVALID ||
            !std::isfinite(contact_distance) || contact_distance<0.0f ||
+           shape==std::numeric_limits<ShapeId>::max() ||
+           body==std::numeric_limits<BodyId>::max() ||
            handle==aggregate.mIndex ||
            handle>=BP_INVALID_BP_HANDLE-1u ||
            aggregate.size>=aggregate_max_shapes_[id])
@@ -340,7 +342,7 @@ public:
         reserve_shapes(handle+1u);
         if(groups_[handle]!=physx::Bp::FilterGroup::eINVALID ||
            (canceled_retirement
-               ? (volume_to_actor_[handle]!=actor ||
+               ? (volume_to_actor_[handle]!=shape ||
                   !volumes_[handle].isAggregated() ||
                   volumes_[handle].getAggregateOwner()!=id)
                : volume_to_actor_[handle]!=
@@ -369,7 +371,8 @@ public:
         volume.setAggregated(id);
         groups_[handle]=group;
         distances_[handle]=contact_distance;
-        volume_to_actor_[handle]=actor;
+        volume.setNativeBodyId(body);
+        volume_to_actor_[handle]=shape;
         const bool first_member=aggregate.size==0u;
         aggregate.updateBoundIndices[aggregate.size++]=handle;
         if(canceled_retirement) {
@@ -955,6 +958,9 @@ public:
 
     // Retired GPU slots remain allocated for ID reuse, but do not imply
     // active aggregate work after the last report has been fetched.
+    bool has_removed_aggregate_members() const noexcept {
+        return !removed_aggregate_members_.empty();
+    }
     bool aggregate_gpu_work_pending() const noexcept {
         return num_nonempty_aggregates_!=0u ||
             !dirty_aggregate_indices_.empty() ||

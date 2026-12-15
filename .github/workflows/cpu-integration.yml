@@ -23,6 +23,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  DXC_RELEASE: v1.10.2611
+
 # Godot version and bindings revision live in godot/dependency.json.
 # Cache identity follows that manifest, cmake/GodotDependency.cmake and
 # the compiler toolchain; unrelated SDK CMake edits do not rebuild bindings.
@@ -41,7 +44,9 @@ jobs:
       - name: Identify resolved Ubuntu package revisions
         id: apt_revision
         shell: bash
-        run: echo "revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)" >> "$GITHUB_OUTPUT"
+        run: |
+          revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Restore cached Ubuntu Vulkan packages
         id: apt_debs
         uses: actions/cache/restore@v6
@@ -72,11 +77,12 @@ jobs:
         shell: bash
         run: &install_linux_dxc |
           curl -fsSL --retry 3 \
-            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/linux_dxc_2026_02_20.x86_64.tar.gz" \
+            "https://github.com/microsoft/DirectXShaderCompiler/releases/download/${DXC_RELEASE}/linux_dxc_2026_11_25.x86_x64.tar.gz" \
             -o "${RUNNER_TEMP}/linux-dxc.tar.gz"
           mkdir -p "${RUNNER_TEMP}/dxc"
           tar -xzf "${RUNNER_TEMP}/linux-dxc.tar.gz" -C "${RUNNER_TEMP}/dxc"
           test -x "${RUNNER_TEMP}/dxc/bin/dxc"
+          LD_LIBRARY_PATH="${RUNNER_TEMP}/dxc/lib" "${RUNNER_TEMP}/dxc/bin/dxc" --version
           echo "${RUNNER_TEMP}/dxc/bin" >> "${GITHUB_PATH}"
           echo "LD_LIBRARY_PATH=${RUNNER_TEMP}/dxc/lib" >> "${GITHUB_ENV}"
       - name: Record compiler for compiled dependency cache
@@ -146,7 +152,7 @@ jobs:
           test -f FyzzXYZZY-SDK/vendor/PhysX/physx/CMakeLists.txt
           cmake -S FyzzXYZZY-SDK -B offline-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DFYZZXYZZY_BUILD_GODOT=OFF -DFETCHCONTENT_FULLY_DISCONNECTED=ON
           grep -F "vendor/PhysX" offline-build/CMakeCache.txt
-          cmake --build offline-build --target fyzzxyzzy_cpp23_contract fyzzxyzzy_native_scene_smoke fyzzxyzzy_compound_rigid_smoke fyzzxyzzy_cooked_convex fyzzxyzzy_scene_queries fyzzxyzzy_headless_smoke fyzzxyzzy_physx_foundation_shared_lifetime fyzzxyzzy_physx_cuda_address_test --parallel 4
+          cmake --build offline-build --target fyzzxyzzy_cpp23_contract fyzzxyzzy_native_scene_smoke fyzzxyzzy_compound_rigid_smoke fyzzxyzzy_cooked_convex fyzzxyzzy_scene_queries fyzzxyzzy_compatible_geometry_consumer fyzzxyzzy_dense_contact_cpu fyzzxyzzy_headless_smoke fyzzxyzzy_physx_foundation_shared_lifetime fyzzxyzzy_physx_cuda_address_test --parallel 4
           ctest --test-dir offline-build --output-on-failure
           # Production/distribution configurations must also reject toolchains
           # lacking C++23 std::expected when BUILD_TESTING=OFF.
@@ -203,15 +209,18 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
-      - name: Find Windows SDK DXC
+      - name: Install DXC
         shell: pwsh
-        run: |
-          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $candidates = @(Get-ChildItem -Path $sdkBin -Filter dxc.exe -File -Recurse |
-              Where-Object { $_.FullName -match '[\\/]x64[\\/]' } |
-              Sort-Object FullName -Descending)
-          if ($candidates.Count -eq 0) { throw 'Windows SDK DXC compiler not found' }
-          "FYZZXYZZY_DXC=$($candidates[0].FullName)" >> $env:GITHUB_ENV
+        run: &install_windows_dxc |
+          $archive = Join-Path $env:RUNNER_TEMP 'dxc.zip'
+          $directory = Join-Path $env:RUNNER_TEMP 'dxc'
+          Invoke-WebRequest -Uri "https://github.com/microsoft/DirectXShaderCompiler/releases/download/$env:DXC_RELEASE/dxc_2026_11_26.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $directory
+          $dxc = Join-Path $directory 'bin\x64\dxc.exe'
+          if (-not (Test-Path -LiteralPath $dxc -PathType Leaf)) { throw 'DXC compiler not found' }
+          & $dxc --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "FYZZXYZZY_DXC=$dxc" >> $env:GITHUB_ENV
       - name: Record compiler for compiled dependency cache
         id: cache_toolchain
         shell: pwsh
@@ -299,10 +308,10 @@ jobs:
           if (-not $measurements) { throw 'Coupled solver conformance measurements missing' }
           $measurements | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
       - name: Stress native scene worker and teardown
-        run: ctest --test-dir build -C Release -R '^fyzzxyzzy_native_scene_smoke$' --repeat until-fail:32 --output-on-failure
+        run: ctest --test-dir build -C Release -R '^fyzzxyzzy_native_scene_smoke_' --repeat until-fail:32 --output-on-failure
       - name: Preserve native scene crash dumps
         if: failure()
-        uses: &upload_diagnostics actions/upload-artifact@v4
+        uses: &upload_diagnostics actions/upload-artifact@v7
         with:
           name: fyzzxyzzy-native-scene-crash-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fyzzxyzzy-native-scene-dumps/*.dmp
@@ -378,7 +387,9 @@ jobs:
       - name: Identify resolved Ubuntu package revisions
         id: apt_revision
         shell: bash
-        run: echo "revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)" >> "$GITHUB_OUTPUT"
+        run: |
+          revision=$(bash .github/scripts/install-vulkan.sh --cache-revision)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Restore cached Ubuntu Vulkan packages
         id: apt_debs
         uses: actions/cache/restore@v6
@@ -422,6 +433,75 @@ jobs:
           GALLIVM_PERF: nopt
           FYZZXYZZY_PIPELINE_METRICS: '1'
         run: ctest --test-dir build-native --parallel 2 --verbose --output-on-failure --no-tests=error --output-junit ctest-results.xml
+      - name: Diagnose failed Vulkan test processes
+        if: failure() && matrix.suite == 'source'
+        shell: bash
+        env:
+          GALLIVM_PERF: nopt
+          FYZZXYZZY_PIPELINE_METRICS: '1'
+        run: |
+          if [ ! -s build-native/Testing/Temporary/LastTestsFailed.log ]; then
+            exit 0
+          fi
+          if ! command -v gdb >/dev/null 2>&1; then
+            sudo apt-get install -y gdb
+          fi
+          validation=0
+          if sudo apt-get install -y --no-install-recommends vulkan-validationlayers; then
+            validation=1
+          fi
+          FYZZ_DIAGNOSTIC_VALIDATION="$validation" python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import subprocess
+
+          build = pathlib.Path("build-native").resolve()
+          failed = {line.split(":", 1)[1] for line in
+                    (build / "Testing/Temporary/LastTestsFailed.log").read_text().splitlines()
+                    if ":" in line}
+          tests = json.loads(subprocess.check_output(
+              ["ctest", "--test-dir", str(build), "--show-only=json-v1"], text=True))
+          cases = [test for test in tests["tests"] if test["name"] in failed]
+
+          def run(test, label, command, env=None, timeout=90):
+              properties = {p["name"]: p["value"] for p in test["properties"]}
+              print(label + ": " + test["name"], flush=True)
+              try:
+                  result = subprocess.run(command,
+                      cwd=properties.get("WORKING_DIRECTORY", str(build)),
+                      env=env, timeout=timeout)
+                  print(label + " exit status:", result.returncode, flush=True)
+              except subprocess.TimeoutExpired:
+                  print(label + " timed out", flush=True)
+
+          for test in cases:
+              run(test, "Backtrace",
+                  ["gdb", "--batch", "-ex", "set pagination off",
+                   "-ex", "set print thread-events off",
+                   "-ex", "set debuginfod enabled off", "-ex", "run",
+                   "-ex", "p $_siginfo", "-ex", "x/12i $pc",
+                   "-ex", "info registers", "-ex", "info proc mappings",
+                   "-ex", "bt 30", "-ex", "thread 1", "-ex", "bt 40",
+                   "--args", *test["command"]])
+
+          # Compare execution modes on a single failing case without
+          # changing the authoritative qualification result.
+          if cases:
+              test = next((t for t in cases if t["name"].endswith("_distance_solver")),
+                          cases[0])
+              if os.environ["FYZZ_DIAGNOSTIC_VALIDATION"] == "1":
+                  validation_env = dict(os.environ,
+                      VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation",
+                      VK_LAYER_GPUAV_ENABLE="1",
+                      VK_LAYER_VALIDATE_SYNC="1")
+                  run(test, "GPU validation", test["command"], validation_env,
+                      timeout=120)
+              optimized_env = dict(os.environ)
+              optimized_env.pop("GALLIVM_PERF", None)
+              run(test, "Default JIT optimization", test["command"], optimized_env,
+                  timeout=120)
+          PY
       - name: Validate independent SDK outputs and summarize metrics
         if: matrix.suite == 'source'
         shell: bash
@@ -458,18 +538,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [source, aabb, profile]
+        suite: [source, profile]
     steps:
       - uses: actions/checkout@v7
-      - name: Locate Windows SDK DXC for reference-free source GPU conformance
+      - name: Install DXC for reference-free source GPU conformance
         shell: pwsh
-        run: |
-          $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-          $dxc = @(Get-ChildItem -Path $sdkBin -Filter dxc.exe -File -Recurse |
-            Where-Object { $_.FullName -match '[\\/]x64[\\/]' } |
-            Sort-Object FullName -Descending | Select-Object -First 1)
-          if (-not $dxc) { throw 'Windows SDK DXC is required for source GPU conformance' }
-          "FYZZXYZZY_DXC=$($dxc[0].FullName)" >> $env:GITHUB_ENV
+        run: *install_windows_dxc
       - name: Validate hardware qualification script syntax
         if: matrix.suite == 'profile'
         shell: pwsh
@@ -571,9 +645,7 @@ jobs:
         if: matrix.suite != 'profile'
         shell: pwsh
         run: |
-          $sourceTests = if ('${{ matrix.suite }}' -eq 'source') { 'ON' } else { 'OFF' }
-          $aabbTests = if ('${{ matrix.suite }}' -eq 'aabb') { 'ON' } else { 'OFF' }
-          cmake -S . -B build-native -A x64 -DBUILD_TESTING=ON -DFYZZXYZZY_ENABLE_PHYSX_SOURCE=OFF -DFYZZXYZZY_BUILD_D3D12=ON -DFYZZXYZZY_BUILD_SOURCE_GPU_TESTS=$sourceTests -DFYZZXYZZY_BUILD_D3D12_AABB_TEST=$aabbTests -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFYZZXYZZY_DXC=$env:FYZZXYZZY_DXC"
+          cmake -S . -B build-native -A x64 -DBUILD_TESTING=ON -DFYZZXYZZY_ENABLE_PHYSX_SOURCE=OFF -DFYZZXYZZY_BUILD_D3D12=ON -DFYZZXYZZY_BUILD_SOURCE_GPU_TESTS=ON -DFETCHCONTENT_FULLY_DISCONNECTED=ON "-DFYZZXYZZY_DXC=$env:FYZZXYZZY_DXC"
       - name: Build independent SDK
         if: matrix.suite != 'profile'
         run: cmake --build build-native --config Release --parallel 4
@@ -586,12 +658,12 @@ jobs:
         if: matrix.suite != 'profile'
         shell: pwsh
         run: |
-          if ('${{ matrix.suite }}' -eq 'source') {
-            $measurements = @(Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern 'FYZZXYZZY_METRIC' |
-              ForEach-Object { $_.Line })
-            if (-not $measurements) { throw 'Native GPU integration measurements missing' }
-            $measurements | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          }
+          Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern '^(Sc admission (pipeline|case)|D3D12 validation pipeline)' |
+            ForEach-Object { $_.Line }
+          $measurements = @(Select-String -Path 'build-native/Testing/Temporary/LastTest.log' -Pattern 'FYZZXYZZY_METRIC' |
+            ForEach-Object { $_.Line })
+          if (-not $measurements) { throw 'Native GPU integration measurements missing' }
+          $measurements | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           if (Test-Path 'build-native/_deps/fyzzxyzzy_physx-src') { throw 'Native-only build unexpectedly fetched source dependencies' }
           if (-not (Test-Path 'build-native/Release/fyzzxyzzy_source_gpu_primitives_d3d12.lib')) { throw 'Independent source GPU primitive library missing' }
       - name: Compile instrumented D3D12 scene with the production execution graph

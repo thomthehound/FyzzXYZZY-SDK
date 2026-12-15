@@ -64,9 +64,9 @@ void main(uint3 thread:SV_DispatchThreadID) {
 #endif
     if(i>=p.pairCount)return;
     const uint result=p.resultBias+i*32u;
-    if(results.Load(result+8u)!=3u)return;
-    const uint source=p.pairBias+i*20u;
-    const uint edge=pairs.Load(source+8u);
+    const uint2 admission=results.Load2(result+8u);
+    if(admission.x!=3u)return;
+    const uint edge=admission.y;
     if(edge>=p.edgeCapacity)return;
     const uint cache=p.edgeCacheBias+edge*240u;
     GjkGpuState state=gjkLoadGpuState(cache);

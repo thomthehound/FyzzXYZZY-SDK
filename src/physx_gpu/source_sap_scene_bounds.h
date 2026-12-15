@@ -130,8 +130,11 @@ inline void write_source_sap_scene_bounds(
         const auto& q=box.orientation;
         const physx::PxTransform pose(
             physx::PxVec3(p.x,p.y,p.z),physx::PxQuat(q.x,q.y,q.z,q.w));
-        const auto bounds=physx::PxBounds3::poseExtent(
-            pose,physx::PxVec3(e.x,e.y,e.z));
+        const auto bounds=box.geometry_kind==3u
+            ?physx::PxBounds3::centerExtents(pose.p,
+                pose.q.rotate(physx::PxVec3(box.capsule_half_height,0.f,0.f)).abs()+
+                    physx::PxVec3(e.y))
+            :physx::PxBounds3::poseExtent(pose,physx::PxVec3(e.x,e.y,e.z));
         if(!bounds.isFinite() || bounds.isEmpty())
             throw std::out_of_range("Source SAP box produces invalid world bounds");
         scratch.prepared_bounds[i]=bounds;
@@ -165,7 +168,10 @@ inline void write_source_sap_scene_bounds(
            !finite(e.x)||!finite(e.y)||!finite(e.z) ||
            e.x<=0.0f||e.y<=0.0f||e.z<=0.0f ||
            !finite(q.x)||!finite(q.y)||!finite(q.z)||!finite(q.w) ||
-           !finite(box.contact_offset)||box.contact_offset<0.0f)
+           !finite(box.contact_offset)||box.contact_offset<0.0f ||
+           box.geometry_kind>3u ||
+           (box.geometry_kind==3u &&
+            (!finite(box.capsule_half_height)||box.capsule_half_height<=0.f)))
             throw std::invalid_argument("Invalid native Sc geometry in source SAP AABB input");
         const double norm=double(q.x)*q.x+double(q.y)*q.y+
                           double(q.z)*q.z+double(q.w)*q.w;

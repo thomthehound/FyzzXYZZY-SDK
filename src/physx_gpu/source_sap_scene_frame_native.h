@@ -19,6 +19,7 @@ namespace fyzz::physx_gpu {
 class PxgAabbSourceMembersNative;
 class PxgSapSourceMembersNative;
 class SourceScSceneElementsNative;
+class SourceSapFinitePairsNative;
 class SourceAggregateGpuNativeStage;
 class SourceAggregateMemberHistoryNativeStage;
 class SourceAggregateProjectionNativeStage;
@@ -86,6 +87,7 @@ struct SourceSapSceneFrameNativeMembers {
     const SourceAggregatePairAdmissionNativeStage* aggregate_pair_admission = nullptr;
     const SourceAggregatePersistentCollisionNativeStage* aggregate_pair_collisions = nullptr;
     const SourceAggregatePairRetirementNativeStage* aggregate_pair_retirement = nullptr;
+    SourceSapFinitePairsNative* finite_pairs=nullptr;
 };
 
 struct SourceSapSceneFrameNativeResult {
@@ -123,6 +125,8 @@ struct SourceSapOwnedSceneFrameNativeInputs {
     const SourceScSceneElementsNative* sc_elements=nullptr;
     std::function<void()> independent_sc_work;
     std::span<const std::uint32_t> live_handle_slots{};
+    SourceSapFinitePairsNative* finite_pairs=nullptr;
+    bool refilter_finite_membership=false;
 };
 
 SourceSapSceneFrameNativeResult advance_source_sap_owned_scene_frame_native(

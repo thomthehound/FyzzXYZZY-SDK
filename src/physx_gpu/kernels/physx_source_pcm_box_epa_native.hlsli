@@ -26,7 +26,7 @@ EpaFacet epaFacet(GjkBoxPair pair,uint i,uint j,uint k) {
     float3 normal=cross(e0,e1);
     float norm2=gjkLength2(normal);
     float minArea=1.1920928955078125e-7f;
-    if(pair.kindA==2u || pair.kindB==2u)
+    if(pair.kindA>=2u || pair.kindB>=2u)
         minArea*=gjkLength2(e0)*gjkLength2(e1);
     if(!(norm2>minArea))return result;
     normal*=1.f/sqrt(norm2);
@@ -112,7 +112,7 @@ bool epaContact(GjkBoxPair pair,EpaFacet facet,
     const float scale=max(
         max(pair.halfA.x,max(pair.halfA.y,pair.halfA.z)),
         max(pair.halfB.x,max(pair.halfB.y,pair.halfB.z)));
-    const float tolerance=(pair.kindA==2u || pair.kindB==2u)
+    const float tolerance=(pair.kindA>=2u || pair.kindB>=2u)
         ?1.e-3f*scale:1.e-3f;
     return sqrt(gjkLength2(pa-pb))<=depth+tolerance;
 }
@@ -208,8 +208,8 @@ bool epaBoxContinuation(GjkBoxPair pair,
     witness=(GjkWitness)0;
     if(lane==0u) {
         uint vertices=simplexCount,facets=0u;
-        const uint countA=pair.kindA==2u?pair.countA:(pair.kindA==1u?1u:8u);
-        const uint countB=pair.kindB==2u?pair.countB:(pair.kindB==1u?1u:8u);
+        const uint countA=pair.kindA==2u?pair.countA:(pair.kindA==1u?1u:pair.kindA==3u?2u:8u);
+        const uint countB=pair.kindB==2u?pair.countB:(pair.kindB==1u?1u:pair.kindB==3u?2u:8u);
         bool valid=admitted && simplexCount>0u && simplexCount<=4u;
         for(uint i=0u;valid && i<simplexCount;++i) {
             const uint2 features=edgeCaches.Load2(simplexAddress+i*8u);

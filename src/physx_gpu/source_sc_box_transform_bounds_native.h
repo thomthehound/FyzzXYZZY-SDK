@@ -29,6 +29,7 @@ struct SourceScBoxTransformInputNative {
     std::uint32_t geometry_kind=0;
     float local_orientation[4]{0,0,0,1};
     std::uint32_t next_element=0xffffffffu;
+    // Hull vertex span and hull margin extent, or capsule half-height in word 2.
     std::uint32_t reserved[3]{};
 };
 static_assert(sizeof(SourceScBoxTransformInputNative)==96u &&
@@ -43,6 +44,7 @@ struct SourceScBoxGeometryNative {
     std::uint32_t geometry_kind=0;
     float local_orientation[4]{0,0,0,1};
     std::uint32_t next_element=0xffffffffu;
+    // Hull vertex span and hull margin extent, or capsule half-height in word 2.
     std::uint32_t reserved[3]{};
 };
 static_assert(sizeof(SourceScBoxGeometryNative)==64u &&
@@ -59,7 +61,8 @@ inline SourceScBoxTransformInputNative source_shape_transform_input(
         {shape.half_extents.x,shape.half_extents.y,shape.half_extents.z},shape.contact_offset,
         {p.x,p.y,p.z},shape.geometry_kind,{q.x,q.y,q.z,q.w},shape.next_shape,
         {shape.convex_vertex_offset,shape.convex_vertex_count,
-         std::bit_cast<std::uint32_t>(shape.convex_margin_half_extent)}};
+         std::bit_cast<std::uint32_t>(shape.geometry_kind==3u
+             ?shape.capsule_half_height:shape.convex_margin_half_extent)}};
 }
 
 // GPU outputs use the original PxBounds3 (24 bytes) and PxsCachedTransform

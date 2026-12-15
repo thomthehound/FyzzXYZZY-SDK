@@ -275,6 +275,62 @@ preparation and joins remain substantial in independent-contact scenes.
 These findings guide subsequent optimization rather than changing the
 qualified execution contract.
 
+## Connected-contact comparison
+
+The dense workload uses a confined simple cubic sphere assembly with
+overlapping dynamic neighbors along all three axes, six static walls,
+gravity, friction, zero restitution and deterministic initial velocities.
+The same public authoring code runs on each executor. It uses a 1/120 s
+step, eight position and two velocity iterations, and disables contact
+notification callbacks.
+
+| Scenario | Dynamic bodies | Initial neighboring pairs |
+| --- | ---: | ---: |
+| `hardware_dense_smoke` | 27 | 54 |
+| `hardware_dense_1k` | 1,000 | 2,700 |
+| `hardware_dense_10k` | 10,648 | 30,492 |
+| `hardware_dense_100k` | 97,336 | 285,660 |
+
+The small case runs in functional CI. Physical comparison excludes setup,
+four warmup frames and diagnostic observations from completed-step timings.
+The 1K case measures 48 frames; 10K and 100K measure 16. Quality observations
+before simulation, after warmup and after the measurement window record
+active bodies, maximum and RMS sphere penetration, wall penetration,
+specific kinetic/potential energy, neighboring pairs and largest geometric
+near-contact component. The latter uses a 0.04 m combined contact margin;
+it is not a substitute for actual Sc touch or solver-row counters. A
+nonfinite state, escaped body or insufficient active connected workload
+rejects the run. These validity checks do not establish equivalent
+convergence or a production error tolerance.
+
+Build a Release CPU comparison configuration with the reference enabled
+and profiling disabled, then use the same qualification harness:
+
+```powershell
+cmake -S . -B build-cpu-comparison -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON `
+  -DFYZZXYZZY_ENABLE_PHYSX_SOURCE=ON -DFYZZXYZZY_PROFILE_GPU=OFF
+pwsh -NoProfile -File tools/hardware/qualify.ps1 -Backend Both `
+  -Scenario hardware_dense_1k -Benchmark -Uninstrumented `
+  -ReferenceBuild build-cpu-comparison -Samples 5 -WarmupRuns 2
+```
+
+Repeat for `hardware_dense_10k`. Select 100K explicitly when capacity
+permits. The summary includes native and reference CPU results plus
+hybrid CPU Dy, host-admitted GPU Dy and device-requested GPU Dy per
+backend. Reference CPU uses the existing two-worker PABP/PGS configuration;
+record SDK version and configuration with results. The comparison is a
+fixed-budget baseline; compare convergence and quality before claiming
+solver superiority. Reference timings do not establish its best possible
+CPU configuration.
+
+Run instrumented qualification separately without `-ReferenceBuild` or
+`-Uninstrumented` to attribute stages. Dense traces distinguish requested
+device admission from observed early admission. Retain the raw trace,
+actual solver counts and physical-device profiler captures for dependency,
+register, spill and occupancy analysis. No physical dense throughput
+baseline is established yet.
+
 ## Acceptance and next measurements
 
 A passing appliance establishes real-device execution of its covered

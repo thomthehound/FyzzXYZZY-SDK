@@ -40,6 +40,10 @@ RWByteAddressBuffer hullVertices : register(u7,space0);
 [[vk::binding(8,0)]]
 #endif
 RWByteAddressBuffer dispatchArgs : register(u8,space0);
+#ifdef __spirv__
+[[vk::binding(9,0)]]
+#endif
+RWByteAddressBuffer selectedSchedule : register(u9,space0);
 #endif
 struct Parameters {
     uint pairCount;
@@ -60,6 +64,7 @@ struct Parameters {
     uint headerBias;
 #ifndef FYZZXYZZY_GJK_STAGED_ADVANCE
     uint argsBias;
+    uint selectedBias;
 #endif
 };
 #ifdef __spirv__
@@ -85,16 +90,19 @@ void main(uint3 thread : SV_DispatchThreadID) {
     const uint i=work.Load(p.workBias+(thread.x+1u)*4u);
 #else
     const uint i=thread.x;
+    if(p.selectedBias!=0xffffffffu && i>=selectedSchedule.Load(p.selectedBias))return;
 #endif
     if(i>=p.pairCount)return;
     uint result=p.resultBias+i*32u;
-    if(results.Load(result+8u)!=3u)return;
-    uint source=p.pairBias+i*20u;
+    const uint2 admission=results.Load2(result+8u);
+    if(admission.x!=3u)return;
+    const uint edge=admission.y;
+    if(edge>=p.edgeCapacity)return;
+    const uint source=p.pairBias+edge*16u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
-    uint edge=pairs.Load(source+8u);
-    const uint geometryPolicy=pairs.Load(source+12u);
-    uint limit=pairs.Load(source+16u)&0x0fffffffu;
-    if(a>=p.shapeCapacity || b>=p.shapeCapacity || edge>=p.edgeCapacity ||
+    const uint geometryPolicy=pairs.Load(source+8u);
+    uint limit=pairs.Load(source+12u)&0x0fffffffu;
+    if(a>=p.shapeCapacity || b>=p.shapeCapacity ||
        limit>16u || geometryPolicy>1u)return;
     uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
     float3 pa=asfloat(transforms.Load3(ta+16u));
@@ -109,9 +117,11 @@ void main(uint3 thread : SV_DispatchThreadID) {
     boxPair.relative=quatProduct(conjugate(qb),qa);
     boxPair.kindA=geometry.Load(ga+28u);
     boxPair.kindB=geometry.Load(gb+28u);
-    if(boxPair.kindA>2u || boxPair.kindB>2u)return;
-    boxPair.radiusA=boxPair.kindA==1u?boxPair.halfA.x:0.f;
-    boxPair.radiusB=boxPair.kindB==1u?boxPair.halfB.x:0.f;
+    if(boxPair.kindA>3u || boxPair.kindB>3u)return;
+    boxPair.radiusA=boxPair.kindA==1u?boxPair.halfA.x:boxPair.kindA==3u?boxPair.halfA.y:0.f;
+    boxPair.radiusB=boxPair.kindB==1u?boxPair.halfB.x:boxPair.kindB==3u?boxPair.halfB.y:0.f;
+    if(boxPair.kindA==3u)boxPair.halfA.x=asfloat(geometry.Load(ga+60u));
+    if(boxPair.kindB==3u)boxPair.halfB.x=asfloat(geometry.Load(gb+60u));
     boxPair.firstA=geometry.Load(ga+52u);
     boxPair.countA=geometry.Load(ga+56u);
     boxPair.firstB=geometry.Load(gb+52u);
@@ -271,7 +281,7 @@ void main(uint3 thread : SV_DispatchThreadID) {
     results.Store(result+8u,0u);
     if(admitted && geometryPolicy!=0u &&
        boxPair.kindA!=1u && boxPair.kindB!=1u &&
-       (boxPair.kindA==2u || boxPair.kindB==2u) &&
+       (boxPair.kindA>=2u || boxPair.kindB>=2u) &&
        results.Load(result+28u)!=0u) {
         results.Store(result+16u,1u);
         return;

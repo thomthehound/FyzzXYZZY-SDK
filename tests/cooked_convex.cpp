@@ -3,6 +3,7 @@
 
 #include "fyzzxyzzy/convex.h"
 #include "native/scene.h"
+#include "capsule_cases.h"
 
 #include <algorithm>
 #include <array>
@@ -23,13 +24,8 @@ constexpr std::array<ConvexTriangle,4> tetra_faces{{
     {0,2,1},{0,1,3},{0,3,2},{1,2,3}}};
 constexpr std::array<Vec3,4> tetra_vertices{{
     {0,0,0},{1,0,0},{0,1,0},{0,0,1}}};
-constexpr std::array<Vec3,8> cube_vertices{{
-    {-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
-    {-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}}};
-constexpr std::array<ConvexTriangle,12> cube_faces{{
-    {0,2,1},{0,3,2},{4,5,6},{4,6,7},
-    {0,1,5},{0,5,4},{3,7,6},{3,6,2},
-    {0,4,7},{0,7,3},{1,2,6},{1,6,5}}};
+constexpr auto& cube_vertices=fyzz::test::unit_cube_vertices;
+constexpr auto& cube_faces=fyzz::test::unit_cube_faces;
 
 void verify_faces(const ConvexMesh& mesh,std::size_t expected) {
     const auto faces=mesh.faces();
@@ -447,6 +443,11 @@ void verify_finite_pair_matrix() {
             "Finite convex manager lifetime lost separation or persistence");
 }
 
+void verify_capsule_contact_matrix() {
+    World world({.execution=ExecutionMode::NativeCpu,.contact_notifications=true});
+    fyzz::test::capsule_contact_matrix(world,true);
+}
+
 void verify_invalid() {
     auto open=tetra_faces;
     rejects([&]{cook_convex_mesh(tetra_vertices,
@@ -498,6 +499,7 @@ int main() {
         verify_convex_face_manifold();
         verify_translated_face_manifold();
         verify_finite_pair_matrix();
+        verify_capsule_contact_matrix();
         verify_scaled_convex_epa();
         std::cout<<"Cooked convex volume, inertia and topology OK\n";
         return 0;

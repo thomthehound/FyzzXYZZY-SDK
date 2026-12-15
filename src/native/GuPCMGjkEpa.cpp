@@ -48,13 +48,17 @@ struct BoxPair {
     Quat qa{},qb{},relative{};
     std::span<const Vec3> vertices_a{},vertices_b{};
     float radius_a=0.f,radius_b=0.f;
+    float half_height_a=0.f,half_height_b=0.f;
     // The cooked-hull support is a direct extreme-vertex search, not
     // the AABB proxy. Polyhedral feature IDs remain full width.
     static Vec3 vertex(Vec3 extent,Vec3 direction,
-                       std::span<const Vec3> hull,float radius,
+                       std::span<const Vec3> hull,float radius,float half_height,
                        std::uint32_t& index) {
         index=0u;
-        if(radius>0.f)return {};
+        if(radius>0.f) {
+            index=half_height>0.f && direction.x>0.f?1u:0u;
+            return {index?half_height:-half_height,0.f,0.f};
+        }
         if(!hull.empty()) {
             float best=dot(hull.front(),direction);
             for(std::uint32_t i=1u;i<hull.size();++i) {
@@ -74,8 +78,8 @@ struct BoxPair {
     Support support(Vec3 direction) const {
         const Vec3 dir_a=inverse_rotate(relative,direction);
         Support s;
-        const Vec3 pa=vertex(ha,dir_a,vertices_a,radius_a,s.ai);
-        s.b=vertex(hb,neg(direction),vertices_b,radius_b,s.bi);
+        const Vec3 pa=vertex(ha,dir_a,vertices_a,radius_a,half_height_a,s.ai);
+        s.b=vertex(hb,neg(direction),vertices_b,radius_b,half_height_b,s.bi);
         s.a=add(a_in_b,rotate(relative,pa));
         s.q=sub(s.a,s.b);
         return s;
@@ -408,6 +412,58 @@ bool epa(const BoxPair& pair,
 }
 } // namespace
 
+// Rounded segment cores use their closest points without an EPA polytope.
+static bool rounded_segment_contact(const BoxPair& pair,float contact_distance,
+                                    PcmContactCandidate& contact) {
+    const Vec3 axis_a=rotate(pair.relative,{1.f,0.f,0.f});
+    const Vec3 axis_b{1.f,0.f,0.f};
+    const Vec3 a0=sub(pair.a_in_b,mul(axis_a,pair.half_height_a));
+    const Vec3 a1=add(pair.a_in_b,mul(axis_a,pair.half_height_a));
+    const Vec3 b0{-pair.half_height_b,0.f,0.f};
+    const Vec3 b1{pair.half_height_b,0.f,0.f};
+    const Vec3 u=sub(a1,a0),v=sub(b1,b0),w=sub(a0,b0);
+    const auto project=[](Vec3 p,Vec3 start,Vec3 edge) {
+        const float length=length2(edge);
+        const float t=length>0.f
+            ?std::clamp(dot(sub(p,start),edge)/length,0.f,1.f):0.f;
+        return add(start,mul(edge,t));
+    };
+    Vec3 pa=a0,pb=project(a0,b0,v);
+    float best=length2(sub(pa,pb));
+    const auto consider=[&](Vec3 a,Vec3 b) {
+        const float distance=length2(sub(a,b));
+        if(distance<best) {best=distance;pa=a;pb=b;}
+    };
+    consider(a1,project(a1,b0,v));
+    consider(project(b0,a0,u),b0);
+    consider(project(b1,a0,u),b1);
+    const Vec3 perpendicular=cross(u,v);
+    const float determinant=length2(perpendicular);
+    if(determinant>0.f) {
+        const float s=dot(cross(v,w),perpendicular)/determinant;
+        const float t=dot(cross(u,w),perpendicular)/determinant;
+        if(s>=0.f && s<=1.f && t>=0.f && t<=1.f)
+            consider(add(a0,mul(u,s)),add(b0,mul(v,t)));
+    }
+    const float distance=std::sqrt(best);
+    if(!(distance<pair.radius_a+pair.radius_b+contact_distance))return false;
+    Vec3 normal;
+    if(distance>0.f)normal=mul(sub(pa,pb),1.f/distance);
+    else {
+        // Coincident closest cores have no unique normal.
+        normal=cross(axis_a,axis_b);
+        if(pair.half_height_a==0.f || pair.half_height_b==0.f ||
+           length2(normal)<=std::numeric_limits<float>::epsilon()) {
+            const Vec3 axis=pair.half_height_a>0.f?axis_a:axis_b;
+            const Vec3 basis=std::abs(axis.y)<0.5f?Vec3{0.f,1.f,0.f}:Vec3{0.f,0.f,1.f};
+            normal=cross(axis,basis);
+        }
+        normal=mul(normal,1.f/std::sqrt(length2(normal)));
+    }
+    contact={pair.local_a(pa),pb,normal,distance};
+    return true;
+}
+
 static bool gjk_epa(
     const BoxPair& pair,float contact_distance,
     PcmContactCandidate& contact,PcmGjkWarmstart* warmstart) {
@@ -546,14 +602,16 @@ bool source_pcm_convex_gjk_epa(
     const BoxPair pair{first.half_extents,second.half_extents,
         relative,first.orientation,second.orientation,qa,
         first.hull_vertices,second.hull_vertices,
-        first.sphere_radius,second.sphere_radius};
-    if(!gjk_epa(pair,contact_distance+
-                    first.sphere_radius+second.sphere_radius,
-                contact,warmstart))
-        return false;
-    // The simplex sees spheres as point supports. Analytical radius
-    // offsets recover the exact sphere surface along the final B-local
-    // contact normal without approximating the sphere with a polytope.
+        first.sphere_radius,second.sphere_radius,
+        first.capsule_half_height,second.capsule_half_height};
+    if(pair.radius_a>0.f && pair.radius_b>0.f) {
+        if(warmstart)*warmstart={};
+        if(!rounded_segment_contact(pair,contact_distance,contact))return false;
+    }else if(!gjk_epa(pair,contact_distance+
+                      first.sphere_radius+second.sphere_radius,
+                      contact,warmstart))return false;
+    // Rounded cores use point or segment supports. Radius offsets recover
+    // their surfaces along the final B-local normal.
     if(first.sphere_radius>0.f) {
         const Vec3 offset=inverse_rotate(qa,
             mul(contact.normal_b,-first.sphere_radius));
@@ -572,10 +630,14 @@ std::uint8_t source_pcm_convex_face_contacts(
     const PcmFiniteShape& first,const PcmFiniteShape& second,
     float contact_distance,const PcmContactCandidate& witness,
     std::span<PcmContactCandidate> output) {
-    if(output.empty() || first.sphere_radius>0.f ||
-       second.sphere_radius>0.f ||
+    if(output.empty() ||
        (!first.hull_vertices.empty() && first.hull_faces.empty()) ||
        (!second.hull_vertices.empty() && second.hull_faces.empty()))
+        return 0u;
+    const bool rounded_a=first.sphere_radius>0.f;
+    const bool rounded_b=second.sphere_radius>0.f;
+    if((rounded_a && first.capsule_half_height==0.f) ||
+       (rounded_b && second.capsule_half_height==0.f))
         return 0u;
 
     const auto axis=[](unsigned i) -> Vec3 {
@@ -643,6 +705,95 @@ std::uint8_t source_pcm_convex_face_contacts(
     };
     const Vec3 normal=witness.normal_b;
     if(!(length2(normal)>0.f))return 0u;
+    const auto to_a=[&](Vec3 p) {
+        return inverse_rotate(first.orientation,
+            sub(add(second.position,rotate(second.orientation,p)),first.position));
+    };
+    if(rounded_a && rounded_b) {
+        if(output.size()<2u)return 0u;
+        const Vec3 center=to_b({});
+        const Vec3 axis=inverse_rotate(second.orientation,
+            rotate(first.orientation,{1.f,0.f,0.f}));
+        if(axis.y*axis.y+axis.z*axis.z>1.e-10f ||
+           std::abs(normal.x)>1.e-5f)return 0u;
+        const float extent=std::abs(axis.x)*first.capsule_half_height;
+        const float lo=std::max(center.x-extent,-second.capsule_half_height);
+        const float hi=std::min(center.x+extent,second.capsule_half_height);
+        if(!(hi-lo>1.e-5f*std::min(first.sphere_radius,second.sphere_radius)))
+            return 0u;
+        // Parallel cores admit both ends of their common axial interval.
+        unsigned count=0u;
+        for(const float x:{lo,hi}) {
+            const Vec3 pa=add(center,mul(axis,(x-center.x)/axis.x));
+            const Vec3 pb{x,0.f,0.f};
+            const Vec3 gap=sub(pa,pb);
+            const float distance=std::sqrt(length2(gap));
+            const float separation=distance-first.sphere_radius-second.sphere_radius;
+            if(separation>contact_distance)return 0u;
+            const Vec3 n=distance>0.f?mul(gap,1.f/distance):normal;
+            output[count++]={to_a(sub(pa,mul(n,first.sphere_radius))),
+                add(pb,mul(n,second.sphere_radius)),n,separation};
+        }
+        return 2u;
+    }
+    if(rounded_a || rounded_b) {
+        if(output.size()<2u)return 0u;
+        const auto& capsule=rounded_a?first:second;
+        const auto& poly=rounded_a?second:first;
+        const bool poly_is_a=rounded_b;
+        const Vec3 outward=poly_is_a?neg(normal):normal;
+        unsigned face=0u;
+        float alignment=-2.f;
+        for(unsigned i=0u;i<face_count(poly);++i) {
+            const float d=dot(outward,face_normal_b(poly,poly_is_a,i));
+            if(d>alignment){alignment=d;face=i;}
+        }
+        if(alignment<0.9999f)return 0u;
+        const Vec3 n=face_normal_b(poly,poly_is_a,face);
+        const float h=capsule.capsule_half_height;
+        const Vec3 a=rounded_a?to_b({-h,0.f,0.f}):Vec3{-h,0.f,0.f};
+        const Vec3 b=rounded_a?to_b({h,0.f,0.f}):Vec3{h,0.f,0.f};
+        const Vec3 segment=sub(b,a);
+        const float axial_length=std::sqrt(length2(segment));
+        if(!(axial_length>0.f) || std::abs(dot(n,segment))>1.e-5f*axial_length)
+            return 0u;
+        const unsigned nr=vertex_count(poly,face);
+        if(nr<3u)return 0u;
+        const auto vertex=[&](unsigned i) {
+            return face_vertex(poly,poly_is_a,face,i%nr);
+        };
+        float lo=0.f,hi=1.f;
+        const auto clip=[&](float value,float slope) {
+            if(slope==0.f)return value>=0.f;
+            const float t=-value/slope;
+            if(slope>0.f)lo=std::max(lo,t);
+            else hi=std::min(hi,t);
+            return lo<=hi;
+        };
+        // Clip the capsule axis against the supporting polygon, then
+        // offset both surviving centers to the cylindrical surface.
+        for(unsigned i=0u;i<nr;++i) {
+            const Vec3 start=vertex(i);
+            const Vec3 edge=sub(vertex(i+1u),start);
+            if(!clip(dot(n,cross(edge,sub(a,start))),
+                     dot(n,cross(edge,segment))))return 0u;
+        }
+        const Vec3 anchor=vertex(0u);
+        const float radius=capsule.sphere_radius;
+        if(!clip(contact_distance+radius-dot(n,sub(a,anchor)),
+                 -dot(n,segment)) ||
+           (hi-lo)*axial_length<=1.e-5f*radius)return 0u;
+        unsigned count=0u;
+        for(const float t:{lo,hi}) {
+            const Vec3 surface=sub(add(a,mul(segment,t)),mul(n,radius));
+            const float separation=dot(n,sub(surface,anchor));
+            const Vec3 projected=sub(surface,mul(n,separation));
+            output[count++]=rounded_a
+                ?PcmContactCandidate{to_a(surface),projected,n,separation}
+                :PcmContactCandidate{to_a(projected),surface,neg(n),separation};
+        }
+        return 2u;
+    }
     unsigned face_a=0u,face_b=0u;
     float alignment_a=-2.f,alignment_b=-2.f;
     for(unsigned i=0;i<face_count(first);++i) {

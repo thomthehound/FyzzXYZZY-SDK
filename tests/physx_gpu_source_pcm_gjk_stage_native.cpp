@@ -69,31 +69,34 @@ void verify(Context& context,const char* advance_dxil,
         {{1.f,1.f,1.f},0.02f},
         {{1.f,1.f,1.f},0.02f}
     }};
-    const SourcePcmBoxPairNative pair{0u,1u,0u,0u,1u};
+    constexpr std::uint32_t edge_capacity=3u,edge_index=2u;
+    std::array<SourcePcmBoxPairNative,edge_capacity> routes{};
+    routes[edge_index]={0u,1u,0u,1u};
     SourcePcmBoxPairResultNative result{};
-    result.edge_handle=0u;
+    result.edge_handle=edge_index;
     result.status=3u;
-    SourcePcmScEdgeCacheNative edge{};
-    edge.initialized=1u;
-    edge.needs_gjk=1u;
+    std::array<SourcePcmScEdgeCacheNative,edge_capacity> edges{};
+    edges[edge_index].initialized=1u;
+    edges[edge_index].needs_gjk=1u;
     constexpr auto aligned=[](std::size_t size) {
         return (size+15u)&~std::size_t{15u};
     };
     constexpr std::size_t transforms_offset=0u;
     constexpr std::size_t geometry_offset=aligned(transforms_offset+sizeof(transforms));
     constexpr std::size_t pair_offset=aligned(geometry_offset+sizeof(geometry));
-    constexpr std::size_t result_offset=aligned(pair_offset+sizeof(pair));
+    constexpr std::size_t result_offset=aligned(pair_offset+sizeof(routes));
     constexpr std::size_t edge_offset=aligned(result_offset+sizeof(result));
-    constexpr std::size_t work_offset=aligned(edge_offset+sizeof(edge));
+    constexpr std::size_t work_offset=aligned(edge_offset+sizeof(edges));
     constexpr std::size_t output_offset=aligned(work_offset+8u);
-    constexpr std::size_t total_bytes=output_offset+84u;
+    constexpr std::size_t total_bytes=output_offset+84u*edge_capacity;
     static_assert(total_bytes%4u==0u);
     std::array<std::uint8_t,total_bytes> data{};
     std::memcpy(data.data()+transforms_offset,transforms.data(),sizeof(transforms));
     std::memcpy(data.data()+geometry_offset,geometry.data(),sizeof(geometry));
-    std::memcpy(data.data()+pair_offset,&pair,sizeof(pair));
+    // Continuations borrow the route table, not the refresh worklist.
+    std::memcpy(data.data()+pair_offset,routes.data(),sizeof(routes));
     std::memcpy(data.data()+result_offset,&result,sizeof(result));
-    std::memcpy(data.data()+edge_offset,&edge,sizeof(edge));
+    std::memcpy(data.data()+edge_offset,edges.data(),sizeof(edges));
     const std::array<std::uint32_t,2> compact_work{1u,0u};
     std::memcpy(data.data()+work_offset,compact_work.data(),
                 sizeof(compact_work));
@@ -110,11 +113,11 @@ void verify(Context& context,const char* advance_dxil,
         root,transforms_offset,sizeof(transforms));
     const auto geometry_address=addresses.register_slice(
         root,geometry_offset,sizeof(geometry));
-    const auto pair_address=addresses.register_slice(root,pair_offset,sizeof(pair));
+    const auto pair_address=addresses.register_slice(root,pair_offset,sizeof(routes));
     const auto result_address=addresses.register_slice(root,result_offset,sizeof(result));
-    const auto edge_address=addresses.register_slice(root,edge_offset,sizeof(edge));
+    const auto edge_address=addresses.register_slice(root,edge_offset,sizeof(edges));
     const auto work_address=addresses.register_slice(root,work_offset,8u);
-    const auto output_address=addresses.register_slice(root,output_offset,84u);
+    const auto output_address=addresses.register_slice(root,output_offset,84u*edge_capacity);
     const auto indirect_address=addresses.register_slice(indirect,0u,12u);
     {
         SourcePcmEpaNativeStage advance(
@@ -126,7 +129,7 @@ void verify(Context& context,const char* advance_dxil,
             stage.append(stream,addresses,transforms_address,geometry_address,
                          pair_address,result_address,
                          edge_address,work_address,indirect_address,output_address,
-                         transforms_address,0u,1u,2u,1u);
+                         transforms_address,0u,1u,2u,edge_capacity);
             std::clog<<"GJK stage: submitting "<<name<<"\n"<<std::flush;
             stream.submit();
             std::clog<<"GJK stage: waiting for "<<name<<"\n"<<std::flush;
@@ -135,7 +138,7 @@ void verify(Context& context,const char* advance_dxil,
         };
         const auto sample=[&] {
             GjkStateSample state{};
-            context.download(root,edge_offset+160u,&state,sizeof(state));
+            context.download(root,edge_offset+edge_index*sizeof(edges[0])+160u,&state,sizeof(state));
             require(state.count==1u && std::isfinite(state.closest[0]) &&
                     std::isfinite(state.closest[1]) &&
                     std::isfinite(state.closest[2]),
@@ -144,7 +147,7 @@ void verify(Context& context,const char* advance_dxil,
         };
         execute(advance,"empty worklist");
         GjkStateSample idle{};
-        context.download(root,edge_offset+160u,&idle,sizeof(idle));
+        context.download(root,edge_offset+edge_index*sizeof(edges[0])+160u,&idle,sizeof(idle));
         require(idle.count==0u && idle.phase==0u,
                 "Empty indirect GJK worklist still executed a pair");
         context.upload(indirect,0u,active.data(),sizeof(active));

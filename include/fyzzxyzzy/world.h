@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 namespace fyzz {
 
@@ -70,6 +71,9 @@ struct WorldOptions {
     // NativePortableGpu admits responding Sc islands on the device.
     // Sc retains contact publication and rollback ownership.
     bool gpu_device_island_admission = true;
+    // Maximum found or lost broadphase pairs per GPU update, including
+    // noncontacting AABB overlaps. Each stream has its own capacity.
+    std::uint32_t gpu_sap_report_capacity = 32768u;
 };
 
 // Provider-neutral noncompliant contact material, matching PhysX
@@ -224,6 +228,20 @@ struct RaycastHit {
     float distance=0.0f;
 };
 
+struct SweepHit {
+    BodyId body=0;
+    ShapeId shape=0;
+    Vec3 position{};
+    Vec3 normal{};
+    float distance=0.f;
+    bool initial_overlap=false;
+};
+
+struct OverlapHit {
+    BodyId body=0;
+    ShapeId shape=0;
+};
+
 // SDK simulation backend. Each World owns exactly one implementation.
 // Additional backends must reject unsupported scene operations explicitly.
 class WorldBackend {
@@ -240,6 +258,9 @@ public:
     }
     virtual ShapeId attach_sphere_shape(BodyId,float,Transform) {
         throw std::logic_error("This backend cannot attach sphere shapes");
+    }
+    virtual ShapeId attach_capsule_shape(BodyId,float,float,Transform) {
+        throw std::logic_error("This backend cannot attach capsule shapes");
     }
     virtual ShapeId attach_convex_shape(
         BodyId,std::shared_ptr<const ConvexMesh>,Transform) {
@@ -335,6 +356,15 @@ public:
         Vec3,Vec3,float) const {
         throw std::logic_error("This backend has no scene queries");
     }
+    virtual std::vector<OverlapHit> overlap_sphere(Vec3,float) const {
+        throw std::logic_error("This backend has no sphere overlap queries");
+    }
+    virtual std::vector<OverlapHit> overlap_capsule(Vec3,Vec3,float) const {
+        throw std::logic_error("This backend has no capsule overlap queries");
+    }
+    virtual std::optional<SweepHit> sweep_sphere(Vec3,float,Vec3,float) const {
+        throw std::logic_error("This backend has no sphere sweep queries");
+    }
     virtual std::span<const ContactEvent> contact_events() const {
         return {};
     }
@@ -416,6 +446,9 @@ public:
     BodyId create_dynamic_body(Transform pose={});
     ShapeId attach_box_shape(BodyId body,Vec3 half_extents,Transform local_pose={});
     ShapeId attach_sphere_shape(BodyId body,float radius,Transform local_pose={});
+    // Capsule axis is local X; half_height excludes the hemispheres.
+    ShapeId attach_capsule_shape(BodyId body,float radius,float half_height,
+                                 Transform local_pose={});
     ShapeId attach_convex_shape(BodyId body,
         std::shared_ptr<const ConvexMesh> mesh,Transform local_pose={});
     void detach_shape(ShapeId shape);
@@ -471,6 +504,16 @@ public:
     // internally. Queries use the last published scene pose.
     std::optional<RaycastHit> raycast(
         Vec3 origin,Vec3 direction,float max_distance) const;
+    // All intersecting query-enabled attachments, including tangencies.
+    // Floors occupy their lower half-space. Result order is unspecified.
+    std::vector<OverlapHit> overlap_sphere(Vec3 center,float radius) const;
+    // Segment endpoints are the capsule's hemisphere centers.
+    std::vector<OverlapHit> overlap_capsule(Vec3 a,Vec3 b,float radius) const;
+    // Closest hit of a translating sphere. Distance is in world units;
+    // position is on the target surface. An initial overlap reports
+    // distance zero, the starting center and normal opposite the direction.
+    std::optional<SweepHit> sweep_sphere(
+        Vec3 center,float radius,Vec3 direction,float max_distance) const;
     // Events are valid until the next completed World::step.
     std::span<const ContactEvent> contact_events() const;
     std::span<const ContactEventPoint> contact_event_points() const;

@@ -35,6 +35,10 @@ RWByteAddressBuffer hullVertices : register(u6,space0);
 [[vk::binding(7,0)]]
 #endif
 RWByteAddressBuffer hullSurfaces : register(u7,space0);
+#ifdef __spirv__
+[[vk::binding(8,0)]]
+#endif
+RWByteAddressBuffer selectedSchedule : register(u8,space0);
 
 struct Parameters {
     uint pairCount;
@@ -53,6 +57,7 @@ struct Parameters {
     uint surfaceIndicesBase;
     uint surfaceBytes;
     uint headerBias;
+    uint selectedBias;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -67,29 +72,39 @@ ConstantBuffer<Parameters> p : register(b0,space0);
 
 [numthreads(64,1,1)]
 void main(uint3 thread : SV_DispatchThreadID) {
-    if(p.surfaceBytes==0u)return;
     const uint i=thread.x;
     if(i>=p.pairCount)return;
-    const uint source=p.pairBias+i*20u;
-    if((pairs.Load(source+16u)&0x10000000u)!=0u)return;
+    if(p.selectedBias!=0xffffffffu && i>=selectedSchedule.Load(p.selectedBias))return;
     const uint result=p.resultBias+i*32u;
     // GJK/EPA transfer publication ownership for regenerated face pairs.
-    if(results.Load(result+16u)!=1u)return;
+    const uint2 admission=results.Load2(result+12u);
+    if(admission.y!=1u)return;
+    const uint edge=admission.x;
+    if(edge>=p.edgeCapacity)return;
+    const uint source=p.pairBias+edge*16u;
     const uint a=pairs.Load(source),b=pairs.Load(source+4u);
-    const uint edge=pairs.Load(source+8u);
-    const uint geometryPolicy=pairs.Load(source+12u);
-    const uint limit=pairs.Load(source+16u)&0x0fffffffu;
+    const uint geometryPolicy=pairs.Load(source+8u);
+    const uint limit=pairs.Load(source+12u)&0x0fffffffu;
     if(a>=p.shapeCapacity || b>=p.shapeCapacity ||
-       edge>=p.edgeCapacity || geometryPolicy!=1u || limit>16u)return;
+       geometryPolicy!=1u || limit>16u)return;
     const uint ga=p.geometryBias+a*64u,gb=p.geometryBias+b*64u;
     GjkBoxPair pair=(GjkBoxPair)0;
     pair.kindA=geometry.Load(ga+28u);
     pair.kindB=geometry.Load(gb+28u);
-    if(pair.kindA!=2u && pair.kindB!=2u)return;
-    if(pair.kindA>2u || pair.kindB>2u ||
+    if(pair.kindA<2u && pair.kindB<2u)return;
+    if(pair.kindA>3u || pair.kindB>3u ||
        pair.kindA==1u || pair.kindB==1u)return;
+    if((pair.kindA==2u || pair.kindB==2u) && p.surfaceBytes==0u)return;
     pair.halfA=asfloat(geometry.Load3(ga));
     pair.halfB=asfloat(geometry.Load3(gb));
+    if(pair.kindA==3u) {
+        pair.radiusA=pair.halfA.y;
+        pair.halfA.x=asfloat(geometry.Load(ga+60u));
+    }
+    if(pair.kindB==3u) {
+        pair.radiusB=pair.halfB.y;
+        pair.halfB.x=asfloat(geometry.Load(gb+60u));
+    }
     pair.firstA=geometry.Load(ga+52u);
     pair.countA=geometry.Load(ga+56u);
     pair.firstB=geometry.Load(gb+52u);

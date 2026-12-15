@@ -36,6 +36,10 @@ RWByteAddressBuffer streamContacts : register(u6,space0);
 [[vk::binding(7,0)]]
 #endif
 RWByteAddressBuffer hullVertices : register(u7,space0);
+#ifdef __spirv__
+[[vk::binding(8,0)]]
+#endif
+RWByteAddressBuffer schedule : register(u8,space0);
 
 struct Parameters {
     uint pairCount;
@@ -51,6 +55,9 @@ struct Parameters {
     uint hullBias;
     uint hullCount;
     uint headerBias;
+    uint contactEpoch;
+    uint scheduleBias;
+    uint selectedSchedule;
 };
 #ifdef __spirv__
 [[vk::push_constant]] Parameters p;
@@ -420,29 +427,41 @@ uint4 selectBatch(uint lane,uint count,Frame f,float3x3 B,
 [numthreads(64,1,1)]
 void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint i=thread.x;
-    // The completed candidate dispatch precedes EPA work compaction.
-    if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
+    // The counted path leaves continuation initialization to its producer,
+    // which must also run when selection emits zero candidate groups.
+    if(p.selectedSchedule==0u && i==0u)
+        dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    uint source=p.pairBias+i*20u;
+    if(p.selectedSchedule!=0u && i>=schedule.Load(p.scheduleBias))return;
+    const uint refresh=schedule.Load(p.scheduleBias+(i+p.selectedSchedule)*4u);
+    const uint edge=refresh&0x0fffffffu;
+    const uint result=p.resultBias+i*32u;
+    if(edge>=p.edgeCapacity) {
+        publishPair(result,0u,0u,1u,edge,0u,0u,0u);
+        publishScContacts(i,0u,0u,edge,result,p.outputBias,p.headerBias,
+            p.transformBias,p.geometryBias,p.edgeCacheBias,
+            p.shapeCapacity,p.edgeCapacity);
+        return;
+    }
+    const uint source=p.pairBias+edge*16u;
     uint a=pairs.Load(source),b=pairs.Load(source+4u);
-    uint edge=pairs.Load(source+8u);
-    uint geometryPolicy=pairs.Load(source+12u);
-    uint flags=pairs.Load(source+16u);
+    uint geometryPolicy=pairs.Load(source+8u);
+    uint flags=pairs.Load(source+12u)|(refresh&0x10000000u);
+    // Cache invalidation is addressed by manager identity, not refresh rank.
+    if((flags&0xa0000000u)!=0u)
+        pairs.Store(source+12u,flags&~0xb0000000u);
     uint limit=flags&0x0fffffffu;
-    uint result=p.resultBias+i*32u;
     if((flags&0x10000000u)!=0u) {
         // Sc's bounded Gu witness already occupies this output slot.
         // Leave its contact stream and device witness history untouched.
-        results.Store(result+8u,0u);
+        results.Store3(result+8u,uint3(0u,edge,0u));
         return;
     }
-    if(edge<p.edgeCapacity) {
-        uint state=p.edgeCacheBias+edge*240u;
-        uint prior=(flags&0x80000000u)!=0u
-            ? ((flags&0x20000000u)!=0u?1u:0u)
-            : (edgeCaches.Load(state+72u)&1u);
-        edgeCaches.Store(state+76u,prior);
-    }
+    uint state=p.edgeCacheBias+edge*240u;
+    uint prior=(flags&0x80000000u)!=0u
+        ? ((flags&0x20000000u)!=0u?1u:0u)
+        : (edgeCaches.Load(state+72u)&1u);
+    edgeCaches.Store(state+76u,(p.contactEpoch<<1u)|prior);
     if((flags&0x40000000u)!=0u) {
         sourcePcmPlanePair(i,b,edge,result,asfloat(a),asfloat(geometryPolicy),flags);
         return;
@@ -450,7 +469,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     uint count=0u,overlap=0u,status=0u,regenerated=0u;
     uint4 selection=uint4(0u,1u,2u,3u);
     if(a>=p.shapeCapacity || b>=p.shapeCapacity || a==b ||
-       edge>=p.edgeCapacity || limit>16u || geometryPolicy>1u) {
+       limit>16u || geometryPolicy>1u) {
         status=1u;
     }else {
         uint ta=p.transformBias+a*32u,tb=p.transformBias+b*32u;
@@ -485,9 +504,18 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             min(ea.x,min(ea.y,ea.z));
         const float marginB=kindB==2u?asfloat(geometry.Load(gb+60u)):
             min(eb.x,min(eb.y,eb.z));
-        if(kindA==2u || kindB==2u) {
-            // Convex finite pairs skip box SAT. Only the sparse
-            // continuation owns hull support searches and EPA facets.
+        const bool capsule=kindA==3u || kindB==3u;
+        const float halfA=kindA==3u?asfloat(geometry.Load(ga+60u)):0.f;
+        const float halfB=kindB==3u?asfloat(geometry.Load(gb+60u)):0.f;
+        if(capsule &&
+           (kindA==1u || kindA==3u) && (kindB==1u || kindB==3u)) {
+            sourcePcmRoundedPair(i,a,b,edge,limit,result,pa,pb,qa,qb,
+                ea.y,eb.y,halfA,halfB,distance);
+            return;
+        }
+        if(kindA>=2u || kindB>=2u) {
+            // Support-mapped pairs skip box SAT. Rounded witnesses
+            // are regenerated at the current orientation.
             const uint startA=geometry.Load(ga+52u);
             const uint countA=geometry.Load(ga+56u);
             const uint startB=geometry.Load(gb+52u);
@@ -498,15 +526,18 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
             const bool validB=kindB!=2u ||
                 (countB>=4u && startB<=p.hullCount &&
                  countB<=p.hullCount-startB);
-            if((kindA>2u || kindB>2u) || !validA || !validB ||
-               !(marginA>0.f) || !(marginB>0.f)) {
+            if((kindA>3u || kindB>3u) || !validA || !validB ||
+               !(marginA>0.f) || !(marginB>0.f) ||
+               (kindA==3u && (!(halfA>0.f) || !isfinite(halfA))) ||
+               (kindB==3u && (!(halfB>0.f) || !isfinite(halfB)))) {
                 publishPair(result,0u,0u,1u,edge,0u,0u,0u);
                 publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,
                     p.transformBias,p.geometryBias,p.edgeCacheBias,
                     p.shapeCapacity,p.edgeCapacity);
                 return;
             }
-            bool regenerate=refreshEdge(
+            bool regenerate=true;
+            if(!capsule)regenerate=refreshEdge(
                 edgeBase,pa,pb,qa,qb,ea,eb,marginA,marginB,distance);
             if(!regenerate) {
                 const uint cached=edgeCaches.Load(edgeBase+12u);
@@ -536,6 +567,7 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
                 return;
             }
             edgeCaches.Store(edgeBase+12u,0u);
+            if(capsule)edgeCaches.Store(edgeBase+64u,1u);
             edgeCaches.Store(edgeBase+68u,1u);
             publishPair(result,0u,1u,3u,edge,0u,0u,1u);
             publishScContacts(i,a,b,edge,result,p.outputBias,p.headerBias,

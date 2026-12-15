@@ -186,6 +186,17 @@ if(BUILD_TESTING AND NOT FYZZXYZZY_ENABLE_PHYSX_SOURCE)
 endif()
 
 if(BUILD_TESTING)
+  add_executable(fyzzxyzzy_dense_contact_cpu tests/dense_contact_cpu.cpp)
+  target_link_libraries(fyzzxyzzy_dense_contact_cpu PRIVATE FyzzXYZZY::Core)
+  add_test(NAME fyzzxyzzy_dense_contact_native
+    COMMAND fyzzxyzzy_dense_contact_cpu native hardware_dense_smoke)
+  target_compile_definitions(fyzzxyzzy_dense_contact_cpu PRIVATE
+    FYZZXYZZY_ENABLE_PHYSX_SOURCE=$<BOOL:${FYZZXYZZY_ENABLE_PHYSX_SOURCE}>)
+  if(FYZZXYZZY_ENABLE_PHYSX_SOURCE)
+    target_link_libraries(fyzzxyzzy_dense_contact_cpu PRIVATE physx_lib)
+    add_test(NAME fyzzxyzzy_dense_contact_reference
+      COMMAND fyzzxyzzy_dense_contact_cpu reference hardware_dense_smoke)
+  endif()
   add_executable(fyzzxyzzy_cooked_convex tests/cooked_convex.cpp)
   target_include_directories(fyzzxyzzy_cooked_convex PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -212,8 +223,10 @@ if(BUILD_TESTING)
   if(FYZZXYZZY_ENABLE_PHYSX_SOURCE)
     target_link_libraries(fyzzxyzzy_native_scene_smoke PRIVATE physx_lib)
   endif()
-  add_test(NAME fyzzxyzzy_native_scene_smoke
-    COMMAND fyzzxyzzy_native_scene_smoke)
+  foreach(_scene_group IN ITEMS sap scene islands contacts constraints solver world)
+    add_test(NAME fyzzxyzzy_native_scene_smoke_${_scene_group}
+      COMMAND fyzzxyzzy_native_scene_smoke "${_scene_group}")
+  endforeach()
   add_executable(fyzzxyzzy_native_sap_benchmark
     tests/native_sap_benchmark.cpp)
   target_include_directories(fyzzxyzzy_native_sap_benchmark PRIVATE
@@ -390,6 +403,29 @@ if(BUILD_TESTING AND FYZZXYZZY_ENABLE_PHYSX_SOURCE)
     FyzzXYZZY::Core fyzzxyzzy_physx_foundation_lifetime Threads::Threads)
   add_test(NAME fyzzxyzzy_physx_foundation_shared_lifetime
     COMMAND fyzzxyzzy_physx_foundation_shared_lifetime)
+endif()
+
+# The compatible public target and the independent reference are alternate
+# providers of the same C++ symbols, never linked into one process.
+if(NOT FYZZXYZZY_ENABLE_PHYSX_SOURCE)
+  add_library(fyzzxyzzy_physx_compatible STATIC src/compat/geometry_query.cpp)
+  add_library(FyzzXYZZY::PhysXCompatible ALIAS fyzzxyzzy_physx_compatible)
+  target_compile_features(fyzzxyzzy_physx_compatible PUBLIC cxx_std_23)
+  target_include_directories(fyzzxyzzy_physx_compatible
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include/physx_compat"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  target_link_libraries(fyzzxyzzy_physx_compatible
+    PUBLIC FyzzXYZZY::Core fyzzxyzzy_physx_source_foundation)
+endif()
+if(BUILD_TESTING)
+  add_executable(fyzzxyzzy_compatible_geometry_consumer tests/compatible_geometry_consumer.cpp)
+  target_compile_features(fyzzxyzzy_compatible_geometry_consumer PRIVATE cxx_std_23)
+  if(FYZZXYZZY_ENABLE_PHYSX_SOURCE)
+    target_link_libraries(fyzzxyzzy_compatible_geometry_consumer PRIVATE physx_lib)
+  else()
+    target_link_libraries(fyzzxyzzy_compatible_geometry_consumer PRIVATE FyzzXYZZY::PhysXCompatible)
+  endif()
+  add_test(NAME fyzzxyzzy_compatible_geometry_consumer COMMAND fyzzxyzzy_compatible_geometry_consumer)
 endif()
 
 # Native compute resources and operations do not depend on Godot or PhysX.

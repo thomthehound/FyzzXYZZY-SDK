@@ -126,6 +126,15 @@ ShapeId World::attach_sphere_shape(BodyId body,float radius,Transform local) {
         throw std::invalid_argument("Sphere radius must be finite and positive");
     return impl_->attach_sphere_shape(body,radius,validated_transform(local));
 }
+ShapeId World::attach_capsule_shape(BodyId body,float radius,float half_height,
+                                    Transform local) {
+    if(!std::isfinite(radius) || !(radius>0.f) ||
+       !std::isfinite(half_height) || !(half_height>0.f) ||
+       !std::isfinite(radius+half_height))
+        throw std::invalid_argument("Capsule radius and half-height must be finite and positive");
+    return impl_->attach_capsule_shape(body,radius,half_height,
+                                       validated_transform(local));
+}
 ShapeId World::attach_convex_shape(
     BodyId body,std::shared_ptr<const ConvexMesh> mesh,Transform local) {
     if(!mesh)throw std::invalid_argument("Cooked convex mesh is null");
@@ -294,6 +303,16 @@ BodyState World::body_state(BodyId id) const {
 std::optional<RaycastHit> World::raycast(
     Vec3 origin,Vec3 direction,float max_distance) const {
     return impl_->raycast(origin,direction,max_distance);
+}
+std::vector<OverlapHit> World::overlap_sphere(Vec3 center,float radius) const {
+    return impl_->overlap_sphere(center,radius);
+}
+std::vector<OverlapHit> World::overlap_capsule(Vec3 a,Vec3 b,float radius) const {
+    return impl_->overlap_capsule(a,b,radius);
+}
+std::optional<SweepHit> World::sweep_sphere(
+    Vec3 center,float radius,Vec3 direction,float max_distance) const {
+    return impl_->sweep_sphere(center,radius,direction,max_distance);
 }
 std::span<const ContactEvent> World::contact_events() const {
     return impl_->contact_events();

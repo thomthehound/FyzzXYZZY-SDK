@@ -25,7 +25,7 @@ public:
     static physx::Bp::ShapeHandle admit(
         physx::Sc::ObjectIDTracker& elements,
         PxgAabbSourceMembersNative& aabb,
-        BodyId actor,
+        ShapeId shape,BodyId body,
         physx::PxU32 source_rigid_actor_id,
         physx::PxReal contact_distance,
         native::GpuBroadphaseBox::Motion motion,
@@ -54,7 +54,7 @@ public:
         // Sc::ElementSim::initID acquires the ID before BoundsArray::initEntry.
         const auto handle=elements.createID();
         try {
-            aabb.admit(handle,actor,contact_distance,group,element_sim);
+            aabb.admit(handle,shape,body,contact_distance,group,element_sim);
         } catch(...) {
             // Sc releases a failed element ID through its deferred pool.
             // Do not expose a recycled ID before postReportsCleanup.

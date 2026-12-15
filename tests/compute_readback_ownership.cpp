@@ -4,6 +4,7 @@
 #include "fyzzxyzzy/compute.h"
 #include "compute_staging_cache.h"
 #include "compute_range_hazards.h"
+#include "compute_readback_plan.h"
 #if defined(FYZZXYZZY_PROFILE_GPU)
 #include "hardware_profile.h"
 #endif
@@ -112,6 +113,48 @@ void verify_range_hazards() {
     host.use(56u,64u,shader_write,true,ignore,true);
     publish();
     expect({{56u,64u,shader_write,{}}});
+}
+
+void verify_fragmented_range_rewrite() {
+    using namespace fyzz::compute;
+    constexpr RangeAccessScope producer{2u,4u},witness{1u,8u},replacement{4u,16u};
+    constexpr std::size_t records=32768u,stride=84u;
+    const auto ignore=[](auto,auto,auto,auto) {};
+    BufferRangeHazards hazards;
+    hazards.use(0u,(records+2u)*stride,producer,true,ignore);
+    for(std::size_t i=1u;i<=records;++i)
+        hazards.use(i*stride+8u,i*stride+36u,witness,false,ignore);
+    std::size_t cursor=stride,dependencies=0u;
+    hazards.use(stride,(records+1u)*stride,replacement,true,
+        [&](auto begin,auto end,auto source,auto target) {
+            const bool read=(dependencies&1u)!=0u;
+            const auto expected_end=read
+                ?((dependencies+1u)/2u)*stride+36u
+                :dependencies==2u*records
+                    ?(records+1u)*stride
+                    :(dependencies/2u+1u)*stride+8u;
+            if(begin!=cursor || end!=expected_end || target!=replacement ||
+               source!=RangeAccessScope{producer.stages|(read?witness.stages:0u),
+                                        producer.access})
+                throw std::runtime_error("Fragmented rewrite lost exact dependencies");
+            cursor=end;
+            ++dependencies;
+        });
+    if(dependencies!=2u*records+1u || cursor!=(records+1u)*stride)
+        throw std::runtime_error("Fragmented rewrite omitted dependencies");
+    dependencies=0u;
+    hazards.use(0u,(records+2u)*stride,witness,false,
+        [&](auto begin,auto end,auto source,auto target) {
+            constexpr std::array<std::size_t,4> boundaries{
+                0u,stride,(records+1u)*stride,(records+2u)*stride};
+            if(dependencies>=3u || begin!=boundaries[dependencies] ||
+               end!=boundaries[dependencies+1u] ||
+               source!=(dependencies==1u?replacement:producer) || target!=witness)
+                throw std::runtime_error("Fragmented rewrite failed to compact its producer");
+            ++dependencies;
+        });
+    if(dependencies!=3u)
+        throw std::runtime_error("Fragmented rewrite changed adjacent ranges");
 }
 
 void verify_operation_ranges() {
@@ -347,6 +390,7 @@ void verify_cache_working_set() {
 int main() {
     try {
         verify_range_hazards();
+        verify_fragmented_range_rewrite();
         verify_operation_ranges();
         verify_dispatch_range_plans();
         verify_buffer_ranges();
@@ -470,6 +514,44 @@ int main() {
         context.finish_download_batch(context.submit_download_batch(aliased),true);
         if(first[0]!=input[2] || first[1]!=input[0] || first[2]!=input[1])
             throw std::runtime_error("Readback planning changed host publication order");
+
+        first.fill(sentinel);
+        second.fill(sentinel);
+        const std::array<DownloadSpan,3u> bridged{{
+            {gpu,80u,second.data(),sizeof(second),false,68u},
+            {gpu,8u,nullptr,4u,true},
+            {gpu,0u,first.data(),sizeof(first)}
+        }};
+        const auto plan=plan_readback(bridged);
+        if(plan.copies.size()!=1u || plan.bytes!=124u ||
+           plan.outputs[0].offset!=80u || plan.outputs[0].bytes!=sizeof(second) ||
+           plan.outputs[1].offset!=8u || plan.outputs[1].bytes!=4u)
+            throw std::runtime_error("Authorized source gap was not coalesced exactly");
+        auto separated=bridged;
+        separated[0].source_merge_prefix=64u;
+        if(plan_readback(separated).copies.size()!=2u)
+            throw std::runtime_error("Readback crossed an unauthorized source gap");
+        {
+            const auto lease=context.acquire_download_batch(
+                context.submit_download_batch(bridged));
+            std::uint32_t value=0u;
+            std::memcpy(&value,lease.view(1u).data(),sizeof(value));
+            if(value!=input[2u])
+                throw std::runtime_error("Coalesced mapped witness lost its original extent");
+        }
+        for(std::size_t i=0u;i<first.size();++i)
+            if(first[i]!=input[i])
+                throw std::runtime_error("Coalesced readback changed first destination");
+        for(std::size_t i=0u;i<second.size();++i)
+            if(second[i]!=input[20u+i])
+                throw std::runtime_error("Coalesced readback changed second destination");
+        auto invalid_prefix=small;
+        invalid_prefix[0].source_merge_prefix=4u;
+        bool rejected_prefix=false;
+        try { context.finish_download_batch(context.submit_download_batch(invalid_prefix),false); }
+        catch(const std::invalid_argument&) { rejected_prefix=true; }
+        if(!rejected_prefix)
+            throw std::runtime_error("Readback accepted a prefix outside source storage");
 
         // Mapped results retain their physical storage independently of
         // later publication, cancellation and staging reuse.
@@ -751,12 +833,17 @@ int main() {
                     context.submit_download_batch(outputs);
                 context.finish_download_batch(id,true);
                 const std::size_t producer_count=fused?1u:0u;
-                if(events.size()!=start+producer_count+outputs.size())
-                    throw std::runtime_error("GPU trace omitted readback operations");
-                for(std::size_t i=0u;i<outputs.size();++i) {
+#if defined(FYZZXYZZY_TEST_D3D12)
+                const std::array<std::size_t,2u> expected{outputs[0].bytes,outputs[1].bytes};
+#else
+                const std::array<std::size_t,1u> expected{outputs[0].bytes+outputs[1].bytes};
+#endif
+                if(events.size()!=start+producer_count+expected.size())
+                    throw std::runtime_error("GPU trace omitted native readback operations");
+                for(std::size_t i=0u;i<expected.size();++i) {
                     const auto& event=events[start+producer_count+i];
                     if(event.submission!=id || event.op!=producer_count+i ||
-                       event.pipeline!=0u || event.bytes!=outputs[i].bytes)
+                       event.pipeline!=0u || event.bytes!=expected[i])
                         throw std::runtime_error("GPU trace lost readback identity or extent");
                 }
             };
@@ -799,12 +886,19 @@ int main() {
             const auto start=events.size();
             const auto upload_id=context.submit_upload_batch(upload_spans);
             context.wait_submission(upload_id);
-            if(events.size()!=start+upload_spans.size())
+#if defined(FYZZXYZZY_TEST_D3D12)
+            const std::array<std::size_t,2u> expected_uploads{
+                upload_spans[0].bytes,upload_spans[1].bytes};
+#else
+            const std::array<std::size_t,1u> expected_uploads{
+                upload_spans[0].bytes+upload_spans[1].bytes};
+#endif
+            if(events.size()!=start+expected_uploads.size())
                 throw std::runtime_error("GPU trace omitted standalone upload operations");
-            for(std::size_t i=0u;i<upload_spans.size();++i) {
+            for(std::size_t i=0u;i<expected_uploads.size();++i) {
                 const auto& event=events[start+i];
                 if(event.submission!=upload_id || event.op!=i ||
-                   event.pipeline!=0u || event.bytes!=upload_spans[i].bytes)
+                   event.pipeline!=0u || event.bytes!=expected_uploads[i])
                     throw std::runtime_error("GPU trace lost upload identity or extent");
             }
         }
