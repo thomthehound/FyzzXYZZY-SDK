@@ -81,109 +81,115 @@ std::vector<DeviceCandidate> find_compute_devices(VkInstance instance) {
         if (family_count > 0) {
             vkGetPhysicalDeviceQueueFamilyProperties(physical, &family_count, families.data());
         }
+        const auto rank = [](const VkQueueFamilyProperties& family) {
+            return std::pair{family.timestampValidBits != 0,
+                             !(family.queueFlags & VK_QUEUE_GRAPHICS_BIT)};
+        };
+        std::uint32_t selected = family_count;
         for (std::uint32_t i = 0; i < family_count; ++i) {
-            if (families[i].queueCount == 0 ||
-                !(families[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+            if (!families[i].queueCount || !(families[i].queueFlags & VK_QUEUE_COMPUTE_BIT))
                 continue;
-            }
-            VkPhysicalDeviceProperties properties{};
-            vkGetPhysicalDeviceProperties(physical, &properties);
-            if(properties.apiVersion<VK_API_VERSION_1_3)break;
-            VkPhysicalDeviceSynchronization2Features sync{};
-            sync.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
-            VkPhysicalDeviceFeatures2 required{};
-            required.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-            required.pNext=&sync;
-            vkGetPhysicalDeviceFeatures2(physical,&required);
-            if(!sync.synchronization2)break;
-            const auto& limits = properties.limits;
-            DeviceInfo info;
-            info.ordinal = static_cast<std::uint32_t>(result.size());
-            info.name = properties.deviceName;
-            info.vendor_id = properties.vendorID;
-            info.device_id = properties.deviceID;
-            info.api_version = properties.apiVersion;
-            info.unified_memory =
-                properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
-            VkPhysicalDeviceMemoryProperties memory{};
-            vkGetPhysicalDeviceMemoryProperties(physical, &memory);
-            for (std::uint32_t m = 0; m < memory.memoryTypeCount; ++m) {
-                const auto flags = memory.memoryTypes[m].propertyFlags;
-                if ((flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
-                             (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                              VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-                    info.supports_gpu_writable_host_visible = true;
-                if ((flags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
-                             (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-                              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
-                    info.has_device_local_host_visible_memory = true;
-                if(info.unified_memory &&
-                   (flags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
-                            (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
-                    info.supports_shared_frame_input = true;
-            }
-            // Coarse memory-heap capability only: actual VkBuffer
-            // memoryTypeBits are validated by make_buffer at allocation.
-            // Device-local host visibility can also come from discrete
-            // GPU BAR mappings; neither that nor HOST_COHERENT establishes
-            // architectural UMA or shared CPU/GPU cache design.
-            info.cache_coherent_unified_memory = false;
-            info.max_storage_buffer_range = limits.maxStorageBufferRange;
-            info.storage_buffer_offset_alignment = limits.minStorageBufferOffsetAlignment;
-            info.max_workgroup_invocations = limits.maxComputeWorkGroupInvocations;
-            VkPhysicalDeviceSubgroupProperties subgroup{};
-            subgroup.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
-            VkPhysicalDeviceSubgroupSizeControlProperties size_properties{};
-            size_properties.sType=
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
-            subgroup.pNext=&size_properties;
-            VkPhysicalDeviceProperties2 queried{};
-            queried.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
-            queried.pNext=&subgroup;
-            vkGetPhysicalDeviceProperties2(physical,&queried);
-            info.subgroup_size=subgroup.subgroupSize;
-            info.min_subgroup_size=subgroup.subgroupSize;
-            info.max_subgroup_size=subgroup.subgroupSize;
-            info.supports_wave_arithmetic=
-                (subgroup.supportedStages&VK_SHADER_STAGE_COMPUTE_BIT)!=0u &&
-                (subgroup.supportedOperations&VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)!=0u;
-            const bool has_compute_required_size=
-                (size_properties.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT)!=0u;
-            if(has_compute_required_size) {
-                info.min_subgroup_size=size_properties.minSubgroupSize;
-                info.max_subgroup_size=size_properties.maxSubgroupSize;
-            }
-            VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures extended{};
-            extended.sType=
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
-            VkPhysicalDeviceSubgroupSizeControlFeatures size_features{};
-            size_features.sType=
-                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
-            required.pNext=&extended;
-            extended.pNext=&size_features;
-            vkGetPhysicalDeviceFeatures2(physical,&required);
-            info.supports_int64_shader=required.features.shaderInt64==VK_TRUE;
-            info.supports_float64_shader=required.features.shaderFloat64==VK_TRUE;
-            info.supports_int64_wave=info.supports_int64_shader &&
-                info.supports_wave_arithmetic &&
-                extended.shaderSubgroupExtendedTypes==VK_TRUE;
-            info.supports_required_subgroup_size=
-                size_features.subgroupSizeControl==VK_TRUE &&
-                has_compute_required_size && info.min_subgroup_size!=0u &&
-                info.min_subgroup_size<=info.max_subgroup_size;
-            for (std::size_t j = 0; j < 3; ++j) {
-                info.max_workgroup_count[j] = limits.maxComputeWorkGroupCount[j];
-                info.max_workgroup_size[j] = limits.maxComputeWorkGroupSize[j];
-            }
-            result.push_back({physical, i, std::move(info)});
-            break;
+            if (selected == family_count || rank(families[i]) > rank(families[selected]))
+                selected = i;
         }
+        if (selected == family_count)
+            continue;
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(physical, &properties);
+        if(properties.apiVersion<VK_API_VERSION_1_3)continue;
+        VkPhysicalDeviceSynchronization2Features sync{};
+        sync.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES;
+        VkPhysicalDeviceFeatures2 required{};
+        required.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        required.pNext=&sync;
+        vkGetPhysicalDeviceFeatures2(physical,&required);
+        if(!sync.synchronization2)continue;
+        const auto& limits = properties.limits;
+        DeviceInfo info;
+        info.ordinal = static_cast<std::uint32_t>(result.size());
+        info.name = properties.deviceName;
+        info.vendor_id = properties.vendorID;
+        info.device_id = properties.deviceID;
+        info.api_version = properties.apiVersion;
+        info.unified_memory =
+            properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        VkPhysicalDeviceMemoryProperties memory{};
+        vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+        for (std::uint32_t m = 0; m < memory.memoryTypeCount; ++m) {
+            const auto flags = memory.memoryTypes[m].propertyFlags;
+            if ((flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+                         (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                          VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                info.supports_gpu_writable_host_visible = true;
+            if ((flags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) ==
+                         (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+                info.has_device_local_host_visible_memory = true;
+            if(info.unified_memory &&
+               (flags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) ==
+                        (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
+                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                info.supports_shared_frame_input = true;
+        }
+        // Coarse memory-heap capability only: actual VkBuffer
+        // memoryTypeBits are validated by make_buffer at allocation.
+        // Device-local host visibility can also come from discrete
+        // GPU BAR mappings; neither that nor HOST_COHERENT establishes
+        // architectural UMA or shared CPU/GPU cache design.
+        info.cache_coherent_unified_memory = false;
+        info.max_storage_buffer_range = limits.maxStorageBufferRange;
+        info.storage_buffer_offset_alignment = limits.minStorageBufferOffsetAlignment;
+        info.max_workgroup_invocations = limits.maxComputeWorkGroupInvocations;
+        VkPhysicalDeviceSubgroupProperties subgroup{};
+        subgroup.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceSubgroupSizeControlProperties size_properties{};
+        size_properties.sType=
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES;
+        subgroup.pNext=&size_properties;
+        VkPhysicalDeviceProperties2 queried{};
+        queried.sType=VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        queried.pNext=&subgroup;
+        vkGetPhysicalDeviceProperties2(physical,&queried);
+        info.subgroup_size=subgroup.subgroupSize;
+        info.min_subgroup_size=subgroup.subgroupSize;
+        info.max_subgroup_size=subgroup.subgroupSize;
+        info.supports_wave_arithmetic=
+            (subgroup.supportedStages&VK_SHADER_STAGE_COMPUTE_BIT)!=0u &&
+            (subgroup.supportedOperations&VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)!=0u;
+        const bool has_compute_required_size=
+            (size_properties.requiredSubgroupSizeStages&VK_SHADER_STAGE_COMPUTE_BIT)!=0u;
+        if(has_compute_required_size) {
+            info.min_subgroup_size=size_properties.minSubgroupSize;
+            info.max_subgroup_size=size_properties.maxSubgroupSize;
+        }
+        VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures extended{};
+        extended.sType=
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
+        VkPhysicalDeviceSubgroupSizeControlFeatures size_features{};
+        size_features.sType=
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+        required.pNext=&extended;
+        extended.pNext=&size_features;
+        vkGetPhysicalDeviceFeatures2(physical,&required);
+        info.supports_int64_shader=required.features.shaderInt64==VK_TRUE;
+        info.supports_float64_shader=required.features.shaderFloat64==VK_TRUE;
+        info.supports_int64_wave=info.supports_int64_shader &&
+            info.supports_wave_arithmetic &&
+            extended.shaderSubgroupExtendedTypes==VK_TRUE;
+        info.supports_required_subgroup_size=
+            size_features.subgroupSizeControl==VK_TRUE &&
+            has_compute_required_size && info.min_subgroup_size!=0u &&
+            info.min_subgroup_size<=info.max_subgroup_size;
+        for (std::size_t j = 0; j < 3; ++j) {
+            info.max_workgroup_count[j] = limits.maxComputeWorkGroupCount[j];
+            info.max_workgroup_size[j] = limits.maxComputeWorkGroupSize[j];
+        }
+        result.push_back({physical, selected, std::move(info)});
     }
     return result;
 }
