@@ -1189,12 +1189,17 @@ void verify(Context& context,const char* transform_shader,
             published[0].touch_transition()==
                 fyzz::native::GpuPcmTouchTransition::Persists,
             "Reset source Sc edge discarded its previously published touch");
+    std::uint32_t consumed_refresh=0u;
+    context.download(root,schedule_offset,&consumed_refresh,sizeof(consumed_refresh));
+    require(consumed_refresh==pairs[0].edge_handle,
+        "PCM candidate did not consume its transient reset and prior-touch bits");
 
     // A host-owned lane may reuse a previous device continuation slot.
     // It must retire that admission without touching the resident witness.
     {
         auto host_pair=pairs[0];
-        host_pair.candidate_capacity=source_pcm_host_gu_bit;
+        host_pair.candidate_capacity=source_pcm_host_gu_bit|
+            source_pcm_reset_cache_bit|source_pcm_prior_touch_bit;
         const std::array<PairCase,1> host_pairs{host_pair};
         upload_routes(host_pairs);
         SourcePcmBoxPairResultNative stale{};
@@ -1212,7 +1217,9 @@ void verify(Context& context,const char* transform_shader,
         stream.wait_at_fetch();
         context.download(root,result_offset,&stale,sizeof(stale));
         context.download(root,output_offset+edge*84u,&after,sizeof(after));
-        require(stale.status==0u && stale.edge_handle==edge &&
+        context.download(root,schedule_offset,&consumed_refresh,sizeof(consumed_refresh));
+        require(consumed_refresh==(edge|source_pcm_host_gu_bit) &&
+                stale.status==0u && stale.edge_handle==edge &&
                 stale.face_publication_pending==0u &&
                 std::memcmp(&before,&after,sizeof(before))==0,
                 "Host Gu lane retained stale device continuation ownership");

@@ -429,7 +429,12 @@ void main(uint3 thread : SV_DispatchThreadID,uint3 lane : SV_GroupThreadID) {
     // The completed candidate dispatch precedes EPA work compaction.
     if(i==0u)dispatchArgs.Store3(p.argsBias,uint3(0u,1u,1u));
     if(i>=p.pairCount)return;
-    const uint refresh=schedule.Load(p.scheduleBias+i*4u);
+    const uint refreshAddress=p.scheduleBias+i*4u;
+    const uint refresh=schedule.Load(refreshAddress);
+    // The preceding journal owns the reset request for rollback. Only
+    // manager identity and producer ownership persist in the schedule.
+    if((refresh&0xa0000000u)!=0u)
+        schedule.Store(refreshAddress,refresh&~0xa0000000u);
     const uint edge=refresh&0x0fffffffu;
     const uint result=p.resultBias+i*32u;
     if(edge>=p.edgeCapacity) {

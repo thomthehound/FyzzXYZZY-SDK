@@ -5838,16 +5838,14 @@ void verify_sparse_contact_stream(
             "Initial sparse PCM manager admission did not use compact GPU records");
     check_transitions(12u,0u);
     check_ordinals();
-    // Initial Sc admission sets reset flags on every GPU PCM manager.
-    // Publish the first source refresh to retire those flags before
-    // measuring a genuinely isolated middle-manager edit.
+    // Initial admission consumes reset requests in the candidate dispatch.
+    // The next refresh must not upload any retirement records.
     cpu.advance_collision(true);
     gpu.advance_collision(true);
-    require(producer->pcm_pair_upload_bytes()==
-                12u*sizeof(std::uint32_t) &&
+    require(producer->pcm_pair_upload_bytes()==0u &&
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_retained_pair_routing(*producer)==12u,
-        "Initial PCM reset-bit retirement lost retained pair routing");
+        "Initial PCM reset requests required host retirement");
     check_ordinals();
     // Reset only a middle Sc manager in a twelve-pair device input.
     // Its original pair ordinal and EdgeIndex stay fixed; the GPU
@@ -5865,15 +5863,7 @@ void verify_sparse_contact_stream(
                 pcm_native_route_visits(*producer)==1u,
         "One Sc PCM cache reset rebuilt unrelated pair routing");
     check_ordinals();
-    // The reset bit is cleared in the following forced Sc publication,
-    // which must also update just that pair before the next quiet input.
-    cpu.advance_collision(true);
-    gpu.advance_collision(true);
-    require(producer->pcm_pair_upload_bytes()==
-                sizeof(std::uint32_t) &&
-            physx_gpu::SourceScDeviceIslandFixture::
-                pcm_native_route_visits(*producer)==1u,
-        "One Sc PCM reset-bit retirement retransmitted unrelated pairs");
+    // The device consumed the reset; no CPU retirement submission is needed.
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==0u &&
@@ -5965,13 +5955,6 @@ void verify_sparse_contact_stream(
         "Distant Sc PCM edits reuploaded unchanged pair descriptors");
     check_transitions(0u,0u);
     check_ordinals();
-    cpu.advance_collision(true);
-    gpu.advance_collision(true);
-    require(producer->pcm_pair_upload_bytes()==
-                2u*sizeof(std::uint32_t) &&
-            physx_gpu::SourceScDeviceIslandFixture::
-                pcm_pair_upload_spans(*producer)==2u,
-        "Sparse PCM reset retirement crossed unchanged source ordinals");
     cpu.advance_collision(true);
     gpu.advance_collision(true);
     require(producer->pcm_pair_upload_bytes()==0u &&

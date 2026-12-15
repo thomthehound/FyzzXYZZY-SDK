@@ -173,7 +173,7 @@ public:
                               source_allocation_bytes(shape_capacity,32u),
                  7u,compute::BufferAccess::Read),
             view(schedule,source_allocation_bytes(pair_count,4u),
-                 8u,compute::BufferAccess::Read)};
+                 8u,compute::BufferAccess::ReadWrite)};
         for(std::size_t i=0u;i<dispatch.buffers.size();++i)
             if(i!=5u && dispatch.buffers[i].buffer==dispatch.buffers[5].buffer)
                 throw std::invalid_argument(

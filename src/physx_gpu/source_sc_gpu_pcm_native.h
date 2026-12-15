@@ -459,21 +459,14 @@ public:
         schedule_dirty.clear();
         if(reuse_schedule) {
             last_retained_pair_routing_=pair_count;
-            for(const auto ordinal:pair_reset_ordinals_) {
-                ++last_route_source_visits_;
-                pair_schedule_[ordinal]&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
-                schedule_dirty.push_back(ordinal);
-            }
-            pair_reset_ordinals_.clear();
             for(const auto ordinal:reset_ordinals) {
                 ++last_route_source_visits_;
                 const auto& request=requests[ordinal];
                 pair_schedule_[ordinal]|=source_pcm_reset_cache_bit|
                     (request.previously_touching?source_pcm_prior_touch_bit:0u);
-                pair_reset_ordinals_.push_back(ordinal);
                 schedule_dirty.push_back(ordinal);
             }
-        }else pair_reset_ordinals_.clear();
+        }
         if(!reuse_schedule)for(std::uint32_t i=0u;i<pair_count;++i) {
             ++last_route_source_visits_;
             const auto& request=requests[i];
@@ -519,7 +512,6 @@ public:
                 ? source_pcm_prior_touch_bit:0u;
             const auto host=request.host_generated?source_pcm_host_gu_bit:0u;
             const auto scheduled=request.edge|reset|prior|host;
-            if(resetting)pair_reset_ordinals_.push_back(i);
             if(i>=old_schedule_count || pair_schedule_[i]!=scheduled) {
                 pair_schedule_[i]=scheduled;
                 schedule_dirty.push_back(i);
@@ -606,6 +598,10 @@ public:
             dirty_slots.clear();
         }
         if(!uploads.empty())stream_.queue_uploads(uploads);
+        // Upload staging owns the transient reset bits. Candidate execution
+        // consumes them on the device; the mirror retains only membership.
+        for(const auto ordinal:schedule_dirty)
+            pair_schedule_[ordinal]&=~(source_pcm_reset_cache_bit|source_pcm_prior_touch_bit);
         reset_manifolds_=false;
         // The source EdgeIndex pool is allowed to grow beyond previously
         // committed history. Initialize only newly admitted records;
@@ -1794,8 +1790,7 @@ private:
     compute::BufferId indirect_buffer_=0u;
     CudaDeviceAddressMap::Address indirect_address_=0u;
     std::vector<SourcePcmBoxPairNative> pair_host_;
-    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,
-        pair_reset_ordinals_,schedule_dirty_ordinals_;
+    std::vector<std::uint32_t> pair_schedule_,pair_dirty_slots_,schedule_dirty_ordinals_;
     std::uint32_t pair_route_capacity_=0u;
     bool pair_inputs_valid_=false,manager_routes_need_replay_=false;
     struct RoutePlan {
