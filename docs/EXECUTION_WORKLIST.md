@@ -152,8 +152,9 @@ Implementation order:
    bounded header extent; only the selected prefix is published. Scene must
    consume that span. Counted submission requires no refresh requests:
    lifecycle-owned routes maintain continuation and face eligibility
-   without a per-epoch host route traversal. Scene still needs to retire
-   its CPU refresh roster.
+   without a per-epoch host route traversal. The producer interface accepts
+   a candidate domain and output reservation and returns the selected
+   witness span. Scene still needs to retire its CPU refresh roster.
    Plane manager routes own authored height and combined contact distance;
    refresh submission no longer rewrites those fields.
    Retained touch contributes directly to

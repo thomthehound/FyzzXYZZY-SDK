@@ -65,7 +65,7 @@ struct SourceScDeviceIslandFixture {
                pcm.last_route_source_visits()!=0u ||
                pcm.last_continuation_commands()==0u)
                 throw std::runtime_error("Counted owner lost resident routing or continuation");
-            const auto published=pcm.finish();
+            const auto published=owner.finish_gpu_pcm_box_contacts();
             owner.finish_deferred_gpu_pcm_points();
             if(published.size()!=expected_count ||
                owner.device_pcm_contact_count()!=expected_count ||
@@ -130,7 +130,7 @@ struct SourceScDeviceIslandFixture {
             true,false,false,primitive_topology,{address,sizeof(actors)},true);
         if(pcm.last_continuation_commands()!=0u || pcm.last_route_source_visits()!=0u)
             throw std::runtime_error("Candidate-complete counted domain queued continuation");
-        const auto published=pcm.finish();
+        const auto published=owner.finish_gpu_pcm_box_contacts();
         owner.finish_deferred_gpu_pcm_points();
         if(published.size()!=1u || primitive[0].edge!=dormant_edge ||
            !primitive[0].count() || primitive[0].status())
@@ -4191,6 +4191,27 @@ void verify_device_sc_dy_task_admission(
     require(empty_edge!=0xffffffffu &&
             !scene.contact_edge_connected({independent,separated}),
         "Device PCM zero-contact case requires a non-touching overlap");
+    // Counted submission consumes the real resident candidate actor source.
+    // Both broadphase managers are eligible; only one has physical touch.
+    const std::array<std::uint32_t,2> counted_order{edge,empty_edge};
+    const auto counted_capacity=std::max(edge,empty_edge)+1u;
+    std::vector<native::GpuDyCandidateContact> counted_records(counted_capacity);
+    counted_records[edge]={moving,fixed,native::gpu_dy_candidate_pcm_bit};
+    counted_records[empty_edge]={independent,separated,native::gpu_dy_candidate_pcm_bit};
+    const native::GpuDyContactTopologySource counted_topology{
+        counted_order,{},counted_records,{},true,true};
+    std::array<native::GpuPcmBoxResult,2> counted_results{};
+    producer->enqueue_gpu_pcm_counted_contacts(counted_results,counted_capacity,
+        false,counted_topology);
+    const auto counted_witnesses=producer->finish_gpu_pcm_box_contacts();
+    producer->finish_deferred_gpu_pcm_points();
+    require(counted_witnesses.data()==counted_results.data() &&
+            counted_witnesses.size()==2u && counted_results[0].edge==edge &&
+            counted_results[0].count()>0u && counted_results[1].edge==empty_edge &&
+            counted_results[1].count()==0u &&
+            physx_gpu::SourceScDeviceIslandFixture::pcm_native_route_visits(*producer)==0u,
+        "Counted source publication lost its resident actor or manager domain");
+    producer->commit_gpu_step();
     constexpr float seconds=1.f/120.f;
     const std::array<native::GpuPcmBoxPair,1> requests{{
         {moving,fixed,edge,false}

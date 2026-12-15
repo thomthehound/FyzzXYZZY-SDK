@@ -767,15 +767,26 @@ public:
                       defer_points,retained_schedule,join_island_admission,
                       candidate_topology,actor_words);
     }
-    void finish_gpu_pcm_box_contacts() override {
+    void enqueue_gpu_pcm_counted_contacts(
+            std::span<native::GpuPcmBoxResult> results,std::uint32_t edge_capacity,
+            bool join_island_admission,
+            native::GpuDyContactTopologySource candidate_topology) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
-        pcm_->finish();
+        const auto actor_words=finite_pairs_->publish_candidate_actors(stream_);
+        pcm_->enqueue({},results,aabb_->capacity(),edge_capacity,true,false,
+                      join_island_admission,candidate_topology,actor_words,true);
+    }
+    std::span<const native::GpuPcmBoxResult> finish_gpu_pcm_box_contacts() override {
+        if(!pcm_)
+            throw std::logic_error("Source Sc GPU PCM shaders not installed");
+        const auto published=pcm_->finish();
         if(dy_distance_ && dy_distance_->has_deferred_result_dma()) {
             const auto points=pcm_->deferred_point_downloads();
             dy_distance_->enqueue_deferred_result_dma(points);
             if(!points.empty())pcm_->mark_deferred_points_in_numerical();
         }
+        return published;
     }
     void finish_deferred_gpu_pcm_points() override {
         if(pcm_)pcm_->finish_deferred_points();
