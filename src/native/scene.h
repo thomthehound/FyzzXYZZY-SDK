@@ -650,6 +650,8 @@ struct GpuDyCandidateEdge {
     std::uint32_t kind=0;
 };
 static_assert(sizeof(GpuDyCandidateEdge)==16u);
+// Contact producer ownership is authored with the manager, not the refresh roster.
+inline constexpr std::uint32_t gpu_dy_candidate_pcm_bit=0x80000000u;
 // The contact-manager slot is the identity; it is not part of the payload.
 // Response eligibility belongs to the resident actor words.
 struct GpuDyCandidateContact {

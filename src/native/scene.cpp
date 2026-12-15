@@ -5855,7 +5855,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const bool isolated=gpu_dy_contact_isolated(manager.pair);
             records[edge]={manager.pair.a,manager.pair.b,
                 (manager.gu_order_reversed?4u:0u)|
-                (isolated?gpu_dy_island_isolated_contact_bit:0u)};
+                (isolated?gpu_dy_island_isolated_contact_bit:0u)|
+                (manager.pcm_manager_route?gpu_dy_candidate_pcm_bit:0u)};
         };
         if(!retain_actor_roster) {
             records.assign(island_edges_.size(),{});

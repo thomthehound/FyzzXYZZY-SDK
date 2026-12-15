@@ -56,6 +56,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         case 5u:contacts[edge]={0u,2u,0u};break;
         default:contacts[edge]={5u,1u,0u};break;
         }
+        contacts[edge].kind=native::gpu_dy_candidate_pcm_bit;
         routes[edge].candidate_capacity=16u|
             (i%131u==0u?source_pcm_reset_cache_bit|source_pcm_prior_touch_bit:0u);
     }
@@ -126,6 +127,7 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         std::vector<std::uint32_t> expected;
         for(std::uint32_t i=0u;i<candidates;++i) {
             const auto edge=order[i];
+            if(!(contacts[edge].kind&native::gpu_dy_candidate_pcm_bit))continue;
             const auto a=actors[contacts[edge].node_a],b=actors[contacts[edge].node_b];
             const bool dormant=((a|b)&kinematic)==0u &&
                 ((a|b)&dynamic)!=0u &&
@@ -296,7 +298,14 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         return selected;
     };
     if(!geometry_only) {
+        // Mixed ownership: both awake and reset-marked dormant CPU Gu
+        // managers must be excluded despite their stale route words.
+        const auto host_dormant=order[0],host_awake=order[1];
+        contacts[host_dormant].kind=contacts[host_awake].kind=0u;
+        context.upload(contact_buffer,0u,contacts.data(),contact_bytes);
         const auto first=run(count,true);
+        contacts[host_dormant].kind=contacts[host_awake].kind=native::gpu_dy_candidate_pcm_bit;
+        context.upload(contact_buffer,0u,contacts.data(),contact_bytes);
         require(first>0u && first<count,"Mixed activity did not select a sparse refresh");
         // Activity changes and order edits do not require authored refresh ranks.
         actors[0]=live|dynamic|active;
@@ -325,14 +334,17 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         actors[2]=live|dynamic|active;
         for(std::uint32_t i=0u;i<geometry_capacity;++i) {
             const auto edge=order[i];
-            contacts[edge]={i%3u==0u?0u:2u,1u,0u};
+            contacts[edge]={i%3u==0u?0u:2u,1u,native::gpu_dy_candidate_pcm_bit};
             routes[edge]={0u,i%2u,0u,source_pcm_plane_bit};
         }
         const auto finite_edge=order[0];
-        contacts[finite_edge]={2u,0u,0u};
+        contacts[finite_edge]={2u,0u,native::gpu_dy_candidate_pcm_bit};
         routes[finite_edge]={0u,1u,0u,1u|source_pcm_reset_cache_bit};
+        const auto host_edge=order[1];
+        contacts[host_edge].kind=0u;
+        routes[host_edge].candidate_capacity|=source_pcm_reset_cache_bit|source_pcm_prior_touch_bit;
         context.upload(contact_buffer,0u,contacts.data(),contact_bytes);
-        require(run(geometry_capacity,true,true)==92u,
+        require(run(geometry_capacity,true,true)==91u,
             "Mixed activity did not execute the expected compact geometry domain");
         actors[2]=live|dynamic|sleeping;
         routes[finite_edge].candidate_capacity&=~source_pcm_reset_cache_bit;

@@ -80,6 +80,7 @@ static const uint permittedKinds=jointEdge|noResponse|deviceJoint|reverseContact
     kinematicAwake|retainedContact;
 static const uint stableEndpoints=0x100u,projectEndpoints=0x200u;
 static const uint isolatedContact=128u;
+static const uint pcmContact=0x80000000u;
 static const uint orderedCandidates=0x400u;
 static const uint edgeContactAdmission=0x800u;
 static const uint kinematicA=256u,kinematicB=512u;
@@ -158,7 +159,7 @@ uint4 projectGraphEdge(uint item,out uint kind) {
     uint4 edge;
     if(ordered) {
         edge=candidateSourceEdge(item);
-        kind=edge.w&~(isolatedContact|retainedContact);
+        kind=edge.w&~(isolatedContact|retainedContact|pcmContact);
         edge.w=(kind&jointEdge)!=0u?item:item-p.jointRowCount;
         uint bytes;
         actorWords.GetDimensions(bytes);

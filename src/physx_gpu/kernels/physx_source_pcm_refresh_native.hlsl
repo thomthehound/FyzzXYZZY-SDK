@@ -73,6 +73,8 @@ uint exclusiveRank(uint lane) {
 // A cache reset requires geometry even for dormant endpoints. Kinematics
 // refresh unconditionally; ready-for-sleep dynamics are not yet sleeping.
 bool needsRefresh(uint edge) {
+    // CPU Gu managers may have no resident PCM route at this EdgeIndex.
+    if((contacts.Load(p.contactBias+edge*12u+8u)&0x80000000u)==0u)return false;
     if((routes.Load(p.routeBias+edge*16u+12u)&0x80000000u)!=0u)return true;
     const uint2 endpoints=contacts.Load2(p.contactBias+edge*12u);
     const uint a=actors.Load(p.actorBias+endpoints.x*4u);

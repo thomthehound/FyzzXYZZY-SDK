@@ -136,7 +136,10 @@ Implementation order:
    published before PCM and borrowed by island admission. Partial and hybrid
    refreshes still require an explicit schedule. The device refresh selector
    generates a stable compact manager order, exact count and PCM/journal
-   indirect dimensions from these resident inputs. The journal consumes the
+   indirect dimensions from these resident inputs. Manager records identify
+   GPU PCM ownership independently of activity or route invalidation; CPU Gu
+   managers remain in the shared topology without entering the PCM selector.
+   The journal consumes the
    counted schedule for snapshot and rollback, retaining its count and
    launch arguments until transaction retirement. Candidate geometry consumes
    the selected count through indirect dispatch, with capacity-defined
