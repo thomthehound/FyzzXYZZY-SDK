@@ -51,8 +51,9 @@ struct SourceScDeviceIslandFixture {
             live|dynamic|active,live,live|dynamic|sleeping,live};
         const auto buffer=owner.context_.create_buffer(sizeof(actors));
         const auto address=owner.addresses_.register_slice(buffer,0u,sizeof(actors));
-        const auto run=[&](std::span<const native::GpuPcmBoxPair> requests,
-                           std::span<native::GpuPcmBoxResult> output) {
+        const std::array<native::GpuPcmBoxPair,1> requests{request};
+        std::array<native::GpuPcmBoxResult,2> output{};
+        const auto run=[&](std::size_t expected_count) {
             owner.context_.upload(buffer,0u,actors.data(),sizeof(actors));
             pcm.publish_manager_route(dormant_edge,dormant_shapes,1u,false,true,
                 0.f,0.f,owner.aabb_->capacity());
@@ -60,16 +61,16 @@ struct SourceScDeviceIslandFixture {
                 true,false,false,topology,{address,sizeof(actors)},true);
             if(!pcm.pair_schedule_.empty() || !pcm.journal_snapshot_.selected_count)
                 throw std::runtime_error("Counted owner retained explicit refresh membership");
-            owner.finish_gpu_pcm_box_contacts();
+            const auto published=pcm.finish();
             owner.finish_deferred_gpu_pcm_points();
-            if(owner.device_pcm_contact_count()!=requests.size() ||
-               owner.pcm_header_join_bytes()!=4u+requests.size()*8u)
+            if(published.size()!=expected_count ||
+               owner.device_pcm_contact_count()!=expected_count ||
+               owner.pcm_header_join_bytes()!=4u+handles.size()*8u)
                 throw std::runtime_error("Counted owner published the wrong witness extent");
         };
-        const std::array<native::GpuPcmBoxPair,1> requests{request};
-        std::array<native::GpuPcmBoxResult,1> output{};
         const auto dormant_before=touch(owner,dormant_edge);
-        run(requests,output);
+        const auto dormant_witness=witness(owner,dormant_edge);
+        run(1u);
         if(output[0].edge!=edge || !output[0].count() || output[0].status())
             throw std::runtime_error("Counted owner did not produce its selected box witness");
         owner.commit_gpu_step();
@@ -79,24 +80,29 @@ struct SourceScDeviceIslandFixture {
             throw std::runtime_error("Counted owner refreshed dormant PCM history");
         // A nonempty resident domain can select no numerical work.
         actors[0]=live|dynamic|sleeping;
-        run({},{});
+        run(0u);
         owner.commit_gpu_step();
         if(touch(owner,edge)!=committed || touch(owner,dormant_edge)!=dormant_before)
             throw std::runtime_error("Empty counted epoch modified committed history");
-        // Reject a selected loss after actual geometry and continuation.
+        // Select a manager absent from the submitted request span as well
+        // as a speculative touch loss. The device owns both count and order.
         actors[0]=live|dynamic|active;
+        actors[2]=live|dynamic|active;
         const auto x=resident_position_x(owner,request.second);
         write_resident_position_x(owner,request.second,x+10.f);
-        run(requests,output);
-        if(output[0].count()!=0u ||
-           output[0].touch_transition()!=native::GpuPcmTouchTransition::Lost)
-            throw std::runtime_error("Counted owner did not produce speculative touch loss");
+        run(2u);
+        if(output[0].edge!=dormant_edge || !output[0].count() ||
+           output[1].edge!=edge || output[1].count()!=0u ||
+           output[1].touch_transition()!=native::GpuPcmTouchTransition::Lost)
+            throw std::runtime_error("Counted publication lost device-selected order or geometry");
         owner.invalidate_after_rollback();
         write_resident_position_x(owner,request.second,x);
         owner.enqueue_gpu_pcm_box_contacts({}, {},capacity);
         const auto restored_witness=witness(owner,edge);
+        const auto restored_dormant=witness(owner,dormant_edge);
         if(touch(owner,edge)!=committed || touch(owner,dormant_edge)!=dormant_before ||
-           std::memcmp(&restored_witness,&committed_witness,sizeof(committed_witness))!=0)
+           std::memcmp(&restored_witness,&committed_witness,sizeof(committed_witness))!=0 ||
+           std::memcmp(&restored_dormant,&dormant_witness,sizeof(dormant_witness))!=0)
             throw std::runtime_error("Counted owner did not restore committed witness history");
         owner.commit_gpu_step();
         owner.addresses_.unregister_slice(address);

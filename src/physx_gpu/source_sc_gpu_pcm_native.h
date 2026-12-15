@@ -372,11 +372,11 @@ public:
                   native::GpuDyContactTopologySource candidate_topology={},
                   std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={},
                   bool counted=false) {
-        // Counted execution uses Sc's existing requests only for routing
-        // and publication verification, never for device refresh ranks.
-        if(requests.size()!=output.size())
+        // Counted publication borrows an output reservation, not an expected refresh extent.
+        if(!counted && requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(counted && (!defer_points || candidate_topology.handles.empty() || !candidate_topology.enabled ||
+           output.size()!=candidate_topology.handles.size() ||
            candidate_topology.handles.size()<requests.size() ||
            candidate_topology.handles.size()>std::numeric_limits<std::uint32_t>::max() ||
            !actor_words.first || !actor_words.second || actor_words.second%4u ||
@@ -802,16 +802,17 @@ public:
         if(has_device_witnesses) {
             const auto mapped=addresses_.resolve(witnesses_.getDevicePtr(),
                 std::size_t(edge_capacity)*stride);
-            const auto headers=defer_points && pair_count?addresses_.resolve(
+            const auto header_count=counted?execution_capacity:pair_count;
+            const auto headers=defer_points && header_count?addresses_.resolve(
                 results_.getDevicePtr()+std::size_t(execution_capacity)*32u,
-                std::size_t(pair_count)*sizeof(PcmHeader)):CudaDeviceAddressMap::Resolved{};
+                std::size_t(header_count)*sizeof(PcmHeader)):CudaDeviceAddressMap::Resolved{};
             if(counted) {
                 const auto count=addresses_.resolve(schedule_address,4u);
                 gpu_downloads_.push_back({count.buffer,count.offset,nullptr,4u,true});
             }
             if(defer_points && !has_host_witnesses && !has_early_normals) {
-                if(pair_count)gpu_downloads_.push_back({headers.buffer,headers.offset,
-                    nullptr,std::size_t(pair_count)*sizeof(PcmHeader),true});
+                if(header_count)gpu_downloads_.push_back({headers.buffer,headers.offset,
+                    nullptr,std::size_t(header_count)*sizeof(PcmHeader),true});
             }else for(std::size_t i=0u;i<pair_count;) {
                 if(requests[i].host_generated) {
                     ++i;
@@ -1347,8 +1348,8 @@ public:
         if(!result_pending_)
             throw std::logic_error("Source PCM join has no queued epoch");
         const auto requests=pending_requests_;
-        const auto output=pending_output_;
-        const auto pair_count=static_cast<std::uint32_t>(requests.size());
+        const bool counted=journal_snapshot_.selected_count!=0u;
+        auto pair_count=static_cast<std::uint32_t>(requests.size());
         // General GPU PCM and host Gu occupy disjoint source ordinals.
         // Sc needs the GPU witnesses now, not the CPU Gu device upload.
         // The independent CPU Gu upload was already queued after the
@@ -1371,29 +1372,33 @@ public:
                 last_header_join_bytes_+=span.bytes;
         }
         std::size_t header_span=0u;
-        if(journal_snapshot_.selected_count) {
-            std::uint32_t selected=0u;
-            const auto bytes=headers->view(header_span++);
-            if(bytes.size()!=sizeof(selected))
-                throw std::logic_error("Counted PCM publication count extent is invalid");
-            std::memcpy(&selected,bytes.data(),sizeof(selected));
-            if(selected!=pair_count)
-                throw std::logic_error("Counted PCM selection differs from Sc publication extent");
-        }
         std::span<const std::uint8_t> header_bytes;
+        if(counted) {
+            const auto bytes=headers->view(header_span++);
+            if(bytes.size()!=sizeof(pair_count))
+                throw std::logic_error("Counted PCM publication count extent is invalid");
+            std::memcpy(&pair_count,bytes.data(),sizeof(pair_count));
+            if(pair_count>pending_output_.size())
+                throw std::logic_error("Counted PCM selection exceeds its output reservation");
+            // One ordered readback reserves the maximum header extent;
+            // only the GPU-selected prefix belongs to this epoch.
+            header_bytes=headers->view(header_span++).first(
+                std::size_t(pair_count)*sizeof(PcmHeader));
+        }
+        const auto output=pending_output_.first(pair_count);
         std::size_t run_begin=pair_count;
         constexpr auto stride=sizeof(native::GpuPcmBoxResult);
         const auto mapped=defer?addresses_.resolve(witnesses_.getDevicePtr(),
             std::size_t(epoch_edge_capacity_)*stride):CudaDeviceAddressMap::Resolved{};
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==pair_count)return;
-            const auto touch_bytes=requests[run_begin].early_host_normal
+            const auto touch_bytes=!counted && requests[run_begin].early_host_normal
                 ?offsetof(native::GpuPcmBoxResult,points)
                 :offsetof(native::GpuPcmBoxResult,normal);
             const auto tail=offsetof(native::GpuPcmBoxResult,points)+
                 output[end-1u].count()*sizeof(native::GpuPcmBoxWorldPoint);
             const auto bytes=(end-run_begin-1u)*stride+tail-touch_bytes;
-            const auto offset=std::size_t(requests[run_begin].edge)*stride+touch_bytes;
+            const auto offset=std::size_t(output[run_begin].edge)*stride+touch_bytes;
             deferred_point_downloads_.push_back({
                 mapped.buffer,mapped.offset+offset,
                 reinterpret_cast<std::uint8_t*>(output.data()+run_begin)+
@@ -1403,8 +1408,9 @@ public:
         };
         for(std::uint32_t i=0u;i<pair_count;++i) {
             auto& stored=output[i];
-            const auto& request=requests[i];
-            if(defer && !request.host_generated) {
+            const bool host_generated=!counted && requests[i].host_generated;
+            const bool early_host_normal=!counted && requests[i].early_host_normal;
+            if(defer && !host_generated) {
                 if(header_bytes.empty()) {
                     while(header_span<gpu_downloads_.size() &&
                           !gpu_downloads_[header_span].mapped_view)
@@ -1417,13 +1423,14 @@ public:
                     throw std::logic_error("Source PCM witness header extent is invalid");
                 std::memcpy(&stored,header_bytes.data(),sizeof(PcmHeader));
                 header_bytes=header_bytes.subspan(sizeof(PcmHeader));
-                if(!request.early_host_normal)stored.normal={};
+                if(!early_host_normal)stored.normal={};
             }
             const auto selected_count=
                 stored.selected_and_regenerated()&0x7fffffffu;
             const bool regenerated=
                 (stored.selected_and_regenerated()&0x80000000u)!=0u;
-            if(stored.edge!=request.edge || stored.status()!=0u ||
+            if((counted?stored.edge>=epoch_edge_capacity_:stored.edge!=requests[i].edge) ||
+               stored.status()!=0u ||
                selected_count>4u || stored.cached_count()>4u ||
                selected_count>stored.cached_count() ||
                (regenerated && selected_count!=stored.cached_count()) ||
@@ -1435,7 +1442,8 @@ public:
                     "Source GPU PCM publication disagrees with original Sc manager"
                     " pair=" + std::to_string(i) +
                     " edge=" + std::to_string(stored.edge) +
-                    " expected=" + std::to_string(request.edge) +
+                    (counted?" edge_capacity=":" expected=") +
+                    std::to_string(counted?epoch_edge_capacity_:requests[i].edge) +
                     " status=" + std::to_string(stored.status()) +
                     " count=" + std::to_string(stored.count()) +
                     " cached=" + std::to_string(stored.cached_count()) +
@@ -1444,14 +1452,14 @@ public:
                     " transition=" + std::to_string(
                         static_cast<std::uint32_t>(stored.touch_transition())));
             if(defer) {
-                if(request.host_generated) {
+                if(host_generated) {
                     finish_run(i);
                 }else if(stored.count()==0u)
                     finish_run(i);
                 else {
                     if(run_begin!=pair_count &&
-                       (requests[run_begin].early_host_normal!=request.early_host_normal ||
-                        request.edge!=requests[i-1u].edge+1u))
+                       ((!counted && requests[run_begin].early_host_normal!=early_host_normal) ||
+                        stored.edge!=output[i-1u].edge+1u))
                         finish_run(i);
                     if(run_begin==pair_count)run_begin=i;
                 }
@@ -1487,7 +1495,10 @@ public:
     }
     std::uint32_t device_contact_pair_count() const noexcept {
         if(!device_contact_ready())return 0u;
-        return result_pending_?static_cast<std::uint32_t>(pending_requests_.size()):
+        // Before a counted join, only the reserved extent is known.
+        // EdgeIndex-addressed device consumers use resident history.
+        return result_pending_?(journal_snapshot_.selected_count
+            ?journal_snapshot_.records:static_cast<std::uint32_t>(pending_requests_.size())):
             published_pair_count_;
     }
     CudaDeviceAddressMap::Address device_contact_stream_address() const noexcept {

@@ -147,9 +147,10 @@ Implementation order:
    borrow the selected extent and launch dimensions; staged GJK/EPA reads
    only the selected result prefix. The PCM owner retains the counted schedule
    and separate launch resource through commit or rollback. The counted owner
-   path verifies the selected count and identities at Sc's existing witness
-   join. Scene publication must consume this domain directly before Sc retires
-   its refresh roster.
+   path publishes the device-selected count and EdgeIndices into a reserved
+   output span at the existing witness join. One readback reserves the
+   bounded header extent; only the selected prefix is published. Scene must
+   consume that span and remove its refresh roster and route traversal.
    Plane manager routes own authored height and combined contact distance;
    refresh submission no longer rewrites those fields.
    Retained touch contributes directly to
