@@ -210,6 +210,7 @@ public:
     bool needs_contact_rebuild() const noexcept {
         return restore_pending_ || rebuild_required_;
     }
+    bool resets_all_caches() const noexcept {return reset_manifolds_;}
 
     void validate_commit_step() const {
         if(result_pending_ || deferred_points_pending_)

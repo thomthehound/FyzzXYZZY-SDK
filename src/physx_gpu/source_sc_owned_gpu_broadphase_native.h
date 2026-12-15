@@ -284,6 +284,9 @@ public:
     bool begin_gpu_pcm_route_publication() noexcept override {
         return pcm_->begin_manager_route_publication();
     }
+    bool gpu_pcm_resets_all_caches() const noexcept override {
+        return pcm_->resets_all_caches();
+    }
     bool publish_gpu_pcm_manager_route(std::uint32_t edge,native::Pair shapes,
             std::uint32_t capacity,bool plane,bool complete) override {
         pcm_->publish_manager_route(edge,shapes,capacity,plane,complete,aabb_->capacity());

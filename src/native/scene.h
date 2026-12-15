@@ -131,6 +131,7 @@ struct GpuPcmBoxPair {
     bool plane_pair=false;
     float plane_height=0.0f;
     float contact_distance=0.0f;
+    // Prior-touch seed for a cache reset, not a publication snapshot.
     bool previously_touching=false;
     // Sc classifies this bounded primitive manager. Its packed Gu
     // contact occupies the original PCM ordinal in the device stream;
@@ -1144,6 +1145,7 @@ public:
     // Native route mirrors are authored at manager admission. A rejected
     // epoch or direct producer operation can require replay of live owners.
     virtual bool begin_gpu_pcm_route_publication() noexcept {return false;}
+    virtual bool gpu_pcm_resets_all_caches() const noexcept {return false;}
     virtual bool publish_gpu_pcm_manager_route(std::uint32_t,Pair,
         std::uint32_t,bool,bool) {return false;}
     // The existing scene stream submits GPU PCM without waiting for Sc.

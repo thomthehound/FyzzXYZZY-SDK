@@ -5418,6 +5418,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         (pcm_box_box_enabled_ || pcm_plane_box_enabled_);
     if(source_gpu_pcm && gpu_broadphase_->begin_gpu_pcm_route_publication())
         for(const auto edge:active_edge_handles_)publish_pcm_manager_route(edge);
+    const bool reset_all_pcm=source_gpu_pcm && gpu_broadphase_->gpu_pcm_resets_all_caches();
     const auto& speculative=speculative_islands_;
     bool wake_inputs_pending=false;
     const auto sap_wake_seed=[&](Pair shapes) {
@@ -5532,7 +5533,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         prior_pcm_count+gpu_dy_gu_candidate_ordinals_.size()==previous_pairs_.size();
     // A partial schedule remains current until an incident cache or
     // activity change, including the preceding accurate sleep publication.
-    const bool reuse_retained_schedule=source_gpu_pcm && device_wake_sources &&
+    const bool reuse_retained_schedule=source_gpu_pcm && !reset_all_pcm && device_wake_sources &&
         (complete_schedule?all_candidate_dynamics_available:
             reuse_refresh_membership &&
             step_checkpoint_.accurate_islands.nodes_to_deactivate.empty()) &&
@@ -5552,7 +5553,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         const auto edge=request.edge;
         const Pair pair=island_edges_[edge].shapes;
         request.reset_cache=false;
-        request.previously_touching=previously_touching;
         request.host_generated=false;
         request.early_host_normal=false;
         request.routing_retained=true;
@@ -5609,6 +5609,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::overflow_error("Native Gu contact distance overflow");
                 step_checkpoint_.save_edge(*this,edge);
                 gpu_pcm_pairs_[pcm].reset_cache=true;
+                gpu_pcm_pairs_[pcm].previously_touching=manager.connected;
                 reset_ordinals.push_back(pcm);
             }
             if(recheck || reset_cache)changed[write++]=edge;
@@ -5730,6 +5731,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             if(retain) {
                 const bool recheck=refresh_retained_source(pcm_count,previously_touching);
                 gpu_pcm_pairs_[pcm_count].reset_cache=reset_cache;
+                if(reset_cache || reset_all_pcm)
+                    gpu_pcm_pairs_[pcm_count].previously_touching=previously_touching;
                 if(reset_cache)reset_ordinals.push_back(static_cast<std::uint32_t>(pcm_count));
                 if(recheck || reset_cache)
                     gpu_dy_pcm_recheck_.push_back(edge);
@@ -5737,7 +5740,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             }else {
                 GpuPcmBoxPair request{first,second,edge,reset_cache,
                     manager.pcm_candidate_capacity,plane,0.f,0.f,
-                    previously_touching,manager.pcm_candidate_complete};
+                    (reset_cache || reset_all_pcm) && previously_touching,
+                    manager.pcm_candidate_complete};
                 request.manager_route=manager.pcm_manager_route;
                 if(plane) {
                     const Shape& floor=shapes_[first];
@@ -6374,7 +6378,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
            gpu_pcm_pairs_[gpu_pcm_index].edge==edge) {
             const auto& request=gpu_pcm_pairs_[gpu_pcm_index];
             if(gpu_pcm_index>=gpu_pcm_results_.size() ||
-               request.previously_touching!=previously_touching)
+               island_edges_[edge].connected!=previously_touching)
                 throw std::logic_error(
                     "Source PCM admission differs from the Sc candidate");
             const auto reservation=request.candidate_capacity==1u?1u:4u;
@@ -6965,12 +6969,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     throw std::overflow_error("GPU PCM public point range overflow");
                 resident_points+=manifold.count;
             }
-            const bool found=manifold.count>0u &&
-                             !request.previously_touching;
-            const bool persists=manifold.count>0u &&
-                                request.previously_touching;
-            const bool lost=manifold.count==0u &&
-                            request.previously_touching;
+            const bool prior_touch=island_edges_[manifold.edge_handle].connected;
+            const bool found=manifold.count>0u && !prior_touch;
+            const bool persists=manifold.count>0u && prior_touch;
+            const bool lost=manifold.count==0u && prior_touch;
             const auto transition=result.touch_transition();
             if((transition==GpuPcmTouchTransition::Found)!=found ||
                (transition==GpuPcmTouchTransition::Persists)!=persists ||
@@ -6989,7 +6991,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             const bool probe=numerical.probe_history;
             const bool touching=gpu_pcm_results_[index].count()!=0u;
             gpu_dy_pcm_refresh_has_misses_|=!touching;
-            if(special || touching!=request.previously_touching || (touching && !probe))
+            if(special || touching!=island_edges_[request.edge].connected || (touching && !probe))
                 gpu_dy_pcm_recheck_.push_back(request.edge);
             if(probe) {
                 numerical.friction_history_mask=0u;
@@ -7050,7 +7052,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                        manifolds_[lookup.index].edge_handle==request.edge)
                         prior=&manifolds_[lookup.index];
                 }
-                if(request.previously_touching!=(prior!=nullptr))
+                const bool prior_touch=island_edges_[request.edge].connected;
+                if(prior_touch!=(prior!=nullptr))
                     throw std::logic_error("PCM witness lost its prior manifold");
                 const auto& result=gpu_pcm_results_[index];
                 record_pcm_recheck(index);
@@ -7058,14 +7061,14 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     if(result.edge!=request.edge || result.status()!=0u)
                         throw std::logic_error("Direct PCM witness lost its source manager");
                     // Zero-contact publication updates only cache and touch history.
-                    const auto transition=request.previously_touching
+                    const auto transition=prior_touch
                         ?GpuPcmTouchTransition::Lost:GpuPcmTouchTransition::None;
                     if(result.touch_transition()!=transition)
                         throw std::logic_error("Direct PCM zero-contact transition disagrees with Sc");
                     auto& cache=island_edges_[request.edge].pcm_cache;
                     cache.initialized=true;
                     cache.device_history=true;
-                    if(request.previously_touching)next_lost_contacts_.push_back(pair);
+                    if(prior_touch)next_lost_contacts_.push_back(pair);
                     continue;
                 }
                 // Only physical publication requires a candidate rank.
@@ -7138,7 +7141,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                        manifolds_[lookup.index].pair==pair)
                         prior=&manifolds_[lookup.index];
                 }
-                if(request.previously_touching!=(prior!=nullptr))
+                if(island_edges_[request.edge].connected!=(prior!=nullptr))
                     throw std::logic_error("Mixed PCM witness lost its prior manifold");
                 record_pcm_recheck(index);
                 auto manifold=source_manifold(pair,request.edge,source,prior);

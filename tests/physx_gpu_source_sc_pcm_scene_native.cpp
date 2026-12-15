@@ -5846,6 +5846,7 @@ void verify_sparse_contact_stream(
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_retained_pair_routing(*producer)==12u,
         "Initial PCM reset requests required host retirement");
+    check_transitions(0u,0u);
     check_ordinals();
     // Reset only a middle Sc manager in a twelve-pair device input.
     // Its original pair ordinal and EdgeIndex stay fixed; the GPU
@@ -5862,6 +5863,7 @@ void verify_sparse_contact_stream(
             physx_gpu::SourceScDeviceIslandFixture::
                 pcm_native_route_visits(*producer)==1u,
         "One Sc PCM cache reset rebuilt unrelated pair routing");
+    check_transitions(0u,0u);
     check_ordinals();
     // The device consumed the reset; no CPU retirement submission is needed.
     cpu.advance_collision(true);
@@ -6129,6 +6131,18 @@ void verify_sparse_contact_stream(
             std::fabs(sphere_pair->points[0].separation-
                       cpu_pair->points[0].separation)<0.002f,
         "Recycled PCM manager retained the previous geometry classification");
+
+    // A rejected epoch without a journal leaves a full cache reset pending,
+    // even if an empty device epoch is committed before Sc refreshes again.
+    producer->invalidate_after_rollback();
+    producer->enqueue_gpu_pcm_box_contacts({},{});
+    producer->commit_gpu_step();
+    cpu.advance_collision(true);
+    gpu.advance_collision(true);
+    check_transitions(0u,0u);
+    check_ordinals();
+    require(gpu.contact_edge_index({fixed_gpu.back(),sphere_gpu})==retained_edge,
+        "PCM cache rebuild changed committed manager identity");
 }
 
 // Sc's dormant contact managers retain their own Gu publication. They
