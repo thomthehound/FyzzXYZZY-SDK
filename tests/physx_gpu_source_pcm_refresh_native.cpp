@@ -166,10 +166,11 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         stage.append(stream,addresses,order_address,contact_address,actor_address,
             route_address,prefix_address,schedule_address,args_address,candidates,
             edge_capacity,static_cast<std::uint32_t>(actors.size()));
+        SourceScContactHistoryNativeStage::Snapshot snapshot{};
         if(verify_journal)
-            history.append(stream,addresses,Phase::SnapshotSelected,schedule_address,
-                edge_address,journal_address,witness_address,candidates,edge_capacity,
-                0u,0u,journal_args);
+            snapshot=history.append_snapshot(stream,addresses,Phase::SnapshotSelected,
+                schedule_address,edge_address,journal_address,witness_address,
+                candidates,edge_capacity,0u,journal_args);
         if(verify_geometry)
             candidates_stage->append(stream,addresses,pose_address,geometry_address,
                 route_address,schedule_address,result_address,edge_address,
@@ -262,10 +263,15 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
         }else require(std::memcmp(unchanged.data(),routes.data(),route_bytes)==0,
             "Refresh selection consumed a manager cache invalidation");
         if(verify_journal) {
-            // Restore uses journal identities, not the now-invalid refresh
-            // ranks. Reject either actual geometry or a poisoned history.
+            // Only the selection count and journal dimensions remain
+            // live after numerical execution. Other launch arguments
+            // and the manager order can be reused before rollback.
             std::fill(actual.begin()+1u,actual.end(),0xffffffffu);
             context.upload(selector_buffer,schedule_offset+4u,actual.data()+1u,order_bytes);
+            constexpr std::array<std::uint32_t,6> overwritten_args{
+                0u,0u,0u,0u,0u,0u};
+            context.upload(args_buffer,0u,overwritten_args.data(),12u);
+            context.upload(args_buffer,24u,overwritten_args.data(),24u);
             constexpr std::uint32_t changed=0xabcdef01u;
             std::vector<std::uint32_t> restored_edges(original_edges.size(),changed);
             std::vector<std::uint32_t> restored_witnesses(original_witnesses.size(),changed);
@@ -273,9 +279,8 @@ void verify(Context& context,ShaderBinary shader,ShaderBinary journal_shader,
                 context.upload(edge_buffer,0u,restored_edges.data(),edge_bytes);
                 context.upload(witness_buffer,0u,restored_witnesses.data(),witness_bytes);
             }
-            history.append(stream,addresses,Phase::RestoreSelected,schedule_address,
-                edge_address,journal_address,witness_address,candidates,edge_capacity,
-                0u,0u,journal_args);
+            history.append_restore(stream,addresses,snapshot,
+                edge_address,journal_address,witness_address);
             stream.wait_at_fetch();
             context.download(edge_buffer,0u,restored_edges.data(),edge_bytes);
             context.download(witness_buffer,0u,restored_witnesses.data(),witness_bytes);

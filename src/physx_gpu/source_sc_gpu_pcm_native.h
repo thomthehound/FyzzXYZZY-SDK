@@ -209,15 +209,17 @@ public:
         manager_routes_need_replay_=true;
         retained_route_plan_={};
         rebuild_required_=true;
+        // Recording can fail before the PCM epoch reaches its publication
+        // state. Discard an unsubmitted snapshot even in that case.
+        const auto submitted=stream_.command_batch_generation();
+        if(journal_snapshot_ && submitted==journal_snapshot_.batch_generation)
+            journal_snapshot_={};
         if(pcm_transaction_pending_) {
             // A submitted PCM epoch may have changed Gu witnesses even
             // when Sc/Dy later rejected the complete simulation frame.
-            const auto submitted=stream_.command_batch_generation();
-            if(journal_pair_count_ && submitted==journal_batch_generation_)
-                journal_pair_count_=0u;
             if(gu_touch_count_ && submitted==gu_touch_batch_generation_)
                 gu_touch_count_=0u;
-            restore_pending_=journal_pair_count_!=0u || gu_touch_count_!=0u;
+            restore_pending_=bool(journal_snapshot_) || gu_touch_count_!=0u;
             pcm_transaction_pending_=false;
             published_pair_count_=0u;
             // Refreshed PCM epochs restore their journal before the next submission.
@@ -267,12 +269,12 @@ public:
             published_edge_span_bytes_,pending_edge_span_bytes_);
         pcm_transaction_pending_=false;
         host_upload_pending_=false;
-        journal_pair_count_=0u;
+        journal_snapshot_={};
         gu_touch_count_=0u;
         island_work_ready_=false;
         island_candidate_contacts_={};
         island_body_remap_={};
-        journal_host_only_=false;
+        host_only_epoch_=false;
     }
 
     // Primitive CPU Gu contacts are already authoritative for Sc.
@@ -325,17 +327,15 @@ public:
                 SourceScContactHistoryNativeStage::Phase::Initialize,
                 edges_.getDevicePtr(),edges_.getDevicePtr(),
                 journal_.getDevicePtr(),witnesses_.getDevicePtr(),0u,edge_capacity,initialized_edges);
-        journal_stage_.append(stream_,addresses_,
+        journal_snapshot_=journal_stage_.append_snapshot(stream_,addresses_,
             SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
             results_.getDevicePtr(),edges_.getDevicePtr(),
             journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity,
-            0u,contact_epoch_);
+            contact_epoch_);
         // The recorded snapshot belongs to the same transaction as Dy.
         pcm_transaction_pending_=true;
-        journal_host_only_=true;
-        journal_batch_generation_=stream_.command_batch_generation();
-        journal_pair_count_=pair_count;
-        journal_edge_capacity_=edge_capacity;
+        host_only_epoch_=true;
+        epoch_edge_capacity_=edge_capacity;
         pending_edge_span_bytes_=std::size_t(edge_capacity)*240u;
         published_pair_count_=pair_count;
         pending_host_inputs_=false;
@@ -426,8 +426,8 @@ public:
                         edges_.getDevicePtr(),witnesses_.getDevicePtr(),0u,minimum_edge_capacity,
                         initialized);
                 pcm_transaction_pending_=true;
-                journal_pair_count_=0u;
-                journal_edge_capacity_=minimum_edge_capacity;
+                journal_snapshot_={};
+                epoch_edge_capacity_=minimum_edge_capacity;
                 pending_edge_span_bytes_=
                     std::size_t(minimum_edge_capacity)*240u;
             }
@@ -654,7 +654,7 @@ public:
                 edges_.getDevicePtr(),edges_.getDevicePtr(),
                 edges_.getDevicePtr(),witnesses_.getDevicePtr(),0u,edge_capacity,initialized_edges);
         if(has_device_witnesses)
-            journal_stage_.append(stream_,addresses_,
+            journal_snapshot_=journal_stage_.append_snapshot(stream_,addresses_,
                 SourceScContactHistoryNativeStage::Phase::Snapshot,
                 schedule_address,edges_.getDevicePtr(),
                 journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,edge_capacity);
@@ -787,11 +787,8 @@ public:
         pending_requests_=requests;
         pending_output_=output;
         deferred_points_pending_=defer_points && !gpu_downloads_.empty();
-        journal_pair_count_=has_device_witnesses?pair_count:0u;
-        if(has_device_witnesses)
-            journal_batch_generation_=stream_.command_batch_generation();
-        journal_edge_capacity_=edge_capacity;
-        journal_host_only_=!has_device_witnesses;
+        epoch_edge_capacity_=edge_capacity;
+        host_only_epoch_=!has_device_witnesses;
         pending_host_inputs_=has_host_witnesses;
         pending_edge_span_bytes_=std::size_t(edge_capacity)*240u;
         // Early device admission shares the witness join. Start Gu now;
@@ -828,10 +825,10 @@ public:
                 validate_host_contact(requests[i],output[i]);
                 ++i;
             }while(i<requests.size() && requests[i].host_generated &&
-                   (journal_host_only_ || requests[i].edge==requests[i-1u].edge+1u));
+                   (host_only_epoch_ || requests[i].edge==requests[i-1u].edge+1u));
             const auto size=(i-first)*stride;
             uploads.push_back({
-                journal_host_only_?results_.getDevicePtr()+first*stride:
+                host_only_epoch_?results_.getDevicePtr()+first*stride:
                     witnesses_.getDevicePtr()+std::size_t(requests[first].edge)*stride,
                 output.data()+first,size});
             bytes+=size;
@@ -842,17 +839,15 @@ public:
         // Only host-only epochs snapshot touch here; mixed epochs have
         // already journaled their GPU and CPU contact history.
         const auto pair_count=static_cast<std::uint32_t>(requests.size());
-        journal_stage_.append(stream_,addresses_,
-            journal_host_only_
-                ?SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot
-                :SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
-            journal_host_only_?results_.getDevicePtr():schedule_.getDevicePtr(),
-            edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),pair_count,
-            journal_edge_capacity_,0u,contact_epoch_);
-        if(journal_host_only_) {
-            journal_pair_count_=pair_count;
-            journal_batch_generation_=stream_.command_batch_generation();
-        }
+        if(host_only_epoch_)
+            journal_snapshot_=journal_stage_.append_snapshot(stream_,addresses_,
+                SourceScContactHistoryNativeStage::Phase::PublishHostWithSnapshot,
+                results_.getDevicePtr(),edges_.getDevicePtr(),journal_.getDevicePtr(),
+                witnesses_.getDevicePtr(),pair_count,epoch_edge_capacity_,contact_epoch_);
+        else journal_stage_.append(stream_,addresses_,
+                SourceScContactHistoryNativeStage::Phase::PublishHostTouch,
+                schedule_.getDevicePtr(),edges_.getDevicePtr(),journal_.getDevicePtr(),
+                witnesses_.getDevicePtr(),pair_count,epoch_edge_capacity_,0u,contact_epoch_);
         last_host_contact_upload_bytes_=bytes;
         host_upload_pending_=true;
         // The next device consumer or collision-only commit owns submission.
@@ -1320,7 +1315,7 @@ public:
         std::size_t run_begin=pair_count;
         constexpr auto stride=sizeof(native::GpuPcmBoxResult);
         const auto mapped=defer?addresses_.resolve(witnesses_.getDevicePtr(),
-            std::size_t(journal_edge_capacity_)*stride):CudaDeviceAddressMap::Resolved{};
+            std::size_t(epoch_edge_capacity_)*stride):CudaDeviceAddressMap::Resolved{};
         const auto finish_run=[&](std::size_t end) {
             if(run_begin==pair_count)return;
             const auto touch_bytes=requests[run_begin].early_host_normal
@@ -1437,7 +1432,7 @@ public:
         const auto published=static_cast<std::uint32_t>(
             published_edge_span_bytes_/240u);
         return pcm_transaction_pending_
-            ?std::max(published,journal_edge_capacity_):published;
+            ?std::max(published,epoch_edge_capacity_):published;
     }
     CudaDeviceAddressMap::Address device_edge_history_address() const noexcept {
         return device_edge_history_capacity()?edges_.getDevicePtr():0u;
@@ -1796,25 +1791,19 @@ private:
                 SourceScContactHistoryNativeStage::Phase::RestoreGuTouch,
                 gu_touch_records_.getDevicePtr(),edges_.getDevicePtr(),
                 gu_touch_journal_.getDevicePtr(),witnesses_.getDevicePtr(),gu_touch_count_,
-                std::max(journal_edge_capacity_,static_cast<std::uint32_t>(
+                std::max(epoch_edge_capacity_,static_cast<std::uint32_t>(
                     published_edge_span_bytes_/240u)));
         // A rejected GPU Gu journal must be restored before another
         // producer can touch the same persistent EdgeIndex history.
-        if(journal_pair_count_)
-            journal_stage_.append(stream_,addresses_,
-                journal_host_only_
-                    ?SourceScContactHistoryNativeStage::Phase::RestoreHost
-                    :SourceScContactHistoryNativeStage::Phase::Restore,
-                0u,
-                edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr(),
-                journal_pair_count_,journal_edge_capacity_);
+        journal_stage_.append_restore(stream_,addresses_,journal_snapshot_,
+            edges_.getDevicePtr(),journal_.getDevicePtr(),witnesses_.getDevicePtr());
         // Commit the repair independently of the next speculative batch.
         // Subsequent device-local consumers are ordered on this queue.
         stream_.submit();
         restore_pending_=false;
-        journal_pair_count_=0u;
+        journal_snapshot_={};
         gu_touch_count_=0u;
-        journal_host_only_=false;
+        host_only_epoch_=false;
     }
     compute::Context& context_;
     CudaDeviceAddressMap& addresses_;
@@ -1893,16 +1882,15 @@ private:
     bool island_deferred_body_remap_=false;
     bool island_deferred_joint_remap_=false;
     std::span<const std::uint32_t> island_body_remap_{};
-    bool journal_host_only_=false;
+    bool host_only_epoch_=false;
     // Borrowed Sc views survive until finish() or rollback; GPU output
     // is written directly into the enqueued Sc result arena at the join.
     std::span<const native::GpuPcmBoxPair> pending_requests_{};
     std::span<native::GpuPcmBoxResult> pending_output_{};
     std::uint32_t contact_epoch_=0u;
-    // Snapshot extent belongs to rollback, independently of Sc publication.
-    std::uint32_t journal_pair_count_=0u,journal_edge_capacity_=0u;
-    std::uint32_t gu_touch_count_=0u;
-    std::size_t journal_batch_generation_=0u,gu_touch_batch_generation_=0u;
+    SourceScContactHistoryNativeStage::Snapshot journal_snapshot_{};
+    std::uint32_t epoch_edge_capacity_=0u,gu_touch_count_=0u;
+    std::size_t gu_touch_batch_generation_=0u;
     std::size_t pending_edge_span_bytes_=0u;
     std::uint32_t published_pair_count_=0u;
     std::size_t last_pair_upload_bytes_=0u;

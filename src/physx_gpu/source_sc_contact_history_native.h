@@ -25,6 +25,15 @@ public:
         PublishGuTouch=6u,RestoreGuTouch=7u,ClearProducerEpoch=8u,
         SnapshotSelected=9u,RestoreSelected=10u
     };
+    // Restore consumes the domain of the recorded snapshot, not the
+    // next frame's schedule or the published witness count.
+    struct Snapshot {
+        std::uint32_t records=0u,edge_capacity=0u;
+        std::size_t batch_generation=0u;
+        CudaDeviceAddressMap::Address selected_count=0u,selected_dispatch=0u;
+        Phase restore_phase=Phase::Restore;
+        explicit operator bool() const noexcept {return records!=0u;}
+    };
     SourceScContactHistoryNativeStage(
         compute::Context& context,compute::ShaderBinary shader)
         : context_(context) {
@@ -69,6 +78,36 @@ public:
         return static_cast<std::uint32_t>(x);
     }
 
+    Snapshot append_snapshot(SourceSapDmaNative& stream,const CudaDeviceAddressMap& addresses,
+                Phase phase,CudaDeviceAddressMap::Address pairs,
+                CudaDeviceAddressMap::Address edges,
+                CudaDeviceAddressMap::Address journal,
+                CudaDeviceAddressMap::Address witnesses,
+                std::uint32_t pair_count,std::uint32_t edge_capacity,
+                std::uint32_t contact_epoch=0u,
+                CudaDeviceAddressMap::Address selected_dispatch=0u) const {
+        Phase restore_phase;
+        switch(phase) {
+        case Phase::Snapshot:restore_phase=Phase::Restore;break;
+        case Phase::PublishHostWithSnapshot:restore_phase=Phase::RestoreHost;break;
+        case Phase::SnapshotSelected:restore_phase=Phase::RestoreSelected;break;
+        default:throw std::invalid_argument("Invalid Sc contact snapshot phase");
+        }
+        append(stream,addresses,phase,pairs,edges,journal,witnesses,
+            pair_count,edge_capacity,0u,contact_epoch,selected_dispatch);
+        return {pair_count,edge_capacity,stream.command_batch_generation(),
+            selected_dispatch?pairs:0u,selected_dispatch,restore_phase};
+    }
+    void append_restore(SourceSapDmaNative& stream,const CudaDeviceAddressMap& addresses,
+                const Snapshot& snapshot,CudaDeviceAddressMap::Address edges,
+                CudaDeviceAddressMap::Address journal,
+                CudaDeviceAddressMap::Address witnesses) const {
+        if(!snapshot)return;
+        append(stream,addresses,snapshot.restore_phase,snapshot.selected_count,
+            edges,journal,witnesses,snapshot.records,snapshot.edge_capacity,
+            0u,0u,snapshot.selected_dispatch);
+    }
+
     void append(SourceSapDmaNative& stream,const CudaDeviceAddressMap& addresses,
                 Phase phase,CudaDeviceAddressMap::Address pairs,
                 CudaDeviceAddressMap::Address edges,
@@ -108,7 +147,8 @@ public:
         const auto journalBytes=initialize?edgeBytes:
             source_allocation_bytes(pairCount,
                 compact_gu || host_touch?8u:host_stream?host_record_bytes:pcm_record_bytes);
-        const auto pairBytes=selected?source_allocation_bytes(std::uint64_t(pairCount)+1u,4u):
+        const auto pairBytes=selected?(restore_pcm?4u:
+            source_allocation_bytes(std::uint64_t(pairCount)+1u,4u)):
             initialize?edgeBytes:restore_pcm?journalBytes:
             compact_gu?source_allocation_bytes(pairCount,8u):
             host_stream?source_allocation_bytes(pairCount,84u):
@@ -142,7 +182,7 @@ public:
             const auto schedule_extent=dispatch.buffers[0].accessed_extent();
             // Rollback needs the retained count, not the refresh identities.
             dispatch.accesses={
-                {0u,{schedule_extent.offset,restore_pcm?4u:schedule_extent.bytes},Access::Read},
+                {0u,schedule_extent,Access::Read},
                 {1u,dispatch.buffers[1].accessed_extent(),restore_pcm?Access::Write:Access::Read},
                 {2u,dispatch.buffers[2].accessed_extent(),restore_pcm?Access::Read:Access::Write},
                 {3u,dispatch.buffers[3].accessed_extent(),restore_pcm?Access::Write:Access::Read}};
