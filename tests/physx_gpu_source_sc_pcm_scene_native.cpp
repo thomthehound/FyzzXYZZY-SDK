@@ -6068,9 +6068,13 @@ void verify_sparse_contact_stream(
             producer->pcm_edge_history_copy_bytes()==12u*324u,
             "PCM pair or packed readback growth lost source manager descriptors");
     check_ordinals();
+    bool recycled_element=false;
     for(std::size_t i=0;i<cpu.contacts().size();++i) {
         const auto& prior=cpu.contacts()[i];
         const auto& current=gpu.contacts()[i];
+        const auto route=producer->gpu_pcm_element_route(current.pair);
+        require(route.has_value(),"Native PCM manager has no ElementSim route");
+        recycled_element|=*route!=current.pair;
         require(prior.pair==current.pair &&
                 prior.count==current.count &&
                 current.count>0u,
@@ -6082,6 +6086,7 @@ void verify_sparse_contact_stream(
                               current.points[j].normal.x)<0.002f,
                     "Expanded source GPU PCM stream changed Gu contact geometry");
     }
+    require(recycled_element,"PCM fixture did not exercise distinct recycled ElementSim handles");
     // Growing only the EdgeIndex arena must preserve the compact refresh list.
     std::vector<native::GpuPcmBoxPair> current_requests(gpu.contacts().size());
     for(const auto& manager:gpu.contacts())

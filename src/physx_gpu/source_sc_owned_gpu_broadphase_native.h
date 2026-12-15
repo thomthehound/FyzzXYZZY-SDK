@@ -281,6 +281,10 @@ public:
             live,force_update,geometry_dirty,independent_sc_work,refilter_finite_membership);
     }
     bool has_gpu_pcm_box() const noexcept override { return bool(pcm_); }
+    std::optional<native::Pair> gpu_pcm_element_route(native::Pair shapes) const override {
+        return native::Pair{producer_->source_element_handle(shapes.a),
+                            producer_->source_element_handle(shapes.b)};
+    }
     bool has_gpu_dy_distance() const noexcept override {
         return bool(dy_distance_);
     }

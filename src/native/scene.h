@@ -140,6 +140,8 @@ struct GpuPcmBoxPair {
     bool early_host_normal=false;
     // Stable finite manager identity is independent of refresh ordinal.
     bool routing_retained=false;
+    // A manager's resolved ElementSim route; direct requests use ShapeIds.
+    std::optional<Pair> element_route{};
 };
 enum class GpuPcmTouchTransition : std::uint32_t {
     None=0,Found=1,Persists=2,Lost=3
@@ -1139,6 +1141,11 @@ public:
     // GPU PCM is explicit; source SAP-only worlds retain their existing
     // CPU narrowphase. An enabled producer must never fall back to CPU Gu.
     virtual bool has_gpu_pcm_box() const noexcept { return false; }
+    // Producers with a distinct ElementSim namespace resolve manager endpoints
+    // at admission. ShapeId-native producers need no translation.
+    virtual std::optional<Pair> gpu_pcm_element_route(Pair) const {
+        return std::nullopt;
+    }
     // The existing scene stream submits GPU PCM without waiting for Sc.
     // Sc joins at its first GPU-owned contact consumer; input and result
     // spans remain alive until that join. The producer overwrites GPU
@@ -2494,6 +2501,7 @@ private:
         std::uint8_t pcm_candidate_capacity=0u;
         bool pcm_plane_pair=false;
         bool pcm_candidate_complete=false;
+        std::optional<Pair> pcm_element_route{};
         // ScConstraintSim owns authored 1D data; this edge stores
         // only the typed graph-to-constraint index.
         EdgeIndex constraint_id=invalid_edge;

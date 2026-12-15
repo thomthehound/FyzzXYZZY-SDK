@@ -3651,6 +3651,13 @@ void Scene::publish_pairs(std::span<const GpuPairEdit> edits) {
             (!manager.pcm_plane_pair && support?4u:16u);
         manager.pcm_candidate_complete=manager.pcm_plane_pair ||
             (capsule?rounded_a && rounded_b:single);
+        if(gpu_broadphase_ && gpu_broadphase_->has_gpu_pcm_box() &&
+           (manager.pcm_plane_pair?pcm_plane_box_enabled_:pcm_box_box_enabled_)) {
+            const bool reverse_pcm=manager.pcm_plane_pair
+                ?ga!=Geometry::Plane:manager.gu_order_reversed;
+            manager.pcm_element_route=gpu_broadphase_->gpu_pcm_element_route(
+                reverse_pcm?Pair{pair.b,pair.a}:pair);
+        }
         link_contact_edge(id,false);
         next_edge_handles_.push_back(id);
         next_found_.push_back(pair);
@@ -5723,6 +5730,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 GpuPcmBoxPair request{first,second,edge,reset_cache,
                     manager.pcm_candidate_capacity,plane,0.f,0.f,
                     previously_touching,manager.pcm_candidate_complete};
+                request.element_route=manager.pcm_element_route;
                 if(plane) {
                     const Shape& floor=shapes_[first];
                     const Shape& box=shapes_[second];

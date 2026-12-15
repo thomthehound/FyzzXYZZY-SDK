@@ -501,11 +501,12 @@ public:
                 pair_schedule_[i]=scheduled;
                 schedule_dirty.push_back(i);
             }
-            // Resolve visited endpoints from the owning ElementSim table.
-            // An unrelated projection edit does not change a retained route.
-            const auto first=request.plane_pair?0u:
-                sc_.source_element_handle(request.first);
-            const auto second=sc_.source_element_handle(request.second);
+            // Sc managers already carry their lifetime-owned ElementSim handles.
+            // Direct ShapeId requests resolve against the same native owner.
+            const auto first=request.plane_pair?0u:request.element_route
+                ?request.element_route->a:sc_.source_element_handle(request.first);
+            const auto second=request.element_route
+                ?request.element_route->b:sc_.source_element_handle(request.second);
             if((!request.plane_pair && first>=shape_capacity) ||
                second>=shape_capacity)
                 throw std::out_of_range("Source Sc PCM element outside original AABB capacity");
