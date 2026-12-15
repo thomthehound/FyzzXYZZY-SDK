@@ -149,7 +149,8 @@ struct SourceScDeviceIslandFixture {
         return owner.pcm_->last_island_contact_order_copy_bytes_;
     }
     static void verify_shared_pcm_order(SourceScOwnedGpuBroadphaseNative& owner,
-            const native::Scene& scene) {
+            const native::Scene& scene,
+            std::span<const native::GpuDyCandidateContact> expected_records) {
         const auto pairs=scene.pairs();
         const auto& pcm=*owner.pcm_;
         if(pcm.schedule_.getSize() || !pcm.pair_schedule_.empty())
@@ -165,6 +166,30 @@ struct SourceScDeviceIslandFixture {
         for(std::size_t i=0u;i<handles.size();++i)
             if(handles[i]!=scene.contact_edge_index(pairs[i]))
                 throw std::runtime_error("Resident contact order differs from Sc manager identity");
+        if(pcm.island_contact_record_count_!=expected_records.size())
+            throw std::runtime_error("Resident contact records have the wrong extent");
+        std::vector<native::GpuDyCandidateContact> records(expected_records.size());
+        const auto record_view=owner.addresses_.resolve(
+            pcm.island_contact_records_.getDevicePtr(),expected_records.size_bytes());
+        owner.context_.download(record_view.buffer,record_view.offset,
+            records.data(),expected_records.size_bytes());
+        for(const auto edge:handles) {
+            const auto& actual=records[edge];
+            const auto& expected=expected_records[edge];
+            if(actual.node_a!=expected.node_a || actual.node_b!=expected.node_b ||
+               actual.kind!=expected.kind)
+                throw std::runtime_error("Resident contact endpoint record differs from Sc manager");
+        }
+    }
+    static std::uint32_t candidate_actor_word(SourceScOwnedGpuBroadphaseNative& owner,
+            BodyId actor) {
+        const auto [address,bytes]=owner.pcm_->candidate_actor_words_;
+        if(std::size_t(actor)>=bytes/sizeof(std::uint32_t))
+            throw std::runtime_error("Resident actor word exceeds candidate extent");
+        std::uint32_t word=0u;
+        const auto view=owner.addresses_.resolve(address+std::size_t(actor)*4u,4u);
+        owner.context_.download(view.buffer,view.offset,&word,sizeof(word));
+        return word;
     }
     static void verify_partial_pcm_order(const SourceScOwnedGpuBroadphaseNative& owner,
             std::size_t refresh_count) {
@@ -1775,6 +1800,9 @@ struct GpuPcmFrictionAnchorFixture {
             [&](const auto& request) {
                 return scene.island_edges_[request.edge].shapes==pair;
             });
+    }
+    static std::span<const GpuDyCandidateContact> candidate_records(const Scene& scene) noexcept {
+        return scene.gpu_dy_island_contact_edges_;
     }
     static std::size_t candidate_source_bytes(const Scene& scene) noexcept {
         return scene.active_constraint_handles_.size()*sizeof(GpuDyCandidateEdge)+
@@ -7051,7 +7079,12 @@ void verify_single_pcm_joint_island_admission(
                 " expected="+std::to_string(expected_retained));
         graph_revision=revision;
         wake_revision=current_wake_revision;
-        physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu);
+        physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu,
+            native::GpuPcmFrictionAnchorFixture::candidate_records(gpu));
+        if(frame==2u)
+            require((physx_gpu::SourceScDeviceIslandFixture::candidate_actor_word(
+                        *producer,joints_gpu[0])&0xffu)==6u,
+                "Resident candidate actor lost its authored iteration count");
         require(gpu.pairs().size()==2u && gpu.contacts().size()==1u &&
                 cpu.contacts().size()==1u &&
                 stats.device_island_indirect_dispatches==1u &&
@@ -7118,7 +7151,8 @@ void verify_single_pcm_joint_island_admission(
         require(physx_gpu::SourceScDeviceIslandFixture::contact_order_upload_bytes(*producer)==inserted &&
                 producer->sc_island_source_retained_bytes()==source_bytes-inserted-edited,
                 "Contact membership edit retransferred retained source inputs");
-        physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu);
+        physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu,
+            native::GpuPcmFrictionAnchorFixture::candidate_records(gpu));
     };
     verify_roster_transfer();
     // Sparse retirement and full membership readmission preserve surviving edge owners.
@@ -7496,7 +7530,8 @@ void verify_retained_dormant_contact_admission(
                     active+(frame==3u || frame==4u?1u:0u),
             "Dormant miss refresh nomination did not follow cache invalidation");
         if(frame==8u)
-            physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu);
+            physx_gpu::SourceScDeviceIslandFixture::verify_shared_pcm_order(*producer,gpu,
+                native::GpuPcmFrictionAnchorFixture::candidate_records(gpu));
         else
             physx_gpu::SourceScDeviceIslandFixture::verify_partial_pcm_order(*producer,
                 native::GpuPcmFrictionAnchorFixture::pcm_refresh_count(gpu));

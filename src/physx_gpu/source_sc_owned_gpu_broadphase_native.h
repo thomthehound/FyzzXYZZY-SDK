@@ -669,8 +669,7 @@ public:
             native::GpuDyIslandSources sources) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU island admission unavailable");
-        const auto actor_words=finite_pairs_->publish_candidate_actors(stream_);
-        pcm_->enqueue_device_islands(edges,node_flags,sources,true,actor_words);
+        pcm_->enqueue_device_islands(edges,node_flags,sources,true);
     }
     void discard_gpu_dy_island_admission() override {
         if(!pcm_)
@@ -755,11 +754,15 @@ public:
             std::uint32_t edge_capacity=0u,
             bool defer_points=false,bool retained_schedule=false,
             bool join_island_admission=false,
-            native::GpuDyContactOrderSource candidate_order={}) override {
+            native::GpuDyContactTopologySource candidate_topology={}) override {
         if(!pcm_)
             throw std::logic_error("Source Sc GPU PCM shaders not installed");
+        const auto actor_words=candidate_topology.enabled
+            ?finite_pairs_->publish_candidate_actors(stream_)
+            :std::pair<CudaDeviceAddressMap::Address,std::size_t>{};
         pcm_->enqueue(requests,results,aabb_->capacity(),edge_capacity,
-                      defer_points,retained_schedule,join_island_admission,candidate_order);
+                      defer_points,retained_schedule,join_island_admission,
+                      candidate_topology,actor_words);
     }
     void finish_gpu_pcm_box_contacts() override {
         if(!pcm_)

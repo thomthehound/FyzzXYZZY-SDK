@@ -187,6 +187,7 @@ public:
         island_candidate_contacts_={};
         island_roots_committed_=false;
         island_contact_order_count_=0u;
+        candidate_actor_words_={};
         island_deferred_body_remap_=false;
         island_deferred_joint_remap_=false;
         island_body_remap_={};
@@ -359,14 +360,17 @@ public:
                   std::uint32_t minimum_edge_capacity=0u,
                   bool defer_points=false,bool retained_schedule=false,
                   bool join_island_admission=false,
-                  native::GpuDyContactOrderSource candidate_order={}) {
+                  native::GpuDyContactTopologySource candidate_topology={},
+                  std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={}) {
         if(requests.size()!=output.size())
             throw std::invalid_argument("Source Sc GPU PCM result count mismatch");
         if(pcm_transaction_pending_)
             throw std::logic_error("Sc PCM frame advanced before its prior epoch committed");
         restore_rejected_epoch();
         advance_contact_epoch();
-        publish_contact_order(candidate_order);
+        publish_contact_order(candidate_topology);
+        candidate_actor_words_=actor_words;
+        last_island_contact_record_upload_bytes_=0u;
         witness_awaits_islands_=false;
         island_admission_in_witness_=false;
         // The contact result extent is independent of retained routing.
@@ -423,6 +427,7 @@ public:
                 pending_edge_span_bytes_=
                     std::size_t(minimum_edge_capacity)*240u;
             }
+            publish_contact_records(candidate_topology,device_edge_history_capacity());
             return;
         }
         if((!shape_capacity && !requests.empty()) ||
@@ -434,7 +439,7 @@ public:
         const auto prior_plan=std::exchange(retained_route_plan_,RoutePlan{});
         // Complete GPU refreshes execute in the resident Sc manager order.
         // Partial and hybrid epochs require their own refresh ordinals.
-        bool shared_schedule=candidate_order.handles.size()==pair_count;
+        bool shared_schedule=candidate_topology.handles.size()==pair_count;
         const bool reuse_schedule=retained_schedule && prior_plan.valid &&
             pair_inputs_valid_ && !reset_manifolds_ &&
             edge_capacity==pair_route_capacity_ && prior_plan.pair_count==pair_count &&
@@ -450,6 +455,8 @@ public:
         }
         if(pair_count>edge_capacity || edge_capacity>source_pcm_refresh_edge_mask+1u)
             throw std::logic_error("PCM refresh exceeds source routing capacity");
+        publish_contact_records(candidate_topology,std::max<std::size_t>(
+            edge_capacity,published_edge_span_bytes_/240u));
         bool needs_continuation=reuse_schedule && prior_plan.needs_continuation;
         bool has_device_witnesses=reuse_schedule,has_host_witnesses=false;
         bool has_early_normals=false;
@@ -530,7 +537,7 @@ public:
             const auto host=request.host_generated?source_pcm_host_gu_bit:0u;
             const auto scheduled=request.edge|host;
             if(shared_schedule) {
-                if(candidate_order.handles[i]!=request.edge)
+                if(candidate_topology.handles[i]!=request.edge)
                     throw std::logic_error("Complete PCM refresh differs from Sc manager order");
             }else if(i>=old_schedule_count || pair_schedule_[i]!=scheduled) {
                 pair_schedule_[i]=scheduled;
@@ -894,13 +901,14 @@ public:
     void enqueue_device_islands(
             std::span<const Edge> edges,
             std::span<const std::uint32_t> node_flags,
-            SourceScDeviceIslandSources sources,bool early=false,
-            std::pair<CudaDeviceAddressMap::Address,std::size_t> actor_words={}) {
+            SourceScDeviceIslandSources sources,bool early=false) {
         if(island_work_ready_ || !device_contact_ready())
             throw std::logic_error(
                 "Device island admission requires one complete queued Gu epoch");
         island_admission_in_witness_=false;
         constexpr bool complete_candidates=std::is_same_v<Edge,native::GpuDyCandidateEdge>;
+        const auto actor_words=complete_candidates?candidate_actor_words_:
+            std::pair<CudaDeviceAddressMap::Address,std::size_t>{};
         const auto source_count=std::uint64_t(edges.size())+
             (complete_candidates?sources.contact_managers:0u);
         if(source_count>std::numeric_limits<std::uint32_t>::max() ||
@@ -1129,63 +1137,25 @@ public:
             }
             if(!uploads.empty())stream_.queue_uploads(uploads);
         }
-        // Stable topology records and ordered manager handles have
-        // independent allocation and publication lifetimes.
+        // PCM and island admission borrow the same resident candidate topology.
         std::pair<CudaDeviceAddressMap::Address,std::size_t> contact_words{},order_words{};
-        last_island_contact_record_upload_bytes_=0u;
         if constexpr(!complete_candidates) {
+            last_island_contact_record_upload_bytes_=0u;
             last_island_contact_order_upload_bytes_=0u;
             last_island_contact_order_copy_bytes_=0u;
-        }
-        if constexpr(complete_candidates) {
-            if(sources.contact_managers) {
-                constexpr auto stride=sizeof(native::GpuDyCandidateContact);
-                const auto record_bytes=std::size_t(edge_capacity)*stride;
-                const auto order_bytes=sources.contact_order.size_bytes();
-                const auto prior_records=island_contact_record_count_;
-                const bool preserve=committed && prior_records!=0u &&
-                    !sources.rebuild_contacts;
-                island_contact_records_.allocateCopyPrefixAsync(record_bytes,
-                    preserve?prior_records*stride:0u,stream_,PX_FL);
-                const auto base=island_contact_records_.getDevicePtr();
-                contact_words={base,record_bytes};
-                auto& uploads=stream_.upload_scratch();
-                uploads.clear();
-                const auto& records=sources.contact_records;
-                const auto upload_records=[&](std::size_t first,std::size_t end) {
-                    if(first==end)return;
-                    const auto length=(end-first)*stride;
-                    uploads.push_back({base+first*stride,records.data()+first,length});
-                    last_island_contact_record_upload_bytes_+=length;
-                };
-                if(!preserve)upload_records(0u,records.size());
-                else {
-                    if(prior_records>records.size())
-                        throw std::logic_error("Retained Sc contact slot extent contracted");
-                    upload_records(prior_records,records.size());
-                    const auto dirty=sources.dirty_contacts;
-                    for(std::size_t i=0u;i<dirty.size();) {
-                        const auto first=dirty[i++];
-                        if(first>=prior_records)break; // the new tail is already uploaded
-                        auto end=first+1u;
-                        while(i<dirty.size() && dirty[i]==end && end<prior_records) {
-                            ++i;
-                            ++end;
-                        }
-                        upload_records(first,end);
-                    }
-                }
-                if(island_contact_order_count_!=sources.contact_order.size())
-                    throw std::logic_error("Sc candidate order was not published before PCM");
-                order_words={island_contact_order_.getDevicePtr(),order_bytes};
-                if(!uploads.empty())stream_.queue_uploads(uploads);
-                last_island_source_upload_bytes_+=last_island_contact_record_upload_bytes_+
-                    last_island_contact_order_upload_bytes_;
-                last_island_source_retained_bytes_+=records.size_bytes()-
-                    last_island_contact_record_upload_bytes_+order_bytes-
-                    last_island_contact_order_upload_bytes_;
-                island_contact_record_count_=records.size();
-            }
+        }else if(sources.contact_managers) {
+            const auto record_bytes=std::size_t(edge_capacity)*sizeof(native::GpuDyCandidateContact);
+            const auto order_bytes=sources.contact_order.size_bytes();
+            if(island_contact_order_count_!=sources.contact_order.size() ||
+               island_contact_record_count_!=sources.contact_records.size())
+                throw std::logic_error("Sc candidate topology was not published before PCM");
+            contact_words={island_contact_records_.getDevicePtr(),record_bytes};
+            order_words={island_contact_order_.getDevicePtr(),order_bytes};
+            last_island_source_upload_bytes_+=last_island_contact_record_upload_bytes_+
+                last_island_contact_order_upload_bytes_;
+            last_island_source_retained_bytes_+=sources.contact_records.size_bytes()-
+                last_island_contact_record_upload_bytes_+order_bytes-
+                last_island_contact_order_upload_bytes_;
         }
         if(!contact_words.first)retire_contact_topology();
         FYZZ_PROFILE_COUNTER("sc.contact_topology_record_upload_bytes",
@@ -1586,7 +1556,50 @@ private:
         update_transient(work_,continuation_working_set_,work_bytes);
     }
 
-    void publish_contact_order(native::GpuDyContactOrderSource source) {
+    void publish_contact_records(native::GpuDyContactTopologySource source,
+                                 std::size_t edge_capacity) {
+        if(source.handles.empty())return;
+        if(source.records.empty() || source.records.size()>edge_capacity)
+            throw std::logic_error("Sc contact records exceed the resident EdgeIndex extent");
+        constexpr auto stride=sizeof(native::GpuDyCandidateContact);
+        const auto record_bytes=std::size_t(edge_capacity)*stride;
+        const auto prior_records=island_contact_record_count_;
+        const bool preserve=island_roots_committed_ && prior_records!=0u &&
+            !source.rebuild;
+        island_contact_records_.allocateCopyPrefixAsync(record_bytes,
+            preserve?prior_records*stride:0u,stream_,PX_FL);
+        const auto base=island_contact_records_.getDevicePtr();
+        auto& uploads=stream_.upload_scratch();
+        uploads.clear();
+        const auto& records=source.records;
+        const auto upload_records=[&](std::size_t first,std::size_t end) {
+            if(first==end)return;
+            const auto length=(end-first)*stride;
+            uploads.push_back({base+first*stride,records.data()+first,length});
+            last_island_contact_record_upload_bytes_+=length;
+        };
+        if(!preserve)upload_records(0u,records.size());
+        else {
+            if(prior_records>records.size())
+                throw std::logic_error("Retained Sc contact slot extent contracted");
+            upload_records(prior_records,records.size());
+            const auto dirty=source.dirty_records;
+            for(std::size_t i=0u;i<dirty.size();) {
+                const auto first=dirty[i++];
+                if(first>=prior_records)break; // the new tail is already uploaded
+                auto end=first+1u;
+                while(i<dirty.size() && dirty[i]==end && end<prior_records) {
+                    ++i;
+                    ++end;
+                }
+                upload_records(first,end);
+            }
+        }
+        if(!uploads.empty())stream_.queue_uploads(uploads);
+        island_contact_record_count_=records.size();
+    }
+
+    void publish_contact_order(native::GpuDyContactTopologySource source) {
         last_island_contact_order_upload_bytes_=0u;
         last_island_contact_order_copy_bytes_=0u;
         const auto order=source.handles;
@@ -1845,6 +1858,7 @@ private:
     std::vector<std::uint8_t> island_node_degree_,island_exclusive_contacts_;
     SourceScContactExclusivity island_candidate_contacts_{};
     std::size_t island_contact_record_count_=0u,island_contact_order_count_=0u;
+    std::pair<CudaDeviceAddressMap::Address,std::size_t> candidate_actor_words_{};
     native::GpuDyPcmNumericalCapacity island_pcm_capacity_{};
     std::vector<std::uint32_t> island_admission_words_;
     bool witness_awaits_islands_=false,island_admission_in_witness_=false;

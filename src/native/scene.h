@@ -661,10 +661,13 @@ struct GpuDyContactOrderEdit {
     std::size_t prior_index=0u;
     std::uint32_t inserted_manager=0xffffffffu;
 };
-struct GpuDyContactOrderSource {
+struct GpuDyContactTopologySource {
     std::span<const std::uint32_t> handles{};
     std::span<const GpuDyContactOrderEdit> edits{};
+    std::span<const GpuDyCandidateContact> records{};
+    std::span<const std::uint32_t> dirty_records{};
     bool rebuild=false;
+    bool enabled=false;
 };
 // Committed Gu touch participates in connectivity without a numerical source.
 inline constexpr std::uint32_t gpu_dy_island_retained_contact_bit=64u;
@@ -965,12 +968,9 @@ struct GpuDyIslandSources {
     // Complete graphs supply the extent and classification of their own stream.
     std::uint32_t response_capacity=0u;
     bool singleton_contacts=false;
-    // Stable contact payloads and the existing Sc candidate order are
-    // independent inputs. Only changed manager slots need publication.
+    // Borrowed host views of the previously published resident topology.
     std::span<const GpuDyCandidateContact> contact_records{};
     std::span<const std::uint32_t> contact_order{};
-    std::span<const std::uint32_t> dirty_contacts{};
-    bool rebuild_contacts=false;
     bool actor_roster_retained=false;
 };
 
@@ -1163,10 +1163,10 @@ public:
         std::span<GpuPcmBoxResult>,
         std::uint32_t=0u,bool=false,bool retained_schedule=false,
         bool join_island_admission=false,
-        GpuDyContactOrderSource candidate_order={}) {
+        GpuDyContactTopologySource candidate_topology={}) {
         (void)retained_schedule;
         (void)join_island_admission;
-        (void)candidate_order;
+        (void)candidate_topology;
         throw std::logic_error("Source GPU PCM stages are not installed");
     }
     virtual void finish_gpu_pcm_box_contacts() {

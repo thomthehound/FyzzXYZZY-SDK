@@ -5838,8 +5838,34 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
         (gpu_results_pending || gu_only_device_epoch ||
          joint_only_device_admission) &&
         gpu_broadphase_->gpu_dy_direct_task_limit()!=0u;
+    GpuDyContactTopologySource candidate_topology{};
+    if(early_device_graph && early_contacts_eligible) {
+        auto& records=gpu_dy_island_contact_edges_;
+        auto& dirty=gpu_dy_island_dirty_contacts_;
+        const auto author=[&](EdgeIndex edge) {
+            const auto& manager=island_edges_[edge];
+            const bool isolated=gpu_dy_contact_isolated(manager.pair);
+            records[edge]={manager.pair.a,manager.pair.b,
+                (manager.gu_order_reversed?4u:0u)|
+                (isolated?gpu_dy_island_isolated_contact_bit:0u)};
+        };
+        if(!retain_actor_roster) {
+            records.assign(island_edges_.size(),{});
+            for(const auto edge:active_edge_handles_)author(edge);
+        }else {
+            for(const auto& edit:gpu_dy_island_contact_order_edits_) {
+                if(edit.inserted_manager==invalid_edge)continue;
+                author(edit.inserted_manager);
+                dirty.push_back(edit.inserted_manager);
+            }
+            std::sort(dirty.begin(),dirty.end());
+            dirty.erase(std::unique(dirty.begin(),dirty.end()),dirty.end());
+        }
+        candidate_topology={active_edge_handles_,gpu_dy_island_contact_order_edits_,
+            records,dirty,!retain_actor_roster,true};
+    }
     gpu_dy_history_candidates_.clear();
-    // PCM depends only on geometry and the Sc contact identity.
+    // PCM borrows resident geometry and candidate topology.
     // Numerical materials and retained friction are CPU work concurrent
     // with the executing GPU contact producer.
     if(gpu_results_pending || gu_only_device_epoch ||
@@ -5850,11 +5876,7 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
             gpu_broadphase_->has_gpu_dy_distance() &&
                 (gpu_results_pending || gu_only_device_epoch)
                 ?static_cast<std::uint32_t>(island_edges_.size()):0u,
-            defer_device_points,retained_pcm_schedule,early_device_graph,
-            early_device_graph && early_contacts_eligible
-                ?GpuDyContactOrderSource{active_edge_handles_,
-                    gpu_dy_island_contact_order_edits_,!retain_actor_roster}
-                :GpuDyContactOrderSource{});
+            defer_device_points,retained_pcm_schedule,early_device_graph,candidate_topology);
     // Candidate preparation combines source material only once, after
     // PCM has entered the device queue and before Dy admission needs it.
     if(early_device_materials) {
@@ -5885,9 +5907,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
     const bool early_host_pcm=host_pcm_seen;
     bool roster_changed=!retain_actor_roster;
     const auto enqueue_candidate_islands=[&] {
-        auto& dirty=gpu_dy_island_dirty_contacts_;
-        std::sort(dirty.begin(),dirty.end());
-        dirty.erase(std::unique(dirty.begin(),dirty.end()),dirty.end());
         gpu_broadphase_->enqueue_gpu_dy_candidate_islands(
             gpu_dy_island_joint_edges_,gpu_dy_island_node_flags_,
             {static_cast<std::uint32_t>(previous_pairs_.size()),
@@ -5897,10 +5916,9 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
              gpu_dy_early_actor_ids_,speculative_seed_count,
              static_cast<std::uint32_t>(gpu_dy_graph_integration_prefix().actor_end),
              gpu_dy_early_graph_response_capacity_,gpu_dy_early_graph_non_singleton_count_==0u,
-             gpu_dy_island_contact_edges_,active_edge_handles_,dirty,
-             !retain_actor_roster,!roster_changed});
+             gpu_dy_island_contact_edges_,active_edge_handles_,!roster_changed});
         gpu_dy_island_contact_order_edits_.clear();
-        dirty.clear();
+        gpu_dy_island_dirty_contacts_.clear();
         gpu_dy_early_islands_=true;
     };
     if(early_device_graph) {
@@ -5942,7 +5960,6 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 gpu_dy_graph_nonpositive_mass_sources_=0u;
                 gpu_dy_graph_missing_inertia_sources_=0u;
                 joints.clear();
-                contacts.assign(island_edges_.size(),{});
                 gpu_dy_early_graph_dynamic_link_count_=0u;
                 gpu_dy_early_graph_non_singleton_count_=0u;
             }
@@ -6074,8 +6091,8 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                 retain_actor_roster?0u:gpu_dy_early_joint_count_);
             std::size_t prepared_contacts=0u;
             const auto prepare_contact=[&](EdgeIndex edge) {
-                const auto& manager=island_edges_[edge];
-                const auto [id0,id1]=manager.pair;
+                const auto& candidate=contacts[edge];
+                const auto id0=candidate.node_a,id1=candidate.node_b;
                 for(const BodyId id:{id0,id1}) {
                     const auto& actor=actors_[id];
                     if(actor.motion!=Motion::Dynamic)continue;
@@ -6083,16 +6100,10 @@ void Scene::update_contacts(bool defer_device_points,float step_seconds,
                     append_source(id);
                 }
                 if(!admitted)return;
-                auto& candidate=contacts[edge];
-                candidate={id0,id1,0u};
                 const bool responding=
                     std::min(actors_[id0].dynamics.max_contact_impulse,
                              actors_[id1].dynamics.max_contact_impulse)!=0.f;
-                const bool isolated=gpu_dy_contact_isolated(manager.pair);
-                candidate.kind=(manager.gu_order_reversed?4u:0u)|
-                    (isolated?gpu_dy_island_isolated_contact_bit:0u);
                 register_graph_edge(candidate,responding);
-                if(retain_actor_roster)gpu_dy_island_dirty_contacts_.push_back(edge);
                 ++prepared_contacts;
             };
             if(admitted && retain_actor_roster) {

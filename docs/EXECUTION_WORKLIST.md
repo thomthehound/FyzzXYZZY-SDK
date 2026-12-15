@@ -132,7 +132,9 @@ Implementation order:
    resident manager order directly. Cache reset words reside in the
    manager route independently of refresh ordinals. Authored invalidation
    and manager admission stage cache resets without consulting the refresh
-   roster. Partial and hybrid refreshes still require an explicit schedule.
+   roster. Resident actor words and stable manager endpoint records are
+   published before PCM and borrowed by island admission. Partial and hybrid
+   refreshes still require an explicit schedule.
    Retained touch contributes directly to
    connectivity and numerical admission without scheduling dormant geometry.
    Preserve pre-loss wake connectivity until the relevant wake decisions
