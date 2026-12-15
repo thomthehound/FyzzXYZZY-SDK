@@ -168,7 +168,8 @@ public:
                 take_pcm_shader(*pcm_shaders,NativeGpuPcmStage::DeviceIslands),
                 take_pcm_shader(*pcm_shaders,NativeGpuPcmStage::CompactIslands),
                 take_pcm_shader(*pcm_shaders,NativeGpuPcmStage::TopologyIslands),
-                take_pcm_shader(*pcm_shaders,NativeGpuPcmStage::RadixIslands));
+                take_pcm_shader(*pcm_shaders,NativeGpuPcmStage::RadixIslands),
+                take_pcm_shader(*pcm_shaders,NativeGpuPcmStage::Refresh));
         if(dy_shader) {
             dy_distance_=std::make_unique<SourceDyDistanceNativeStage>(
                 context_,addresses_,stream_,allocators_.deviceAlloc,

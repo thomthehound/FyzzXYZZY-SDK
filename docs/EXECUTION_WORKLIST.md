@@ -142,11 +142,14 @@ Implementation order:
    The snapshot records its restore domain independently of Sc publication.
    Counted rollback requires only the retained selection count and journal
    launch dimensions; it does not consume the selection's manager order.
-   Candidate geometry consumes the selected count through indirect dispatch, with capacity-defined
-   result/header offsets. Dense GJK and face expansion borrow the selected
-   extent and indirect launch dimensions; staged GJK/EPA compaction reads
-   only the selected result prefix. Scene publication and production
-   transaction ownership must adopt this path before Sc retires its refresh roster.
+   Candidate geometry consumes the selected count through indirect dispatch,
+   with capacity-defined result/header offsets. Dense GJK and face expansion
+   borrow the selected extent and launch dimensions; staged GJK/EPA reads
+   only the selected result prefix. The PCM owner retains the counted schedule
+   and separate launch resource through commit or rollback. The counted owner
+   path verifies the selected count and identities at Sc's existing witness
+   join. Scene publication must consume this domain directly before Sc retires
+   its refresh roster.
    Plane manager routes own authored height and combined contact distance;
    refresh submission no longer rewrites those fields.
    Retained touch contributes directly to

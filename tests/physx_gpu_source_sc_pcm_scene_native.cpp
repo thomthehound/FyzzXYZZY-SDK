@@ -31,6 +31,77 @@
 
 namespace fyzz::physx_gpu {
 struct SourceScDeviceIslandFixture {
+    static void verify_counted_pcm_epoch(SourceScOwnedGpuBroadphaseNative& owner,
+            const native::GpuPcmBoxPair& request, native::Pair dormant_shapes,
+            std::uint32_t dormant_edge) {
+        auto& pcm=*owner.pcm_;
+        const auto edge=request.edge;
+        const auto capacity=std::max(owner.device_pcm_touch_capacity(),
+            std::max(edge,dormant_edge)+1u);
+        const std::array<std::uint32_t,2> handles{dormant_edge,edge};
+        std::vector<native::GpuDyCandidateContact> records(capacity);
+        records[edge]={0u,1u,native::gpu_dy_candidate_pcm_bit};
+        records[dormant_edge]={2u,3u,native::gpu_dy_candidate_pcm_bit};
+        const native::GpuDyContactTopologySource topology{
+            handles,{},records,{},true,true};
+        constexpr std::uint32_t dynamic=1u<<16u,live=1u<<18u;
+        constexpr auto sleeping=native::gpu_dy_candidate_sleeping_bit;
+        constexpr auto active=native::gpu_dy_candidate_active_bit;
+        std::array<std::uint32_t,4> actors{
+            live|dynamic|active,live,live|dynamic|sleeping,live};
+        const auto buffer=owner.context_.create_buffer(sizeof(actors));
+        const auto address=owner.addresses_.register_slice(buffer,0u,sizeof(actors));
+        const auto run=[&](std::span<const native::GpuPcmBoxPair> requests,
+                           std::span<native::GpuPcmBoxResult> output) {
+            owner.context_.upload(buffer,0u,actors.data(),sizeof(actors));
+            pcm.publish_manager_route(dormant_edge,dormant_shapes,1u,false,true,
+                0.f,0.f,owner.aabb_->capacity());
+            pcm.enqueue(requests,output,owner.aabb_->capacity(),capacity,
+                true,false,false,topology,{address,sizeof(actors)},true);
+            if(!pcm.pair_schedule_.empty() || !pcm.journal_snapshot_.selected_count)
+                throw std::runtime_error("Counted owner retained explicit refresh membership");
+            owner.finish_gpu_pcm_box_contacts();
+            owner.finish_deferred_gpu_pcm_points();
+            if(owner.device_pcm_contact_count()!=requests.size() ||
+               owner.pcm_header_join_bytes()!=4u+requests.size()*8u)
+                throw std::runtime_error("Counted owner published the wrong witness extent");
+        };
+        const std::array<native::GpuPcmBoxPair,1> requests{request};
+        std::array<native::GpuPcmBoxResult,1> output{};
+        const auto dormant_before=touch(owner,dormant_edge);
+        run(requests,output);
+        if(output[0].edge!=edge || !output[0].count() || output[0].status())
+            throw std::runtime_error("Counted owner did not produce its selected box witness");
+        owner.commit_gpu_step();
+        const auto committed=touch(owner,edge);
+        const auto committed_witness=witness(owner,edge);
+        if(touch(owner,dormant_edge)!=dormant_before)
+            throw std::runtime_error("Counted owner refreshed dormant PCM history");
+        // A nonempty resident domain can select no numerical work.
+        actors[0]=live|dynamic|sleeping;
+        run({},{});
+        owner.commit_gpu_step();
+        if(touch(owner,edge)!=committed || touch(owner,dormant_edge)!=dormant_before)
+            throw std::runtime_error("Empty counted epoch modified committed history");
+        // Reject a selected loss after actual geometry and continuation.
+        actors[0]=live|dynamic|active;
+        const auto x=resident_position_x(owner,request.second);
+        write_resident_position_x(owner,request.second,x+10.f);
+        run(requests,output);
+        if(output[0].count()!=0u ||
+           output[0].touch_transition()!=native::GpuPcmTouchTransition::Lost)
+            throw std::runtime_error("Counted owner did not produce speculative touch loss");
+        owner.invalidate_after_rollback();
+        write_resident_position_x(owner,request.second,x);
+        owner.enqueue_gpu_pcm_box_contacts({}, {},capacity);
+        const auto restored_witness=witness(owner,edge);
+        if(touch(owner,edge)!=committed || touch(owner,dormant_edge)!=dormant_before ||
+           std::memcmp(&restored_witness,&committed_witness,sizeof(committed_witness))!=0)
+            throw std::runtime_error("Counted owner did not restore committed witness history");
+        owner.commit_gpu_step();
+        owner.addresses_.unregister_slice(address);
+        owner.context_.destroy_buffer(buffer);
+    }
     static void verify_pcm_readback_prefix(const SourceScOwnedGpuBroadphaseNative& owner,
             const void* destination,bool deferred,std::size_t prefix) {
         const auto& pcm=*owner.pcm_;
@@ -3833,6 +3904,8 @@ void verify(fyzz::compute::Backend backend,const char* sap,
                 committed_host_touch,
         "Rejected host-only journal changed committed touch history");
     producer->commit_gpu_step();
+    physx_gpu::SourceScDeviceIslandFixture::verify_counted_pcm_epoch(
+        *producer,request[0],{sphere_a,sphere_b},sphere_edge);
 }
 
 // A PCM readback may remain pending while independent Dy integration

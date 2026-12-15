@@ -979,10 +979,11 @@ if(FYZZXYZZY_BUILD_VULKAN)
       "${FYZZXYZZY_SOURCE_PCM_GJK_SPV}"
       "${FYZZXYZZY_SOURCE_SC_COMPACT_ISLAND_SPV}"
       "${FYZZXYZZY_SOURCE_SC_TOPOLOGY_ISLAND_SPV}"
-      "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}")
-    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands TopologyIslands RadixIslands)
+      "${FYZZXYZZY_SOURCE_SC_RADIX_ISLAND_SPV}"
+      "${FYZZXYZZY_SOURCE_PCM_REFRESH_SPV}")
+    set(_pcm_stages Candidates EpaCompact GjkContact EpaContact FaceContacts GjkReduce GjkPublish EpaArgsReset GjkPrimitive ContactJournal DeviceIslands GjkFused CompactIslands TopologyIslands RadixIslands Refresh)
     set(_pcm_manifest "FYZZXYZZY_SOURCE_PCM_1 SPIRV\n")
-    foreach(_idx RANGE 0 14)
+    foreach(_idx RANGE 0 15)
       list(GET _pcm_stages ${_idx} _stage)
       list(GET _pcm_binaries ${_idx} _binary)
       get_filename_component(_name "${_binary}" NAME)
